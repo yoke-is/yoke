@@ -386,6 +386,16 @@ pub const CHIEF_OF_STAFF: &str = "sous";
 
 type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
 
+/// What came of asking Kitchen to retire an agent only if it is idle. All but `Retired` leave it be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum IfIdle {
+    Retired,
+    /// It has work, or a turn its lead released still runs, which `status` shows as idle.
+    NotIdle,
+    /// That Mac's Kitchen can't decide this itself.
+    TooOld,
+}
+
 pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
@@ -877,6 +887,26 @@ impl KitchenBridge {
         drop(c);
         if !on {
             crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
+    /// Turning it off also deletes what was kept of the commits.
+    pub fn set_commit_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Matching commits to agent sessions wasn't changed."
+                    .into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.commit_sessions = on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::commit_sessions::forget(self.store().dir())?;
         }
         Ok(on)
     }
@@ -1746,6 +1776,44 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
+    /// Retire `cook` unless it has work: Kitchen decides, after taking in what was just queued.
+    pub(crate) fn clock_out_if_idle(
+        &self,
+        host: &str,
+        kitchen: &str,
+        cook: &str,
+    ) -> Result<IfIdle> {
+        let mut argv = vec!["kitchen".to_string(), "clock-out".to_string()];
+        argv.extend(kitchen_selector(kitchen));
+        argv.extend(["--idle-only", "--", cook].map(String::from));
+        let out = self.run(host, None, &argv, CALL_TIMEOUT)?;
+        if out.success() {
+            return Ok(IfIdle::Retired);
+        }
+        // A login shell's own warnings can come first, or take one of the two streams.
+        let said = |what: &dyn Fn(&str) -> bool| {
+            let mut lines = out.stderr.lines().chain(out.stdout.lines());
+            lines.any(|line| what(line.trim()))
+        };
+        if said(&|line| line.starts_with("ERR_KITCHEN not_idle: ")) {
+            return Ok(IfIdle::NotIdle);
+        }
+        if said(&|line| {
+            (line.starts_with("ERR_KITCHEN UNSUPPORTED:") && line.contains("clock-out-idle"))
+                || (line.starts_with("ERR_USAGE ")
+                    && line.contains("unexpected argument '--idle-only'"))
+        }) {
+            return Ok(IfIdle::TooOld);
+        }
+        let msg = match out.stderr.trim() {
+            "" => out.stdout.trim(),
+            err => err,
+        };
+        Err(BridgeError::Failed(format!(
+            "kitchen clock-out on {host}: {msg}"
+        )))
+    }
+
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
     /// the safe Resume operation. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
@@ -2520,6 +2588,58 @@ impl KitchenBridge {
             && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
+    /// The presence file for the Macs of `projects`' agents, with everyone
+    /// [`Self::owner_merges`] says yes to now, which agents check again right before they merge.
+    fn presence_for_agents(
+        &self,
+        snap: &crate::presence::Snapshot,
+        projects: &[Project],
+    ) -> String {
+        crate::presence::for_agents(snap, &self.owner_merge_keys(projects))
+    }
+
+    /// Bring the presence file on each project's Mac up to date through `copies`, until `go` says
+    /// no. The Macs, and how each write went; `None` when Here/Away or the projects can't be read.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn publish_for_agents(
+        &self,
+        presence: &crate::presence::Presence,
+        copies: &crate::presence::AgentCopies,
+        go: impl Fn() -> bool,
+    ) -> Option<(Vec<String>, Vec<(String, Result<()>)>)> {
+        let read = || {
+            let snap = presence.state(crate::chat::now_ms(), false).ok()?;
+            let projects = self.store.load_projects().ok()?.unwrap_or_default();
+            Some((self.presence_for_agents(&snap, &projects), projects))
+        };
+        let (json, projects) = read()?;
+        let hosts: Vec<String> = projects.into_iter().map(|p| p.kitchen.host).collect();
+        let outcomes = copies.publish(
+            &json,
+            hosts.iter().map(String::as_str),
+            Instant::now,
+            &go,
+            |h, j| {
+                self.publish_dated_presence(h, j, || {
+                    go().then(read).flatten().map(|(json, _)| json)
+                })
+            },
+        );
+        Some((hosts, outcomes))
+    }
+
+    fn owner_merge_keys(&self, projects: &[Project]) -> std::collections::BTreeSet<String> {
+        if !crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge()) {
+            return Default::default();
+        }
+        (projects.iter())
+            .flat_map(|p| {
+                (crate::room::admitted_owners(self.store.dir(), &p.id).into_iter())
+                    .map(|member| crate::presence::merge_key(&p.id, &member))
+            })
+            .collect()
+    }
+
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
     pub(crate) fn send_desk_prompt(
         &self,
@@ -3224,23 +3344,47 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`, and beside it
-    /// the picture check they run on a reply ([`crate::reply_pictures::CHECK`]).
-    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+    /// Leave `json`, the person's Here/Away for agents, in `~/.yoke/presence.json` on `host`. When
+    /// it names Owners, `host`'s clock is read first and `read` asked again after, and the file
+    /// carries that time: however late it lands, its answer's age on `host` counts from before the
+    /// answer was read. Beside it goes the picture check agents run on a reply
+    /// ([`crate::reply_pictures::CHECK`]). Returns what was written, without the time.
+    fn publish_dated_presence(
+        &self,
+        host: &str,
+        json: &str,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Result<String> {
         self.no_guest()?;
-        let script = presence_script(json);
-        let out = if host == LOCAL {
-            self.run_script(host, &script)?
-        } else {
-            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        // Both calls within the one timeout the presence loop allows a Mac.
+        let until = Instant::now() + PRESENCE_TIMEOUT;
+        let run = |script: &str, doing: &str| {
+            let out = if host == LOCAL {
+                self.run_script(host, script)?
+            } else {
+                let left = until.saturating_duration_since(Instant::now());
+                self.ssh(host, script, left.max(Duration::from_secs(1)))?
+            };
+            if !out.success() {
+                return Err(BridgeError::Failed(format!(
+                    "{doing}: {}",
+                    out.stderr.trim()
+                )));
+            }
+            Ok(out.stdout)
         };
-        if !out.success() {
-            return Err(BridgeError::Failed(format!(
-                "writing presence: {}",
-                out.stderr.trim()
-            )));
-        }
-        Ok(())
+        let (json, file) = if crate::presence::names_owners(json) {
+            let at = (run("date +%s", "reading its clock")?.trim().parse())
+                .map_err(|_| BridgeError::Failed("its clock gave no time".into()))?;
+            let json = read()
+                .ok_or_else(|| BridgeError::Failed("Here/Away can't be read right now".into()))?;
+            let file = crate::presence::dated(&json, at);
+            (json, file)
+        } else {
+            (json.to_string(), json.to_string())
+        };
+        run(&presence_script(&file), "writing presence")?;
+        Ok(json)
     }
 
     /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
@@ -5531,6 +5675,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_that_names_owners_is_dated_before_they_are_read_and_holds_the_answer_read_then() {
+        use crate::presence::{for_agents, merge_key, Presence};
+        use std::collections::BTreeSet;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        let snap = Presence::new(d.join("support")).state(0, false).unwrap();
+        let names = |who: &[&str]| {
+            let keys: BTreeSet<_> = who.iter().map(|w| merge_key("P", w)).collect();
+            for_agents(&snap, &keys)
+        };
+        let both = names(&["kim", "lee"]);
+        for host in [LOCAL, "box"] {
+            // Lee was removed after `both` was read, and the read that finds it out takes a while.
+            let read_from = std::cell::Cell::new(0);
+            let left = (rig.bridge)
+                .publish_dated_presence(host, &both, || {
+                    read_from.set(crate::chat::now_ms() / 1000);
+                    std::thread::sleep(Duration::from_millis(1_100));
+                    Some(names(&["kim"]))
+                })
+                .unwrap();
+            assert_eq!(left, names(&["kim"]));
+            let on_disk = || fs::read_to_string(d.join(".yoke/presence.json")).unwrap();
+            let file: serde_json::Value = serde_json::from_str(&on_disk()).unwrap();
+            assert_eq!(
+                file["owner_merges"],
+                serde_json::json!([merge_key("P", "kim")])
+            );
+            assert!(file["owner_merges_at"].as_u64().unwrap() <= read_from.get());
+            let check = d.join(".yoke/check-pictures.pl");
+            assert!(check.exists(), "the picture check goes with it");
+            fs::remove_file(check).unwrap();
+            // Nothing to read, as when everything was stopped meanwhile: the file stays.
+            let was = on_disk();
+            assert!((rig.bridge)
+                .publish_dated_presence(host, &both, || None)
+                .is_err());
+            assert_eq!(on_disk(), was);
+            // No one to name: no clock is read, and the file has no date.
+            (rig.bridge)
+                .publish_dated_presence(host, &names(&[]), || unreachable!())
+                .unwrap();
+            assert_eq!(on_disk().trim(), names(&[]));
+        }
+    }
+
+    #[test]
     fn ids_are_alphanumeric_only() {
         assert!(check_id(ID).is_ok());
         assert!(check_id("").is_err());
@@ -6675,6 +6866,8 @@ case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) printf '%s\n' {status} ;;
+  clock-out)
+    if [ -e {dir}/clock-out-refused ]; then cat {dir}/clock-out-refused >&2; exit 1; fi ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
@@ -8855,6 +9048,22 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn matching_commits_is_off_by_default_and_turning_it_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().commit_sessions);
+        assert!(bridge.set_commit_sessions(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().commit_sessions);
+        let kept = bridge.store().dir().join(crate::commit_sessions::DIR);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("p1.jsonl"), "{}\n").unwrap();
+        assert!(!bridge.set_commit_sessions(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().commit_sessions);
+        assert!(!kept.exists());
+        assert!(!bridge.set_commit_sessions(false).unwrap());
     }
 
     #[test]

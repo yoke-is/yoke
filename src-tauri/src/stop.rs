@@ -1550,6 +1550,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
+    // Only saves the choice and deletes what was kept; the look itself waits for Resume.
+    "set_commit_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
     "forget_builder_index",
@@ -1853,6 +1855,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_switch_at",
     "set_tool_path",
     "setup_status",
+    "share_hint",
     "share_image",
     "update_restart",
     "update_schedule",

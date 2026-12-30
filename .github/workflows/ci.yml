@@ -53,11 +53,18 @@ jobs:
       web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -417,6 +424,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
           components: rustfmt
@@ -556,6 +569,7 @@ jobs:
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
           bash scripts/tests/no-loud-roborev-review.test.sh
+          bash scripts/tests/no-outside-refs.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
@@ -574,6 +588,7 @@ jobs:
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -708,6 +723,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
