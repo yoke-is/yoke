@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), guest: false, state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), guest: false, names: {} as Record<string, string>, state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
 vi.mock("./app", () => app);
 vi.mock("./chat", () => ({ chat: { threads: new Map() } }));
-vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => ({ host_id: "host", host: { name: "Marlow" } }) }));
+vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => ({ host_id: "host", host: { name: "Marlow" }, channels: { names: app.names } }) }));
 vi.mock("./people", () => ({ projectPeople: () => [{ id: "me", name: "Me", self: true }, { id: "kim", name: "Kim Lee" }] }));
 vi.mock("./room", () => ({ roomMembers: () => null }));
 
@@ -53,6 +53,60 @@ describe("direct message state", () => {
     } finally {
       app.guest = false;
     }
+  });
+
+  it("names someone by their group before the project's people, but not by a name that is only an id", async () => {
+    const dm = await import("./dm");
+    Object.assign(app, { guest: true, names: { kim: "Kim Park" } });
+    try {
+      expect(dm.dmName("p", "kim")).toBe("Kim Park");
+      app.names = { kim: "kim" };
+      expect(dm.dmName("p", "kim")).toBe("Kim Lee");
+    } finally {
+      Object.assign(app, { guest: false, names: {} });
+    }
+  });
+
+  it("asks only for pictures it lacks, and shows every one, also after a close and reopen", async () => {
+    const dm = await import("./dm");
+    const pic = (n: number) => `data:image/png;base64,AAA${n}`;
+    const messages = Array.from({ length: 30 }, (_, n) => ({ id: `m${n}`, from: "ann", to: "me", text: `sketch ${n}`, at: n, delivered: false, when: n, picture: pic(n) }));
+    const sent: number[] = [];
+    let hold: Promise<void> | null = null;
+    app.call.mockImplementation(async (cmd: string, a: { have?: string[] }) => {
+      if (cmd !== "dm_conversation") return list(0);
+      const answer = messages.map((m) => (a.have?.includes(m.id) ? { ...m, picture: undefined } : m));
+      sent.push(answer.filter((m) => m.picture).length);
+      await hold;
+      return { me: "me", messages: answer };
+    });
+    const shown = () => dm.openThread()?.got?.messages.map((m) => m.picture);
+    const all = messages.map((m) => m.picture);
+    dm.openDm("p", "ann");
+    await vi.waitFor(() => expect(shown()).toEqual(all));
+    await dm.refreshDms();
+    app.render.mockClear();
+    await dm.refreshDms();
+    expect(sent).toEqual([30, 0, 0]);
+    expect(shown()).toEqual(all);
+    expect(app.render).not.toHaveBeenCalled();
+    // A new one comes alone.
+    messages.push({ ...messages[0], id: "m30", when: 30, picture: pic(30) });
+    await dm.refreshDms();
+    expect(sent.at(-1)).toBe(1);
+    expect(shown()).toEqual([...all, pic(30)]);
+    // Closed and reopened while a poll that left them out is on its way.
+    let release!: () => void;
+    hold = new Promise((r) => { release = r; });
+    const poll = dm.refreshDms();
+    await vi.waitFor(() => expect(sent).toHaveLength(5));
+    dm.closeDm();
+    hold = new Promise(() => {});
+    dm.openDm("p", "ann");
+    release();
+    await poll;
+    expect(sent.slice(4)).toEqual([0, 31]);
+    expect(shown()).toEqual([...all, pic(30)]);
   });
 
   it("says why a send failed and doesn't count it sent", async () => {
