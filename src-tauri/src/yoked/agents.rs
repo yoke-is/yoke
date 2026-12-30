@@ -1389,7 +1389,8 @@ pub(super) fn stop_reading(
     // the session runs it is still this agent's; a pid given out since is told by its start.
     // Once it isn't, what was started for the agent is ended from one of those processes, never
     // from the old pid, whose process and session are someone else's now.
-    let root = if a.session_runs(&procs) {
+    let mut own = a.session_runs(&procs);
+    let root = if own {
         Some(pid)
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
@@ -1399,7 +1400,8 @@ pub(super) fn stop_reading(
     let mut all_read = true;
     let root = root.or_else(|| {
         all_read = tree::fill_in(&mut procs, &info);
-        if a.started.is_some() && a.session_runs(&procs) {
+        own = a.started.is_some() && a.session_runs(&procs);
+        if own {
             Some(pid)
         } else {
             tagged_root(&procs, a.tag()).map(|p| p.pid)
@@ -1424,7 +1426,8 @@ pub(super) fn stop_reading(
     } else {
         Outcome::AlreadyFinished
     };
-    let ended = tree::end(root, Some(a.tag()), grace);
+    let end = if own { tree::end_own } else { tree::end };
+    let ended = end(root, Some(a.tag()), grace);
     // Ending the rest may have found its own process by its tag, or it may have ended meanwhile.
     Ok((outcome, ended && !(unsure && a.leader_may_run_by(&info))))
 }

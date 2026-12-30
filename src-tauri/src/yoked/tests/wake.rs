@@ -404,6 +404,11 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     assert_eq!(second["outcome"], "completed", "{second}");
     assert!(second["text"].as_str().is_some_and(|t| !t.is_empty()));
     assert_eq!(answer(&mut m, "none")["state"], "ended");
+    // One stopped while it started, until the node has ended all of it.
+    m.n.shared.lock().ending.insert("none".into());
+    let of = json!({"agent": "none"});
+    let r = body(&m.c.ask("q-ending", "agent.answer", of));
+    assert_eq!(r["state"], "working", "{r}");
 }
 
 /// An agent `a1` that ran at Intern, which asks nobody, and ended.

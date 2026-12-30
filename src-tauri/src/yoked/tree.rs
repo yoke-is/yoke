@@ -524,11 +524,11 @@ fn freeze(
 /// couldn't be listed, since one it never saw may still run. Such a one may be found only through
 /// its parent, so then the tree is left frozen, for a later call to find and end whole: a frozen
 /// parent can't exit by itself and take that link with it (a signal can still kill it). Only what no
-/// longer leads back to the agent is killed at once, since a later call couldn't find it.
+/// longer leads back to the agent is killed at once, since a later call couldn't find it: for a
+/// `root` found by its tag, that includes what is left untagged in its session once it has ended.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     reading_all(&listed, &info, |procs| {
-        // What a caller finds by its tag runs, so a root that doesn't is the agent's own.
-        end_from(procs, root, tag, grace, !running(root))
+        end_from(procs, root, tag, grace, false)
     })
 }
 
@@ -719,7 +719,7 @@ pub fn own_id(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -953,7 +953,8 @@ int main(int argc, char **argv) {
     }
 
     /// A root leading its own session, with a child in a session of its own, so only its parent
-    /// leads to it. Neither has a tag. Ends what is left of both when dropped.
+    /// leads to it. Both have a tag, which no test here looks for. Ends what is left of both when
+    /// dropped.
     struct Family {
         root: std::process::Child,
         child: i32,
@@ -1115,7 +1116,7 @@ int main(int argc, char **argv) {
     /// A process that carries `tag` and leads a session, and one in that session that has no tag
     /// and goes on when asked to end. The first does too when `both` do.
     #[cfg(target_os = "macos")]
-    fn tagged_and_untagged(
+    pub(in crate::yoked) fn tagged_and_untagged(
         dir: &std::path::Path,
         tag: &str,
         both: bool,
