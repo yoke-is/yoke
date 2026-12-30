@@ -406,7 +406,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
   }
   form.addEventListener("submit", e => { e.preventDefault(); void run("worker_check"); });
   built = h("section", { class: "worker-setup", "aria-label": "Set up a worker Mac" },
-    h("h3", {}, "Set up a worker Mac"),
+    h("h4", {}, "Set up a worker Mac"),
     h("p", {}, "Yoke checks your other Mac, installs the tools it needs, and starts its agents. You only sign in."),
     h("p", { class: "note" }, "Only Yoke's setup downloads are cleaned up; your files stay put."),
     form, check, cancel, error, fix, contactBox, result);
