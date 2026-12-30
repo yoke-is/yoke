@@ -9,7 +9,7 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
-import { refusalWords, toUiError } from "../logic";
+import { isUnreachable, refusalWords, refusedWhilePreparing, toUiError } from "../logic";
 import { MAX_BYTES, PART_CHARS } from "./wire";
 
 export { MAX_BYTES, PART_CHARS } from "./wire";
@@ -58,6 +58,10 @@ export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the p
 export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
+
+/** Whether a canvas that couldn't be read for `e` may open in a moment: its Mac doesn't answer yet, or
+ *  its project's agents are still being checked. */
+export const mayOpenSoon = (e: unknown) => refusedWhilePreparing(e) || isUnreachable(toUiError(e));
 
 /** An element as Excalidraw needs it to place and draw it, stored under its own id.
  *  Another peer's document may hold anything. */
@@ -310,6 +314,8 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
+/** How long guests have to send back what the host lacks once a canvas opens. */
+export const SYNCING_MS = 10_000;
 export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
 
 /** How long a guest waits for the host to say which canvases a bead has. */
@@ -376,6 +382,16 @@ export class CanvasRoom {
       entry.ready = this.load(doc).then(async (text) => {
         canvas.seed(text);
         entry.known = text === null ? null : await this.hash(text);
+        if (this.lost.has(doc) || this.unsynced.has(doc)) {
+          this.sync(doc, canvas);
+          setTimeout(() => {
+            this.lost.delete(doc);
+            // Someone never answered: what they drew may be missing.
+            if (!this.unsynced.delete(doc)) return;
+            this.lost.add(doc);
+            setTimeout(() => this.lost.delete(doc), SYNCING_MS);
+          }, SYNCING_MS);
+        }
         return canvas;
       });
       entry.ready.catch(() => this.docs.delete(doc));
@@ -443,6 +459,13 @@ export class CanvasRoom {
     }
   }
 
+  /** Host: canvases a guest's edit was lost from, as they couldn't be opened for it. Once one opens,
+   *  guests are asked for what the host lacks, and it leaves these after SYNCING_MS. */
+  readonly lost = new Set<string>();
+  /** Host: who asked for a canvas that couldn't be opened, and may have drawn while the host was away,
+   *  until they send what the host lacks. */
+  readonly unsynced = new Map<string, Set<string>>();
+
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
   async receive(parts: (Part | Incoming)[]) {
@@ -455,13 +478,20 @@ export class CanvasRoom {
           continue;
         }
         const canvas = await this.open(m.doc).catch(() => null);
-        if (!canvas) continue;
+        if (!canvas) {
+          if (!("from" in p) || p.role === "viewer") continue;
+          if (m.op === "sync1") this.unsynced.set(m.doc, (this.unsynced.get(m.doc) ?? new Set()).add(p.from));
+          else this.lost.add(m.doc);
+          continue;
+        }
         if (m.op === "sync1") {
           this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        const waiting = this.unsynced.get(m.doc);
+        if (m.op === "sync2" && "from" in p && waiting?.delete(p.from) && !waiting.size) this.unsynced.delete(m.doc);
       } catch (e) {
         const from = "from" in p ? p.from : "the owner";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
