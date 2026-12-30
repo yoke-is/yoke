@@ -1513,6 +1513,20 @@ describe("what waits on the reader, far from what's drawn", () => {
     expect(marks(view).map((b) => [b.classList.contains("mention"), b.getAttribute("aria-label")])).toEqual([[true, "Mentions you: @all look here"], [false, "Needs you: Ship it?"]]);
   });
 
+  it("keeps a mark for each question beside the one shared by messages with no answer", async () => {
+    const from = Date.now() - 36_000_000;
+    const asked = (id: string, at: number): ChatEvent[] => [
+      { type: "sent", id, at, to: "w", label: "AD", text: `Ship ${id}` },
+      { type: "asked_again", id, at: at + 1, resent: false, retry: 13, author: { role: "notice", name: "Yoke" } } as ChatEvent,
+    ];
+    threads.set("w", inOrder([...asked("one", 1), ...asked("two", 5), ...posts(300), question("day", 95, "Which day?"), question("ship", 1_005, "Ship it?")]).map((e) => ({ ...e, at: from + e.at }) as ChatEvent));
+    let view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(labels(view)).toEqual(["No answer when Yoke stopped asking, despite 13 retries: Ship two (and 1 more above)", "Needs you: Which day?", "Needs you: Ship it?"]);
+    view = await press(view, 0);
+    expect(view.querySelector('[data-msg="two"].shown')).not.toBeNull();
+  });
+
   it("marks a question waiting on a joined person, which no Inbox lists, before and after going to it", async () => {
     Object.assign(app.state, { role: "guest", joined: [{ room: "w", member: "g1", name: "Sam", access: "owner", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
     try {
@@ -1568,12 +1582,14 @@ describe("what waits on the reader, far from what's drawn", () => {
         const view = chatView(remote as never);
         return [labels(view), view.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent];
       };
+      // Yoke was already reading the tasks when it was asked, and never stopped for long.
+      needs(-1);
       needs(1, "yoke-k1");
       chatView(remote as never);
       await channelsRead();
       expect(waits()).toEqual([["Needs you: yoke-k1 needs you: is the key on?", "Needs you: Ship it?"], "1"]);
       needs(2);
-      needs(5);
+      needs(4);
       expect(waits()).toEqual([["Needs you: Ship it?"], undefined]);
     } finally {
       app.state.projects = [p];
@@ -1668,5 +1684,57 @@ describe("what waits on the reader, far from what's drawn", () => {
       rects.mockRestore();
       app.render.mockReset();
     }
+  });
+});
+
+describe("messages Yoke stopped asking about unanswered, far from what's drawn", () => {
+  const TRIES = 13;
+  /** 1,000 turns over the last 10 hours: those at `at` never got an answer, and the one at `mention` is another person's, to everyone. */
+  const unanswered = (at: number[], mention?: number): ChatEvent[] => {
+    const from = Date.now() - 36_000_000;
+    return thread(1000).flatMap((e, i): ChatEvent[] => {
+      const n = Math.floor(i / 2);
+      const own = { ...e, at: from + i * 10 } as ChatEvent;
+      if (n === mention && e.type === "sent") return [{ ...own, text: "@all look here", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } } as ChatEvent];
+      if (!at.includes(n)) return [own];
+      return e.type === "sent" ? [{ ...own, text: `Ship ${n}` } as ChatEvent, { type: "asked_again", id: e.id, at: from + i * 10 + 5, resent: false, retry: TRIES, author: { role: "notice", name: "Yoke" } } as ChatEvent] : [];
+    });
+  };
+  const marks = (view: HTMLElement) => [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")].map((b) => [b.classList.contains("unanswered") ? "red" : "blue", b.getAttribute("aria-label")]);
+  const NONE = "No answer when Yoke stopped asking, despite 13 retries: ";
+  let chatView: typeof import("./chatView").chatView;
+  let threads: Map<string, ChatEvent[]>;
+  beforeEach(async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    chatView = view.chatView;
+    view.dropScrollers(new Set());
+    threads = chat.threads;
+    threads.clear();
+  });
+
+  it("keeps a red mark for them without drawing the chat back to them, and goes to the nearest when it is pressed", async () => {
+    threads.set("w", unanswered([10, 200, 990]));
+    let view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(marks(view)).toEqual([["red", `${NONE}Ship 200 (and 1 more above)`], ["red", `${NONE}Ship 990`]]);
+    view.querySelector<HTMLButtonElement>(".rail-answer")!.click();
+    await channelsRead();
+    view = chatView(p as never);
+    expect(view.querySelector('[data-msg="t200"].shown')).not.toBeNull();
+    expect(turnIds(view).length).toBeLessThanOrEqual(130);
+    // Seeing it answers nothing, so it keeps its mark, now where it stands.
+    expect(marks(view)).toEqual([["red", `${NONE}Ship 10`], ["red", `${NONE}Ship 200`], ["red", `${NONE}Ship 990`]]);
+  });
+
+  it("keeps its mark apart from a mention's past the same end, through redraws", () => {
+    threads.set("w", unanswered([200], 100));
+    const both = [["red", `${NONE}Ship 200`], ["blue", "Mentions you: @all look here"]];
+    const view = chatView(p as never);
+    expect(marks(view)).toEqual(both);
+    const buttons = [...view.querySelectorAll(".rail-answer")];
+    const again = chatView(p as never);
+    expect(marks(again)).toEqual(both);
+    expect([...again.querySelectorAll(".rail-answer")].every((b, i) => b === buttons[i])).toBe(true);
   });
 });

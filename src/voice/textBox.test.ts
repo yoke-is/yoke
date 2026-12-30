@@ -309,3 +309,19 @@ it("reads the caret of a composition that commits after focus left", () => {
   box.setRangeText("?");
   expect(box.value).toBe("cd日本?");
 });
+
+it("keeps the caret after a letter still being composed when the window goes and comes back", () => {
+  const box = mount();
+  box.value = "caf";
+  box.focus();
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  const text = box.firstChild as Text;
+  text.data = "café";
+  getSelection()!.collapse(text, 4);
+  // Switching apps leaves the box the page's active element: it only hears that focus went and came.
+  box.dispatchEvent(new FocusEvent("blur"));
+  box.dispatchEvent(new FocusEvent("focus"));
+  expect([getSelection()!.anchorNode, getSelection()!.anchorOffset]).toEqual([text, 4]);
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(["café", 4, 4]);
+});
