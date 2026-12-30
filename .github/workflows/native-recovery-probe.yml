@@ -25,7 +25,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: default features
-          save-if: false
+          save-if: 'false'
       - uses: actions/cache/restore@v4
         id: tmux
         with:
@@ -48,7 +48,9 @@ jobs:
           git restore --source="$GITHUB_SHA" -- src/agents_start.rs src/worker.rs
       - name: Worker and shared recovery regressions with fix
         working-directory: src-tauri
-        run: cargo test --locked --lib --features dev-tools,update-e2e -- --test-threads=4 --nocapture agents_start:: worker::tests::
+        run: >-
+          cargo test --locked --lib --features dev-tools,update-e2e --
+          --test-threads=4 --nocapture agents_start:: worker::tests::
       - name: Native clippy
         working-directory: src-tauri
         run: cargo clippy --locked --lib --features dev-tools,update-e2e -- -D warnings

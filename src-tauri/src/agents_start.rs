@@ -150,7 +150,11 @@ fn start_claim(b: &KitchenBridge, k: &KitchenRef) -> Claim {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
-            .entry(key(b, k))
+            .entry((
+                b.store().dir().to_path_buf(),
+                k.host.clone(),
+                recorded(b, k),
+            ))
             .or_default(),
     )
 }

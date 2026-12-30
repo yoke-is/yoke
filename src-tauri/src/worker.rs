@@ -1746,7 +1746,7 @@ pub fn act(
                         (
                             KitchenRef {
                                 host: target.host.clone(),
-                                name: k.name.clone(),
+                                name: k.id.clone(),
                             },
                             recovering_since,
                         )
