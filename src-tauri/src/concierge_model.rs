@@ -759,7 +759,6 @@ mod tests {
             let rig = Rig::new();
             let p = rig.project("local", "chef", "/work/chef");
             says_state(&rig, "null", false, "null", false, "exited");
-            assert!(is_down(rig.bridge.status(&p).unwrap().sous().unwrap()));
             answers(
                 &rig,
                 "echo '{}'",
@@ -767,6 +766,7 @@ mod tests {
                     r#"echo '{{"code":"{code}","text":"The change was not finished. kitchen open --resume finishes it."}}'; exit 0"#
                 ),
             );
+            assert!(is_down(rig.bridge.status(&p).unwrap().sous().unwrap()));
             let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
             assert!(!ran(&rig, "resume-only").is_empty());
             assert!(error.contains("could not be finished safely"), "{error}");
