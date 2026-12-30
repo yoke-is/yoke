@@ -215,7 +215,11 @@ impl HostChains {
     }
 
     /// The newest addition of device `id` that waits for nothing, since its last revocation.
-    fn released_addition<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a Logged> {
+    pub(super) fn released_addition<'a>(
+        &self,
+        mc: &'a MemberChain,
+        id: &str,
+    ) -> Option<&'a Logged> {
         (mc.log.iter().rev())
             .take_while(|l| !l.revokes(id))
             .find(|l| {
@@ -473,6 +477,20 @@ impl DeviceKeys {
     /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
     pub(super) fn announcements(&self) -> Vec<Announcement> {
         self.announced.values().cloned().collect()
+    }
+
+    /// Adds the announcements and keys `from` has and this doesn't, both of one room under one
+    /// host key. What is held here stays, and a key comes only for the epoch as announced here.
+    pub(super) fn add_missing(&mut self, from: &DeviceKeys) {
+        for (e, a) in &from.announced {
+            self.announced.entry(*e).or_insert_with(|| a.clone());
+        }
+        self.heard = self.heard.max(from.heard);
+        for (e, k) in &from.keys {
+            if self.announced.get(e) == from.announced.get(e) {
+                self.keys.entry(*e).or_insert_with(|| k.clone());
+            }
+        }
     }
 
     fn key(&self, epoch: u64) -> Option<RoomKey> {
