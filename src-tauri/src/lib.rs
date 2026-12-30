@@ -10,6 +10,7 @@ pub mod adapters;
 mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
+mod agent_restart;
 pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
@@ -153,7 +154,10 @@ mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod share_hint;
 mod share_image;
+#[cfg(any(target_os = "macos", test))]
+mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
 mod short_clip;
@@ -168,6 +172,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+mod standing;
 pub mod starter_ci;
 pub mod stop;
 mod storage;
@@ -365,6 +370,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_peek",
     "agent_press",
     "agent_prompts",
+    "agent_restart",
     "agent_retire",
     "agent_retire_finished",
     "agent_type",
@@ -604,6 +610,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_dm_list",
     "support_dm_send",
     "support_dm_team",
+    "support_ticket_updates",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -668,6 +675,7 @@ const GUEST_SAFE: &[&str] = &[
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
+    "share_hint",
     "share_image",
     "take_join_link",
     "take_shared_item_link",
@@ -1340,6 +1348,19 @@ async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Val
             support_dm::SITE,
             auth::token_of(&expected_user, support_dm::SITE),
             after,
+        )
+    })
+    .await
+}
+
+/// `expected_user`'s support tickets with news, as [`support_dm_list`] reads messages: null once
+/// someone else is signed in.
+#[tauri::command]
+async fn support_ticket_updates(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        support_dm::tickets_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
         )
     })
     .await
@@ -2368,7 +2389,7 @@ async fn site_deploy_state(
         let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
             .flatten();
-        let live = site_deploy::live_deploy(b.store(), &id);
+        let live = site_deploy::read_live_deploy(b.store(), &id)?;
         let write = b.preview_write(&p.id);
         let store = b.store();
         // Read once, so the Worker line below matches whether the relay was asked.
@@ -2420,7 +2441,7 @@ async fn site_deploy_state(
             history: site_deploy::history(b.store(), &id),
             can_roll_back: site_deploy::can_roll_back(b.store(), &id),
             products: if local && id == p.id {
-                site_deploy::named(b.store(), &id)
+                site_deploy::named(b.store(), &id)?
             } else {
                 Vec::new()
             },
@@ -2432,16 +2453,11 @@ async fn site_deploy_state(
 
 /// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
 /// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
-/// epic not listed deploys to the first target).
+/// epic not listed deploys to the first target). `unreadable`: the choices are saved but can't be
+/// read, so no epic's is known (`epic_deploy::where_to`).
 #[tauri::command]
-async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
-        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
-        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
-    })
-    .await
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<epic_deploy::WhereTo> {
+    blocking(&b, move |b| Ok(epic_deploy::where_to(b.store(), &id)?)).await
 }
 
 /// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
@@ -2455,7 +2471,7 @@ async fn epic_deploy_target_set(
 ) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id)?);
         epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
             |message| UiError {
                 kind: "invalid".into(),
@@ -7827,18 +7843,22 @@ async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R
     })
 }
 
-/// This person's direct messages with `with` in project `id`, oldest first.
+/// This person's direct messages with `with` in project `id`, oldest first. Those in `have` come
+/// without their pictures, which the window already holds.
 #[tauri::command]
 async fn dm_conversation(
     g: GuestState<'_>,
     r: RoomsState<'_>,
     id: String,
     with: String,
+    have: Vec<String>,
 ) -> R<DmThread> {
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, me| {
             let messages = match me {
-                Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+                Some(me) => store
+                    .conversation_beyond(me, &with, &have)
+                    .map_err(|e| e.to_string())?,
                 None => Vec::new(),
             };
             Ok(DmThread {
@@ -9274,6 +9294,23 @@ async fn agent_type(
     .await
 }
 
+/// Restart an agent that kitchen holds for a turn it never saw end, keeping its conversation.
+/// Answers once it is back, or after a minute.
+#[tauri::command]
+async fn agent_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+) -> R<agent_restart::End> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(agent_restart::restart(b, &stop, &project, &cook)?)
+    })
+    .await
+}
+
 /// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
 /// loses. The sous is never retired.
 #[tauri::command]
@@ -9416,10 +9453,11 @@ async fn agent_owner_claim(
 async fn agent_move_back(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
     project: String,
     cook: String,
 ) -> R<limit_move::Outcome> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
@@ -9427,7 +9465,7 @@ async fn agent_move_back(
         let live = limit_move::Live {
             b,
             stop: &s,
-            threads: None,
+            threads: Some(&t),
         };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
@@ -10458,14 +10496,29 @@ async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_
     .await
 }
 
-/// Present the Mac's share sheet with the image shown in this window.
+/// Present the Mac's share sheet with the image shown in this window, and its caption.
 #[tauri::command]
 async fn share_image(
     window: tauri::WebviewWindow,
     picture: String,
+    caption: String,
     rect: selection_image::Rect,
 ) -> R<()> {
-    Ok(share_image::show(window, picture, rect).await?)
+    Ok(share_image::show(window, picture, caption, rect).await?)
+}
+
+/// Float the "press ⌘V" panel over the browser once a site's post box was opened.
+#[tauri::command]
+async fn share_hint(
+    app: tauri::AppHandle,
+    s: State<'_, Arc<stop::Stop>>,
+    site: share_hint::Site,
+    picture: String,
+    caption: String,
+    url: String,
+) -> R<()> {
+    let (_, picture) = share_image::image_parts(&picture)?;
+    Ok(share_hint::show(app, s.inner().clone(), site, picture, caption, url).await?)
 }
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
@@ -11474,6 +11527,9 @@ pub fn run() {
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
             app.state::<Arc<Threads>>()
+                .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));
+            let told = app.clone();
+            app.state::<Arc<Threads>>()
                 .on_change(move |thread| drop(told.emit("thread-changed", thread)));
             let told = app.clone();
             readings::start(
@@ -11529,6 +11585,7 @@ pub fn run() {
             support_dm_list,
             support_dm_send,
             support_dm_team,
+            support_ticket_updates,
             dm_resend,
             dm_forget,
             dm_unforget,
@@ -11849,6 +11906,7 @@ pub fn run() {
             agent_press,
             agent_prompts,
             agent_answer,
+            agent_restart,
             agent_retire,
             agent_retire_finished,
             agent_hire,
@@ -11964,6 +12022,7 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             selection_capture,
+            share_hint,
             share_image,
             short_clip_record,
             screen_video_prepare,

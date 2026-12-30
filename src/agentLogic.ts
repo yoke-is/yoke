@@ -109,6 +109,36 @@ export function heldDetails(a: Pick<AgentState, "blocked">, tip = false): string
   return reason && line && !line.includes(reason) ? reason : "";
 }
 
+/** Held for a turn that was never seen to end, so only a restart brings it back; `needs_restart` in
+ *  `src-tauri/src/agent_restart.rs` goes by the same words. */
+export function needsRestart(a: Pick<AgentState, "blocked">): boolean {
+  return /hasn't seen it end/i.test(blockReason(a));
+}
+
+/** How a Restart from an agent's row ended, as `agent_restart` answers. */
+export type RestartEnd = { state: "back" | "starting" | "down" | "stopped" | "unknown" } | { state: "held"; left: boolean; why: string | null; blocked: AgentState["blocked"] };
+
+/** What to tell the person once a Restart is over; null when the agent is back, which its row shows. */
+export function restartSays(shown: string, end: RestartEnd): string | null {
+  switch (end.state) {
+    case "back":
+      return null;
+    case "starting":
+      return `${shown} is still starting. Its row shows when it's back.`;
+    case "held": {
+      const why = end.why ? `: ${inYokeWords(end.why)}` : "";
+      if (end.left) return `${shown} wasn't restarted, and is as it was${why}.`;
+      return why ? `${shown} was stopped and didn't start again${why}. Its conversation is kept.` : `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
+    }
+    case "down":
+      return `${shown} stopped, but it hasn't started again. Its conversation is kept.`;
+    case "stopped":
+      return `Everything was stopped before ${shown} was back.`;
+    case "unknown":
+      return `Yoke couldn't see whether ${shown} is back. Check its row in a minute.`;
+  }
+}
+
 /** A ticket in progress or queued: retiring it now loses work. */
 export function hasWork(a: Pick<AgentState, "state" | "active" | "queued">): boolean {
   return a.state === "busy" || !!a.active || (a.queued ?? 0) > 0;

@@ -65,6 +65,9 @@
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is Marlow in a 'Yoke project' organization
+//   frontline           the front line takes each message to the Concierge: it writes a reply, hands the
+//                       message to researcher 1 (add researchers), and the line under it follows. No answer
+//                       comes. With silent nothing moves by itself: window.__frontLine does each step
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
@@ -78,11 +81,13 @@
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
+//   shipped             a task you asked for is in a release: the Inbox asks whether it worked
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
 //   guestagentless      mode=guest: the host's project has no agents, so messages are to its people (hides every agent)
 //   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
@@ -93,6 +98,7 @@
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite[=2]          the Join form starts with an invite link (2: to Lantern's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
+//   demogroup           with demochannels and members, a group, Engineering, of three people and Wren, who waits
 //   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
 //   joined[=2]          this Mac has already joined Sam's room (2: and Lantern's)
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
@@ -120,7 +126,7 @@
 //                       epic and PR numbers
 //   media               a reply carries pictures
 //   models              the Concierge's replies name the model that wrote them
-//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//   nodemacs=paired|revoked|fail  Settings → Macs, paired ones (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
 //                       Claude login; signin=fail refuses the sign-in on the other as a login it has
@@ -249,6 +255,7 @@
 //                       answered, or with a note whose "Turn off" can't be saved
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
+//   epicpicks=unreadable  where the local project's epics deploy can't be read until one is chosen
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
@@ -260,6 +267,7 @@
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//   supporttickets      the Inbox has a new support ticket, a ticket the person wrote on again, and an answer to yours
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   streamheld          each new live stream is paused by something else, so its dialog offers Set live
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
@@ -319,6 +327,7 @@ import type { Moment, SavedMemory } from "../src/memoryLogic";
 import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
+import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -333,7 +342,7 @@ let mockMachines: Map<string, Record<string, unknown>> | null = null;
 /** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
 let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
   : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
-/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+/** Settings → Macs, paired with your account: the server revoked this Mac's key, and it still holds the pairing. */
 let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
@@ -343,6 +352,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 /** `project/epic` → the named product that epic deploys to. */
 const epicTargets = new Map<string, { preview: string; name: string }>();
+let epicPicksUnreadable = params.get("epicpicks") === "unreadable";
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 /** Tickets the mock's account made before, of each status, one of them on yoke.is signed out. */
@@ -809,6 +819,12 @@ if (params.has("donestages")) {
     { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
   );
 }
+// `?shipped`: a task the host asked for in chat, closed with a pull request that is in a release.
+const SHIPPED_ASK = "01MADK2QG7A1B2C3D4E5F6G7H8";
+if (params.has("shipped")) {
+  SAMPLE_BEADS.push({ id: "yoke-7k2.9", title: "Stop recording with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", description: `Yoke msg-${SHIPPED_ASK}`, closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: "Merged in #213 (c38c9287)" } as never);
+  if (localStorage.getItem("yoke.inbox.shipped") === null) localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: Date.now() - 3_600_000, answered: {} }));
+}
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
 // priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
 // is returned instead.
@@ -1238,6 +1254,9 @@ let ownedRooms = [
   { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
   { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
+/** `?heldrestart`: the reviewer is held for a turn that was never seen to end, until its Restart. */
+const held = params.has("heldrestart") ? status.agents.find((x) => x.name === "reviewer") : undefined;
+if (held) Object.assign(held, { state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } });
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
@@ -1311,6 +1330,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
     ...(params.has("joinchannel") ? [{ id: "c-engineering", name: "engineering", at: 5, joined: [] }] : []),
+    ...(params.has("demogroup") ? [{ id: "c-group", name: "Engineering", at: 6, people: ["m1", "m2", "m3", "mw"] }] : []),
     ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
@@ -1396,9 +1416,37 @@ function referredImage(reference: string): string {
 }
 /** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
  *  the thread). */
+// `?frontline`: how each message the front line took stands (as live_line.rs), by project.
+const frontLines = new Map<string, HandoffLine[]>();
+const frontLine = {
+  /** Message `id` stands at `line`; none once it is answered. */
+  stands(project: string, id: string, line: Omit<HandoffLine, "id" | "ask"> & { ask?: boolean } | null) {
+    const others = (frontLines.get(project) ?? []).filter((l) => l.id !== id);
+    frontLines.set(project, line ? [...others, { id, ask: false, ...line }] : others);
+    void emit("thread-changed", project);
+  },
+  writes: (project: string, id: string, text: string | null) => void emit("front-line-text", { thread: project, id, text }),
+  /** The whole reply; `ends` when no agent is to answer after it. */
+  replies: (project: string, id: string, text: string, ends = false) => record(project, { type: "reply", id, at: Date.now(), file: `front-${id}`, seq: null, is_final: ends, text }),
+};
+(window as unknown as { __frontLine: typeof frontLine }).__frontLine = frontLine;
+async function runFrontLine(project: string, id: string) {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const words = "I'm passing the slow sidebar to a researcher now. If you know when it started, tell me and I'll add it.".split(" ");
+  await wait(900);
+  for (let n = 1; n <= words.length; n++) {
+    frontLine.writes(project, id, words.slice(0, n).join(" "));
+    await wait(60);
+  }
+  frontLine.replies(project, id, words.join(" "));
+  const to = "researcher-1";
+  frontLine.stands(project, id, { stage: "sent", to, since: Date.now() });
+  await wait(2500);
+  frontLine.stands(project, id, { stage: "picked_up", to, at: Date.now(), since: Date.now() });
+}
 function polled(cmd: string, id: string, events: ChatEvent[], since: unknown) {
   const from = typeof since === "number" && since <= events.length ? since : null;
-  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], cursor: events.length, full: from === null });
+  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], handoffs: guestIn(id) ? [] : frontLines.get(id) ?? [], cursor: events.length, full: from === null });
 }
 // `?agentcontrols`: outgoing transport requests, persisted across preview reloads.
 const agentReceipt = (id: string) => `yoke-mock-agent-receipt-${id}`;
@@ -1567,6 +1615,9 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
+if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED_ASK))
+  record("01SEEDLOCAL", { type: "sent", id: SHIPPED_ASK, at: Date.now() - 26 * 3_600_000, text: "When I'm recording, pressing Escape should stop it.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
+
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
   const now = Date.now();
@@ -1722,7 +1773,7 @@ if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLIN
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent || heldThreads.has(id)) return out;
+  if (silent || params.has("frontline") || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -1945,6 +1996,11 @@ mockIPC(async (cmd, args) => {
     movedBack = true;
     // The lead's move back is a request Kitchen finishes when the lead resumes on the account.
     return { state: a.cook === "sous" ? "lead_pending" : "moved" };
+  }
+  if (cmd === "agent_restart") {
+    await new Promise((done) => setTimeout(done, 1500));
+    if (held) Object.assign(held, { state: "idle", blocked: null });
+    return { state: "back" };
   }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
@@ -2501,6 +2557,11 @@ mockIPC(async (cmd, args) => {
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
       placeInChannel(a.id, e.id, a.channel);
+      if (params.has("frontline") && !guest && !cook) {
+        record(a.id, { type: "delivery", id: e.id, at: Date.now(), attempt: 1, state: "saved" });
+        frontLine.stands(a.id, e.id, { stage: "replying" });
+        if (!params.has("silent")) void runFrontLine(a.id, e.id);
+      }
       return e;
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
@@ -2596,6 +2657,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && (sent?.type !== "sent" || sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can cancel only your own messages" };
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) {
+        const old = thread(a.id).some((e) => e.type === "sent" && e.id === id && e.at < Date.now() - 24 * 3600_000);
+        const last = thread(a.id).filter((e) => e.type === "delivery" && e.id === id).at(-1);
+        if (old && !(last?.type === "delivery" && last.state === "refused")) throw { kind: "invalid", message: "that message is more than a day old" };
+      }
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
     }
@@ -2989,11 +3055,25 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
+        // As bd does: only a closed task has a reason and a time it was closed.
+        b.closed_at = w.status === "closed" ? new Date().toISOString() : null;
+        b.close_reason = null;
         const labels = (b.labels ?? []) as string[];
         if (w.status !== "blocked" && labels.includes("needs-you")) {
           logField(a.bead, "label", "needs-you", null);
           b.labels = labels.filter((label) => label !== "needs-you");
         }
+      }
+      // As the backend does: each only from the state it expects.
+      if (b && w.kind === "reopen") {
+        if (b.status !== "closed") throw { kind: "changed", message: "Someone had already reopened the task." };
+        logField(a.bead, "status", b.status, "open");
+        Object.assign(b, { status: "open", closed_at: null, close_reason: null });
+      }
+      if (b && w.kind === "close") {
+        if (b.status !== "open") throw { kind: "changed", message: "The task has changed since, so it wasn't closed. You can close it on the Board." };
+        logField(a.bead, "status", b.status, "closed");
+        Object.assign(b, { status: "closed", closed_at: new Date().toISOString(), close_reason: (w as { reason?: string }).reason });
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {
@@ -3160,6 +3240,15 @@ mockIPC(async (cmd, args) => {
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
       return { ok: true, member: null, conversations, last, next: null };
     }
+    case "support_ticket_updates": {
+      supportAsked(a);
+      const at = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
+      return { ok: true, member: params.has("supporttickets"), more: false, tickets: !params.has("supporttickets") ? [] : [
+        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks, and reloading the window or signing out and in again changes nothing at all.", created_at: at(4), url: "https://yoke.is/admin#t143" },
+        { number: 139, kind: "message", subject: "Can't hear Speak", message: 29, body: "Still quiet after I picked another output.", created_at: at(50), url: "https://yoke.is/admin#t139" },
+        { number: 131, kind: "reply", subject: "Invite link expired", message: 24, body: "Invite links last a week. Make a new one in People.", created_at: at(300), url: "https://yoke.is/support/t/#mock" },
+      ] };
+    }
     case "support_dm_send": {
       supportAsked(a);
       const message = String(a?.message ?? "").trim();
@@ -3218,7 +3307,11 @@ mockIPC(async (cmd, args) => {
         })).sort((x, y) => y.last.when - x.last.when);
         return { me, conversations };
       }
-      if (cmd === "dm_conversation") return { me, messages: (of.get(a.with) ?? []).map(shown) };
+      if (cmd === "dm_conversation") {
+        const messages = (of.get(a.with) ?? []).map((m) => (a.have?.includes(m.id) ? { ...m, picture: undefined } : shown(m)));
+        (window as unknown as { __dmPictures?: number[] }).__dmPictures?.push(messages.filter((m) => m.picture).length);
+        return { me, messages };
+      }
       if (cmd === "dm_read") {
         mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
         return null;
@@ -3886,7 +3979,7 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
-    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    // Settings → Macs, agents and room on each: this Mac, a worker with a claimed task, and one that didn't answer.
     case "fleet_read":
       return [
         { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },
@@ -4147,6 +4240,7 @@ mockIPC(async (cmd, args) => {
     }
     case "selection_capture":
       return mockThumb();
+    case "share_hint":
     case "share_image":
       return null;
     // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
@@ -4372,17 +4466,20 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
     }
     // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    // `?epicpicks=unreadable`: the saved picks can't be read until one is made.
     case "epic_deploy_targets": {
       const project = String(a.id);
       const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
-      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])), unreadable: epicPicksUnreadable };
     }
     case "epic_deploy_target_set": {
       const project = String(a.id);
       const key = `${project}/${a.epic}`;
-      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
       const named = namedProducts(project).find((p) => p.id === a.preview);
-      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      const own = a.preview == null || a.preview === project;
+      if (!own && !named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicPicksUnreadable = false;
+      if (own || !named) { epicTargets.delete(key); return null; }
       epicTargets.set(key, { preview: named.id, name: named.name });
       return null;
     }

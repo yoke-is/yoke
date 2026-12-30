@@ -504,7 +504,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset) 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
-.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); }
+/* On one line the list shows no scrollbar: WebKit draws it over the rows, where it takes their presses. */
+.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); scrollbar-width: none; }
+main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels::-webkit-scrollbar,
+.compact-guest .thread-box > .channels::-webkit-scrollbar { display: none; }
 .compact-guest .channels-head { display: none; }
 .compact-guest .channels ul { display: flex; gap: 6px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
@@ -515,12 +518,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
    its room for the sketch and the message box without hiding the list. */
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: none; flex-wrap: nowrap; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
@@ -537,12 +540,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) > .thread { contain: size; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: none; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; flex-wrap: nowrap; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
@@ -1046,6 +1049,8 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14); box-shadow: 0 0 0 2px rgb(var(--tint) / 0.14); }
 .msg button.person-mention[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--rule); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
+.received { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.working.handoff .link { flex: none; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
 .working .dots i:nth-child(2) { opacity: .6; }
@@ -1638,7 +1643,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-quick button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; background: var(--side); font-weight: 600; }
 .viewer-share-sites { display: grid; grid-template-columns: repeat(4, 1fr); padding: 8px 0; border: solid var(--rule); border-width: 1px 0; }
 .viewer-share-sites button { display: grid; justify-items: center; gap: 6px; padding: 8px 0; font-size: 12px; }
-.viewer-share-help { grid-column: 1 / -1; margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 .viewer-share-sites button[aria-expanded="true"] { background: var(--side-hover); }
 /* The sites' own colours, the same in both themes (DESIGN.md, Colour means what needs attention). */
 .viewer-share-logo { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px; color: var(--on-colour); }
@@ -1950,6 +1954,9 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 .inbox .inbox-item > .inbox-ago { grid-column: 6; }
+/* Rows in no project have no priority or project before the person, so their text starts sooner. */
+@media (min-width: 701px) { .inbox .support-inbox-item .inbox-text, .inbox .ticket-inbox-item .inbox-text { grid-column: 3 / 6; } }
+.inbox .ticket-more { margin: 6px 8px; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }
@@ -1968,6 +1975,16 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
 .inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
 .inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
+/* An ask that is out: no "who" column, and the note's field under the row while it is written. */
+.inbox .shipped-row { grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto; }
+.inbox .shipped-ask { text-align: left; overflow-wrap: anywhere; white-space: normal; }
+/* Outlined: a question worth a look, quieter than what waits on the person above it. */
+.inbox .shipped-answer { padding: 5px 12px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font-weight: 600; }
+.inbox .shipped-answer:hover:not([aria-disabled="true"]) { background: var(--side); }
+.inbox .shipped-row [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.inbox .shipped-reopen { grid-column: 1 / -1; display: flex; gap: 6px; align-items: flex-end; }
+.inbox .shipped-note { flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); font: inherit; resize: vertical; }
+@media (max-width: 700px) { .inbox .shipped-row { grid-template-columns: max-content max-content minmax(0, 1fr); } .inbox .shipped-reopen { flex-wrap: wrap; } .inbox .shipped-note { flex-basis: 100%; } }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */

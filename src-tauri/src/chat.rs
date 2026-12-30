@@ -15,9 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use live_line::{FrontText, HandoffLine};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -36,6 +38,7 @@ mod deliver;
 pub(crate) use deliver::shown;
 pub use deliver::Fate;
 mod front_desk;
+mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
@@ -599,6 +602,8 @@ impl Event {
 /// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
 pub struct Polled {
+    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
+    pub handoffs: Vec<HandoffLine>,
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
@@ -631,6 +636,7 @@ impl Polled {
     /// The whole thread, with no cursor to resume from.
     pub fn whole(events: Vec<Event>) -> Polled {
         Polled {
+            handoffs: Vec::new(),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
@@ -1081,6 +1087,8 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// What reading each thread's outbox needs from it, read the same way.
+    outbox: Mutex<HashMap<String, outbox_index::OutboxIndex>>,
     /// Each thread's looks at whether agents took its messages up.
     looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
     /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
@@ -1125,6 +1133,10 @@ pub struct Threads {
     changed: std::sync::OnceLock<Changed>,
     /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
     handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
+    /// Told each piece of a front-line reply (see `on_front_text`).
+    front_text: std::sync::OnceLock<live_line::FrontTextSink>,
+    /// The messages whose reply the window shows as it is written.
+    writing: Mutex<HashSet<String>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1144,6 +1156,7 @@ impl Threads {
             outbox_reads: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            outbox: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
             untold: Mutex::new(HashMap::new()),
@@ -1163,6 +1176,8 @@ impl Threads {
             retrying: Default::default(),
             changed: Default::default(),
             handoffs: Default::default(),
+            front_text: Default::default(),
+            writing: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1435,6 +1450,7 @@ impl Threads {
         let (lines, cursor, full) = self.read_lines(thread, since)?;
         let (lines, events) = lines.into_iter().unzip();
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
@@ -1489,6 +1505,7 @@ impl Threads {
         let (lines, mut events): (Vec<u64>, Vec<Event>) = read.into_iter().unzip();
         deliver::name_who_took_it(&mut events);
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors,
             agent_requests: Vec::new(),
@@ -1501,11 +1518,17 @@ impl Threads {
         })
     }
 
-    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
-    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// Call `f` with a thread's name each time this process saves lines to it, or a handoff in it
+    /// moves on, once that can be read. It runs while the thread is locked for writing, so it must only pass the word on. Set
     /// once; a later call changes nothing.
     pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.changed.set(Box::new(f));
+    }
+
+    fn tell_changed(&self, thread: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
     }
 
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
@@ -1542,9 +1565,7 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
-        if let Some(changed) = self.changed.get() {
-            changed(thread);
-        }
+        self.tell_changed(thread);
         self.time_replies(thread, events);
         Ok(())
     }
@@ -2194,8 +2215,11 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            // One with a saved handoff can still be on its way.
-            if !(aged && recorded) {
+            // One with a saved handoff can still be on its way, and one that never went is only
+            // the person's to drop.
+            let unsent = deliver::handoff_of(&events, message)
+                .is_some_and(|h| h.state == Delivered::Refused);
+            if !(aged && (recorded || unsent)) {
                 let why = if aged {
                     "that message is more than a day old"
                 } else {
@@ -2590,11 +2614,7 @@ impl Threads {
                         }
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                         // The note may be from an earlier run: look once, then remember it.
-                        if !self
-                            .load(thread)?
-                            .iter()
-                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id))
-                        {
+                        if !self.outbox_index(thread, |seen| has_bot_line(&seen.events, &id))? {
                             self.append(thread, &[Event::Bot {
                                 id,
                                 at: now_ms(),
@@ -2637,9 +2657,7 @@ impl Threads {
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                         // A failed move re-reads the file; it was already explained.
                         if !self
-                            .load(thread)?
-                            .iter()
-                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &refused))
+                            .outbox_index(thread, |seen| has_bot_line(&seen.events, &refused))?
                         {
                             self.append(
                                 thread,
@@ -2656,16 +2674,19 @@ impl Threads {
                 }
                 let fresh = {
                     let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                    let events = self.load(thread)?;
-                    let earlier = events.iter().find_map(|e| match e {
-                        Event::Bot {
-                            id: old,
-                            role,
-                            text,
-                            ..
-                        } if old == &id && role == "me" => Some(text),
-                        _ => None,
-                    });
+                    let reused = format!("{id}-reused-{}", short_hash(&request));
+                    let (earlier, said) = self.outbox_index(thread, |seen| {
+                        let earlier = seen.events.iter().find_map(|e| match e {
+                            Event::Bot {
+                                id: old,
+                                role,
+                                text,
+                                ..
+                            } if old == &id && role == "me" => Some(text.clone()),
+                            _ => None,
+                        });
+                        (earlier, has_bot_line(&seen.events, &reused))
+                    })?;
                     match earlier {
                         None => {
                             self.append(thread, &[event(&id, "me", request), event(&id, "note", "Attempting Plow send once. If no result follows, delivery is unknown; Yoke will not resend automatically.".into())])?;
@@ -2677,14 +2698,10 @@ impl Threads {
                             true
                         }
                         // The same request read again (a failed move, a restart): already handled.
-                        Some(text) if *text == request => false,
+                        Some(text) if text == request => false,
                         // A new request under a used name: never sent, but said once per request.
                         Some(_) => {
-                            let reused = format!("{id}-reused-{}", short_hash(&request));
-                            if !events
-                                .iter()
-                                .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &reused))
-                            {
+                            if !said {
                                 self.append(thread, &[event(&reused, "note", format!("Not sent: an earlier handoff already used the file name {}, and Yoke sends each file name only once. To send this request, save it again under a new file name.", post.file))])?;
                             }
                             false
@@ -2863,10 +2880,10 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref()).map(Some)
                         }
-                        channel_post::Goes::Answers(id) => match self.load(thread) {
-                            Ok(events) => {
-                                channel_post::answered(view, &events, id, from.as_deref())
-                            }
+                        channel_post::Goes::Answers(id) => match self.outbox_index(thread, |seen| {
+                            channel_post::answered(view, &seen.events, id, from.as_deref())
+                        }) {
+                            Ok(found) => found,
                             Err(error) => {
                                 failed.get_or_insert(error.into());
                                 continue;
@@ -2917,8 +2934,8 @@ impl Threads {
                 .collect();
             let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let events = self.load(thread)?;
-                let mut fresh = new_posts(&events, published, now_ms());
+                let mut fresh =
+                    self.outbox_index(thread, |seen| new_posts(seen, published, now_ms()))?;
                 for event in &mut fresh {
                     if let Event::Posted {
                         file, answers: to, ..
@@ -2945,7 +2962,7 @@ impl Threads {
                     }
                 });
                 self.append(thread, &fresh)?;
-                posted_ids(events.iter().chain(&fresh), &shown)
+                self.outbox_index(thread, |seen| posted_ids(seen, &shown))?
             };
             // Every file read is recorded now; one a failed move leaves won't show twice.
             bridge.ack_outbox_noting(project, &files, &ids)?;
@@ -3674,17 +3691,10 @@ fn plow_request(text: &str) -> Option<(String, &str)> {
 }
 
 /// Posted events for outbox files not already recorded with the same text.
-pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event> {
-    let seen: HashSet<(&str, &str)> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Posted { file, text, .. } => Some((file.as_str(), post_body(text))),
-            _ => None,
-        })
-        .collect();
+fn new_posts(seen: &outbox_index::OutboxIndex, posts: Vec<Outgoing>, now: u64) -> Vec<Event> {
     posts
         .into_iter()
-        .filter(|p| !seen.contains(&(p.file.as_str(), post_body(&p.text))))
+        .filter(|p| seen.post(&p.file, &p.text).is_none())
         .map(|p| Event::Posted {
             id: crate::store::new_id(),
             at: now,
@@ -3705,23 +3715,19 @@ fn post_body(text: &str) -> &str {
 
 /// (file, message id) for each post shown now, as (file, text): the Posted event recording those
 /// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
-fn posted_ids<'a>(
-    events: impl Iterator<Item = &'a Event>,
+fn posted_ids(
+    seen: &outbox_index::OutboxIndex,
     shown: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
-    for e in events {
-        if let Event::Posted { id, file, text, .. } = e {
-            ids.insert((file.as_str(), post_body(text)), id.as_str());
-        }
-    }
     shown
         .iter()
-        .filter_map(|(f, t)| {
-            ids.get(&(f.as_str(), post_body(t)))
-                .map(|id| (f.clone(), (*id).to_string()))
-        })
+        .filter_map(|(f, t)| Some((f.clone(), seen.post(f, t)?.to_string())))
         .collect()
+}
+
+/// Whether the thread has a line of an @-bot exchange under this id.
+fn has_bot_line(events: &[Event], id: &str) -> bool {
+    (events.iter()).any(|e| matches!(e, Event::Bot { id: old, .. } if old == id))
 }
 
 fn check_name(thread: &str) -> io::Result<()> {
@@ -7827,6 +7833,28 @@ exit 5
             "{}",
             err("01COOK")
         );
+        // One that never went is only the person's to drop, however old. One sent again since isn't.
+        let step = |state: Delivered, attempt: u32| Event::Delivery {
+            id: "01OLD".into(),
+            at: now,
+            attempt,
+            state,
+            ticket: None,
+            lead: None,
+        };
+        t.append(
+            &p.id,
+            &[step(Delivered::Refused, 1), step(Delivered::Queued, 2)],
+        )
+        .unwrap();
+        assert!(err("01OLD").contains("more than a day old"));
+        t.append(&p.id, &[step(Delivered::Refused, 3)]).unwrap();
+        t.cancel(&rig.bridge, &p.id, "01OLD").unwrap();
+        let gone = t.load(&p.id).unwrap();
+        assert!(gone
+            .iter()
+            .any(|e| matches!(e, Event::Cancelled { id, deleted: false, .. } if id == "01OLD")));
+        assert!(rig.calls().is_empty(), "no agent has it, so none is told");
         let done = |id: &str| Event::Cancelled {
             id: id.into(),
             at: now,

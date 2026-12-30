@@ -321,54 +321,59 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   /** A site's logo over its name. */
   const site = (logo: Icon, name: string) => [h("span", { class: `viewer-share-logo viewer-share-${name.toLowerCase()}` }, icon(logo, 20)), name];
 
-  /** `paste`: the site takes no picture from a link, so it goes on the clipboard first. */
-  const open = (logo: Icon, destination: string, url: string, prefill: boolean, paste = false) => button(site(logo, destination), () => void run(async (picture) => {
-    if (paste) {
-      try {
-        await copyDisplayedImage(image, picture);
-      } catch {
-        return `Couldn't copy the picture, so ${destination} wasn't opened. Try again.`;
-      }
-      // Closing the viewer while the picture is copied calls the browser off.
-      if (!image.isConnected) return "";
-    }
+  /** No site takes a picture from a link, so it goes on the clipboard, and a panel over the browser
+   *  says how to add it. `prefill`: the site takes the caption from its link. */
+  const open = (logo: Icon, name: "X" | "LinkedIn" | "Facebook", base: string, prefill: boolean) => button(site(logo, name), () => void run(async (picture) => {
     const text = caption.value;
     const hasCaption = !!text.trim();
-    const link = new URL(url);
+    try {
+      await copyDisplayedImage(image, picture);
+    } catch {
+      return `Couldn't copy the picture, so ${name} wasn't opened. Try again.`;
+    }
+    // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
+    if (!image.isConnected || image.hidden || image.src !== picture) return "";
+    const link = new URL(base);
+    // Yoke pastes only in the post with this mark, never in another draft. LinkedIn takes no paste.
+    if (name !== "LinkedIn") link.hash = `yoke-${crypto.randomUUID().slice(0, 8)}`;
+    const bare = link.href;
     if (prefill && hasCaption) link.searchParams.set("text", text);
     const fits = link.href.length <= MAX_OPEN_URL;
+    const url = fits ? link.href : bare;
     const { call } = await backend();
-    await call("open_url", { url: fits ? link.href : url });
-    if (paste) return hasCaption && !fits
-      ? "Picture copied. The caption was too long for the link: paste the picture in your post first (⌘V), then use Copy caption."
-      : `Picture copied. Paste it into your post in ${destination} (⌘V).`;
-    if (hasCaption && !fits) return "The caption was too long for the composer link. Use Copy caption to paste it in your post.";
-    if (hasCaption && !prefill) return `Use Copy caption and add the image to your post in ${destination}.`;
-    if (hasCaption && destination === "LinkedIn") return "Add the image to your post. Use Copy caption if LinkedIn leaves the caption blank.";
-    return `Add the image to your post in ${destination}.`;
-  }, `Couldn't open ${destination}. Try again.`));
+    try {
+      await call("open_url", { url });
+    } catch {
+      return `Picture copied, but ${name} couldn't be opened. Try again.`;
+    }
+    // What the link carries is in the post already, so the panel gets only a caption still to add.
+    const left = prefill && fits ? "" : text;
+    const shown = await call("share_hint", { site: name, picture, caption: left, url }).then(() => true, () => false);
+    if (shown) return "Picture copied. The small Yoke panel over your browser says what's next.";
+    // LinkedIn takes no pasted picture, and only the panel puts it on the clipboard as a file.
+    if (name === "LinkedIn") return "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
+    return `Picture copied. Press ⌘V in your post on ${name}.${left.trim() ? " Then use Copy caption for your caption." : ""}`;
+  }, `Couldn't open ${name}. Try again.`));
 
   const native = button([icon(Share), "macOS"], () => void run(async (picture) => {
     const { left, top, right, bottom } = trigger.getBoundingClientRect();
     const { call } = await backend();
-    await call("share_image", { picture, rect: { left, top, right, bottom } });
+    await call("share_image", { picture, caption: caption.value, rect: { left, top, right, bottom } });
     return "";
   }, "Couldn't open the macOS share sheet. Try again."));
-  native.title = "Share via macOS";
   const copyCaption = button("Copy caption", () => void run(async () => {
     await writeClipboard(caption.value);
     return "Caption copied.";
   }, "Couldn't copy the caption. Try again.", true));
   copyCaption.disabled = true;
   caption.addEventListener("input", () => { copyCaption.disabled = !caption.value.trim(); });
-  const x = open(XLogo, "X", "https://x.com/intent/tweet", true, true);
-  const xHelp = h("p", { class: "viewer-share-help", id: "viewer-share-x-help" }, "X copies the picture too: paste it into your post (⌘V). If X asks you to sign in, do that, then press X again.");
-  x.setAttribute("aria-describedby", xHelp.id);
   const destinations = [
-    x,
+    open(XLogo, "X", "https://x.com/intent/tweet", true),
     open(LinkedInLogo, "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
-    open(FacebookLogo, "Facebook", "https://www.facebook.com/", false),
+    open(FacebookLogo, "Facebook", "https://www.facebook.com/post/create", false),
   ];
+  for (const destination of destinations) destination.title = "Copies the picture and opens a new post";
+  native.title = "Share via macOS";
   const copyImage = button([icon(Copy), "Copy image"], () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
     return "Image copied.";
@@ -384,7 +389,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   blog.setAttribute("aria-expanded", "false");
   panel.append(
     h("div", { class: "viewer-share-quick" }, copyImage, native),
-    h("div", { class: "viewer-share-sites" }, ...destinations, blog, xHelp),
+    h("div", { class: "viewer-share-sites" }, ...destinations, blog),
     blogs.section, captionField,
     h("div", { class: "viewer-share-foot" }, copyCaption, h("span", {}, "Optional")),
   );

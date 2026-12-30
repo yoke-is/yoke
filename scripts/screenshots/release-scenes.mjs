@@ -225,11 +225,12 @@ export const SCENES = {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
     steps: [
       { text: 'Pick a kind to see only those moments.', at: '.mem-kind-filter' },
-      { text: 'Each kind has its own label and icon, like Decisions.', at: ".mem-map .mem-thought-title:text-is('Decisions')" },
+      { text: 'Each kind has its own label and icon, like Decisions.', at: '.mem-timeline .mem-kind' },
     ],
     run: async ({ page }) => {
       await view(page, 'memory');
-      await page.locator('.mem-kind-filter').waitFor();
+      await page.locator('.mem-kind-filter').selectOption('decision');
+      await page.locator('.mem-timeline .mem-kind').first().waitFor();
       return { selector: '.mem-head', pad: 120 };
     },
   },
@@ -471,11 +472,10 @@ export const SCENES = {
     alt: 'Memory in the sidebar, just above Search, with Memory open beside it',
     steps: [
       { text: 'Click Memory, or press ⌘⇧M, to open it.', at: "nav.side button.add[aria-current='page']" },
-      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-map .mem-thought-title' },
+      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-timeline .mem-text' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side button.add').filter({ hasText: /^Memory$/ }).click();
-      // The map shows before its moments load.
       await page.locator('main').getByText(/^(Loading|Reading the chat)…$/).first().waitFor({ state: 'hidden' });
       return { selector: "nav.side button.add[aria-current='page']", pad: 380 };
     },
@@ -1998,8 +1998,8 @@ export const SCENES = {
       await page.locator('main.chat .thread-bar').last().click();
       const panel = page.locator('.thread-panel');
       const b = panel.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-      // Option B came in a progress update, which folds into one line once the answer is in.
-      await panel.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+      // Option B came in a progress update, which stays in view once the answer is in, since it holds an option.
+      await b.waitFor();
       await b.scrollIntoViewIfNeeded();
       await b.hover();
       await b.getByRole('button', { name: 'Choose option B' }).click();
@@ -2049,15 +2049,17 @@ export const SCENES = {
     },
   },
   'paired-macs': {
-    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    alt: 'The Macs paired with your account, in Settings, with this Mac first and two others',
     query: 'signedin=1&nodemacs=paired&silent=1&update=none',
     steps: [
       { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
       { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
     ],
     run: async ({ page }) => {
-      await settings(page, 'Paired Macs');
-      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      await settings(page, 'Macs');
+      const paired = page.locator('.your-macs-section');
+      await paired.locator('.your-macs li').nth(2).waitFor();
+      await paired.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       return { selector: '.your-macs-section', pad: 24 };
     },
   },
