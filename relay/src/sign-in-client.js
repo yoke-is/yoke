@@ -318,10 +318,11 @@ const keepInvite = () => {
   const said = marksIn(location.hash).find((part) => part.startsWith('invited='));
   try { if (said) sessionStorage.setItem(INVITED, said); else sessionStorage.removeItem(INVITED); } catch { /* storage off: the page they come back to doesn't name it */ }
 };
-const restoreInvite = () => {
+/** Put it back in the address, or only forget it on the page that connects GitHub, which joins nothing. */
+const restoreInvite = (connecting) => {
   let said = null;
   try { said = sessionStorage.getItem(INVITED); sessionStorage.removeItem(INVITED); } catch { /* storage off */ }
-  if (said && invitedTo(location.hash) === null) history.replaceState(history.state, '', `${location.pathname}${location.search}#${said}`);
+  if (said && !connecting && invitedTo(location.hash) === null) history.replaceState(history.state, '', `${location.pathname}${location.search}#${said}`);
 };
 export function backFromGithub() { return marked(GITHUB); }
 
@@ -392,13 +393,13 @@ export function mountExistingSession(clerk, config, root = document) {
 }
 
 export function mountEmailPage(clerk, config, root = document) {
+  // Before the page that connects GitHub (`mountConnectGithub`).
+  const connecting = config.back !== undefined;
   const returned = takeMark(GITHUB);
-  if (returned) restoreInvite(); else settle(root);
+  if (returned) restoreInvite(connecting); else settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  // Before the page that connects GitHub (`mountConnectGithub`).
-  const connecting = config.back !== undefined;
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
   const marks = marksIn(location.hash);
