@@ -249,6 +249,23 @@ describe("a held agent's row, in plain words", () => {
     for (const line of [heldLine({ blocked: { reason: MOD } }), heldLine({ blocked: { reason: DELIVERY } })]) expect(line).not.toMatch(/kitchen|peek|mod\b/i);
   });
 
+  // Kitchen's startup reasons that name its delivery mod but no prompt.
+  const IN_TURN = "eng1's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.";
+  const UNENDED = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart eng1 on the delivery mod. To restart it with its conversation: run kitchen attach eng1, type /exit at its prompt, press Ctrl-b then d to leave the kitchen's window, then run kitchen open --resume.";
+  const NO_FOLDER = "eng1's Claude started before kitchen's delivery mod, and kitchen left it running because its folder /old no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out eng1.";
+
+  it.each([undefined, "startup"])("claims a one-time prompt only for a missed check-in, not for every start on hold (kind %s)", (kind) => {
+    const held = (reason: string) => ({ blocked: { id: "startup", kind, reason } });
+    expect(heldLine(held(IN_TURN))).toBe("Can't take tickets yet: it restarts by itself when its turn ends");
+    expect(heldLine(held(UNENDED))).toBe("Needs a restart to take tickets: its interrupted turn was never seen to end");
+    // The steps are in kitchen's own words.
+    expect(heldDetails(held(UNENDED))).toContain("type /exit at its prompt");
+    expect(heldLine(held(NO_FOLDER))).toBe("Can't take tickets: its folder is gone. It restarts once the folder is back");
+    // A restart that failed for another reason keeps kitchen's words.
+    expect(heldLine(held("eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: no space left."))).toMatch(/^Blocked: eng1's Claude was stopped .* no space left/);
+    expect(heldLine(held(MOD))).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
+  });
+
   it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {
     expect(heldDetails({ blocked: { reason: MOD } })).toBe(MOD);
     expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
@@ -273,7 +290,7 @@ describe("an agent whose kitchen says which kind of block it is", () => {
 
   it("goes by the kind, whatever the reason says", () => {
     for (const reason of [STALLED, ASKS, STARTING, UNSURE, STOPPED, "new words"]) {
-      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 0]);
+      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 1]);
       expect(read("approval", reason), reason).toEqual(["blocked", "blocked", reason === ASKS ? "Needs your OK: Bash(git push)" : OK_ON_SCREEN, 1]);
       expect(read("unconfirmed", reason), reason).toEqual(["blocked", "blocked", NOT_REACHED, 1]);
     }

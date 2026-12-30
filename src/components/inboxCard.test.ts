@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
+import { onUsed } from "../called";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BeadDetail } from "../boardLogic";
 import { decodeReply } from "../replyLogic";
 
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" } },
+  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, status: new Map<string, unknown>() },
   call: vi.fn(),
   render: vi.fn(),
   select: vi.fn(),
@@ -247,6 +248,26 @@ it.each([
   closeInboxCard();
 });
 
+it("a task approved in a project without agents is done with: nobody else is told", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
+  app.state.status.set("p", { kitchen_id: "", agents: [], without_agents: true });
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const approved = vi.fn();
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn(), approved };
+  try {
+    openInboxCard(source);
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+    expect((await shown()).querySelector<HTMLElement>("button.approve")!.title).toBe('Posts "Approved. Go ahead." on the task');
+    expect(await approve(source)).toBe(true);
+    expect(approved).toHaveBeenCalledTimes(1);
+    expect(chat.tellConcierge).not.toHaveBeenCalled();
+    expect((await shown()).textContent).not.toContain("Concierge wasn't told");
+  } finally {
+    closeInboxCard();
+    app.state.status.delete("p");
+  }
+});
+
 it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
   if (told instanceof Error) chat.tellConcierge.mockRejectedValueOnce(told);
@@ -322,8 +343,11 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
 
   const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
   box.value = "Why now and not after the release?";
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(counted).toEqual(["message_sent"]));
   const [p, text, context] = chat.sendToLead.mock.calls[0] as [{ id: string }, string, string];
   // To the lead, never through the main chat's routing, and marked as this card's.
   expect([p.id, text]).toEqual(["p", "Why now and not after the release?"]);
@@ -949,6 +973,17 @@ it("an invited person gets a link only where the repository is named, and no lea
   }
 });
 
+it("names the owner of the card's own project, not the one on screen, as whose Mac reads GitHub", async () => {
+  // Someone else's project, beside this Mac's own, which is the one selected.
+  Object.assign(app.state, { selected: "own", joined: [{ room: "p", host: { name: "Lena Ortiz" } }] });
+  try {
+    await openWithPrs("Approve merging yoke-is/yoke#913.", () => { throw { kind: "host_only" }; });
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("only Lena Ortiz's Mac reads GitHub, so it isn't checked here"));
+  } finally {
+    Object.assign(app.state, { selected: undefined, joined: undefined });
+  }
+});
+
 it("links nothing on a task whose project is gone", async () => {
   await openWithPrs("Approve merging yoke-is/yoke#913.", () => ({ repo: "yoke-is/yoke", state: null, url: "" }), "gone");
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("didn't confirm it"));
@@ -1039,4 +1074,25 @@ it("says on the one message of a card that may not have reached the lead, as a d
   expect([...inboxCardOverlay()!.querySelectorAll(".card-chat-lines > *")].map((l) => l.hasAttribute("data-host-only"))).toEqual([true, false, false]);
   closeInboxCard();
   chat.chat.threads.clear();
+});
+
+it("a task held for one reading names a Concierge only where there is one", async () => {
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const held = { bead: { ...detail.bead, status: "blocked", labels: ["one-reading"] }, comments: [] };
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? held : null));
+  const kitchen = app.state.projects[0].kitchen as { host: string; name?: string };
+  const says = async () => {
+    openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+    await vi.waitFor(() => expect(inboxCardOverlay()!.textContent).toContain("held"));
+    const words = inboxCardOverlay()!.textContent!;
+    closeInboxCard();
+    return words;
+  };
+  expect(await says()).toContain("Concierge");
+  kitchen.name = "no-swarm:p";
+  try {
+    expect(await says()).not.toContain("Concierge");
+  } finally {
+    delete kitchen.name;
+  }
 });

@@ -971,9 +971,10 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
 });
 
 const MSG = "01MA2D3NMW0YXYXP3V0H4ASCWP";
+const WEB_MSG = "3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f";
 const task = {
   kind: "task", id: "yoke-7k2.5", title: "Ask for microphone access", project: "Yoke",
-  text: `Waiting on yoke-7k2.4, then task-7k2.1, not yoke-7k2.45. From msg-${MSG}. <b>kept as words</b>`,
+  text: `Waiting on yoke-7k2.4, then task-7k2.1, not yoke-7k2.45. From msg-${MSG}, then msg-s-${MSG} and msg-s-${WEB_MSG}. <b>kept as words</b>`,
   status: "blocked", priority: 2, size: "M", risk: "medium", labels: ["ui"], parent: "yoke-7k2",
   refs: [
     { id: "yoke-7k2", epic: true, status: "blocked", needs_you: true, priority: 2 },
@@ -1010,6 +1011,9 @@ it("shows a task as its panel in the app: its pill, its details, and its referen
     ["task-7k2.4P1S", appLink("task", "yoke-7k2.4")],
     ["task-7k2.1P2", appLink("task", "yoke-7k2.1")],
     ["msg-" + MSG.slice(-7), appLink("message", MSG)],
+    // Read from the project's server, sent from a Mac and from the web app.
+    ["msg-" + MSG.slice(-7), appLink("message", "s-" + MSG)],
+    ["msg-" + WEB_MSG.slice(-7), appLink("message", "s-" + WEB_MSG)],
   ]);
   // Words stay words: an id it doesn't hold, and markup.
   expect(article.textContent).toContain("not yoke-7k2.45.");
@@ -1089,10 +1093,10 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
   const account = document.querySelector<HTMLElement>(".banner .account")!;
   expect(account.hidden).toBe(true);
-  signIn(link("Sign up or log in")!, "DROdio");
+  signIn(link("Sign up or log in")!, "Marlow");
   await vi.waitFor(() => expect(account.hidden).toBe(false));
-  expect(account.textContent).toBe("DDROdio");
-  expect(account.title).toBe("Signed in as DROdio");
+  expect(account.textContent).toBe("MMarlow");
+  expect(account.title).toBe("Signed in as Marlow");
 });
 
 it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {

@@ -1,10 +1,12 @@
 // The Agents panel's list of the agents this Mac's node runs for the project: each one's state,
-// read from the node, and Stop for one that runs. They aren't in kitchen's roster.
+// read from the node, and Stop for one that runs. They aren't in kitchen's roster. In a project
+// this person joined, they are the ones they started here for it.
 
 import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { SOON } from "../renderSoon";
-import { isGuestIn } from "../role";
+import { browserGuest } from "../platform";
+import { isGuestIn, onServer } from "../role";
 import type { Project, UiError } from "../logic";
 import { backupChoice, ended, nodeLife, stoppable, type NodeAgent, type NodeBackup } from "../nodeAgentsLogic";
 
@@ -47,7 +49,12 @@ async function load(project: string) {
   const before = shown(project);
   const ask = <T>(cmd: string) =>
     call<T | null>(cmd, { id: project }).then((said) => ({ said, error: null }), (e) => ({ said: null, error: (e ?? {}) as Partial<UiError> }));
-  const [agents, backup] = await Promise.all([ask<NodeAgent[]>("node_agents"), ask<NodeBackup>("node_backup")]);
+  // Agents in a project this person joined take no tasks from the server, so none of their work is saved.
+  const joined = isGuestIn(project);
+  const [agents, backup] = await Promise.all([
+    ask<NodeAgent[]>(joined ? "guest_own_agents" : "node_agents"),
+    joined ? { said: null, error: null } : ask<NodeBackup>("node_backup"),
+  ]);
   const was = read.get(project);
   // What couldn't be read is kept as it was: the agents with Stop but not their states, and what the
   // owner may have to act on, which a node that isn't running doesn't say either.
@@ -76,7 +83,9 @@ async function load(project: string) {
 /** This Mac's node agents in `p`, or that they couldn't be read, and where their work is saved; hidden
  *  when there is nothing to say. Read again every few seconds while it shows. */
 export function nodeAgents(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || p.kitchen.host !== "local") return null;
+  // Whatever this person's role is now, agents they started as an Owner stay theirs to stop.
+  const here = isGuestIn(p.id) ? !browserGuest && !onServer(p.id) : p.kitchen.host === "local";
+  if (!here) return null;
   const got = read.get(p.id);
   if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
   const agents = got?.agents ?? [];
@@ -125,7 +134,7 @@ function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
     ? button("Stop", async () => {
         stop!.disabled = true;
         try {
-          await call<string>("node_agent_stop", { id: p.id, agent: a.id });
+          await call<string>(isGuestIn(p.id) ? "guest_own_agent_stop" : "node_agent_stop", { id: p.id, agent: a.id });
         } catch (e) {
           showNotice(`${a.name} didn't stop: ${(e as UiError).message}`);
         }
