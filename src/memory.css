@@ -95,7 +95,6 @@
 .memory .mem-saved-notes { flex: none; }
 .memory .mem-saved-notes:empty { display: none; }
 /* An unsaved edit whose memory left the list: room for its editor, and the timeline still below it. */
-.memory .mem-body:has(.mem-saved-notes .mem-edit) { grid-template-rows: minmax(0, 40fr) minmax(0, 60fr); }
 .memory .mem-saved-notes:has(.mem-edit) { max-height: 75%; overflow-y: auto; }
 .memory .mem-saved-notes p, .memory .mem-saved-notes .mem-edit { margin: 4px 22px; }
 
