@@ -278,3 +278,35 @@ fn a_message_never_waits_for_a_swarm_that_hasn_t_listed_its_agents() {
     assert_eq!(asked(), before, "it asked, with the message not yet saved");
     assert_eq!(d.node.given().len(), 0);
 }
+
+#[test]
+fn the_switch_says_once_the_agents_haven_t_been_listed_for_a_minute() {
+    for down in [true, false] {
+        let d = Desk::new(Play::Says(&[]));
+        let p = &d.project.id;
+        if down {
+            fs::write(d.dir.path().join("down"), "").unwrap();
+            assert_eq!(d.all.set(p, true).unwrap().trouble, None, "just begun");
+        } else {
+            d.set(true);
+        }
+        let said = |after: u64| d.all.standing_at(p, now_ms() + after).trouble;
+        assert_eq!(said(MINUTE / 2), None);
+        let not_listed = "Yoke can't reach this project's agents.";
+        assert_eq!(said(MINUTE).as_deref(), Some(not_listed));
+    }
+}
+
+#[test]
+fn a_project_moved_to_the_server_has_none_though_it_was_on() {
+    let d = Desk::new(Play::Says(&["ANSWER\n", "zqxv"]));
+    d.set(true);
+    let file = crate::project_chat::path(d.bridge.store().dir(), &d.project.id);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}").unwrap();
+    assert!(d.leaves(WORDS));
+    assert!(!d.bridge.instant_replies_work(&d.project.id));
+    let why = d.all.standing(&d.project.id).trouble.unwrap();
+    assert!(why.contains("on Yoke's server"));
+    assert!(d.all.set(&d.project.id, true).is_err());
+}

@@ -99,7 +99,7 @@ pub struct Place {
     pub secret: String,
 }
 
-fn path(dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join(DIR).join(format!("{project}.json"))
 }
 

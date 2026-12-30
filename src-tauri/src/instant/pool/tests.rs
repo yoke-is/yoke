@@ -1168,6 +1168,12 @@ fn this_mac_starts_no_session_until_a_project_has_instant_replies_on() {
     assert!(desk.switches().ai);
     assert!(desk.epochs(&project.id).is_ok());
     assert!(desk.epochs("other").is_err());
+    let file = crate::project_chat::path(desk.bridge.store().dir(), &project.id);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    assert!(!desk.switches().ai, "its chat is on the server");
+    assert!(desk.epochs(&project.id).is_err());
+    std::fs::remove_file(&file).unwrap();
     on(false);
     assert!(!desk.switches().ai);
     // One under way is given to no other session.

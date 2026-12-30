@@ -92,3 +92,21 @@ it("shows and takes back the reason as it changes, and drops a look that a click
   await vi.advanceTimersByTimeAsync(0);
   expect(box.checked).toBe(false);
 });
+
+it("keeps saying that a change failed, and writes the same reason only once", async () => {
+  vi.useFakeTimers();
+  call.mockResolvedValue({ on: true, trouble: "AI is turned off in Settings." });
+  const { box, status } = await shown();
+  await vi.advanceTimersByTimeAsync(0);
+  const words = status.firstChild;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(status.firstChild).toBe(words);
+
+  call.mockRejectedValueOnce({ kind: "refused", message: "That didn't save." });
+  box.click();
+  await vi.advanceTimersByTimeAsync(0);
+  const said = status.textContent;
+  expect(said).not.toContain("AI is turned off");
+  await vi.advanceTimersByTimeAsync(9000);
+  expect([status.textContent, box.checked]).toEqual([said, true]);
+});

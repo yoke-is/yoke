@@ -25,9 +25,13 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
   const label = h("label", { class: "check" }, box, h("span", {}, "Instant replies"));
   let on = false;
   let changes = 0;
+  let unsaved = false;
   const show = (now: InstantStanding) => {
     box.checked = on = now.on;
-    note.textContent = now.trouble ? `${now.trouble} Until that changes, messages go straight to your agents.` : "";
+    unsaved = false;
+    const said = now.trouble ? `${now.trouble} Until that changes, messages go straight to your agents.` : "";
+    // Written again, a screen reader would read it again.
+    if (note.textContent !== said) note.textContent = said;
     withContext(label, controlContext(`Turn Instant replies ${on ? "off" : "on"} for ${p.name}`, p));
   };
   const ask = async (cmd: string, args: object, failed: string) => {
@@ -40,6 +44,7 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
       box.disabled = false;
     } catch (e) {
       box.checked = on;
+      unsaved = true;
       note.textContent = plainSentence(call, e, { from: "Yoke", failed });
       // What it is now isn't known after a failed read, so it can't be changed either.
       box.disabled = cmd === "instant_replies";
@@ -47,10 +52,11 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
     if (focused) box.focus({ preventScroll: true });
   };
   box.addEventListener("change", () => void ask("set_instant_replies", { on: box.checked }, "Yoke couldn't change Instant replies."));
-  // What it says while it is on. A look that a click overtook is dropped, as is one that fails.
+  // What it says while it is on. A look that a click overtook is dropped, as is one that fails, and
+  // a change that wasn't saved stays said until the next one.
   const look = async () => {
     const before = changes;
-    const now = on && !box.disabled ? await call<InstantStanding>("instant_replies", { id: p.id }).catch(() => null) : null;
+    const now = on && !box.disabled && !unsaved ? await call<InstantStanding>("instant_replies", { id: p.id }).catch(() => null) : null;
     if (now && before === changes) show(now);
     if (row.isConnected) setTimeout(() => void look(), LOOK_MS);
   };

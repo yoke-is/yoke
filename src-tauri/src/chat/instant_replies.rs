@@ -23,6 +23,8 @@ const LISTED_MS: u64 = 60_000;
 
 const ON_SERVER: &str = "Instant replies don't work yet in a project on Yoke's server.";
 
+const NOT_LISTED: &str = "Yoke can't reach this project's agents.";
+
 /// The host's message, as the window sent it.
 pub struct HostMessage<'a> {
     /// The project whose thread it is written in.
@@ -58,6 +60,8 @@ pub struct InstantReplies {
     pool: Mutex<Option<Arc<Pool>>>,
     open: Box<dyn Fn() -> Arc<Pool> + Send + Sync>,
     questions: Mutex<HashMap<String, Arc<Mutex<Questions>>>>,
+    /// When each project that has it on was readied.
+    readied: Mutex<HashMap<String, u64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -94,10 +98,15 @@ impl InstantReplies {
             pool: Mutex::default(),
             open,
             questions: Mutex::default(),
+            readied: Mutex::default(),
         }
     }
 
     pub fn standing(&self, project: &str) -> Standing {
+        self.standing_at(project, now_ms())
+    }
+
+    pub(super) fn standing_at(&self, project: &str, now: u64) -> Standing {
         let on = self.bridge.instant_replies(project);
         let trouble = if !on {
             None
@@ -106,7 +115,15 @@ impl InstantReplies {
         } else if self.bridge.config().no_ai_enabled {
             Some("AI is turned off in Settings.".into())
         } else {
-            lock(&self.pool).clone().and_then(|p| p.trouble())
+            let pool = lock(&self.pool).clone();
+            pool.and_then(|p| p.trouble()).or_else(|| {
+                let running = crate::remote_recovery::running(&self.bridge).is_ok();
+                // Until the first list, it counts from when Yoke began to ask.
+                let listed = self.facts.status(project).map(|(at, _)| at);
+                let since = listed.or_else(|| lock(&self.readied).get(project).copied());
+                let old = since.is_some_and(|at| now.saturating_sub(at) >= LISTED_MS);
+                (running && old).then(|| NOT_LISTED.into())
+            })
         };
         Standing { on, trouble }
     }
@@ -143,6 +160,7 @@ impl InstantReplies {
     }
 
     fn ready(self: &Arc<Self>, project: &str) {
+        lock(&self.readied).insert(project.into(), now_ms());
         self.facts.watch(project);
         lock(&self.pool).get_or_insert_with(|| (self.open)());
         let (all, project) = (Arc::clone(self), project.to_string());
