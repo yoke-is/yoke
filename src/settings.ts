@@ -1,11 +1,14 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { MOVED_SECTIONS } from "./settingsLink";
 import { settingsSearch } from "./settingsSearch";
+import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
+import { buildCleanupSection } from "./buildCleanup";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
@@ -17,12 +20,14 @@ import { agents, autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
-import { agentLimits, agentLimitsList } from "./agentLimits";
+import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
 import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
+import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
+import { macLogins } from "./components/macLogins";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -38,6 +43,7 @@ import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
+import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
 
@@ -131,6 +137,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Paired Macs again, for whoever is signed in now. */
+let redrawYourMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
 
 /** Saves not yet read back, one begun in a Settings left since included. */
@@ -148,7 +156,8 @@ export function focusSettingsSearch(): boolean {
   return focusSearch?.() ?? false;
 }
 
-/** Select a Settings section, including one whose integration is still loading. */
+/** Select a Settings section, or one part of a section by its heading, including one whose
+ *  integration is still loading. */
 export function focusSettingsSection(label: string) {
   requestedSection = label;
   revealSection?.();
@@ -181,6 +190,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       const button = btn(label, () => {
         section.scrollIntoView({ block: "start" });
+        held = section;
         highlight(label);
       });
       button.setAttribute("aria-controls", section.id);
@@ -203,25 +213,48 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
     if (to !== null) nav.scrollTop = to;
   };
-  const search = settingsSearch(nav, () => sections, highlight);
+  const search = settingsSearch(nav, () => sections, (name, whole) => {
+    highlight(name);
+    if (whole) held = sectionNamed(name);
+  });
   focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
+  // The sections above the one just opened can still be loading, and WebKit doesn't make up for what they
+  // add: it would push the opened one off the screen. It is held in place until the person does something.
+  let held: HTMLElement | null = null;
+  const sectionNamed = (name?: string | null) => sections.find((section) => section.querySelector("h2")!.textContent === name) ?? null;
+  const letGo = () => { held = null; };
+  // A press from VoiceOver or a script can be a click with no pointer event before it.
+  const LETS_GO = ["wheel", "touchstart", "pointerdown", "click", "keydown"] as const;
+  for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
+  const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    // A redraw replaces most sections: go on with the new one of the same name.
+    if (held && !held.isConnected) held = sectionNamed(held.querySelector("h2")?.textContent);
+    held?.scrollIntoView({ block: "start" });
+  });
+  grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
-    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    const label = requestedSection;
+    if (label === null) return;
+    const named = (el: HTMLElement, heading: string) => el.querySelector(heading)?.textContent;
+    const heading = MOVED_SECTIONS[label] ?? label;
+    const target = sections.find((section) => named(section, "h2") === heading)
+      ?? sections.flatMap((section) => [...section.querySelectorAll<HTMLElement>(":scope > section")]).find((part) => named(part, ":scope > h3") === heading);
     if (!target) return;
-    const label = requestedSection!;
+    const section = named(sections.find((s) => s.contains(target))!, "h2")!;
     queueMicrotask(() => {
       if (!target.isConnected || requestedSection !== label) return;
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
-      highlight(label);
+      highlight(section);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
       }
       focus.focus({ preventScroll: true });
+      held = target;
     });
   };
   const onScroll = (event: Event) => {
@@ -246,6 +279,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
+    for (const type of LETS_GO) document.removeEventListener(type, letGo, true);
+    grown?.disconnect();
     observer.disconnect();
     search.dispose();
     if (focusSearch === search.focus) focusSearch = null;
@@ -321,15 +356,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const conciergeModel = conciergeModelSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
+  const codex = codexElsewhere(call, ownProjects, () => state.status);
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
-  }, (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec)));
+  }, { read: codex.read, list: (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec, codex.limits)) });
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
-  const yourMacs = yourMacsSection(call);
+  const yourMacs = yourMacsSection(call, Date.now, () => signedInPerson()?.user_id ?? null);
+  redrawYourMacs = yourMacs.redraw;
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -782,6 +820,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
+      h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
       readAloud.element,
       sendKeySection(),
       h(
@@ -810,6 +849,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
@@ -821,8 +861,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementsNote.el,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      fleetSection(call),
+      h("section", { class: "settings-macs" }, h("h2", {}, "Macs"), fleetSection(call), yourMacs.element, macs.element),
       autoscaleSection(call),
+      buildCleanupSection(call),
       yourVoice,
       pushToTalk,
       h(
@@ -869,6 +910,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
@@ -937,8 +979,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
-      yourMacs.element,
-      macs.element,
       h(
         "section",
         {},
@@ -980,11 +1020,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 }
 
 /** Drop the cached screen (e.g. when navigating away). */
+/** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
+export function settingsDrawn() {
+  redrawYourMacs?.();
+}
+
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawYourMacs = null;
   stopRoomList?.();
   stopRoomList = null;
   requestedSection = null;

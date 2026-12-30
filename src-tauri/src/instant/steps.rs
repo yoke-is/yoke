@@ -366,13 +366,15 @@ impl Record {
         if !self.publish(session, h)? {
             return Ok(());
         }
-        if !super::said::can_show(text) {
+        // Before `can_show`, so nothing is judged by a mark that then goes.
+        let text = crate::reply_review::without_attention_markers(text);
+        if !super::said::can_show(&text) {
             return self.winner_failed(h);
         }
         // The model wrote about the target it chose; if another has it by now, say who.
         let moved = self.handoff.as_ref().filter(|a| a.n > 1);
         self.reply.written = moved.is_none();
-        self.reply.text = Some(moved.map_or(text.into(), |a| passing_line(&a.to.name)));
+        self.reply.text = Some(moved.map_or(text, |a| passing_line(&a.to.name)));
         h.save(self)
     }
 
@@ -644,10 +646,13 @@ impl Record {
             slot: to.researcher.then(crate::store::new_id),
             to,
             ticket: None,
+            sent_at: None,
+            reminded: None,
             steered: false,
             taken_at: None,
             next: None,
             lead_asked: None,
+            lead_ticket: None,
             why: None,
         });
     }
@@ -690,6 +695,7 @@ impl Record {
             }
             State::FindingsIn => {
                 a.lead_asked = None;
+                a.lead_ticket = None;
                 true
             }
             State::Withdrawn => true,
@@ -967,6 +973,7 @@ impl Record {
             Sent::Ticket(id) => {
                 if let Some(a) = self.handoff.as_mut() {
                     a.ticket = Some(id);
+                    a.sent_at = Some(h.now());
                 }
                 State::Queued
             }
@@ -1186,7 +1193,13 @@ impl Record {
             self.lead_asked(Some(now));
             h.save(self)?;
             match h.ask_lead(self) {
-                Sent::Ticket(_) | Sent::Unknown => {}
+                Sent::Ticket(ticket) => {
+                    if let Some(a) = self.handoff.as_mut() {
+                        a.lead_ticket = Some(ticket);
+                    }
+                    h.save(self)?;
+                }
+                Sent::Unknown => {}
                 Sent::NotDelivered => {
                     self.lead_asked(None);
                     h.save(self)?;
@@ -1215,6 +1228,7 @@ impl Record {
     fn lead_asked(&mut self, at: Option<u64>) {
         if let Some(a) = self.handoff.as_mut() {
             a.lead_asked = at;
+            a.lead_ticket = None;
         }
     }
 

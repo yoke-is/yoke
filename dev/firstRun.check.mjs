@@ -1,4 +1,4 @@
-// The first screens (the welcome, and Set up this Mac) at a small, the usual and a large window, in
+// The first screens (the welcome, and setup) at a small, the usual and a large window, in
 // both themes: everything fits or scrolls, the keyboard reaches every control, and setup keeps its
 // place and the keyboard's while parts are added.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/firstRun.check.mjs OUT_DIR [chromium|webkit]
@@ -25,7 +25,7 @@ const open = async (size, colorScheme, relay = 'up') => {
 };
 const setUp = async (page) => {
   // By key: WebKit gives a clicked button no focus to hand on.
-  await page.getByRole('button', { name: 'Set up this Mac', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Start a project', exact: true }).press('Enter');
   await page.getByRole('button', { name: "Install what's missing", exact: true }).and(page.locator(':enabled')).waitFor();
 };
 /** Every control and line of words stays inside its card, and nothing is wider than the window. */
@@ -87,10 +87,10 @@ try {
   const page = await open('small', 'light');
   // WebKit leaves links out of Tab unless Option is held, as Safari does.
   const links = kind === 'webkit' ? [] : ['The Operating Handbook', 'Docs'];
-  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Set up this Mac', 'Have an invite link?', 'Join', ...links]);
+  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Have an invite link?', 'Join', ...links]);
   await setUp(page);
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Install what's missing", 'setup starts on its main button');
-  assert.equal(await page.getByRole('list').getByRole('listitem').count(), 5);
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Make a project without agents', 'setup starts on its first button');
+  assert.equal(await page.locator('.first-run-parts li').count(), 5);
   for (const name of ['Install Claude Code', 'Install Swarm engine', 'Install bd (beads)', "Use Yoke's tmux", 'Sign in…']) await page.getByRole('button', { name, exact: true }).waitFor();
 
   // Adding one part leaves the page where it was and the keyboard on the next thing to press.
