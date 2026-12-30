@@ -17,17 +17,21 @@ import { plainWords, type KitchenStatus, type Project, type UiError } from "./lo
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, knownMentions, sentWords, showInChat, time } from "./components/chatView";
+import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
+import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
-import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
-import { needsName } from "./joinNameLogic";
-import { askJoinName } from "./components/joinName";
+import { spelled } from "./spelledName";
+import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { typingNow } from "./typing";
+import { needsName, seenByOthers } from "./joinNameLogic";
+import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -37,7 +41,9 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { followDms } from "./components/dmPanel";
 import { waitingRoom } from "./components/waitingRoom";
+import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
 
@@ -296,10 +302,46 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
+/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
+ *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
+async function redeemNamed(invite: string): Promise<GuestView | null> {
+  const join = () => call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
+  try {
+    return await join();
+  } catch (e) {
+    if ((e as UiError).kind !== "name_needed") throw e;
+    if (!(await askJoinName(saveName))) return null;
+    return await join();
+  }
+}
+
+/** The open project, once this open of it has asked. */
+let askedOn: string | null = null;
+/** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
+let askAgain: ReturnType<typeof setTimeout> | undefined;
+
+/** Someone whose account has no name has a project open where others know them by it: ask for one,
+ *  once each time they open it, and let them go on without it. Called after every draw, since what
+ *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
+export async function askNameOnOpen(): Promise<void> {
+  const id = state.selected;
+  if (askedOn !== id) askedOn = null;
+  const person = signedInPerson();
+  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
+  if (!seenByOthers(joinedIn(id), id, person.user_id)) return;
+  clearTimeout(askAgain);
+  if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
+    askAgain = setTimeout(() => void askNameOnOpen(), 500);
+    return;
+  }
+  askedOn = id;
+  await askJoinName(saveName, ALREADY_IN);
+}
+
 /** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
 async function saveName(name: string): Promise<string | null> {
   const owner = signedInPerson()?.user_id;
-  if (!owner) return "You're signed out now. Sign in again, then join.";
+  if (!owner) return "You're signed out now. Sign in again, then try again.";
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
@@ -321,7 +363,8 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    const room = await redeemNamed(invite);
+    if (!room) return;
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -373,7 +416,8 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
-  join.disabled = busy;
+  // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
+  if (busy) join.setAttribute("aria-disabled", "true");
   const form = h(
     "form",
     { class: "add-form" },
@@ -707,11 +751,20 @@ async function rereadRooms() {
   const came = m.rooms.filter((v) => !joinedIn(v.room));
   if (!gone.length && !came.length) return;
   const from = gone.find((v) => v.room === state.selected)?.room;
+  for (const { room } of gone) {
+    // Only when it can't be another project's: direct messages are for one person there.
+    const to = m.rooms.find((v) => v.moved_from?.includes(room)) ?? (gone.length === 1 && came.length === 1 ? came[0] : undefined);
+    if (to) followDms(room, to.room);
+  }
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
   const to = from && (m.rooms.find((v) => v.moved_from?.includes(from)) ?? (came.length === 1 ? came[0] : undefined));
-  if (to) state.selected = to.room;
+  if (to) {
+    // The same project, still open: a name asked for in the old room isn't asked for again.
+    if (askedOn === from) askedOn = to.room;
+    state.selected = to.room;
+  }
   await loadProjects();
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }
@@ -796,7 +849,7 @@ export function guestBanner(p: Project): HTMLElement | null {
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
   // Closing it is remembered by the words without the name, which can arrive after the notice shows.
-  const name = v.host?.name?.trim();
+  const name = spelled(v.host?.name ?? "");
   const named = name && why.startsWith("Owner offline.") ? why.replace("Owner offline.", () => `${name} is offline.`) : callOwner(why, p?.id);
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
   const out = shutOut(v) ? button(leavePending === v.room ? "Leaving…" : "Leave project", () => void leaveRoom(v.room), "btn danger") : null;
@@ -861,7 +914,7 @@ export function guestFacts(p: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : spelled(v.name)}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
     ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
@@ -878,19 +931,26 @@ export function guestFacts(p: Project): HTMLElement {
  *  account left the host's organization (`left_org`): signing in to the right one fixes those. */
 const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked === true || v.deleted === true);
 
-/** What a guest is told once their Yoke has left a project the host shut them out of. Kept in
- *  storage until shown, since leaving reloads a guest's window. */
+/** What a guest is told once their Yoke has left the projects a host shut them out of. Kept in
+ *  storage until their toast is over, since leaving the last one reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+type ShutOutNote = { room: string; note: string };
+let untold: ShutOutNote[] = [];
+/** Ends the keeping once the toast is over. */
+let toldTimer: ReturnType<typeof setTimeout> | undefined;
+/** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
+let leaveFailures: { project: string; why: string }[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
  *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
  *  change from the room), and a room joined again can be left again. */
 const autoLeaving = new Set<string>();
-/** Those leaves, one after another: each keeps its note until it is told. */
+/** Those leaves, one after another. Their notes are told together after the last, since a toast
+ *  takes the place of the one before it. */
 let autoLeaves: Promise<unknown> = Promise.resolve();
 
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
-  const host = v.host?.name?.trim() || "The owner";
+  const host = spelled(v.host?.name ?? "") || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }
@@ -904,55 +964,75 @@ function leaveShutOut(v: GuestView) {
 }
 
 async function leaveNow(v: GuestView) {
+  let left: Awaited<ReturnType<typeof leaveRoom>> | undefined;
   try {
     if (leavePending || !joinedIn(v.room)) return;
     // At the window's start the project list may not be in yet: its name goes in the note.
     if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
-    const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
-    try {
-      localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify({ room: v.room, note }));
-    } catch {
-      /* told now instead, unless leaving reloads */
-    }
-    const left = await leaveRoom(v.room);
-    // A reloading window shows the kept note when it starts again.
-    if (left === "left") tellShutOut(note);
-    else if (left === "failed") forgetShutOutNote();
+    const project = state.projects.find((p) => p.id === v.room)?.name || "the project";
+    const note = shutOutNote(v, project);
+    const others = () => untold.filter((n) => n.room !== v.room);
+    keepNotes([...others(), { room: v.room, note }]);
+    left = await leaveRoom(v.room, (why) => void leaveFailures.push({ project, why }));
+    if (left === "failed") keepNotes(others());
   } finally {
-    autoLeaving.delete(v.room);
+    // A reloading window tells the kept notes when it starts again.
+    if (left !== "reloading") {
+      autoLeaving.delete(v.room);
+      if (!autoLeaving.size) tellNotes();
+    }
   }
 }
 
-function forgetShutOutNote() {
+function keepNotes(notes: ShutOutNote[]) {
+  untold = notes;
   try {
-    localStorage.removeItem(SHUT_OUT_NOTE);
+    if (notes.length) localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
+    else localStorage.removeItem(SHUT_OUT_NOTE);
   } catch {
-    /* nothing kept */
+    /* told from memory, unless leaving reloads */
   }
 }
 
-/** Show the note of a project left on its own, once; after a reload, at the window's start,
- *  unless that project is still joined (the window closed before the leave went through). */
-export function tellShutOut(note?: string) {
-  let kept: { room?: string; note?: string } | null = null;
+/** The notes stay kept while their toast is up: another project left meanwhile adds its line to
+ *  them, and may reload the window. */
+function tellNotes() {
+  const told = untold;
+  // Beside other lines, a failure's "this project" needs its name.
+  const alone = !told.length && leaveFailures.length === 1;
+  const failures = leaveFailures.map((f) => (alone ? f.why : `${f.project}: ${f.why}`));
+  const text = [...told.map((n) => n.note), ...failures].join("\n");
+  leaveFailures = [];
+  if (!text) return;
+  toast(text, { lines: true });
+  // This toast took the place of the last one, and shows its lines again: they stay kept as long.
+  clearTimeout(toldTimer);
+  toldTimer = setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
+}
+
+/** At the window's start, show the notes kept from before it reloaded, once. A project still joined
+ *  has none (the window closed before the leave went through). While another is about to be left,
+ *  they wait for it: that leave may reload the window again. */
+export function tellShutOut() {
+  let kept: unknown = null;
   try {
     kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
   } catch {
-    /* only the note passed in */
+    /* nothing kept */
   }
-  forgetShutOutNote();
-  const text = note ?? (kept?.room && !joinedIn(kept.room) ? kept.note : undefined);
-  if (text) toast(text);
+  keepNotes(Array.isArray(kept) ? (kept as ShutOutNote[]).filter((n) => !joinedIn(n.room)) : []);
+  if (!state.joined.some(leavesOnItsOwn)) tellNotes();
 }
 
 /** Whether the guest left; a guest's own window reloads to start over once nothing is joined. */
-async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed"> {
+async function leaveRoom(room: string, sayFailed: (why: string) => void = toast): Promise<"left" | "reloading" | "failed"> {
   if (!joinedIn(room) || leavePending) return "failed";
   leavePending = room;
   render();
   try {
     await call("guest_leave", { id: room });
     forgetCardDrafts(room);
+    forgetProjectDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";
@@ -967,7 +1047,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     await loadProjects();
     return "left";
   } catch (e) {
-    toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
+    sayFailed(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
     return "failed";
   } finally {
     leavePending = null;
@@ -996,7 +1076,9 @@ function forgetBrowserRoom(room: string) {
   }
   const active = !!joinedIn(room);
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
+  forgetCardDrafts(room);
   forgetGuestRoom(room);
+  forgetProjectDrafts(room);
   if (state.selected === room) state.selected = null;
   if (active) {
     state.role = "fresh";
@@ -1060,11 +1142,11 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     return h(
       "div",
       { class: "msg spoken me pending" },
-      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
+      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id), p), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, ...sentWords(p, m.text, knownMentions(p, "guest"), `${p.id}:${m.id}`)),
+      sendingBubble(p, m, "guest"),
       h(
         "div",
         { class: "working note" },

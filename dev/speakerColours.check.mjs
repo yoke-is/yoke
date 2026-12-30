@@ -69,7 +69,8 @@ async function run(engine, view, theme = 'light') {
         mention: ring(document.querySelector('.thread [data-msg="f"] .person-mention .member-avatar')),
         own: ring(document.querySelector('.account .avatar')),
         mine: ring(face('c')),
-        ticks: [...document.querySelectorAll('.rail-line:not(.rail-answers) i')].map((e) => ({ cur: e.classList.contains('cur'), colour: getComputedStyle(e).backgroundColor })),
+        ticks: [...document.querySelectorAll('.rail-line:not(.rail-answers) i:not(.cur):not(.reading)')].map((e) => ({ top: parseFloat(e.style.top), colour: getComputedStyle(e).backgroundColor })),
+        reading: (() => { const e = document.querySelector('.rail-line i.reading'); return { top: parseFloat(e.style.top), colour: getComputedStyle(e).backgroundColor }; })(),
         sizes: [...document.querySelectorAll('.thread .who .ringed')].map((e) => [e.offsetWidth, e.offsetHeight]),
       };
     });
@@ -96,11 +97,13 @@ async function run(engine, view, theme = 'light') {
       assert.deepEqual(await face.evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopColor, c.outlineStyle]; }), [priya, 'solid'], 'pointed at in the top bar');
       if (out) await page.screenshot({ path: `${out}/hover-${name}${tag}.png`, clip: { x: 520, y: 0, width: 160, height: 50 } });
     }
-    // A tick for each message the channel shows; the one being read shows as the amber dot.
+    // A tick for each message the channel shows. The one being read keeps its writer's colour too.
     const mine = view === 'host' ? seen.own : null;
     const want = [priya, sam, mine, priya, sam, mine, green];
     assert.equal(seen.ticks.length, want.length, 'a tick per message');
-    seen.ticks.forEach((t, i) => { if (!t.cur && want[i]) assert.equal(t.colour, want[i], `tick ${i}`); });
+    seen.ticks.forEach((t, i) => { if (want[i]) assert.equal(t.colour, want[i], `tick ${i}`); });
+    const read = seen.ticks.reduce((a, t) => (Math.abs(t.top - seen.reading.top) < Math.abs(a.top - seen.reading.top) ? t : a));
+    assert.equal(seen.reading.colour, read.colour, 'the reading tick');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

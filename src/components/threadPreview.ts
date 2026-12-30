@@ -1,12 +1,12 @@
-// Resting on the line under a message ("3 replies") shows the newest of its thread, to read only. It
-// lies over the window, outside the chat, so the chat doesn't move for it, and looking at it doesn't
-// mark the thread read.
-import { h } from "../dom";
+// Resting on the line under a message ("3 replies") shows the newest of its thread, which scroll where
+// they don't all fit. It lies over the window, outside the chat, so the chat doesn't move for it, and
+// looking at it doesn't mark the thread read.
+import { h, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
 import "./threadPreview.css";
 
-export interface PreviewRow { who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
+export interface PreviewRow { /** The reply's own, the same in every read. */ key: string; who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
 export interface PreviewSource {
   /** The line's `data-focus-key`, which the one that replaces it in a redraw has too. */
   key: string;
@@ -14,6 +14,8 @@ export interface PreviewSource {
   version: () => unknown;
   /** The newest `MOST` of the thread's replies, oldest first, and how many it has. */
   read: () => { rows: PreviewRow[]; count: number };
+  /** A reply's words, with the ids in them as pills. */
+  words: (text: string) => Child[];
   open: () => void;
   /** The thread is on screen already. */
   shown: () => boolean;
@@ -23,15 +25,18 @@ export interface PreviewSource {
 const REST_MS = 350;
 /** How long the pointer may be off both the line and the preview, on its way between them. */
 const AWAY_MS = 250;
-/** The most replies drawn, to see how many fit. */
+/** The most replies drawn: the thread itself has the rest. */
 export const MOST = 20;
 const MAX_HEIGHT_PX = 420;
+/** The most the fade covers of what is scrolled out above. */
+const FADE_PX = 20;
 const GAP_PX = 4;
 const EDGE_PX = 12;
 export const PREVIEW_ID = "thread-preview";
 
-/** `onLine`: the pointer that opened it is still on the line. `at`: where the line was when it was last laid out. */
-interface Open { source: PreviewSource; line: HTMLElement; card: HTMLElement; by: "pointer" | "focus"; onLine: boolean; version: unknown; replies: ReturnType<PreviewSource["read"]>; at: number; end: AbortController }
+/** `onLine`: the pointer that opened it is still on the line. `at`: where the line was when it was last laid out.
+ *  `from`: how far down its replies it was put, which says whether the person has scrolled them. */
+interface Open { source: PreviewSource; line: HTMLElement; card: HTMLElement; by: "pointer" | "focus"; onLine: boolean; version: unknown; replies: ReturnType<PreviewSource["read"]>; at: number; from: number; end: AbortController }
 let open: Open | null = null;
 let resting: ReturnType<typeof setTimeout> | undefined;
 let leaving: ReturnType<typeof setTimeout> | undefined;
@@ -118,16 +123,17 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   close();
   const end = new AbortController();
   const card = h("div", { class: "thread-preview", id: PREVIEW_ID, role: "tooltip" });
-  const o: Open = (open = { source, line, card, by, onLine: true, version: undefined, replies: { rows: [], count: 0 }, at: 0, end });
+  const o: Open = (open = { source, line, card, by, onLine: true, version: undefined, replies: { rows: [], count: 0 }, at: 0, from: 0, end });
   document.body.append(card);
   read(o);
   if (!o.replies.rows.length) return close();
   lay(o);
   // The line keeps its focus through a press here: losing it would close this before the click.
   card.addEventListener("mousedown", (e) => e.preventDefault());
-  card.addEventListener("click", () => {
+  card.addEventListener("click", (e) => {
     close();
-    source.open();
+    // A pill in the words has opened what it names.
+    if (!(e.target instanceof Element && e.target.closest("button, .chip"))) source.open();
   });
   const on = { capture: true, signal: end.signal };
   const inside = (e: Event) => e.target instanceof Node && (card.contains(e.target) || o.line.contains(e.target));
@@ -205,33 +211,49 @@ function read(o: Open): boolean {
   return JSON.stringify(o.replies) !== was;
 }
 
-/** Put it beside its line, on the side with more room, with the replies that fit there. */
+/** Put it beside its line, on the side with more room, with the replies in it. */
 function lay(o: Open) {
   side(o);
   draw(o);
   place(o);
 }
 
-/** Draw the newest replies. The oldest that don't fit are left out; the newest stays, cut short when
- *  it alone is too long. */
+/** Draw the newest replies, scrolled to the newest, or to its start when it alone is too long. Once the
+ *  person has scrolled them, what they are reading stays where it is. */
 function draw(o: Open) {
   const { rows, count } = o.replies;
+  const was = o.card.querySelector<HTMLElement>(".thread-preview-list");
+  const top = was && Math.abs(was.scrollTop - o.from) > 1 ? was.scrollTop : null;
+  const reading = top === null ? null : rowsOf(was!).find((row) => row.offsetTop - was!.offsetTop + row.offsetHeight > top) ?? null;
+  const into = reading ? top! - (reading.offsetTop - was!.offsetTop) : 0;
   const list = h("div", { class: "thread-preview-list" }, ...rows.map((r) =>
-    h("div", { class: "thread-preview-row", ...(r.progress ? { "data-progress": "" } : {}) }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, r.text))));
-  const head = h("div", { class: "thread-preview-count" });
-  o.card.replaceChildren(head, list);
-  const say = () => {
-    const replies = list.querySelectorAll(".thread-preview-row:not([data-progress])").length;
-    head.textContent = !replies ? `Progress so far${count ? `, after ${repliesLabel(count)}` : ""}` : replies < count ? `Latest ${replies} of ${repliesLabel(count)}` : repliesLabel(count);
+    h("div", { class: "thread-preview-row", "data-row": r.key }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, ...o.source.words(r.text)))));
+  // Tab goes on from the line, not into what lies over it: the thread has the same pills.
+  for (const pill of list.querySelectorAll("button")) pill.tabIndex = -1;
+  const replies = rows.filter((r) => !r.progress).length;
+  const said = !replies ? `Progress so far${count ? `, after ${repliesLabel(count)}` : ""}` : replies < count ? `Latest ${replies} of ${repliesLabel(count)}` : repliesLabel(count);
+  o.card.replaceChildren(h("div", { class: "thread-preview-count" }, said), list);
+  const drawn = rowsOf(list);
+  const newest = drawn.at(-1);
+  if (!newest) return;
+  const kept = reading && drawn.find((row) => row.dataset.row === reading.dataset.row);
+  const start = newest.offsetTop - list.offsetTop;
+  // To the end when the newest fits, and otherwise to its start, with the fade on the reply before it.
+  list.scrollTop = newest.offsetHeight <= list.clientHeight ? list.scrollHeight : start - FADE_PX;
+  o.from = list.scrollTop;
+  if (top !== null) list.scrollTop = kept ? kept.offsetTop - list.offsetTop + into : top;
+  const fade = () => {
+    list.classList.toggle("more-above", list.scrollTop > 1);
+    // Never over who wrote the newest, just below the edge.
+    const room = start - list.scrollTop;
+    list.style.setProperty("--fade", `${room >= 0 ? Math.min(FADE_PX, room) : FADE_PX}px`);
+    list.classList.toggle("more-below", list.scrollHeight - list.clientHeight - list.scrollTop > 1);
   };
-  // First, since it takes its height from the replies.
-  say();
-  while (list.children.length > 1 && list.scrollHeight > list.clientHeight) {
-    list.firstElementChild!.remove();
-    say();
-  }
-  list.classList.toggle("cut", list.scrollHeight > list.clientHeight);
+  fade();
+  list.addEventListener("scroll", fade, { passive: true });
 }
+
+const rowsOf = (list: HTMLElement) => [...list.children] as HTMLElement[];
 
 /** Above or below the line, wherever there is more room. */
 function side(o: Open) {

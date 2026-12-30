@@ -723,7 +723,19 @@ describe("agents panel", () => {
     st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
-    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio", "drodio@example.org", "Someone unknown"]);
+  });
+
+  it("tells this Mac's account apart from the viewer of the same name once its agents aren't theirs", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents = st.agents.slice(0, 2);
+    st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "DROdio", this_mac: true, not_mine: "viewer" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const heads = [...(await panel()).querySelectorAll(".owner-head")];
+    expect(heads.map((x) => x.querySelector(".owner-name")!.textContent)).toEqual(["DROdio", "DROdio · this Mac"]);
+    expect(heads[1].querySelector(".fold-caret")!.getAttribute("aria-label")).toBe("Fold DROdio's agents · this Mac");
   });
 
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
@@ -1169,6 +1181,9 @@ describe("remote agents", () => {
     const { observeStop } = await import("../stopSignal");
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
+    observeStop(false);
+    // That Mac's Kitchen has no safe start; nothing is claimed until it has said so.
+    await vi.waitFor(() => expect(agentsPanel(p as never).querySelector(`${at}.restart-unsafe`)).not.toBeNull());
     for (const stopped of [false, true, false]) {
       observeStop(stopped);
       const panel = agentsPanel(p as never);
@@ -1257,6 +1272,14 @@ describe("remote agents", () => {
     app.state.status.delete("ph");
     marked("idle");
     expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
+  });
+
+  it.each(["p", "ph"])("offers the work that %s's running agents wait for", async (id) => {
+    (await import("../stopSignal")).observeStop(false);
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.status.set(id, { agents: [{ name: "sous", role: "sous", state: "idle", active: null }], awaiting_release: true });
+    const offered = agentsPanel(p as never).querySelectorAll(".restart-held button");
+    expect([...offered].map((b) => b.textContent)).toEqual(["Hand it out"]);
   });
 
   describe.each([
@@ -1593,6 +1616,45 @@ describe("remote agents", () => {
     expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
   });
 
+  it("lists the person and their Macs in the same places while a project's own agents can't be listed, their note under This Mac", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const { setFolded } = await import("../agentOpen");
+    const places = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>("ul.agents:not(.remote-cook-list) > li:not(.agent:not(.mac-head))")].map((li) =>
+      li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : li.classList.contains("owner-head") ? "# person" : li.className);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] } as never);
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } }] } as never);
+    const running = places(agentsPanel(p as never));
+    expect(running).toEqual(["# person", "@ This Mac", "@ Pool House iMac", "remote-cooks"]);
+    const down = [
+      { st: { kind: "not_running", message: "ERR_KITCHEN" }, says: "This project's agents aren't running.", waits: false },
+      { st: { kind: "restart_failed", message: "exit 1" }, says: "Yoke couldn't start this project's agents again.", waits: false },
+      { st: { kind: "failed", message: "x", details: "exit 1" }, says: "Yoke couldn't read this project's agents.", waits: false },
+      { st: { kind: "restarting", message: "" }, says: "This project's agents are starting again.", waits: true },
+      { st: "loading", says: "Checking…", waits: true },
+    ];
+    for (const { st, says, waits } of down) {
+      app.state.status.set("p", st as never);
+      const panel = agentsPanel(p as never);
+      expect(places(panel).filter((x) => x !== "mac-note"), says).toEqual(running);
+      const note = panel.querySelector(".mac-note")!;
+      expect([note.previousElementSibling!.querySelector(".name")!.textContent, note.textContent!.startsWith(says)]).toEqual(["This Mac", true]);
+      // Folded, by the Mac or by the person, only a note that needs the person stays.
+      for (const group of ["mac:this", "person:you"]) {
+        setFolded("p", group, true);
+        const shut = places(agentsPanel(p as never));
+        expect(shut.includes("mac-note"), `${says} ${group}`).toBe(!waits);
+        expect(shut.includes("@ This Mac"), `${says} ${group}`).toBe(group === "mac:this" || !waits);
+        setFolded("p", group, false);
+      }
+    }
+    // With no other Mac, a running project lists its agents with no headings, so the note has none either.
+    app.state.projects = [p, repo];
+    app.state.status.set("p", { kind: "not_running", message: "ERR_KITCHEN" } as never);
+    const alone = agentsPanel(p as never);
+    expect([alone.querySelectorAll(".owner-head, .mac-head, .mac-note").length, !!alone.querySelector(".restart-off")]).toEqual([0, true]);
+    app.state.projects = [p, ph, repo];
+  });
+
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1776,7 +1838,7 @@ describe("remote agents", () => {
   it("names the viewer's header by the email's first part, never the whole address", async () => {
     app.state.status.get("p")!.agents[0].owner = { name: "drodio@gmail.com", this_mac: true };
     const { agentsPanel } = await import("./agentsPanel");
-    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("drodio");
+    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("DROdio");
     // Only an email is shortened; a name with an @ in it is shown as recorded.
     app.state.status.get("p")!.agents[0].owner = { name: "Sam @ Work", this_mac: true };
     expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("Sam @ Work");

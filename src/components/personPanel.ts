@@ -12,15 +12,18 @@ import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../setti
 import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
+import { ownName } from "../people";
+import { ownPhoto } from "../profile";
 import { initials } from "../memberAvatarsLogic";
 import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
+import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
 import { ownRing } from "../ownRing";
 import { ringFor } from "../ringLogic";
-import { featuresIn, isGuestIn, joinedIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
 import { authorName, authorPlace, type Author, type ChatEvent } from "../thread";
@@ -91,7 +94,9 @@ function asker(p: Project, e: ChatEvent): string {
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
+  const events = chat.threads.get(p.id) ?? [];
+  const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
+  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
@@ -111,7 +116,7 @@ function only(p: Project, who: Author, you: boolean, name: string): HTMLElement 
   const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
-    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
+    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. ${callOwner("Yoke keeps that list for the project owner.", p.id)}`;
   return section("only", you ? "Only you can do" : `Only ${name} can do`, count, rows, empty);
 }
 
@@ -205,6 +210,11 @@ export function closePersonPanel(): void {
 
 onHide("person", (project) => { if (open?.project === project) open = null; });
 
+/** `who`, or for the viewer's own message that carries no name, the viewer by their name. */
+export function named(p: Project, who: Author): Author {
+  return who.role === "host" && isViewer(p, who) && !who.name.trim() ? { ...who, name: ownName() } : who;
+}
+
 /** The open person's panel in project `p`, if there is one and a channel's settings don't cover it. */
 export function personPanel(p: Project): HTMLElement | null {
   if (settingsInFront(p.id)) return null;
@@ -212,7 +222,8 @@ export function personPanel(p: Project): HTMLElement | null {
     drawn = null;
     return null;
   }
-  const facts = factsIn(p, open.who);
+  const who = named(p, open.who);
+  const facts = factsIn(p, who);
   const key = `${p.id}|${open.key}`;
   // Kept across redraws, so the panel's scroll and its edge's width stay where the person left them.
   const opening = drawn?.key !== key;
@@ -224,8 +235,8 @@ export function personPanel(p: Project): HTMLElement | null {
   const title = drawn.panel.querySelector(".side-panel-head h3");
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
-    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null, isViewer(p, open.who) ? ownRing() : ringFor(facts)),
+    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, who) ? ownPhoto() : photoAt(facts.photo), null, isViewer(p, who) ? ownRing() : ringFor(facts)),
       h("div", {}, facts.role ? h("span", {}, facts.role) : null, facts.note ? h("span", { class: "muted" }, facts.note) : null)),
-    ...personDetails(p, open.who, opening));
+    ...personDetails(p, who, opening));
   return drawn.panel;
 }

@@ -12,7 +12,7 @@ import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { ownRing } from "../ownRing";
 import { ringFor } from "../ringLogic";
-import { factsIn, isViewer, messageButton } from "./personPanel";
+import { factsIn, isViewer, messageButton, named } from "./personPanel";
 import { messageTarget, personOf } from "./personPill";
 
 /** How long the pointer rests on a name before its card opens, and how long it may be on the way
@@ -25,6 +25,9 @@ const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
 const FACE = ".who > .member-avatar";
 /** Where words are written, and the names and emoji offered above it: the card never covers these. */
 const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions, .emoji-suggestions, .emoji-picker";
+/** The actions on the name's own message, and one of any message's menus while it is open. */
+const TOOLS = ".who > :is(.who-tools, .copy, .msg-menu)";
+const OPEN_MENU = ":is(.msg-menu, .reaction-add)[open]";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
@@ -43,6 +46,8 @@ interface Shown {
   /** What it was last filled with, and where the name was then. */
   says: string;
   at: Box;
+  /** It covers the message's own actions, with nowhere else free. */
+  overTools: boolean;
 }
 
 let shown: Shown | null = null;
@@ -52,6 +57,9 @@ let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTim
 let leaving: ReturnType<typeof setTimeout> | null = null;
 /** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
 let quiet: string | null = null;
+/** What last took the focus. It names an element a redraw has since taken off the page, which the page no
+ *  longer says had it. */
+let focusedLast: EventTarget | null = null;
 
 const keyOf = (pill: HTMLElement) => {
   const of = personOf(pill);
@@ -79,9 +87,9 @@ const boxOf = (el: Element): Box => {
 };
 const moved = (a: Box, b: Box) => Math.abs(a.left - b.left) > 2 || Math.abs(a.top - b.top) > 2;
 
-function keepClear(): Box[] {
+function keepClear(tools: Box[]): Box[] {
   const field = document.activeElement?.matches(FIELD) ? [document.activeElement] : [];
-  return [...document.querySelectorAll(WRITING), ...field].map(boxOf).filter((b) => b.right > b.left && b.bottom > b.top);
+  return [...tools, ...[...document.querySelectorAll(WRITING), ...field].map(boxOf)].filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
 /** Whether the pointer or the keyboard is on the card itself. */
@@ -127,16 +135,17 @@ function fill(s: Shown): boolean {
   if (!of) return false;
   // The project as it is now: a kept message holds the one it was drawn with.
   const p = state.projects.find((x) => x.id === of.p.id) ?? of.p;
-  const facts = factsIn(p, of.who);
-  const self = isViewer(p, of.who);
+  const who = named(p, of.who);
+  const facts = factsIn(p, who);
+  const self = isViewer(p, who);
   const photo = self ? ownPhoto() : photoAt(facts.photo);
   const ring = self ? ownRing() : ringFor(facts);
-  const says = JSON.stringify([facts.name, photo, ring, facts.note, messageTarget(p, of.who, facts.note)]);
+  const says = JSON.stringify([facts.name, photo, ring, facts.note, messageTarget(p, who, facts.note)]);
   if (says === s.says) return true;
   const focused = s.el.contains(document.activeElement);
   s.says = says;
   s.el.setAttribute("aria-label", `About ${facts.name}`);
-  const message = messageButton(p, of.who, facts);
+  const message = messageButton(p, who, facts);
   // After its own press has opened the conversation.
   message?.addEventListener("click", () => close());
   s.el.replaceChildren(...[
@@ -149,15 +158,24 @@ function fill(s: Shown): boolean {
   return true;
 }
 
-/** Put the card beside the name, or take it away when there is no room that covers nothing being
- *  written in. One in use stays where it is while it can: it mustn't move from under the pointer. */
+/** Put the card beside the name, clear of the message's own actions where it can be, or take it away while
+ *  a message's menu is open, or when there is no room clear of what is being written. One in use stays
+ *  where it is while it can: it mustn't move from under the pointer. */
 function place(s: Shown) {
+  if (document.querySelector(OPEN_MENU)) return close();
   const at = boxOf(s.beside);
-  const clear = keepClear();
+  const tools = [...s.pill.closest(".msg")?.querySelectorAll(TOOLS) ?? []].map(boxOf);
+  const clear = keepClear(tools);
   const now = boxOf(s.el);
-  if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
-  const spot = placeCard(at, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  const writing = keepClear([]);
+  if (inUse(s) && !(s.overTools ? writing : clear).some((k) => overlaps(now, k))) return;
+  const spotBy = (by: Box, off = clear) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, off);
+  // In a narrow chat the actions sit just above the name: with the message box close below, the card goes above them.
+  const above = tools.find((t) => t.top < at.top && at.top - t.bottom < at.bottom - at.top);
+  const free = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null);
+  const spot = free ?? spotBy(at, writing);
   if (!spot) return close();
+  s.overTools = !free;
   s.at = at;
   s.el.style.left = `${spot.left}px`;
   s.el.style.top = `${spot.top}px`;
@@ -167,7 +185,7 @@ function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
   close();
   if (!pill.isConnected || !personOf(pill)) return;
   const el = h("div", { class: "person-card", role: "group" });
-  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside) };
+  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside), overTools: false };
   shown = s;
   fill(s);
   document.body.append(el);
@@ -214,6 +232,8 @@ function pointerOver(e: PointerEvent) {
 
 /** A press anywhere else sends the card away; one on the name is its panel's. */
 function press(e: Event) {
+  // A click on plain text takes the focus from a name, and nothing says it went.
+  focusedLast = null;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return;
   const name = nameAt(e.target);
   close();
@@ -221,6 +241,7 @@ function press(e: Event) {
 }
 
 function focusIn(e: FocusEvent) {
+  focusedLast = e.target;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return dontLeave();
   const name = nameAt(e.target);
   // A dialog or menu that opens takes the focus with it.
@@ -275,7 +296,7 @@ function shifted() {
   place(shown);
 }
 
-/** What is being written may have grown under the card. */
+/** What is being written may have grown under the card, or a message's menu opened. */
 function typed() {
   if (shown) place(shown);
 }
@@ -289,6 +310,7 @@ export function installPersonCard(): void {
   window.addEventListener("keydown", keyDown, true);
   document.addEventListener("scroll", shifted, { capture: true, passive: true });
   document.addEventListener("input", typed);
+  document.addEventListener("toggle", typed, true);
   window.addEventListener("resize", shifted);
 }
 
@@ -304,8 +326,9 @@ function placeOf(pill: HTMLElement): Place {
 /** The name's copy in the page now, when its message was drawn again. */
 const drawnAgain = ({ pill, place }: Shown): HTMLElement | undefined => namesIn(place.msg, place.thread, keyOf(pill))[place.nth];
 
-/** After each draw: say what is known now, and follow the name or go with it. */
-export function redrawPersonCard(): void {
+/** After each draw: say what is known now, and follow the name or go with it. `scrolled`: the chat has
+ *  moved its messages by itself, so a card the pointer opened goes when its name has, as after a scroll. */
+export function redrawPersonCard(scrolled = false): void {
   const s = shown;
   if (!s) return;
   if (!s.pill.isConnected) {
@@ -313,8 +336,16 @@ export function redrawPersonCard(): void {
     if (!next) return close();
     const face = next.previousElementSibling;
     s.beside = s.beside !== s.pill && face instanceof HTMLElement && face.matches(FACE) ? face : next;
+    const focused = focusedLast === s.pill && document.activeElement === document.body;
+    // The card's already, so taking the focus doesn't open it again.
     s.pill = next;
+    if (focused) {
+      next.focus({ preventScroll: true });
+      // Not left to `focusIn`: a window in the back isn't told until it is in front again.
+      focusedLast = next;
+    }
   }
   if (!fill(s)) return close();
-  place(s);
+  if (scrolled) shifted();
+  else place(s);
 }

@@ -1,7 +1,7 @@
 // The people in a project, as this window knows them: on the host's Mac, the host and everyone
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
-// Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
-// lists everyone in it.
+// Collaborators the host's app sends with the tasks, then the Viewers (none from an older Yoke, and
+// not in the web app, whose own list leaves them out). A project on the server lists everyone in it.
 
 import { call, render } from "./app";
 import type { Project } from "./logic";
@@ -45,24 +45,29 @@ export function ownName(): string {
   return signedInPerson()?.name?.trim() || hostName || "";
 }
 
-/** The people the host's app named, each with their colour where it gave their id: an older one gives
- *  names alone, and a name two of them share can't say whose id it is. */
-function sentPeople(sent: { people?: unknown; choices?: unknown } | null): Person[] {
+/** Everyone else in the room of project `id`, as the host's app sends them with the tasks: who may be
+ *  Accountable, then the Viewers (none from an older Yoke). A Viewer has an id, so this person is
+ *  left out even under a name they have since changed. Each has their colour where the app gave their
+ *  id: an older one gives names alone, and a name two of them share can't say whose id it is. */
+function sentPeople(id: string, sent: { people?: unknown; choices?: unknown; viewers?: unknown } | null): Person[] {
+  const self = joinedIn(id)?.member;
   const names = Array.isArray(sent?.people) ? sent.people.filter((n): n is string => typeof n === "string") : [];
   const members = sentChoices(sent?.choices, []).flatMap((c) => (typeof c === "string" ? [] : [c]));
-  return names.map((name) => {
+  const viewers: { id: string; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => typeof v?.id === "string" && v.id !== self) : [];
+  const seen = viewers.flatMap((v) => (typeof v.name === "string" ? [{ name: v.name, ring: ringFor({ id: v.id, name: v.name }) }] : []));
+  return [...names.map((name) => {
     const named = members.filter((m) => m.name === name);
     return named.length === 1 ? { name, ring: ringFor(named[0]) } : { name };
-  });
+  }), ...seen];
 }
 
 function roomPeople(p: Project): Person[] {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
     askingGuest.add(p.id);
-    void call<{ people?: unknown; choices?: unknown } | null>("room_accountable", { id: p.id })
+    void call<{ people?: unknown; choices?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
       .then((sent) => {
-        const people = sentPeople(sent);
+        const people = sentPeople(p.id, sent);
         const before = JSON.stringify(guestPeople.get(p.id)?.people ?? []);
         guestPeople.set(p.id, { people, at: Date.now() });
         if (JSON.stringify(people) !== before) render();

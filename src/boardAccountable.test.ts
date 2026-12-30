@@ -15,13 +15,13 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null, workers?: Parameters<typeof boardView>[6]) {
+async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null, workers?: Parameters<typeof boardView>[6], host = "DROdio") {
   let chosen: Record<string, string> = {};
   const bead = { ...task, assignee };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return host;
     if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return list ? list() : { ...chosen };
     if (cmd === "accountable_set") {
@@ -83,6 +83,14 @@ it("shows a Responsible agent tag with its worker tooltip", async () => {
   const chip = picker.querySelector(".arci-chip");
   expect(chip?.textContent).toContain("fern");
   expect(chip?.getAttribute("title")).toBe("fern · DROdio's agent");
+});
+
+it("says who is Accountable as they spell their name, and saves the name the project has", async () => {
+  const { acc, call, el } = await setup(false, false, undefined, undefined, null, undefined, "drodio");
+  removePerson(acc());
+  selectPerson(acc(), "DROdio");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", expect.objectContaining({ name: "drodio" })));
+  await vi.waitFor(() => expect(el.textContent).toContain("DROdio is Accountable now."));
 });
 
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {

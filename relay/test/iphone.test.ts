@@ -4,12 +4,15 @@ import worker from "../src/index";
 
 const FILE = "https://yoke.is/.well-known/apple-app-site-association";
 
-it("names the iPhone app for sign-in only, as JSON with no redirect", async () => {
+it("names the iPhone app for sign-in and message links only, as JSON with no redirect", async () => {
   const res = await SELF.fetch(FILE, { redirect: "manual" });
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("application/json");
-  // No `applinks`: a yoke.is link tapped elsewhere still opens in the browser.
-  expect(await res.json()).toEqual({ webcredentials: { apps: ["TEAMID1234.is.yoke.ios"] } });
+  // Only `/m/`: any other yoke.is link tapped on an iPhone still opens in the browser.
+  expect(await res.json()).toEqual({
+    webcredentials: { apps: ["TEAMID1234.is.yoke.ios"] },
+    applinks: { details: [{ appIDs: ["TEAMID1234.is.yoke.ios"], components: [{ "/": "/m/*" }] }] },
+  });
   expect((await SELF.fetch(FILE, { method: "POST" })).status).toBe(405);
 });
 
