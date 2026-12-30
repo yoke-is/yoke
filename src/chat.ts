@@ -56,6 +56,8 @@ export const chat = {
   stillAsking: new Map<string, ReadonlySet<string>>(),
   /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
   atPrompt: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that their agent is at work on, so Yoke isn't asking now. */
+  atWork: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -689,6 +691,17 @@ export function askInterrupt(key: string, ask: boolean) {
   render();
 }
 
+/** Read `to`'s status again until `cook` isn't busy, which "Tell it to go on" waits for: Kitchen hears
+ *  that Escape ended a turn a moment after the press. Gives up after a few, as it may be on other work. */
+async function readUntilIdle(to: string, cook: string) {
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    await refreshProject(to, false);
+    const st = state.status.get(to);
+    if (!st || st === "loading" || "kind" in st || st.agents.find((a) => a.name === cook)?.state !== "busy") return;
+  }
+}
+
 /** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only.
  *  A second press that comes after the ask went stale asks again instead. */
 export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
@@ -701,6 +714,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     showSaved(p.id, e);
+    void readUntilIdle(to, cook);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {
@@ -858,7 +872,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[]; at_work?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1245,7 +1259,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
         chat.pollError.set(m, inBrackets(kitchenPlain(why)));
       }
       errorsChanged ||= before !== shown();
-      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []], [chat.atWork, polled.at_work ?? []]] as const) {
         errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
         kept.set(id, new Set(now));
       }
@@ -1261,6 +1275,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);
+    chat.atWork.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, inBrackets((e as UiError).message));
     render(new Arrival(id));
   } finally {

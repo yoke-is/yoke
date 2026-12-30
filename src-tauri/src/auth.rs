@@ -1416,18 +1416,13 @@ pub fn person() -> Result<Option<Person>, AuthError> {
 }
 
 /// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
-/// wait for a sign-in call under way.
+/// wait for a sign-in call under way, which changes the answer only once it ends.
 pub fn last_known_person() -> Option<Person> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
-}
-
-/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
-pub fn known_person() -> Option<Person> {
-    with(|a| Ok(a.person.clone())).ok().flatten()
 }
 
 /// Refused unless `expected` is who this Mac knows is signed in, without a network call.
@@ -1540,6 +1535,7 @@ pub(crate) mod tests {
             org: org_claim(token),
             org_name: None,
         });
+        noting(&mut a, &KNOWN, |_| ());
         *AUTH.lock().unwrap() = Some(a);
     }
 
@@ -3590,6 +3586,8 @@ pub(crate) mod tests {
 
     #[test]
     fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
         let (held, holding) = std::sync::mpsc::channel();
         let sign_in = std::thread::spawn(move || {
             let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
@@ -3599,6 +3597,8 @@ pub(crate) mod tests {
         holding.recv().unwrap();
         let asked = Instant::now();
         last_known_person();
+        // Nor does a caller that asks through `owners`.
+        assert!(crate::owners::claim(&store, "user_nobody", "user_other", Some(true)).is_err());
         assert!(asked.elapsed() < Duration::from_secs(1));
         sign_in.join().unwrap();
     }

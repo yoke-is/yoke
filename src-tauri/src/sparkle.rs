@@ -221,10 +221,15 @@ pub struct Moment {
 
 impl Moment {
     /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
-    /// (`turns`), also once the line has scrolled out of the thread.
+    /// (`turns`), also once the line has scrolled out of the thread. An answer deleted on the
+    /// project server is named `message/file`, and matches the finds of that answer alone.
     pub fn is_from(&self, message: &str) -> bool {
+        let answer = (message.split_once('/')).map(|(m, file)| format!("reply-{m}-{file}"));
         self.message.as_deref() == Some(message)
             || (self.turn_ids.iter()).any(|t| {
+                if answer.as_ref() == Some(t) {
+                    return true;
+                }
                 t.split_once('-')
                     .and_then(|(_, rest)| rest.strip_prefix(message))
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
@@ -270,6 +275,25 @@ pub enum MemoryState {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         sessions_unkept: bool,
     },
+}
+
+impl MemoryState {
+    /// Without the finds that came even in part from a message in `gone`, dismissed ones included.
+    pub fn without(mut self, gone: &HashSet<String>) -> MemoryState {
+        if let MemoryState::Ready {
+            moments, feedback, ..
+        } = &mut self
+        {
+            moments.retain(|m| {
+                let keep = !gone.iter().any(|g| m.is_from(g));
+                if !keep {
+                    feedback.retain(|f| f.moment != m.id);
+                }
+                keep
+            });
+        }
+        self
+    }
 }
 
 /// One project's reading, kept in `memory/<project>.json`.
@@ -382,7 +406,7 @@ pub(crate) fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
@@ -1191,12 +1215,15 @@ pub fn read_held(
         return Err("This chat line needs more credits before Memory can read it.".into());
     }
     new.truncate(allowed);
-    // Only lines still in the chat's window are remembered: one that scrolled out never returns.
-    cache.turn_ids = turns
-        .iter()
-        .filter(|t| sent.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect();
+    // Only lines still in the chat's window are remembered, and session pieces still in their log:
+    // those of a swarm the project left return when it does.
+    let logged = crate::transcripts::ids(dir, project);
+    let in_log = |id: &str| {
+        let piece = id.strip_prefix("agent-").unwrap_or(id);
+        session(id) && logged.as_ref().is_none_or(|ids| ids.contains(piece))
+    };
+    let window: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+    (cache.turn_ids).retain(|id| window.contains(id.as_str()) || in_log(id));
     let now = crate::chat::now_ms();
     if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.
@@ -2716,6 +2743,57 @@ mod tests {
             needed_seconds(dir.path(), "p", &events, "Marcus Webb"),
             Some(3)
         );
+    }
+
+    #[test]
+    fn a_find_from_an_answer_deleted_on_the_server_is_from_that_answer_alone() {
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "s-m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let events = vec![
+            sent("s-m1", 1_000, "Ship it?", Author::default(), None),
+            answer("server:a1", "Monday"),
+            answer("server:a1-2", "Tuesday"),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let ids: Vec<&str> = t.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "sent-s-m1",
+                "reply-s-m1-server:a1",
+                "reply-s-m1-server:a1-2"
+            ]
+        );
+        let from = |turns: &[&str]| Moment {
+            id: "find".into(),
+            kind: "decision".into(),
+            title: None,
+            text: "Ship on Monday".into(),
+            speaker: ViewSpeaker {
+                key: "agent:Concierge".into(),
+                name: "Concierge".into(),
+            },
+            at: 2_000,
+            turn_ids: turns.iter().map(|t| t.to_string()).collect(),
+            human: None,
+            message: Some("s-m1".into()),
+            library_item: None,
+        };
+        // The delete's line, as the thread records it.
+        let deleted = "s-m1/server:a1";
+        assert!(from(&["reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(from(&["sent-s-m1", "reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(!from(&["sent-s-m1"]).is_from(deleted));
+        assert!(!from(&["reply-s-m1-server:a1-2"]).is_from(deleted));
+        // Deleting the message itself still takes every answer's finds.
+        assert!(from(&["reply-s-m1-server:a1"]).is_from("s-m1"));
     }
 
     #[test]
