@@ -65,6 +65,9 @@
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is Marlow in a 'Yoke project' organization
+//   frontline           the front line takes each message to the Concierge: it writes a reply, hands the
+//                       message to researcher 1 (add researchers), and the line under it follows. No answer
+//                       comes. With silent nothing moves by itself: window.__frontLine does each step
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
@@ -321,6 +324,7 @@ import type { Moment, SavedMemory } from "../src/memoryLogic";
 import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
+import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -1407,9 +1411,37 @@ function referredImage(reference: string): string {
 }
 /** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
  *  the thread). */
+// `?frontline`: how each message the front line took stands (as live_line.rs), by project.
+const frontLines = new Map<string, HandoffLine[]>();
+const frontLine = {
+  /** Message `id` stands at `line`; none once it is answered. */
+  stands(project: string, id: string, line: Omit<HandoffLine, "id" | "ask"> & { ask?: boolean } | null) {
+    const others = (frontLines.get(project) ?? []).filter((l) => l.id !== id);
+    frontLines.set(project, line ? [...others, { id, ask: false, ...line }] : others);
+    void emit("thread-changed", project);
+  },
+  writes: (project: string, id: string, text: string | null) => void emit("front-line-text", { thread: project, id, text }),
+  /** The whole reply; `ends` when no agent is to answer after it. */
+  replies: (project: string, id: string, text: string, ends = false) => record(project, { type: "reply", id, at: Date.now(), file: `front-${id}`, seq: null, is_final: ends, text }),
+};
+(window as unknown as { __frontLine: typeof frontLine }).__frontLine = frontLine;
+async function runFrontLine(project: string, id: string) {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const words = "I'm passing the slow sidebar to a researcher now. If you know when it started, tell me and I'll add it.".split(" ");
+  await wait(900);
+  for (let n = 1; n <= words.length; n++) {
+    frontLine.writes(project, id, words.slice(0, n).join(" "));
+    await wait(60);
+  }
+  frontLine.replies(project, id, words.join(" "));
+  const to = "researcher-1";
+  frontLine.stands(project, id, { stage: "sent", to, since: Date.now() });
+  await wait(2500);
+  frontLine.stands(project, id, { stage: "picked_up", to, at: Date.now(), since: Date.now() });
+}
 function polled(cmd: string, id: string, events: ChatEvent[], since: unknown) {
   const from = typeof since === "number" && since <= events.length ? since : null;
-  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], cursor: events.length, full: from === null });
+  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], handoffs: guestIn(id) ? [] : frontLines.get(id) ?? [], cursor: events.length, full: from === null });
 }
 // `?agentcontrols`: outgoing transport requests, persisted across preview reloads.
 const agentReceipt = (id: string) => `yoke-mock-agent-receipt-${id}`;
@@ -1736,7 +1768,7 @@ if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLIN
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent || heldThreads.has(id)) return out;
+  if (silent || params.has("frontline") || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -2520,6 +2552,11 @@ mockIPC(async (cmd, args) => {
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
       placeInChannel(a.id, e.id, a.channel);
+      if (params.has("frontline") && !guest && !cook) {
+        record(a.id, { type: "delivery", id: e.id, at: Date.now(), attempt: 1, state: "saved" });
+        frontLine.stands(a.id, e.id, { stage: "replying" });
+        if (!params.has("silent")) void runFrontLine(a.id, e.id);
+      }
       return e;
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
@@ -2615,6 +2652,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && (sent?.type !== "sent" || sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can cancel only your own messages" };
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) {
+        const old = thread(a.id).some((e) => e.type === "sent" && e.id === id && e.at < Date.now() - 24 * 3600_000);
+        const last = thread(a.id).filter((e) => e.type === "delivery" && e.id === id).at(-1);
+        if (old && !(last?.type === "delivery" && last.state === "refused")) throw { kind: "invalid", message: "that message is more than a day old" };
+      }
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
     }

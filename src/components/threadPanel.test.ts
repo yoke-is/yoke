@@ -726,6 +726,41 @@ describe("the thread panel", () => {
     expect(document.querySelector('.thread-panel [data-msg="f#0"]')!.classList).toContain("shown");
   });
 
+  it("keeps the front line's answer to a reply also sent to the channel in its thread, wherever it is looked for", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    const { chat, draw, openThread } = await start();
+    const { folded } = from.mock.calls.at(-1)![0];
+    const { showInChat } = await import("./chatView");
+    const mine = sent("b", 3, "Why is it slow?", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    chat.threads.set("p", [events[0], events[1], mine, { ...answer("b", 4, "It is the badge."), file: "front-b" }] as never);
+    draw();
+    const channel = () => document.querySelector(".thread")!.textContent;
+    expect(channel()).toContain("Why is it slow?");
+    expect(channel()).not.toContain("It is the badge.");
+    expect([folded!("p")("b", null), folded!("p")("b", "reply|b|front-b")]).toEqual([false, true]);
+    showInChat("p", "b#0");
+    draw();
+    expect(openThread("p")).toMatchObject({ root: "a" });
+    await flush();
+    expect(document.querySelector('.thread-panel [data-msg="b#0"]')!.classList).toContain("shown");
+  });
+
+  it("says in the channel too that nobody answered a reply also sent there, once its handoff ends so", async () => {
+    const { chat, draw } = await start();
+    const { tookHandoffs } = await import("../frontLine");
+    const now = Date.now();
+    const mine = sent("b", now - 60_000, "Ship it", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    chat.threads.set("p", [sent("a", now - 90_000, "Which logo?"), answer("a", now - 80_000, "This one."), mine] as never);
+    const shows = (stage: "picked_up" | "unanswered", ask: boolean) => {
+      tookHandoffs("p", [{ id: "b", stage, to: "birch", since: now - 50_000, ask }]);
+      draw();
+      return ["handoff", "ask-again"].map((c) => !!document.querySelector(`.thread .${c}`));
+    };
+    expect(shows("picked_up", false), "the wait is in its thread").toEqual([false, false]);
+    expect(shows("unanswered", true)).toEqual([true, true]);
+  });
+
   it("offers to also send to the channel only in a thread, for one reply at a time, each thread on its own", async () => {
     const { to } = await start();
     const offered = () => !document.querySelector<HTMLElement>(".also-channel")!.hidden;
@@ -1996,7 +2031,7 @@ describe("the thread panel", () => {
     const post = (id: string, more = {}) => ({ type: "posted", id, at: 6, file: `${id}.md`, text: "It is live.", answers: "a", ...more });
     chat.threads.set("p", [events[0], events[1], mine, answer("b", 4, "Thanks."), post("f", { also_channel: true }), post("g")] as never);
     draw();
-    expect(([["b", false], ["b", true], ["f", true], ["g", true]] as const).map(([id, reply]) => folded!("p")(id, reply))).toEqual([false, true, false, true]);
+    expect(([["b", null], ["b", "reply|b|b.md"], ["f", "posted|f"], ["g", "posted|g"]] as const).map(([id, reply]) => folded!("p")(id, reply))).toEqual([false, true, false, true]);
   });
 
   it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {
@@ -2005,11 +2040,36 @@ describe("the thread panel", () => {
     const { to } = await start();
     const { folded } = from.mock.calls.at(-1)![0];
     // An answer, a reply, its answer; then what the channel itself shows, and a message that isn't here.
-    const each = () => ([["a", true], ["b", false], ["b", true], ["a", false], ["z", false], ["gone", false]] as const).map(([id, answer]) => folded!("p")(id, answer));
+    const each = () => ([["a", true], ["b", false], ["b", true], ["a", false], ["z", false], ["gone", false]] as const).map(([id, answer]) => folded!("p")(id, answer ? `reply|${id}|${id}.md` : null));
     expect(each()).toEqual([true, true, true, false, false, false]);
     await to("a");
     expect(each()).toEqual([false, false, false, false, false, false]);
     await to("z");
     expect(each()).toEqual([true, true, true, false, false, false]);
+  });
+
+  it("shows the front line's own answer in the channel, wherever it is looked for", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    const { chat, draw, openThread } = await start();
+    const { folded } = from.mock.calls.at(-1)![0];
+    const at = Date.now();
+    chat.threads.set("p", [
+      sent("f", at, "Why is it slow?"),
+      { type: "reply", id: "f", at: at + 1, file: "front-f", seq: null, is_final: true, text: "It is the badge." },
+      { ...answer("f", at + 2, "Fixed."), file: "f.md" },
+    ] as never);
+    draw();
+    // Not hidden: a mention in it counts as seen.
+    expect([folded!("p")("f", "reply|f|front-f"), folded!("p")("f", "reply|f|f.md")]).toEqual([false, true]);
+    expect(document.querySelector(".thread")!.textContent).toContain("It is the badge.");
+    expect(document.querySelector(".thread-bar")!.textContent).toContain("1 reply");
+    // Opened from elsewhere, it needs no panel; the agent's answer does.
+    attention.bringIntoView("p", "f#0");
+    draw();
+    expect(openThread("p")).toBeNull();
+    attention.bringIntoView("p", "f#1");
+    draw();
+    expect(openThread("p")?.root).toBe("f");
   });
 });

@@ -1046,6 +1046,8 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14); box-shadow: 0 0 0 2px rgb(var(--tint) / 0.14); }
 .msg button.person-mention[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--rule); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
+.received { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.working.handoff .link { flex: none; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
 .working .dots i:nth-child(2) { opacity: .6; }

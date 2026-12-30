@@ -241,6 +241,30 @@ it("grows a window around an old message downward, and offers the newest when th
   expect(view.querySelector(".chat-later")).toBeNull();
 });
 
+it("doesn't offer New messages for the front line's answer to a reply also sent to the channel, which only its thread shows", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { encodeReply } = await import("../replyLogic");
+  dropScrollers(new Set());
+  const context = encodeReply({ id: "t498", source: "message|t498", from: "You", text: "Hi", channel: true });
+  const events = [...thread(500), { type: "sent" as const, id: "also", at: 99_000, to: "w", label: "AD", text: "Why is it slow?", context }];
+  chat.threads.set("w", events);
+  chatView(p as never);
+  await channelsRead();
+  showInChat("w", "t200");
+  let view = chatView(p as never);
+  const pill = () => view.querySelector<HTMLButtonElement>(".chat-new-messages")!.hidden;
+  expect(pill()).toBe(true);
+  const said = (id: string) => ({ type: "reply" as const, id, at: 99_500, file: `front-${id}`, seq: null, is_final: true, text: "It is the badge." });
+  chat.threads.set("w", [...events, said("also")]);
+  view = chatView(p as never);
+  expect(pill()).toBe(true);
+  // One to a message in the channel itself shows there, so it is new there.
+  chat.threads.set("w", [...events, said("also"), said("t499")]);
+  view = chatView(p as never);
+  expect(pill()).toBe(false);
+});
+
 it("still draws a question waiting on the person below a window around an old message", async () => {
   const { chat } = await import("../chat");
   const { chatView, showInChat, dropScrollers } = await import("./chatView");

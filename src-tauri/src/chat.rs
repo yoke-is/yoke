@@ -15,9 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use live_line::{FrontText, HandoffLine};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -602,6 +604,8 @@ impl Event {
 /// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
 pub struct Polled {
+    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
+    pub handoffs: Vec<HandoffLine>,
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
@@ -634,6 +638,7 @@ impl Polled {
     /// The whole thread, with no cursor to resume from.
     pub fn whole(events: Vec<Event>) -> Polled {
         Polled {
+            handoffs: Vec::new(),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
@@ -1128,6 +1133,10 @@ pub struct Threads {
     changed: std::sync::OnceLock<Changed>,
     /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
     handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
+    /// Told each piece of a front-line reply (see `on_front_text`).
+    front_text: std::sync::OnceLock<live_line::FrontTextSink>,
+    /// The messages whose reply the window shows as it is written.
+    writing: Mutex<HashSet<String>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1166,6 +1175,8 @@ impl Threads {
             retrying: Default::default(),
             changed: Default::default(),
             handoffs: Default::default(),
+            front_text: Default::default(),
+            writing: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1438,6 +1449,7 @@ impl Threads {
         let (lines, cursor, full) = self.read_lines(thread, since)?;
         let (lines, events) = lines.into_iter().unzip();
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
@@ -1492,6 +1504,7 @@ impl Threads {
         let (lines, mut events): (Vec<u64>, Vec<Event>) = read.into_iter().unzip();
         deliver::name_who_took_it(&mut events);
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors,
             agent_requests: Vec::new(),
@@ -1504,11 +1517,17 @@ impl Threads {
         })
     }
 
-    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
-    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// Call `f` with a thread's name each time this process saves lines to it, or a handoff in it
+    /// moves on, once that can be read. It runs while the thread is locked for writing, so it must only pass the word on. Set
     /// once; a later call changes nothing.
     pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.changed.set(Box::new(f));
+    }
+
+    fn tell_changed(&self, thread: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
     }
 
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
@@ -1545,9 +1564,7 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
-        if let Some(changed) = self.changed.get() {
-            changed(thread);
-        }
+        self.tell_changed(thread);
         self.time_replies(thread, events);
         Ok(())
     }
@@ -2197,8 +2214,11 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            // One with a saved handoff can still be on its way.
-            if !(aged && recorded) {
+            // One with a saved handoff can still be on its way, and one that never went is only
+            // the person's to drop.
+            let unsent = deliver::handoff_of(&events, message)
+                .is_some_and(|h| h.state == Delivered::Refused);
+            if !(aged && (recorded || unsent)) {
                 let why = if aged {
                     "that message is more than a day old"
                 } else {
@@ -7904,6 +7924,28 @@ exit 5
             "{}",
             err("01COOK")
         );
+        // One that never went is only the person's to drop, however old. One sent again since isn't.
+        let step = |state: Delivered, attempt: u32| Event::Delivery {
+            id: "01OLD".into(),
+            at: now,
+            attempt,
+            state,
+            ticket: None,
+            lead: None,
+        };
+        t.append(
+            &p.id,
+            &[step(Delivered::Refused, 1), step(Delivered::Queued, 2)],
+        )
+        .unwrap();
+        assert!(err("01OLD").contains("more than a day old"));
+        t.append(&p.id, &[step(Delivered::Refused, 3)]).unwrap();
+        t.cancel(&rig.bridge, &p.id, "01OLD").unwrap();
+        let gone = t.load(&p.id).unwrap();
+        assert!(gone
+            .iter()
+            .any(|e| matches!(e, Event::Cancelled { id, deleted: false, .. } if id == "01OLD")));
+        assert!(rig.calls().is_empty(), "no agent has it, so none is told");
         let done = |id: &str| Event::Cancelled {
             id: id.into(),
             at: now,

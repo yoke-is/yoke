@@ -82,6 +82,9 @@ import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
+import { beingWritten, handoffOf } from "../frontLine";
+import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { replyInThread, rootInThread } from "../threadLogic";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
@@ -113,7 +116,7 @@ import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
-import { ArrowDown, Trash2 } from "lucide";
+import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
@@ -304,7 +307,8 @@ channelsFrom({
       // One also sent to the channel shows there itself; what answers it doesn't.
       if (threads.shown(id) !== threads.top(id) && !(answer && answersInThread(group[0]))) return false;
       const root = threads.top(id);
-      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      const asked = group.find((t) => t.id === id)!;
+      const inThread = root !== group[0].id || (answer !== null && replyInThread(asked, asked.replies.find((r) => r.key === answer)));
       return inThread && open !== root;
     };
   },
@@ -495,7 +499,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? answerInThread(threads, groups, t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
@@ -548,7 +552,7 @@ export function chatView(p: Project): HTMLElement {
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
-  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
+  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !answerInThread(threads, groups, t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
@@ -873,6 +877,13 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
   return nodes;
 }
 
+/** Whether reply `r` to `t` shows in a thread and not in the channel. Under a message that is itself in
+ *  a thread, and only also in the channel, the front line's does too. */
+const answerInThread = (threads: Threads, groups: TurnGroup[], t: Turn, r: Turn["replies"][number] | undefined): boolean => {
+  const [first] = groups.find((group) => group.includes(t)) ?? [t];
+  return threads.top(first.id) === first.id ? replyInThread(t, r) : answersInThread(t);
+};
+
 /** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
  *  What is in the threads is drawn too, since a new answer is read aloud from it. */
 function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
@@ -895,8 +906,9 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
         for (const replay of k.after) replay(prompts);
         // What answers it, and the wait for that, are in its thread. That it no longer holds, hasn't
         // gone or got no answer is said wherever it shows, with what the person can do about it.
-        const said = `.working.cancelled, .working.settled, .working.slow, .interrupted-wait${t.sending ? ", .working" : ""}`;
-        const holds = k.nodes.filter((n) => n instanceof HTMLElement && !inThread.has(n) && (n.dataset.msg || n.matches(said)));
+        const lines = `.working.cancelled, .working.settled, .working.slow, .interrupted-wait, .handoff.overdue${t.sending ? ", .working" : ""}`;
+        const answers = (n: HTMLElement) => answersInThread(t) && !!n.dataset.msg?.startsWith(`${t.id}#`);
+        const holds = k.nodes.filter((n) => n instanceof HTMLElement && !inThread.has(n) && !answers(n) && (n.dataset.msg || n.matches(lines)));
         return holds.map((node) => ({ at: t.at, node }));
       });
       if (said.length) rows.push({ at: said[0].at, node: repliedTo(p, top[0], root) }, ...said);
@@ -927,7 +939,22 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+}
+
+/** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
+ *  `place` is unique on the page: the chat and the agent log can show the same line. */
+export function focusKept(el: HTMLElement, place: string): HTMLElement {
+  const seen = new Map<string, number>();
+  for (const c of el.querySelectorAll<HTMLElement>("button, a[href], summary")) {
+    if (c.dataset.focusKey) continue;
+    // A task's or pull request's pill says its state too, which can change while it has focus.
+    const name = c.closest<HTMLElement>("[data-bead-id]")?.dataset.beadId ?? c.querySelector(".pr-label")?.textContent ?? c.getAttribute("aria-label") ?? c.textContent ?? "";
+    const n = seen.get(name) ?? 0;
+    seen.set(name, n + 1);
+    focusKeyed(c, `line:${place}:${name}:${n}`);
+  }
+  return el;
 }
 
 /** Whether Yoke is in front with `p`'s chat on screen. */
@@ -998,6 +1025,10 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([t]) => t.id === root);
   if (!top) return { rows: [], count: 0 };
+  return previewRows(p, root, rootInThread(top), threads);
+}
+
+function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads): { rows: PreviewRow[]; count: number } {
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
@@ -1961,6 +1992,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         ) : null,
         isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
       ),
+      mine && group.some((x) => isReceived(x, Date.now(), !!onServer(p.id))) ? receivedLine(p) : null,
       reactionRow(p, t.id),
     );
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
@@ -2003,7 +2035,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           : agentFace(kindOf(agent?.backend)),
         h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
-        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
+        h("span", { class: "who-at" }, `${where}${r.isFinal || r.front ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -2031,9 +2063,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // Notes give a message no thread to open, so how an agent outside the project's own stands (waiting
     // for its person, or why it didn't answer) stays under the message until something follows it.
     const stands = !!t.bot && piece.kind === "reply" && piece.at === t.replies.length - 1 && !!t.replies[piece.at].note;
-    if (answersInThread(t) && !stands) for (const node of nodes) inThread.add(node);
+    const front = piece.kind === "reply" && !!t.replies[piece.at].front;
+    if (answersInThread(t) && !stands && !front) for (const node of nodes) inThread.add(node);
+    // An ordinary message there, not an update on the work.
+    if (front) for (const node of nodes) if (node instanceof Element) node.classList.remove("progress");
     f.append(...nodes);
   }
+  const partial = beingWritten(t);
+  if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined)));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
@@ -2087,7 +2124,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
-  if (server) {
+  const saved = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const standing = saved && followed(t, saved);
+  // The agent it was written to was interrupted, and is the one it still waits on.
+  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || waitsOn(standing) === t.cook);
+  const handoff = interrupted ? undefined : standing;
+  if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped, wait === "slow"));
+  else if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(read(() => onServer(p.id)?.requests[t.id]), name, t.answered) : null;
     if (line) f.append(h("div", { class: "working note" }, line));
@@ -2095,7 +2138,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
   else if (t.sending && !t.answered && !t.toPeople) f.append(...again, working(p, t, target, mine, name, grouped));
-  else if (t.notSent && !t.answered && !t.toPeople) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null));
+  else if (t.notSent && !t.answered && !t.toPeople) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null, mine && roleIn(p.id) === "host" ? cancelLink(p, t, name, grouped) : null));
   else if (t.handedOff && (wait === "working" || wait === "slow")) {
     if (mine && roleIn(p.id) === "host") {
       const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));
@@ -2103,7 +2146,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (interrupted) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
   else if (wait === "working" || (wait === "slow" && none)) {
@@ -2156,7 +2199,7 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
   const { at, resent, retry } = t.askedAgain;
-  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  const how = resent ? `${name} may not have had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
@@ -2318,6 +2361,8 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
   const long = waitState(t, Date.now()) === "slow";
+  // The front line passed it on: who has it now isn't in the thread.
+  const passed = t.replies.some((r) => r.front);
   const prompt = chat.atPrompt.get(p.id)?.has(t.id) ? `Waiting for ${name}, who is stopped at a prompt` : null;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
@@ -2327,7 +2372,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || passed || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -2349,7 +2394,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked || unsure || long && sous.state !== "busy"
+      : !sous || doubted || picked || unsure || passed || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? isGuestIn(p.id) || long ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
@@ -2358,14 +2403,62 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
+/** Under the viewer's own message: it is saved where the project is kept, whoever has it next. */
+function receivedLine(p: Project): HTMLElement {
+  const where = onServer(p.id) ? "in the project" : isGuestIn(p.id) ? "on the owner's Mac" : "on this Mac";
+  return h("div", { class: "received", title: `Saved ${where}` }, icon(Check, 13), "Received");
+}
+
+/** The front line's reply as it is written. The thread has its own copy once it is whole. */
+function writingNow(p: Project, t: Turn, name: string, text: string, agent: AgentState | undefined): HTMLElement {
+  return h("div", { class: "msg spoken under-ask being-written", "aria-busy": "true" },
+    h("div", { class: "who" }, agentFace(kindOf(agent?.backend)), h("b", {}, name), h("span", { class: "who-at" }, time(Date.now()))),
+    h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
+}
+
+/** The one line on how a message the front line took stands, changed in place as its handoff goes on. */
+function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mine: boolean, name: string, grouped: boolean, slow: boolean): HTMLElement {
+  const roster = rosterOf(target);
+  const has = roster.find((a) => a.name === line.to);
+  const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
+  const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
+  // Kitchen can call an agent busy and say beside it that it is held.
+  const on = roster.find((a) => a.name === waitsOn(line));
+  const blocked = on?.state === "blocked" || !!on?.blocked;
+  const active = roster.find((a) => a.role === "sous")?.active;
+  // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
+  const long = slow && isLate(t, line, Date.now()) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
+  const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
+  const err = chat.pollError.get(t.id);
+  const own = mine && roleIn(p.id) === "host";
+  // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
+  const ask = (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
+  const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
+  if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
+  return h("div", { class: `working handoff${line.ask || long ? " overdue" : ""}` }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
+    err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
+    t.cook && on?.name === t.cook && on.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
+}
+
+/** Cancel in words, for a message with no dots to hover: nothing sends it until the person asks. */
+function cancelLink(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement {
+  const b = withContext(button(grouped ? `Cancel for ${name}` : "Cancel", () => void cancelMessage(p, t), "link"), controlContext("Cancel this message", p));
+  (b as HTMLButtonElement).disabled = isCancelling(t.id);
+  return b;
+}
+
+/** Hovering the dots swaps them for the cancel button. */
+function waitingDots(cancel: HTMLElement | null): HTMLElement {
+  const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
+  return cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots;
+}
+
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
   const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
-  const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
   return h(
     "div",
     { class: "working" },
-    // Hovering the dots swaps them for the cancel button.
-    cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots,
+    waitingDots(cancel),
     h("span", {}, `${lead}, `, clock),
     problem ? h("span", { class: "poll-error" }, problem) : null,
     interrupt,
