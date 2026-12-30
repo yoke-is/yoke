@@ -26,7 +26,7 @@ export interface KitchenInfo {
 
 export type Mode =
   | { kind: "view" }
-  | { kind: "add" }
+  | { kind: "add"; withoutAgents?: true }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
@@ -93,6 +93,8 @@ export interface GuestView {
   moved_from?: string[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** The folder on this Mac where this person's own agents last worked for the project. */
+  folder?: string | null;
   /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
   agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
@@ -511,7 +513,7 @@ export async function makingProject(make: () => Promise<Project>): Promise<Proje
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest; withoutAgents?: boolean }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return STILL_ADDING;
   try {
     const p = await makingProject(() => call<Project>("add_project", f));

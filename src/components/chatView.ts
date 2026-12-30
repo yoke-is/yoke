@@ -34,12 +34,12 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -70,7 +70,7 @@ import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { redrawPersonCard } from "./personCard";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
-import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
+import { fromOwnerAgent, isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
 import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -100,7 +100,7 @@ import { currentInbox, openInboxFor, openTaskAsk } from "./inboxView";
 import { needsYouTasks } from "./needsYouTasks";
 import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
-import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
+import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith, speaksToPerson } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -329,12 +329,21 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
 const groupMentionPill = (group: GroupMention, written: string) =>
   h("span", { class: `mention${reachesPeople(group.group) ? " you" : ""}`, title: group.label }, written);
 
+/** `ownHandles`, worked out once for each draw: it takes a list of everyone in the project. */
+const drawnHandles = new WeakMap<object, string[]>();
+function handlesInDraw(p: Project): string[] {
+  if (drawing?.project !== p.id) return ownHandles(p);
+  const me = drawnHandles.get(drawing) ?? ownHandles(p);
+  drawnHandles.set(drawing, me);
+  return me;
+}
+
 /** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. In what an
  *  `agent` wrote, that is also their whole name with its spaces, which is drawn as their pill. */
 function namesYou(p: Project, text: string, own: boolean, agent = false): string {
   if (!text.includes("@")) return "";
   const written = () => agent && spacedNameRuns(mentionSource(text), knownMentions(p).filter(isPersonMention)).some((run) => typeof run !== "string" && run.mention.person.self);
-  return mentionsAny(text, own ? selfHandles(p) : ownHandles(p)) || written() ? " names-you" : "";
+  return mentionsAny(text, own ? selfHandles(p) : handlesInDraw(p)) || written() ? " names-you" : "";
 }
 
 /** What an @name in `p` can name, as the window knows it now. */
@@ -500,6 +509,8 @@ export function chatView(p: Project): HTMLElement {
   // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
   // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  // Nor is a message Yoke has stopped asking about unanswered, which stays so however old it gets.
+  const unanswered = unansweredMarks(p, turns);
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
@@ -565,6 +576,16 @@ export function chatView(p: Project): HTMLElement {
         if (at >= 0) (at < start ? above : below).push({ at, t });
       }
     }
+    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
+    const redAbove: { at: number; u: Unanswered }[] = [], redBelow: typeof redAbove = [];
+    for (const u of unanswered) {
+      const el = near(u.t.id);
+      if (el) ticks.push(unansweredTick(el, u));
+      else {
+        const at = ids.indexOf(threads.top(u.t.id));
+        if (at >= 0) (at < start ? redAbove : redBelow).push({ at, u });
+      }
+    }
     ticks.sort((a, b) => (a.el as HTMLElement).compareDocumentPosition(b.el as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     // One mark for all of those past an end, for the nearest: a mark each would push the others from
     // where their messages are.
@@ -572,6 +593,10 @@ export function chatView(p: Project): HTMLElement {
     below.sort((a, b) => a.at - b.at);
     if (above.length) ticks.unshift(mentionTick("start", above[0].t, above.length - 1));
     if (below.length) ticks.push(mentionTick("end", below[0].t, below.length - 1));
+    redAbove.sort((a, b) => b.at - a.at);
+    redBelow.sort((a, b) => a.at - b.at);
+    if (redAbove.length) ticks.unshift(unansweredTick("start", redAbove[0].u, redAbove.length - 1));
+    if (redBelow.length) ticks.push(unansweredTick("end", redBelow[0].u, redBelow.length - 1));
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
@@ -1863,7 +1888,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
         // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
-        ...(t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        noAgent: !t.label,
+        ...(t.toPeople && t.label && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
           cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
           allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
           run: () => void cancelMessage(p, t),
@@ -1910,6 +1936,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
     const display = withoutStatusLine(withoutTicket(stripMarkers(r.text)));
+    const named = namesYou(p, display, false, true);
+    // A Plow chat's reply can be a person's words, so it is never drawn as routine.
+    const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => named !== "");
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
@@ -1919,7 +1948,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false, true)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${loud ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${named}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -2054,12 +2083,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
  *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
 function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
-  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
   const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
     { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
-    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    none.stopped ? `When Yoke stopped asking: no ${none.started ? "finished " : ""}answer from ${name} despite ${none.tries} retries${t.askedByHand ? " since you asked" : ""}.` : `${name} hasn't ${answered}. Yoke has asked again ${none.tries} times${t.askedByHand ? " since you did" : ""}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }
@@ -2084,6 +2112,25 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
+}
+
+interface Unanswered { t: Turn; tries: number; started: boolean }
+
+/** The host's messages with no answer once Yoke has stopped asking, once each: one to several agents
+ *  is one mark. Only those whose own line says so (`triesLine`), so the two always agree. */
+function unansweredMarks(p: Project, turns: readonly Turn[]): Unanswered[] {
+  if (roleIn(p.id) !== "host" || onServer(p.id)) return [];
+  const viewer = viewerIn(p.id);
+  const now = Date.now();
+  const seen = new Set<string>();
+  return turns.flatMap((t) => {
+    const key = t.group_id ?? t.id;
+    const none = seen.has(key) || !isMine(t, viewer) ? null : retriesRanOut(t, now);
+    if (!none || t.bot || t.handedOff || isReaction(t) || isAskingAgain(t.id) || !state.projects.some((x) => x.id === t.to)) return [];
+    if (t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) return [];
+    seen.add(key);
+    return [{ t, tries: none.tries, started: none.started }];
+  });
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them,
@@ -2389,8 +2436,9 @@ function startHere(p: Project): HTMLElement | null {
   return h(
     "div",
     { class: "chat-start" },
-    h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    firstChatGuide(p),
+    h("h2", {}, peopleOnly(p, state.status.get(p.id)) ? "Say something to the people here" : `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    // Its examples are requests to a Concierge.
+    peopleOnly(p, state.status.get(p.id)) ? null : firstChatGuide(p),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
       // relayUp is also false before the first check has answered, so this can't say sharing is down.
@@ -2452,7 +2500,7 @@ function facts(p: Project): HTMLElement {
       "dl",
       { class: "facts" },
       h("dt", {}, "Concierge"),
-      h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
+      h("dd", {}, peopleOnly(p, state.status.get(p.id)) ? "None yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
       ...(isGuestIn(p.id) ? [] : [

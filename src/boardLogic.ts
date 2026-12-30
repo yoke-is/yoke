@@ -254,13 +254,20 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }, noAgents = false): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    if (noAgents) {
+      return {
+        blocked, why, blockers, approve: false, inChat: true,
+        blocker: "Two people asked for different things here, so it is held until one reading is agreed.",
+        how: reading?.card ? "Answer the card in the chat." : "Agree on one reading in the project's chat.",
+      };
+    }
     return {
       blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
@@ -297,7 +304,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      ? `No unblock instructions yet.${noAgents ? "" : " Ask the Concierge in Comments."}`
       : "Comments stay on the project owner's Mac. Ask the project owner.";
   return { blocked, why, how, blockers, approve: false };
 }
@@ -757,11 +764,11 @@ const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${part
 const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
-export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column, noAgents = false): string {
   const one = tasks.length === 1;
   const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
   const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
-  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog${noAgents ? "" : `, and the Concierge tells ${one ? "its agent" : "their agents"} to stop`}.${stays}`;
 }
 
 /** The Concierge's ticket when an epic is dragged to In progress. */

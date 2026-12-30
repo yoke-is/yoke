@@ -1,17 +1,26 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Pictures of a scene wait for the test to let them through.
-const drawing = vi.hoisted(() => ({ held: new Map<string, () => void>() }));
+const drawing = vi.hoisted(() => ({ held: new Map<string, () => void>(), asked: () => {} }));
 vi.mock("./adapter", () => ({
   loadAdapter: async () => ({
     preview: (scene: string) => new Promise<Blob>((r) => {
       const before = drawing.held.get(scene);
       drawing.held.set(scene, () => (before?.(), r(new Blob([scene]))));
+      drawing.asked();
     }),
   }),
 }));
 import { CanvasRoom, type El, type Incoming, type Part } from "./canvasSync";
 import { guestPanel, guestTake, guestViewer, hostClosed, hostPanel } from "./live";
+
+/** Let the pictures asked for through, once one is: the file is hashed first, which on a busy Mac can take over a second. */
+async function draw() {
+  if (!drawing.held.size) await new Promise<void>((asked) => (drawing.asked = asked));
+  for (const go of drawing.held.values()) go();
+  drawing.held.clear();
+}
 
 /** A bead whose comments name canvas `c1` as added to it. */
 const added = { comments: [{ text: "Canvas: .yoke/canvas/yoke-1/c1.excalidraw (drawn in Yoke)" }] };
@@ -239,13 +248,18 @@ describe("a guest's live canvas tab", () => {
     const { sha256 } = await import("./panel");
     const saved: string[] = [];
     const pictures: { png: string; of: string }[] = [];
+    let done = () => {};
+    const sent = new Promise<void>((r) => (done = r));
     const incoming: Incoming[] = [];
     const call = async (cmd: string, a: { png?: string; of?: string; scene?: string } = {}) => {
       if (cmd === "bead_show") return added;
       if (cmd === "canvas_load") return null;
       if (cmd === "room_canvas_take") return { parts: incoming.splice(0), cursors: [] };
       if (cmd === "canvas_save") saved.push(a.scene!);
-      if (cmd === "canvas_picture") pictures.push({ png: atob(a.png!), of: a.of! });
+      if (cmd === "canvas_picture") {
+        pictures.push({ png: atob(a.png!), of: a.of! });
+        done();
+      }
       return null;
     };
     const guest = new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest");
@@ -254,10 +268,9 @@ describe("a guest's live canvas tab", () => {
     await new Promise((r) => setTimeout(r, 300));
     await live.hostTake("p1", call as never);
     // The room saves a canvas no tab shows a second after its last edit; then its picture is drawn.
-    await vi.waitFor(() => expect(drawing.held.size).toBe(1), { timeout: 3000 });
-    [...drawing.held.values()][0]();
-    drawing.held.clear();
-    await vi.waitFor(() => expect(pictures).toHaveLength(1));
+    await draw();
+    await sent;
+    expect(pictures).toHaveLength(1);
     expect(pictures[0].png).toBe(saved[0]);
     expect(pictures[0].of).toBe(await sha256(saved[0]));
   }, 15_000);
@@ -315,9 +328,7 @@ describe("a guest's Send to agents, on the host", () => {
     const live = await import("./live");
     const h = host(live, "p7", scene([box]));
     const took = live.hostTake("p7", h.call);
-    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
-    for (const go of drawing.held.values()) go();
-    drawing.held.clear();
+    await draw();
     await took;
     const sent = h.calls.find((c) => c[0] === "room_canvas_send_for")![1];
     expect(sent).toMatchObject({ id: "p7", member: "m1", ask: "a1" });
@@ -401,12 +412,12 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
       if (cmd === "room_canvas_send_for" || cmd === "room_canvas_refuse") answers.push(`${cmd} ${a.ask}`);
       return null;
     }) as never;
-    /** The canvas opens from now on, and its pictures are drawn until `took` is done. */
-    const back = async (took: Promise<void>) => {
+    /** The canvas opens from now on, and its pictures are drawn until `took` is done, or `seen` says so. */
+    const back = async (took: Promise<void>, seen = () => false) => {
       mac.away = null;
       let done = false;
       void took.then(() => (done = true));
-      while (!done) {
+      while (!done && !seen()) {
         await vi.advanceTimersByTimeAsync(500);
         // Hashes and pictures take real time.
         await new Promise((next) => setImmediate(next));
@@ -452,11 +463,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     mac.parts = [{ ...(asked as object), from: "m2", role: "viewer" }];
     await live.hostTake("far", call);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    mac.away = null;
-    for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
-      await vi.advanceTimersByTimeAsync(200);
-      await new Promise((next) => setImmediate(next));
-    }
+    await back(took, () => posted.includes("sync1"));
     expect([posted.includes("sync1"), answers]).toEqual([true, []]);
     // The guest's answer to the host asking for what it lacks.
     mac.parts = edits.map((p) => ({ ...(p as object), op: "sync2" }));
@@ -508,10 +515,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     mac.away = null;
     mac.asks = [ask];
     const took = live.hostTake("far", call);
-    for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
-      await vi.advanceTimersByTimeAsync(20);
-      await new Promise((next) => setImmediate(next));
-    }
+    await back(took, () => posted.includes("sync1"));
     expect([posted.includes("sync1"), answers]).toEqual([true, []]);
     mac.stopped = true;
     await back(took);
@@ -642,9 +646,7 @@ describe("a guest's Send to agents when everything is stopped before it goes", (
       return null;
     }) as never;
     const answered = live.answerAsk("p7", call, { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" });
-    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
-    for (const go of drawing.held.values()) go();
-    drawing.held.clear();
+    await draw();
     await answered;
     expect(calls).toContain("room_canvas_send_for");
     expect(calls.filter((c) => c === "room_canvas_refuse")).toHaveLength(refusals);
@@ -674,18 +676,14 @@ describe("an ask offered again while the host is still snapshotting it", () => {
     }) as never;
     const a = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
     const first = live.answerAsk("p5", call, a);
-    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
-    for (const go of drawing.held.values()) go();
-    drawing.held.clear();
+    await draw();
     await vi.waitFor(() => expect(sends).toHaveLength(1));
     await live.answerAsk("p5", call, a);
     expect(sends).toHaveLength(1);
     finish();
     await first;
     const again = live.answerAsk("p5", call, a);
-    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
-    for (const go of drawing.held.values()) go();
-    drawing.held.clear();
+    await draw();
     await vi.waitFor(() => expect(sends).toHaveLength(2));
     finish();
     await again;
@@ -699,6 +697,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
   const shapes = (scene: string) => elements(scene).map((e) => e.id).sort();
   afterEach(async () => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     await new Promise((done) => setTimeout(done, 50));
     drawing.held.clear();
   });
@@ -708,6 +707,8 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     vi.resetModules();
     const live = await import("./live");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    // The canvas file is hashed off this thread, for as long as a busy Mac takes: at once here, or this clock runs on meanwhile.
+    vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_, data) => new Uint8Array(createHash("sha256").update(data as Uint8Array).digest()).buffer);
     const s = { parts: [] as Incoming[], asks: [] as unknown[], load: async () => JSON.stringify({ type: "excalidraw", elements: [box("x")], files: {} }) as string | null };
     const scenes: string[] = [];
     const refused: string[] = [];

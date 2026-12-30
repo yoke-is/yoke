@@ -349,7 +349,7 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
-/** How long guests have to send back what the host lacks, once a canvas opens and before a Send of it. */
+/** How long guests have to send back what the host lacks once a canvas opens. */
 export const SYNCING_MS = 10_000;
 export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
 
@@ -501,6 +501,42 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
+  /** Parts from the relay, in the order they came. One that can't be read is
+   *  dropped on its own: the next sync brings its canvas back in step. */
+  async receive(parts: (Part | Incoming)[]) {
+    for (const p of parts) {
+      try {
+        const m = this.assembler.add(p, "from" in p ? p.from : "");
+        if (!m) continue;
+        if (m.op === "list") {
+          await this.listed(m.doc, m.data);
+          continue;
+        }
+        const canvas = await this.open(m.doc).catch(() => null);
+        if (!canvas) {
+          if (!("from" in p) || p.role === "viewer") continue;
+          if (m.op === "sync1") this.unsynced.set(m.doc, (this.unsynced.get(m.doc) ?? new Set()).add(p.from));
+          else this.lost.add(m.doc);
+          continue;
+        }
+        if (m.op === "sync1") {
+          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
+          // So the guest sends back what the host lacks.
+          if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
+        } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
+        else if (this.role === "host") canvas.apply(m.data, REMOTE);
+        else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        if (m.op === "sync2" && "from" in p) this.answered(m.doc, p.from, m.id);
+        // Another window of theirs may have answered first, without what they drew where they pressed Send.
+        for (const w of [...this.catching]) if (w.doc === m.doc && w.heard) w.done();
+      } catch (e) {
+        const from = "from" in p ? p.from : "the owner";
+        if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
+        warned.add(`${p.doc}/${from}`);
+      }
+    }
+  }
+
   /** Names this window in its answers. */
   private readonly window = messageId().slice(0, 8);
 
@@ -548,42 +584,6 @@ export class CanvasRoom {
     if (waiting?.delete(from) && !waiting.size) this.unsynced.delete(doc);
     // One that answers an earlier request may be from before their last edit.
     for (const w of this.catching) if (w.doc === doc && w.from === from && (!ask || w.asks.has(ask))) w.heard = true;
-  }
-
-  /** Parts from the relay, in the order they came. One that can't be read is
-   *  dropped on its own: the next sync brings its canvas back in step. */
-  async receive(parts: (Part | Incoming)[]) {
-    for (const p of parts) {
-      try {
-        const m = this.assembler.add(p, "from" in p ? p.from : "");
-        if (!m) continue;
-        if (m.op === "list") {
-          await this.listed(m.doc, m.data);
-          continue;
-        }
-        const canvas = await this.open(m.doc).catch(() => null);
-        if (!canvas) {
-          if (!("from" in p) || p.role === "viewer") continue;
-          if (m.op === "sync1") this.unsynced.set(m.doc, (this.unsynced.get(m.doc) ?? new Set()).add(p.from));
-          else this.lost.add(m.doc);
-          continue;
-        }
-        if (m.op === "sync1") {
-          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
-          // So the guest sends back what the host lacks.
-          if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
-        } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
-        else if (this.role === "host") canvas.apply(m.data, REMOTE);
-        else Y.applyUpdate(canvas.doc, m.data, REMOTE);
-        if (m.op === "sync2" && "from" in p) this.answered(m.doc, p.from, m.id);
-        // Another window of theirs may have answered first, without what they drew where they pressed Send.
-        for (const w of [...this.catching]) if (w.doc === m.doc && w.heard) w.done();
-      } catch (e) {
-        const from = "from" in p ? p.from : "the owner";
-        if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
-        warned.add(`${p.doc}/${from}`);
-      }
-    }
   }
 
   /** Host: answer a guest asking for `bead`'s canvases. Guest: hand the host's answer to whoever asked. */
