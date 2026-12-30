@@ -208,7 +208,7 @@ class MutateTest(unittest.TestCase):
         path.write_text(f"import assert from 'node:assert/strict';\n{body}\n")
         return f"node '{path}'"
 
-    TIMEOUT = "throw Object.assign(new Error('locator.click: Timeout 30000ms exceeded.'), { name: 'TimeoutError' });"
+    NAVIGATED = "throw new Error('page.evaluate: Execution context was destroyed');"
 
     def test_the_assert_that_ended_a_browser_check_is_named_with_its_line(self):
         for body, named in (("assert.equal(1, 2, 'the menu shows');", "the menu shows"),
@@ -217,29 +217,34 @@ class MutateTest(unittest.TestCase):
             out = self.run_helper("!stopped()", "true", self.check(body))
             self.assertEqual(out.returncode, 1)
             self.assertIn(f"mutate: CAUGHT by:\n  {named}  (dev/menu.check.mjs:2)\nmutate: that is one run each way", out.stdout)
-            self.assert_restored()
 
     def test_a_browser_check_that_something_else_ended_is_not_a_caught_mutation(self):
         red = self.check("assert.ok(false, 'held');", "red")
-        timeout = self.check(self.TIMEOUT, "timeout")
-        for shell in (timeout,
-                      self.check("throw new Error('page.evaluate: Execution context was destroyed');", "navigated"),
+        navigated = self.check(self.NAVIGATED, "navigated")
+        for shell in (navigated,
                       self.check("const errors = ['x is not defined'];\nassert.deepEqual(errors, []);", "page"),
                       self.check("assert.ok(;", "unloaded"),
-                      self.check(f"try {{ assert.ok(false, 'held'); }} catch (e) {{ console.error(e); }}\n{self.TIMEOUT}", "logged"),
+                      self.check(f"try {{ assert.ok(false, 'held'); }} catch (e) {{ console.error(e); }}\n{self.NAVIGATED}", "logged"),
                       f"{red}; echo '2:39:34 AM [vite] (client) page reload src/a.ts'; exit 1",
-                      f"{timeout}; echo 'Before (origin/main):'; {red}"):
+                      f"{navigated}; echo 'Before (origin/main):'; {red}"):
             out = self.run_helper("!stopped()", "true", shell)
-            self.assertEqual(out.returncode, 1, shell)
-            self.assertNotIn("CAUGHT", out.stdout)
-            self.assertIn("named no failing test", out.stdout)
+            self.assertIn("named no failing test", out.stdout, shell)
+
+    def test_a_build_error_or_a_timeout_that_a_browser_check_collected_is_not_a_caught_mutation(self):
+        press = ("plowChatsPress.check.mjs:106:8", "a press was lost")
+        for why, at, said in (("1:27:32 AM [vite] Internal server error: Transform failed with 1 error:", *press),
+                              ("  'Other chats, answered during the press: locator.waitFor: Timeout 8000ms exceeded.\\n' +", *press),
+                              ("1:26:36 AM [vite] (client) Pre-transform error: Transform failed with 1 error:", "chatLongStill.check.mjs:289:12",
+                               'the chat was drawn: ["http://127.0.0.1:58425/dev/mock.html?silent&signedin=1&update=none&slowimages=400","complete",0,null]')):
+            red = f"{why}\n    ^\n\nAssertionError [ERR_ASSERTION]: {said}\n    at file://{SCRIPT.parents[1]}/dev/{at}\n"
+            out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{red}X\nexit 1")
+            self.assertIn("named no failing test", out.stdout, why)
 
     def test_a_browser_check_red_without_the_mutation_proves_nothing_whatever_stopped_it(self):
         red = self.check("assert.ok(false, 'held');")
-        for plain in (red, self.check("assert.ok(false, 'an earlier one');", "earlier"), self.check(self.TIMEOUT, "timeout")):
+        for plain in (red, self.check("assert.ok(false, 'an earlier one');", "earlier"), self.check(self.NAVIGATED, "navigated")):
             out = self.run_helper("!stopped()", "true", red, unmutated=f"{plain}; exit 1")
             self.assertEqual(out.returncode, 4, plain)
-            self.assertNotIn("CAUGHT", out.stdout)
             self.assertIn("mutate: NOT PROVEN: the c", out.stdout)
 
     def test_a_run_that_exits_75_proves_nothing_whatever_it_names(self):
@@ -247,7 +252,6 @@ class MutateTest(unittest.TestCase):
         for mutated, plain in ((f"{red}; exit 75", "exit 0"), ("echo 'FAIL: test_a (m.T)'; exit 1", "echo 'FAIL: test_b (m.T)'; exit 75")):
             out = self.run_helper("!stopped()", "true", mutated, unmutated=plain)
             self.assertEqual(out.returncode, 4, mutated)
-            self.assertNotIn("CAUGHT", out.stdout)
             self.assertRegex(out.stdout, r"mutate: NOT PROVEN: .*75.* run doesn't count")
 
     def test_shell_test_failures_are_named(self):

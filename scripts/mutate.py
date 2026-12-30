@@ -33,8 +33,7 @@ import time
 from urllib.parse import unquote
 
 INTERRUPT_GRACE = 2.0
-# A run that doesn't count, whatever it printed: check-ui.py's status when files changed under a failing check.
-RUN_AGAIN = 75
+RUN_AGAIN = 75  # a run that doesn't count, whatever it printed, such as one cargo-slot.sh refused
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
@@ -63,8 +62,8 @@ CHECK_FAILED = re.compile(r"\^\n\nAssertionError \[ERR_ASSERTION\]: (.*)$", re.M
 CHECK_AT = re.compile(r"^    at .*?file://(/\S*/(dev/[^/\s]+\.check\.mjs)):(\d+):\d+", re.M)
 # Its list of the page's own errors, which a broken page fills as a build error would.
 CHECK_PAGE_ERRORS = re.compile(r"\b(?:errors|problems), \[\]")
-# The dev server's log, which check-ui.py prints after a failure: a page that reloaded under the check can fail any assert.
-CHECK_RELOADED = re.compile(r"\[vite\].*\breload")
+# A reload or a build error in the dev server's log, or a timeout the check collected, can fail any assert after it.
+CHECK_UNSOUND = re.compile(r"\[vite\].*\breload|Internal server error|Pre-transform error|Timeout \d+ms exceeded")
 
 
 def failed_assert(output):
@@ -72,13 +71,12 @@ def failed_assert(output):
     output = output.split("\nBefore (")[0]  # check-ui.py --base runs the check on the base's files after this
     failed = CHECK_FAILED.search(output)
     at = failed and CHECK_AT.search(output, failed.end())
-    if not at or CHECK_RELOADED.search(output):
+    if not at or CHECK_UNSOUND.search(output):
         return {}
     with open(unquote(at.group(1)), encoding="utf-8") as f:
         line = "".join(f.readlines()[int(at.group(3)) - 1:][:1])  # none when the mutation made this file longer
-    if CHECK_PAGE_ERRORS.search(line):
-        return {}
-    return {f"AssertionError {at.group(0)}": f"{failed.group(1)}  ({at.group(2)}:{at.group(3)})"}
+    named = {f"AssertionError {at.group(0)}": f"{failed.group(1)}  ({at.group(2)}:{at.group(3)})"}
+    return {} if CHECK_PAGE_ERRORS.search(line) else named
 
 
 def red_tests(output):
@@ -277,9 +275,7 @@ def main(argv):
         return 4
     a_check = any(name.startswith("AssertionError ") for name in red)
     if a_check and plain_red:
-        print("mutate: NOT PROVEN: the check fails without the mutation too, and it stops at its first failure:")
-        for line in plain_red.values():
-            print(f"  {line}")
+        print("mutate: NOT PROVEN: the check fails without the mutation too, and it stops at its first failure:", *plain_red.values(), sep="\n  ")
         return 4
     # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
     reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
