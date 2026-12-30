@@ -27,7 +27,9 @@ try {
     assert.equal(await ask.evaluate((b) => getComputedStyle(b).opacity), '0', `${label}: hidden until hovered`);
     await host.hover({ position: { x: 20, y: 10 } });
     await shows(label);
-    await host.screenshot({ path: `${out}/help-${name}.png` });
+    // Again when a redraw replaced it mid-picture, as when the Library's list comes in.
+    const picture = () => host.screenshot({ path: `${out}/help-${name}.png` });
+    await picture().catch(picture);
     return ask;
   };
 
