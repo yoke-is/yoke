@@ -1,6 +1,6 @@
 // Headless check of a project whose kitchen went down on its own (a Mac restart): the agents panel
-// says its agents are starting again, or that Yoke couldn't, with Try again and kitchen's error
-// only under Details; Try again brings the agents back. The same for another Mac's agents, by its name.
+// says its agents are starting again, or that Yoke couldn't, with kitchen's error only under Details
+// and no button that starts them. The same for another Mac's agents, by its name.
 //   python3 scripts/check-ui.py -- node dev/kitchenRestart.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -18,17 +18,17 @@ try {
     await page.locator(first).first().waitFor();
     return page;
   };
-  const panel = (page) => page.locator('.restart-note, .restart-failed').first().locator('xpath=ancestor::*[contains(@class,"agents-panel") or contains(@class,"panel")][1]');
+  const panel = (page) => page.locator('aside.panel').locator('.restart-note, .restart-failed').first().locator('xpath=ancestor::*[contains(@class,"agents-panel") or contains(@class,"panel")][1]');
 
   const starting = await open('starting');
-  const note = starting.locator('.restart-note');
+  const note = starting.locator('aside.panel .restart-note');
   await note.waitFor();
   assert.equal((await note.textContent()).trim(), "This project's agents are starting again.");
   assert.equal(await starting.locator('text=supervisor unavailable').count(), 0);
   await panel(starting).screenshot({ path: `${out}/restart-starting.png`, animations: 'disabled' });
 
   const failed = await open('failed');
-  const box = failed.locator('.restart-failed');
+  const box = failed.locator('aside.panel .restart-failed');
   await box.waitFor();
   const text = await box.innerText();
   assert.ok(text.startsWith("Yoke couldn't start this project's agents again."), text);
@@ -47,11 +47,8 @@ try {
   assert.equal(await box.getAttribute('role'), null);
   await panel(failed).screenshot({ path: `${out}/restart-failed-details.png`, animations: 'disabled' });
 
-  await box.locator('button.restart-retry').click();
-  await failed.locator('.restart-failed').waitFor({ state: 'detached' });
-  assert.equal(await said.count(), 0);
-  await failed.locator('.agents li, ul.agents').first().waitFor();
-  await failed.screenshot({ path: `${out}/restart-retried.png`, animations: 'disabled' });
+  // Nothing here runs the restart that can replace a saved agent.
+  assert.equal(await failed.getByRole('button', { name: /^(Start|Try again)/ }).count(), 0);
 
   const macStarting = await open('mac-starting', '.remote-cooks .restart-note');
   const agents = (page) => page.locator('.remote-cooks').first().locator('xpath=ancestor::*[contains(@class,"agents-panel") or contains(@class,"panel")][1]');
@@ -61,9 +58,7 @@ try {
   const macFailed = await open('mac-failed', '.remote-cooks .restart-failed');
   assert.ok((await macFailed.locator('.remote-cooks .restart-failed').innerText()).startsWith("Yoke couldn't start the agents on imac again."));
   await agents(macFailed).screenshot({ path: `${out}/mac-failed.png`, animations: 'disabled' });
-  await macFailed.locator('.remote-cooks button.restart-retry').click();
-  await macFailed.locator('.restart-failed').waitFor({ state: 'detached' });
-  await macFailed.locator('.remote-cook-list').first().waitFor();
+  assert.equal(await macFailed.locator('.remote-cooks').getByRole('button', { name: /^(Start|Try again)/ }).count(), 0);
   assert.deepEqual(errors, []);
   console.log('kitchen restart check passed');
 } finally {

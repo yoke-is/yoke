@@ -25,7 +25,7 @@ try {
   if (!tag || tag === '-after') {
     assert.deepEqual(await lines(), [
       'Replaced by a new agent with the same tickets: an agent.',
-      'Stay: the Concierge, 3 agents (someone else’s).',
+      'Stay: the Concierge, 3 agents (not confirmed as yours).',
     ]);
     await open('accounts&limit=93&solo');
     assert.equal(await page.locator('.limit-agents').count(), 0, 'no list without somewhere to move');

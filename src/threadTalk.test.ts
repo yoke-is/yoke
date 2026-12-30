@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [], mode: { kind: "view" }, view: "chat" } }));
 
 import { itemsIn } from "./attention";
-import { inboxOf, seenAll } from "./inboxLogic";
+import { inboxOf, seenAll, unreadIn } from "./inboxLogic";
 import { asksByAsker, HOST, roomConversationKeys, settledAsks, talkIn, turns, waitingAsksAt, type ChatEvent } from "./thread";
 
 const ASK = "<!-- yoke:needs-answer -->";
@@ -81,4 +81,31 @@ it("works out what waits once for the chat and the Inbox", () => {
   looks = 0;
   expect(waitingAsksAt(talk, HOST, reachable).map((w) => w.at)).toEqual([0]);
   expect(looks).toBe(0);
+});
+
+const DELIVERY = "Yoke couldn't confirm that AD got this message. It may have arrived: check before sending it again.";
+// As Yoke wrote it until now, marked urgent, and as it writes it.
+it.each([`<!-- yoke:urgent -->\n${DELIVERY}`, DELIVERY])("Yoke's note that a message may not have arrived is no post, question or news to anyone", (text) => {
+  const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: `${text} @drodio` } as ChatEvent;
+  const after = read([sent("a"), note, answer("a"), sent("b")]);
+  expect(after.turns.map((t) => [t.id, t.unconfirmed])).toEqual([["a", "n"], ["b", undefined]]);
+  expect(after.items.map((i) => i.key)).toEqual(["reply|a|a.md"]);
+  expect([after.waiting, after.inbox.answer, after.inbox.mentions]).toEqual([[], [], []]);
+  expect(unreadIn([sent("a"), note], seenAll([sent("a")]), HOST, "chat")).toBe(0);
+  // The Concierge's own post still is one, whatever it says.
+  expect(turns([{ ...note, file: "note.md" } as ChatEvent]).map((t) => t.posted)).toEqual([true]);
+});
+
+it("the message keeps the note whichever way the thread was read first", () => {
+  const events = [sent("a"), { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: DELIVERY }] as ChatEvent[];
+  const { talk } = talkIn(events);
+  expect(talkIn(talk).talk).toBe(talk);
+  turns(talk);
+  expect(turns(events)[0].unconfirmed).toBe("n");
+});
+
+it("the host's message that quotes their iMessage and may not have arrived is read as both", () => {
+  const quoting = { ...sent("a"), text: "<!-- yoke:imessage quoted Private. -->\nWhy now?" } as ChatEvent;
+  const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: DELIVERY } as ChatEvent;
+  expect(turns([quoting, note])[0]).toMatchObject({ text: "Why now?", quotesImessage: true, unconfirmed: "n" });
 });

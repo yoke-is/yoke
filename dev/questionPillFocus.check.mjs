@@ -20,7 +20,8 @@ async function run(type) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
-    const bead = await (await page.waitForFunction(async (id) => [...(await import('/src/chat.ts')).chat.beadIds.get(id) ?? []][0], ID)).jsonValue();
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    const bead = await (await page.waitForFunction((id) => [...window.__chat.beadIds.get(id) ?? []][0], ID)).jsonValue();
     const text = `Should ${bead} go first, or should ${bead} wait?`;
     await page.evaluate(async ([id, events]) => {
       const { call } = await import('/src/app.ts');

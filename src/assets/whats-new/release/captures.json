@@ -1,72 +1,60 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.49",
+  "source": "643a7d93755b223206f16de2410b9c297cffb989",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "send-key",
+      "file": "send-key.png",
+      "alt": "Settings, with ⌘Return picked as the key that sends a message",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
-          "y": 40.4
+          "text": "Pick this, and Return only adds a line.",
+          "x": 48.9,
+          "y": 53.6
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "Or keep Return as the key that sends.",
+          "x": 43.5,
+          "y": 50.8
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "ticket-list",
+      "file": "ticket-list.png",
+      "alt": "The list of your support tickets beside the chat, each with where it stands",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
+          "text": "Each ticket says where it stands.",
           "x": 71.7,
-          "y": 23.8
+          "y": 32.5
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Click a ticket to read it and answer.",
+          "x": 78.6,
+          "y": 20.4
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "inbox-recheck",
+      "file": "inbox-recheck.png",
+      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "What still needs you says what to do.",
+          "x": 42,
+          "y": 55.9
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
-        }
-      ]
-    },
-    {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
-      "steps": [
-        {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
+          "text": "Yoke took this one off your list, and says why.",
+          "x": 40.2,
+          "y": 85.7
         },
         {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "Undo puts it back, and Yoke leaves it there.",
+          "x": 27.1,
+          "y": 95.9
         }
       ]
     }
