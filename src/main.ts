@@ -50,6 +50,7 @@ import { offerSupportDm, startSupportPolling } from "./supportDm";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
+import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
@@ -449,6 +450,7 @@ function start() {
     offerSupportDm(clearForSupport);
     offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
+    startTicketPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);

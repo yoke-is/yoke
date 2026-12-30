@@ -65,6 +65,9 @@
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is Marlow in a 'Yoke project' organization
+//   frontline           the front line takes each message to the Concierge: it writes a reply, hands the
+//                       message to researcher 1 (add researchers), and the line under it follows. No answer
+//                       comes. With silent nothing moves by itself: window.__frontLine does each step
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
@@ -251,6 +254,7 @@
 //                       answered, or with a note whose "Turn off" can't be saved
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
+//   epicpicks=unreadable  where the local project's epics deploy can't be read until one is chosen
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
@@ -262,6 +266,7 @@
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//   supporttickets      the Inbox has a new support ticket, a ticket the person wrote on again, and an answer to yours
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   streamheld          each new live stream is paused by something else, so its dialog offers Set live
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
@@ -321,6 +326,7 @@ import type { Moment, SavedMemory } from "../src/memoryLogic";
 import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
+import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -345,6 +351,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 /** `project/epic` → the named product that epic deploys to. */
 const epicTargets = new Map<string, { preview: string; name: string }>();
+let epicPicksUnreadable = params.get("epicpicks") === "unreadable";
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 /** Tickets the mock's account made before, of each status, one of them on yoke.is signed out. */
@@ -1407,9 +1414,37 @@ function referredImage(reference: string): string {
 }
 /** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
  *  the thread). */
+// `?frontline`: how each message the front line took stands (as live_line.rs), by project.
+const frontLines = new Map<string, HandoffLine[]>();
+const frontLine = {
+  /** Message `id` stands at `line`; none once it is answered. */
+  stands(project: string, id: string, line: Omit<HandoffLine, "id" | "ask"> & { ask?: boolean } | null) {
+    const others = (frontLines.get(project) ?? []).filter((l) => l.id !== id);
+    frontLines.set(project, line ? [...others, { id, ask: false, ...line }] : others);
+    void emit("thread-changed", project);
+  },
+  writes: (project: string, id: string, text: string | null) => void emit("front-line-text", { thread: project, id, text }),
+  /** The whole reply; `ends` when no agent is to answer after it. */
+  replies: (project: string, id: string, text: string, ends = false) => record(project, { type: "reply", id, at: Date.now(), file: `front-${id}`, seq: null, is_final: ends, text }),
+};
+(window as unknown as { __frontLine: typeof frontLine }).__frontLine = frontLine;
+async function runFrontLine(project: string, id: string) {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const words = "I'm passing the slow sidebar to a researcher now. If you know when it started, tell me and I'll add it.".split(" ");
+  await wait(900);
+  for (let n = 1; n <= words.length; n++) {
+    frontLine.writes(project, id, words.slice(0, n).join(" "));
+    await wait(60);
+  }
+  frontLine.replies(project, id, words.join(" "));
+  const to = "researcher-1";
+  frontLine.stands(project, id, { stage: "sent", to, since: Date.now() });
+  await wait(2500);
+  frontLine.stands(project, id, { stage: "picked_up", to, at: Date.now(), since: Date.now() });
+}
 function polled(cmd: string, id: string, events: ChatEvent[], since: unknown) {
   const from = typeof since === "number" && since <= events.length ? since : null;
-  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], cursor: events.length, full: from === null });
+  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], handoffs: guestIn(id) ? [] : frontLines.get(id) ?? [], cursor: events.length, full: from === null });
 }
 // `?agentcontrols`: outgoing transport requests, persisted across preview reloads.
 const agentReceipt = (id: string) => `yoke-mock-agent-receipt-${id}`;
@@ -1736,7 +1771,7 @@ if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLIN
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent || heldThreads.has(id)) return out;
+  if (silent || params.has("frontline") || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -2520,6 +2555,11 @@ mockIPC(async (cmd, args) => {
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
       placeInChannel(a.id, e.id, a.channel);
+      if (params.has("frontline") && !guest && !cook) {
+        record(a.id, { type: "delivery", id: e.id, at: Date.now(), attempt: 1, state: "saved" });
+        frontLine.stands(a.id, e.id, { stage: "replying" });
+        if (!params.has("silent")) void runFrontLine(a.id, e.id);
+      }
       return e;
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
@@ -2615,6 +2655,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && (sent?.type !== "sent" || sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can cancel only your own messages" };
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) {
+        const old = thread(a.id).some((e) => e.type === "sent" && e.id === id && e.at < Date.now() - 24 * 3600_000);
+        const last = thread(a.id).filter((e) => e.type === "delivery" && e.id === id).at(-1);
+        if (old && !(last?.type === "delivery" && last.state === "refused")) throw { kind: "invalid", message: "that message is more than a day old" };
+      }
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
     }
@@ -3192,6 +3237,15 @@ mockIPC(async (cmd, args) => {
         .filter((c) => c.messages.length);
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
       return { ok: true, member: null, conversations, last, next: null };
+    }
+    case "support_ticket_updates": {
+      supportAsked(a);
+      const at = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
+      return { ok: true, member: params.has("supporttickets"), more: false, tickets: !params.has("supporttickets") ? [] : [
+        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks, and reloading the window or signing out and in again changes nothing at all.", created_at: at(4), url: "https://yoke.is/admin#t143" },
+        { number: 139, kind: "message", subject: "Can't hear Speak", message: 29, body: "Still quiet after I picked another output.", created_at: at(50), url: "https://yoke.is/admin#t139" },
+        { number: 131, kind: "reply", subject: "Invite link expired", message: 24, body: "Invite links last a week. Make a new one in People.", created_at: at(300), url: "https://yoke.is/support/t/#mock" },
+      ] };
     }
     case "support_dm_send": {
       supportAsked(a);
@@ -4409,17 +4463,20 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
     }
     // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    // `?epicpicks=unreadable`: the saved picks can't be read until one is made.
     case "epic_deploy_targets": {
       const project = String(a.id);
       const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
-      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])), unreadable: epicPicksUnreadable };
     }
     case "epic_deploy_target_set": {
       const project = String(a.id);
       const key = `${project}/${a.epic}`;
-      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
       const named = namedProducts(project).find((p) => p.id === a.preview);
-      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      const own = a.preview == null || a.preview === project;
+      if (!own && !named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicPicksUnreadable = false;
+      if (own || !named) { epicTargets.delete(key); return null; }
       epicTargets.set(key, { preview: named.id, name: named.name });
       return null;
     }

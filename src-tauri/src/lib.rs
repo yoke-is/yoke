@@ -607,6 +607,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_dm_list",
     "support_dm_send",
     "support_dm_team",
+    "support_ticket_updates",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -1343,6 +1344,19 @@ async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Val
             support_dm::SITE,
             auth::token_of(&expected_user, support_dm::SITE),
             after,
+        )
+    })
+    .await
+}
+
+/// `expected_user`'s support tickets with news, as [`support_dm_list`] reads messages: null once
+/// someone else is signed in.
+#[tauri::command]
+async fn support_ticket_updates(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        support_dm::tickets_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
         )
     })
     .await
@@ -2371,7 +2385,7 @@ async fn site_deploy_state(
         let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
             .flatten();
-        let live = site_deploy::live_deploy(b.store(), &id);
+        let live = site_deploy::read_live_deploy(b.store(), &id)?;
         let write = b.preview_write(&p.id);
         let store = b.store();
         // Read once, so the Worker line below matches whether the relay was asked.
@@ -2423,7 +2437,7 @@ async fn site_deploy_state(
             history: site_deploy::history(b.store(), &id),
             can_roll_back: site_deploy::can_roll_back(b.store(), &id),
             products: if local && id == p.id {
-                site_deploy::named(b.store(), &id)
+                site_deploy::named(b.store(), &id)?
             } else {
                 Vec::new()
             },
@@ -2435,16 +2449,11 @@ async fn site_deploy_state(
 
 /// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
 /// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
-/// epic not listed deploys to the first target).
+/// epic not listed deploys to the first target). `unreadable`: the choices are saved but can't be
+/// read, so no epic's is known (`epic_deploy::where_to`).
 #[tauri::command]
-async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
-        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
-        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
-    })
-    .await
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<epic_deploy::WhereTo> {
+    blocking(&b, move |b| Ok(epic_deploy::where_to(b.store(), &id)?)).await
 }
 
 /// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
@@ -2458,7 +2467,7 @@ async fn epic_deploy_target_set(
 ) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id)?);
         epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
             |message| UiError {
                 kind: "invalid".into(),
@@ -11499,6 +11508,9 @@ pub fn run() {
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
             app.state::<Arc<Threads>>()
+                .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));
+            let told = app.clone();
+            app.state::<Arc<Threads>>()
                 .on_change(move |thread| drop(told.emit("thread-changed", thread)));
             let told = app.clone();
             readings::start(
@@ -11554,6 +11566,7 @@ pub fn run() {
             support_dm_list,
             support_dm_send,
             support_dm_team,
+            support_ticket_updates,
             dm_resend,
             dm_forget,
             dm_unforget,

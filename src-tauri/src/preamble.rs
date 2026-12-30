@@ -577,10 +577,11 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 /// (human-only) only a person can do the work, whether or not it is asked of them now,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
 /// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design
-/// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
+/// question waits for a person's decision, (ticket) it is someone's support ticket, which the lead
+/// routes to an agent that can answer it, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,ticket,blocked,stalled";
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
 pub(crate) fn pull_order() -> String {
@@ -606,7 +607,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
 /// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
-/// blocked or stalled task, and skips a task another agent claimed first.
+/// ticket, blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -2259,10 +2260,32 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(one_line.contains(
             "Never start or continue work on a bead labelled one-reading, or one under an epic or task labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
         ));
-        // The Concierge's own "never idle" claim skips it too.
+    }
+
+    /// The lead's list prints no labels, so the rule sends it to the pull's own limits. Each label
+    /// the pull skips is named there, or its tasks never reach the lead's list.
+    #[test]
+    fn the_never_idle_rule_leaves_out_every_label_the_pull_skips() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let between = |from: &str, to: &str| {
+            let (_, rest) = one_line.split_once(from).expect(from);
+            rest.split_once(to).expect(to).0.to_string()
+        };
+        let rule = between("- Never idle:", "Start one at a time");
         assert!(
-            one_line.contains("claim the first task it can take that isn't labelled one-reading")
+            rule.contains("claim (bd update ID --claim) the first task the pull above allows (labels: bd show ID)"),
+            "{rule}"
         );
+        let named = between("work order that agent can take (never ", "; a task another");
+        let (_, unlisted) = WORK_ORDER.split_once("--exclude-label ").unwrap();
+        let unlisted = unlisted.split_once(' ').unwrap().0;
+        for label in PULL_SKIPS.split(',') {
+            assert!(
+                named.contains(label) || unlisted.split(',').any(|l| l == label),
+                "{label}: {named}"
+            );
+        }
     }
 
     #[test]
@@ -2599,9 +2622,10 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') case '{broken}' in csv-*) echo \"$TRACKER\"; return;; esac; return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
+[ \"$1 $2\" = 'dolt push' ] && case '{broken}' in csv-*) return 1;; esac; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
@@ -2609,6 +2633,24 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
             hang = hang()
         );
+        let tracker = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tracker.path().join("embeddeddolt/test")).unwrap();
+        std::fs::write(
+            tracker.path().join("metadata.json"),
+            r#"{"dolt_database":"test"}"#,
+        )
+        .unwrap();
+        let stubs = if let Some(owner) = broken.strip_prefix("csv-") {
+            let owner = match owner {
+                "empty" => "",
+                "self" => "nova",
+                "prefixed-self" => "imac-nova",
+                _ => "wren",
+            };
+            format!("{stubs}; dolt() {{ case $1 in sql) printf 'assignee\\n\"{owner}\"\\n';; fetch) return 0;; *) return 1;; esac; }}")
+        } else {
+            stubs
+        };
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tops.path(), "0").unwrap();
@@ -2622,6 +2664,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", tops.path())
             .env("BD_LOG", log.path())
+            .env("TRACKER", tracker.path())
             .output()
             .unwrap();
         (
@@ -2635,6 +2678,42 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
     const READY: &str = r#"[{"id":"x-1","priority":1,"title":"First"},{"id":"x-2","priority":1,"title":"Second one"},{"id":"x-3","priority":2,"title":"Third"}]"#;
 
     #[test]
+    fn a_quoted_csv_owner_only_gives_up_a_claim_to_someone_else() {
+        for (owner, claimed) in [("empty", true), ("self", true), ("other", false)] {
+            let (code, out) = pull(READY, "", &format!("csv-{owner}"), false, false);
+            assert_eq!(code, 0, "{owner}: {out}");
+            assert_eq!(
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
+                claimed,
+                "{owner}: {out}"
+            );
+            if !claimed {
+                assert!(out.contains("went to wren first"), "{out}");
+            }
+        }
+        for owner in ["empty", "prefixed-self", "self", "other"] {
+            let (code, out) = pull_with_claims(
+                READY,
+                "",
+                &format!("csv-{owner}"),
+                false,
+                0,
+                Some("imac-\nHOME/my tasks\n"),
+            );
+            assert_eq!(code, 0, "{owner}: {out}");
+            assert_eq!(
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
+                matches!(owner, "empty" | "prefixed-self"),
+                "{owner}: {out}"
+            );
+            assert!(
+                out.contains("in tasks: bd --actor imac-nova update x-1 --claim"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
     fn a_cook_claims_its_own_next_task_in_work_order_and_queues_it_to_itself() {
         let (code, out) = pull(READY, "", "", false, false);
         assert_eq!(code, 0, "{out}");
@@ -2644,10 +2723,10 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access, a support ticket or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
+                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,ticket,blocked,stalled"
             ),
             "{out}"
         );
@@ -3417,7 +3496,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, ticket (a support ticket, which you route), blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
