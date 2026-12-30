@@ -393,7 +393,11 @@ fn open_in(
         if let Some(dir) = made {
             let _ = std::fs::remove_dir(dir);
         }
-        let next = if e.to_string().contains(LOG_IN_THERE) {
+        let detail = e.to_string();
+        if detail.contains(crate::bridge::MAY_STILL_FINISH) {
+            return e;
+        }
+        let next = if detail.contains(LOG_IN_THERE) {
             LOG_IN_THERE
         } else {
             "Check its folder and setup, then retry."
@@ -668,6 +672,11 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
                 format!("{could_not}: {why}")
             } else if no_desktop.iter().any(|said| out.stderr.contains(said)) {
                 format!("{could_not}. {LOG_IN_THERE}")
+            } else if out.stderr.contains(crate::bridge::MAY_STILL_FINISH) {
+                format!(
+                    "This project's swarm took too long to confirm and {}. Check its status before retrying.",
+                    crate::bridge::MAY_STILL_FINISH
+                )
             } else {
                 format!("{could_not}.")
             },
@@ -1730,6 +1739,20 @@ mod tests {
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("outside Rex"), "{e}");
         assert_eq!(opens(&rig).len(), 7);
+
+        // A start that wasn't confirmed in time isn't said to have failed.
+        let late =
+            "echo 'Starting agents took too long to confirm and may still finish.' >&2; exit 1";
+        refusing(&rig, REFUSALS[0], late, &folder);
+        let add = open_named_on(&rig.bridge, "box", &folder, "Far").map(|_| ());
+        let start = ensure_kitchen_on(&rig.bridge, "box", &folder).map(|_| ());
+        for e in [add.unwrap_err(), start.unwrap_err()] {
+            let e = e.to_string();
+            assert!(
+                e.contains("swarm took too long to confirm and may still finish"),
+                "{e}"
+            );
+        }
     }
 
     #[test]
