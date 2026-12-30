@@ -29,7 +29,7 @@ async function openTask(room = false) {
     const bead = { ...hostTask, labels: ["needs-you"] };
     if (cmd === "beads_list") return [bead];
     if (cmd === "bead_show") return { bead, comments: [{ author: "sous", text: ask, created_at: "2026-12-18T17:43:00Z" }] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return "Marlow";
     return null;
   });
   const draw = () => boardView(project, call as never, room, undefined, undefined, { mentions: () => [], show: vi.fn() });

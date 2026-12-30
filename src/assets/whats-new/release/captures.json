@@ -1,72 +1,55 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
-          "y": 40.4
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
-          "x": 71.7,
-          "y": 23.8
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
-        }
-      ]
-    },
-    {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
-      "steps": [
-        {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
-        },
-        {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

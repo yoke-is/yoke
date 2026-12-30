@@ -31,6 +31,7 @@ expect scripts scripts/changelog/old.mjs scripts/release-local.sh
 expect full crates/x/Cargo.toml
 expect full rust-toolchain
 expect scripts .github/actions/setup/action.yml
+expect full .github/actions/rust/action.yml
 expect full Cargo.toml
 expect full rust-toolchain.toml
 expect full .cargo/config.toml
@@ -49,6 +50,7 @@ expect scripts package-lock.json
 expect scripts package.json
 expect scripts .github/workflows/cache-warm.yml scripts/notary.sh AGENTS.md src/main.ts
 expect full scripts/build-tmux.sh
+expect full scripts/ci/voice-tests.sh
 # The order of the paths doesn't matter.
 expect full scripts/notary.sh src-tauri/src/lib.rs
 expect full src-tauri/src/lib.rs scripts/notary.sh

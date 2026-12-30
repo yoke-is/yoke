@@ -9,6 +9,15 @@ export interface KitchenRef {
   name: string;
 }
 
+/** Whether `p` was made on this Mac without agents and nobody has started any for it: its people use
+ *  it meanwhile (`KitchenRef::no_swarm` in src-tauri/src/store.rs). */
+export const withoutAgents = (p: Pick<Project, "kitchen">): boolean => !!p.kitchen?.name?.startsWith("no-swarm:");
+
+/** `withoutAgents` as anyone in the project sees it: the host from their own Mac, an invited person
+ *  from what the host's Yoke says. A message that names no agent is then to the project's people. */
+export const peopleOnly = (p: Project, st: unknown): boolean =>
+  withoutAgents(p) || (!!st && typeof st === "object" && (st as KitchenStatus).without_agents === true);
+
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";
@@ -52,6 +61,8 @@ export interface AgentState {
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
   account?: string | null;
+  /** A Claude agent's limits as another Mac last reported them; never sent to a guest. */
+  limits?: { name: string; used_percent: number; resets_at: number }[];
   /** Its autonomy level, and whether that is the host's from Settings; absent for a guest. */
   autonomy?: { level: Level; inherited: boolean };
 }
@@ -59,13 +70,20 @@ export interface AgentState {
 export interface KitchenStatus {
   kitchen_id: string;
   agents: AgentState[];
+  /** They run, but Kitchen hands them no work until someone releases it. The host's window only. */
+  awaiting_release?: true;
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
+  /** In an invited person's copy: the host's project has no agents of its own (`withoutAgents`).
+   *  A host whose Yoke is older says nothing. */
+  without_agents?: boolean;
 }
 
 export interface UiError {
   kind: string;
   message: string;
+  /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
+  details?: string;
 }
 
 /** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
@@ -119,6 +137,7 @@ export function macName(p: Project): string {
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
+  if (withoutAgents(p)) return `No agents on ${where}`;
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 
@@ -163,8 +182,8 @@ export function agentRow(a: AgentState): AgentRow {
 /** Tauri rejects with our UiError object, or a plain string for IPC failures. */
 export function toUiError(e: unknown): UiError {
   if (e && typeof e === "object" && "message" in e) {
-    const o = e as { kind?: unknown; message?: unknown };
-    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+    const o = e as { kind?: unknown; message?: unknown; details?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message), ...(typeof o.details === "string" ? { details: o.details } : {}) };
   }
   return { kind: "failed", message: String(e) };
 }
@@ -225,12 +244,17 @@ export function plainWords(call: (cmd: string, args: Record<string, unknown>) =>
   const raw = toUiError(e);
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
-  const line = `the window left out: ${raw.kind}: ${raw.message}`;
-  if (!raw.message.endsWith(words) && !`${raw.message}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
-    leftOut.set(line, Date.now());
-    void (async () => call("log_ui", { line }))().catch(() => {});
-  }
+  const said = raw.details ?? raw.message;
+  if (!said.endsWith(words) && !`${said}.`.endsWith(words)) logLeftOut(call, raw.kind, said);
   return words;
+}
+
+/** Puts a tool's text the window doesn't show in the app's log, which Report a problem reads. */
+export function logLeftOut(call: Parameters<typeof plainWords>[0], kind: string, said: string): void {
+  const line = `the window left out: ${kind}: ${said}`;
+  if (Date.now() - (leftOut.get(line) ?? 0) < 60_000) return;
+  leftOut.set(line, Date.now());
+  void (async () => call("log_ui", { line }))().catch(() => {});
 }
 
 /** `plainWords` as a sentence of its own, with no "Couldn't …: " before it. */

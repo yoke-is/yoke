@@ -41,6 +41,8 @@ try {
   await card.click();
   const start = page.locator('.drawer button.start-task');
   await start.waitFor();
+  // A card opens on what the Board has of it, and its full read moves the rows once as it lands.
+  await page.waitForFunction(() => !document.querySelector('.drawer :is(.task-updating, .task-from-list)'));
   assert.equal(await start.isDisabled(), true, 'Start now greyed with nobody Responsible');
   await page.locator('.drawer .start-why', { hasText: 'Pick who is Responsible to start it.' }).waitFor();
   await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-greyed.png` });

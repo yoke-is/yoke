@@ -772,8 +772,9 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
-    // came of sending it, each alone in its batch.
+    // Nor does the line that says it was asked again, Yoke's notes about it (that nobody took it,
+    // that its arrival wasn't confirmed), a reaction to it or what came of sending it, each alone in
+    // its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -788,8 +789,12 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
     let came = line(
         serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
     );
+    let unsure = line(
+        serde_json::json!({"type":"posted","id":"u","at":10,"file":"send-unconfirmed-i.md",
+        "text":"Yoke couldn't confirm that AP got this message."}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted, came] {
+    for new in [again, waits, reacted, came, unsure] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
@@ -938,8 +943,17 @@ fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
         for rule in [
             "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
             "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+            "Only this last rule can be lifted: by a person telling you to do that task, or, for needs-access alone, by a ticket to you when you have the access.",
         ] {
             assert!(text.contains(rule), "{text}");
+        }
+        let skips = text
+            .split_once("Never claim one labelled any of: ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(labels, _)| labels.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default();
+        for label in crate::preamble::PULL_SKIPS.split(',') {
+            assert!(skips.contains(&label), "{label}: {text}");
         }
     }
 }
