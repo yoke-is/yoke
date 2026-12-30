@@ -158,8 +158,13 @@ pub(super) fn has_researcher(b: &KitchenBridge, project: &Project) -> bool {
         return false;
     }
     let host = &project.kitchen.host;
-    Reserved::read_within(b, host, MESSAGE_WAITS)
-        .is_ok_and(|kept| (roster.agents.iter()).any(|a| !kept.has(&roster.kitchen_id, &a.name)))
+    match Reserved::read_within(b, host, MESSAGE_WAITS) {
+        Ok(kept) => (roster.agents.iter()).any(|a| !kept.has(&roster.kitchen_id, &a.name)),
+        Err(e) => {
+            crate::applog::write(&format!("The lead gets no researcher to hand to: {e}"));
+            false
+        }
+    }
 }
 
 /// A researcher that isn't held or paused.
