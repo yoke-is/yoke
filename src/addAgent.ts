@@ -159,22 +159,25 @@ export function modelText(model?: string | null, effort?: string | null): string
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
 
-/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
-export type GuestHire = { state: "added" | "waiting"; name: string };
+/** What an Owner guest's `guest_hire` came to: started, starting by itself, or waiting for the
+ *  host's Approve, which an older Yoke on their Mac asks for. */
+export type GuestHire = { state: "added" | "starting" | "waiting"; name: string };
 
-/** An Owner guest's new agent the host kept for their Approve, and how it went. */
-export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
+/** An Owner guest's new agent the host kept until it starts, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "starting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
-  if (x.state === "room") return `The owner approved ${x.name}. It waits for room on their Mac and starts by itself.`;
-  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
+  if (x.state === "starting") return `${x.name} is starting on the owner's Mac.`;
+  if (x.state === "room") return `${x.name} waits for room on the owner's Mac and starts by itself.`;
+  if (x.state === "added") return `Added ${x.name} on the owner's Mac. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
 export function guestHireText(r: GuestHire): string {
+  if (r.state === "starting") return `${r.name} starts by itself on the owner's Mac. How it went shows here.`;
   return r.state === "added"
     ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
     : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;

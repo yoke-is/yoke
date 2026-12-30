@@ -1,4 +1,4 @@
-//! An Owner's new agent from the host's Approve to its answer: queued behind the one now
+//! An Owner's new agent from their ask, or the host's Approve, to its answer: queued behind the one now
 //! starting, starting, then added, or failed and kept for the host's Retry or Deny. One that finds
 //! no room on the Mac waits for it and starts by itself.
 
@@ -18,7 +18,7 @@ pub(super) const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// What the asker's Yoke is told of one that waits for room: it knows it by these words.
 pub const WAITS_FOR_ROOM: &str =
     "The owner's Mac has no room for another agent yet. It starts by itself when there is room";
-/// How long the host's window shows that an agent was added.
+/// How long the host's window shows that an agent they approved was added.
 const ADDED_FOR: u64 = 60_000;
 
 /// A start that hadn't answered after `PATIENCE`.
@@ -124,15 +124,23 @@ pub enum HireStart {
     },
 }
 
-/// An Owner's new agent that started on the host's Approve, for the host's window.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// An Owner's new agent that started, for the host's window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddedHire {
     pub member: String,
     pub id: String,
     pub name: String,
     /// When, in ms since the epoch.
     pub at: u64,
+    /// The host didn't approve it, so it stays listed until they dismiss it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
 }
+
+/// What the asker's Yoke is told of one that needs no Approve: it knows it by these words.
+pub const STARTS_ITSELF: &str = "It starts by itself, with nobody to ask";
+/// How many agents that started unasked the host's window lists, the newest ones.
+const ADDED_KEPT: usize = 50;
 
 /// A look at whether the Mac has room for the agents that wait for it.
 pub(super) struct Look {
@@ -142,6 +150,11 @@ pub(super) struct Look {
 }
 
 impl Held {
+    /// Whether it is a new agent with nobody left to ask: starting, or in line to.
+    pub(super) fn starts_itself(&self) -> bool {
+        self.hire.is_some() && (self.is_starting() || self.approved.is_some())
+    }
+
     pub(super) fn waits_for_room(&self) -> bool {
         self.hire.as_ref().is_some_and(|x| x.no_room)
     }
@@ -261,6 +274,29 @@ impl HostRoom {
         }));
     }
 
+    /// Let `member`'s new agent `id`, just held, go without the host's Approve. One whose approval
+    /// can't be entered in the audit log stays for the host.
+    pub(super) fn start_unasked(&mut self, member: &str, id: &str, sous: &dyn Sous) -> Vec<Frame> {
+        let at = (self.room.held.iter()).position(|h| h.member == member && h.id == id);
+        let (Some(at), Some(m)) = (at, self.member(member).cloned()) else {
+            return Vec::new();
+        };
+        if let Some(x) = &mut self.room.held[at].hire {
+            x.unasked = true;
+        }
+        let h = self.room.held[at].clone();
+        let approval = Approval::Rule {
+            by: sous.host_name(),
+            rule: "an Admin asked to add it".into(),
+        };
+        let (sent, done) = self.approve_hire(&m, &h, approval, sous);
+        self.persist();
+        let error = done.is_ok().then(|| STARTS_ITSELF.to_string());
+        let mut frames = vec![self.ack(id, &Ack::Held { error })];
+        frames.extend(sent);
+        frames
+    }
+
     /// The host approved `h`, `m`'s new agent (or it is its turn): started now, or kept as
     /// approved until it can be. Approving one already queued or starting changes nothing.
     pub(super) fn approve_hire(
@@ -273,6 +309,12 @@ impl HostRoom {
         let Some(x) = h.hire.as_ref().filter(|_| !h.is_starting()) else {
             return (Vec::new(), Ok(()));
         };
+        if matches!(approval, Approval::ApprovedBy { .. }) {
+            let held = self.room.held.iter_mut();
+            for x in held.filter(|x| x.member == h.member && x.id == h.id) {
+                x.hire.iter_mut().for_each(|x| x.unasked = false);
+            }
+        }
         // A late start may still finish: wait for it again rather than start another.
         let late = |s: &&mut super::Hiring| s.member == h.member && s.id == h.id;
         if let Some(s) = self.hiring.iter_mut().find(late) {
@@ -338,13 +380,17 @@ impl HostRoom {
     }
 
     /// Settle the new agents whose start has finished or run out of `PATIENCE`. One the host
-    /// approved that didn't start goes back to the host; any other is answered.
+    /// approved that didn't start goes back to the host, as does one that hasn't answered; any
+    /// other is answered.
     pub(super) fn hired(&mut self) -> Vec<Frame> {
         let mut frames = Vec::new();
         for mut h in std::mem::take(&mut self.hiring) {
             let outcome = h.outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
             let kept = (self.room.held.iter()).find(|x| x.member == h.member && x.id == h.id);
             let (held, approved) = (kept.is_some(), kept.is_some_and(|x| x.approved.is_some()));
+            let unasked = kept
+                .and_then(|x| x.hire.as_ref())
+                .is_some_and(|x| x.unasked);
             let unanswered = outcome.is_none();
             let done = match outcome {
                 None if h.late || h.since.elapsed() < self.hire_patience => {
@@ -361,7 +407,7 @@ impl HostRoom {
                     let (at, room) = (Instant::now(), Arc::default());
                     self.look = Some(Look { at, room });
                 }
-                Err(error) if held => {
+                Err(error) if held && (unanswered || !unasked) => {
                     let failed = HireStart::Failed {
                         error: error.clone(),
                     };
@@ -381,13 +427,19 @@ impl HostRoom {
                     if done.is_ok() {
                         // Everyone in the room sees the new agent at the next round.
                         self.room.snapshots.remove("agents");
-                        if held {
-                            self.added.push(AddedHire {
-                                member: h.member.clone(),
-                                id: h.id.clone(),
-                                name: h.name.clone(),
-                                at: crate::chat::now_ms(),
-                            });
+                        let added = AddedHire {
+                            member: h.member.clone(),
+                            id: h.id.clone(),
+                            name: h.name.clone(),
+                            at: crate::chat::now_ms(),
+                            unasked,
+                        };
+                        if unasked {
+                            self.room.added.push(added);
+                            let old = self.room.added.len().saturating_sub(ADDED_KEPT);
+                            self.room.added.drain(..old);
+                        } else if held {
+                            self.added.push(added);
                         }
                     }
                     let done = done.map(|()| Answer::Hired(h.name.clone()));
@@ -402,10 +454,24 @@ impl HostRoom {
         frames
     }
 
-    /// The new agents added on the host's Approve within the last minute.
+    /// The new agents added on the host's Approve within the last minute, and those that started
+    /// without it and the host hasn't dismissed.
     pub fn added_hires(&self) -> Vec<AddedHire> {
         let since = crate::chat::now_ms().saturating_sub(ADDED_FOR);
-        (self.added.iter().filter(|a| a.at > since).cloned()).collect()
+        let approved = self.added.iter().filter(|a| a.at > since);
+        approved.chain(&self.room.added).cloned().collect()
+    }
+
+    /// Take `member`'s agent `id`, which started unasked, off the host's list; false when it
+    /// isn't on it.
+    pub(super) fn dismiss_added(&mut self, member: &str, id: &str) -> bool {
+        let before = self.room.added.len();
+        (self.room.added).retain(|a| !(a.member == member && a.id == id));
+        let gone = self.room.added.len() < before;
+        if gone {
+            self.persist();
+        }
+        gone
     }
 
     /// Whether a new agent's state changed since this was last asked, so the window reads it.
@@ -918,6 +984,134 @@ exec "$d/ssh-rig" "$@" < "$in"
         let told = &h.room.done.iter().find(|d| d.id == "ask-wren").unwrap().ack;
         let error = OWNERS_HIRE.to_string();
         assert_eq!(told, &Ack::Refused { error });
+    }
+
+    /// `m1` asks for a new agent `name`, as `on_ask` takes it in.
+    fn ask(h: &mut HostRoom, sous: &FakeSous, name: &str) -> Vec<Frame> {
+        let id = format!("ask-{name}");
+        let reply = RoomKey::random();
+        h.hold_hire("m1", &id, &reply, name, "claude").unwrap();
+        h.start_unasked("m1", &id, sous)
+    }
+
+    #[test]
+    fn an_admins_new_agents_start_unasked_and_stay_listed_until_the_host_dismisses_them() {
+        let d = tempfile::tempdir().unwrap();
+        // Robin was asked for before, and waits for the host's Approve.
+        let (mut h, sous) = waiting(d.path(), &["robin"]);
+        ask(&mut h, &sous, "finch");
+        ask(&mut h, &sous, "wren");
+        let robin = row("robin", "waiting");
+        assert_eq!(
+            shown(&h),
+            [
+                robin.clone(),
+                row("finch", "starting"),
+                row("wren", "queued")
+            ]
+        );
+        for _ in 0..2 {
+            answer(&sous, 0, Ok(()));
+            round(&mut h, &sous);
+        }
+        round(&mut h, &sous);
+        assert_eq!(shown(&h), [robin], "the one held before still waits");
+        assert_eq!(started(&sous), ["finch", "wren"]);
+        // Listed after a restart too, however long ago it was.
+        h.room.added[0].at = 1;
+        h.persist();
+        let project = h.room.project.clone();
+        drop(h);
+        let mut h = HostRoom::load(d.path(), &project).unwrap().unwrap();
+        assert_eq!(added(&h), ["finch", "wren"]);
+        assert!(h
+            .added_hires()
+            .iter()
+            .all(|a| a.unasked && a.member == "m1"));
+        h.discard("m1", "ask-finch", &sous).1.unwrap();
+        assert_eq!(added(&h), ["wren"]);
+        let again = h.discard("m1", "ask-finch", &sous).1;
+        assert_eq!(again, Err(super::super::NO_LONGER_WAITING.to_string()));
+        // The audit log has who asked, and that nobody pressed Approve.
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let said: Vec<_> = (log.entries.iter())
+            .filter(|e| e.agent.as_deref() == Some("finch"))
+            .map(|e| e.action.as_str())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Nadia asked to add finch",
+                "Approved automatically: an Admin asked to add it"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_mac_keeps_an_unasked_agent_in_line_and_starts_it_when_room_frees() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        h.look_every = Duration::ZERO;
+        sous.full.set(Some(crate::autoscale::NO_ROOM));
+        ask(&mut h, &sous, "finch");
+        (0..3).for_each(|_| drop(round(&mut h, &sous)));
+        assert_eq!(shown(&h), [row("finch", "room")]);
+        assert!(started(&sous).is_empty());
+        sous.full.set(None);
+        (0..3).for_each(|_| drop(round(&mut h, &sous)));
+        assert_eq!(shown(&h), [row("finch", "starting")]);
+        assert_eq!(started(&sous), ["finch"]);
+    }
+
+    #[test]
+    fn an_unasked_start_that_fails_is_answered_and_one_that_says_nothing_is_the_hosts() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        ask(&mut h, &sous, "finch");
+        answer(&sous, 0, Err("signed out".into()));
+        round(&mut h, &sous);
+        assert!(h.room.held.is_empty() && added(&h).is_empty());
+        let error = "signed out".to_string();
+        assert_eq!(told(&h, "finch"), Some(Ack::Refused { error }));
+        // Unanswered: the host sees it, and their Retry makes it one they approved.
+        ask(&mut h, &sous, "wren");
+        h.hire_patience = Duration::ZERO;
+        h.tick(&sous, false);
+        h.hire_patience = PATIENCE;
+        let late = format!("failed: {HIRE_NO_ANSWER}");
+        assert_eq!(shown(&h), [row("wren", &late)]);
+        approve(&mut h, &sous, "wren").unwrap();
+        answer(&sous, 0, Err("signed out".into()));
+        round(&mut h, &sous);
+        assert_eq!(shown(&h), [row("wren", "failed: signed out")]);
+    }
+
+    #[test]
+    fn everything_stopped_or_a_lost_role_keeps_an_unasked_agent_from_starting() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        let stopped = d.path().join(crate::stop::FILE);
+        std::fs::write(&stopped, "{}").unwrap();
+        ask(&mut h, &sous, "finch");
+        round(&mut h, &sous);
+        assert_eq!(shown(&h), [row("finch", "queued")]);
+        h.room.members[0].role = RoomRole::Collaborator;
+        std::fs::remove_file(&stopped).unwrap();
+        round(&mut h, &sous);
+        assert!(h.room.held.is_empty() && started(&sous).is_empty());
+    }
+
+    #[test]
+    fn an_unasked_agent_whose_approval_cant_be_logged_waits_for_the_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &["finch"]);
+        let log = crate::audit::path(d.path(), "P").unwrap();
+        std::fs::rename(&log, d.path().join("aside")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        h.start_unasked("m1", "ask-finch", &sous);
+        round(&mut h, &sous);
+        assert_eq!(shown(&h), [row("finch", "waiting")]);
+        assert!(started(&sous).is_empty());
     }
 
     #[test]

@@ -74,6 +74,8 @@
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
 //                       access=owner so do the agents Sam adds
+//   startedhire         with members: an admitted Owner's new agent Wren started without the host's Approve;
+//                       the Inbox lists it with Retire and Dismiss
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve.
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
@@ -421,6 +423,9 @@ if (params.has("members"))
 // `&held`: an admitted member's message to a named agent waits for the host's Approve too.
 if (params.has("members") && params.has("held"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-sam-1", text: "@AD can you draft the release notes for v0.2 from the merged PRs?", cook: "AD", held_at: Date.now() - 12 * 60_000 });
+// `&startedhire`: an admitted Owner's new agent started unasked, and is listed until dismissed.
+if (params.has("members") && params.has("startedhire"))
+  (rooms.get("01SEEDLOCAL") as { added?: unknown[] }).added = [{ member: "m0", id: "started-hire-1", name: "wren", at: Date.now() - 4 * 60_000, unasked: true }];
 // `&heldhire`: an admitted Owner's new agent waits for the host's Approve.
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
@@ -1096,7 +1101,7 @@ const mockRegistry = (id: string) => ({ project_id: id, revision: 0, repositorie
   storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } });
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
-const guestHires: { id: string; name: string; state: "waiting" | "room" }[] = [];
+const guestHires: { id: string; name: string; state: "waiting" | "starting" | "room" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
 const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
@@ -3317,10 +3322,11 @@ mockIPC(async (cmd, args) => {
       const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
       if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
       if (params.has("held")) {
-        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: params.get("held") === "room" ? "room" : "waiting" });
+        const state = (["starting", "room"] as const).find((s) => s === params.get("held")) ?? "waiting";
+        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state });
         // The host's answer reaches the real guest as a room frame, and the room loop then fires guest-changed.
         void emit("guest-changed", null);
-        return { state: "waiting", name: a.name };
+        return { state: state === "waiting" ? state : "starting", name: a.name };
       }
       hiredCooks.push({ name: a.name, backend: a.backend, swarm });
       registerMockAgent(a.id, a.name, a.backend);
@@ -3448,6 +3454,8 @@ mockIPC(async (cmd, args) => {
       // Approve and Deny answer a held request, which then stops waiting.
       const held = r as { held?: { member: string; id: string }[] } | undefined;
       if (held?.held && (a.act === "approve" || a.act === "discard") && !queuesHire(a)) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
+      const listed = held as { added?: { member: string; id: string }[] } | undefined;
+      if (listed?.added && a.act === "discard") listed.added = listed.added.filter((m) => !(m.member === a.member && m.id === a.msg));
       // As HostRoom::remove_agent: the host's Remove of an Owner's approved agent.
       const owned = r as { owner_agents?: { member: string; name: string; waiting?: boolean }[] } | undefined;
       if (a.act === "stop_agent") ownerAgentCalls.push(["stop", a.member, a.agent]);

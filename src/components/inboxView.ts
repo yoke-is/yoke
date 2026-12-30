@@ -1,5 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { conciergeName } from "../agentLogic";
+import { conciergeName, retireQuestion } from "../agentLogic";
+import { retireAgent } from "../agents";
+import { trashButton } from "./trash";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
@@ -31,7 +33,7 @@ import { beadKind, inboxKindIcon } from "./inboxKind";
 import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
-import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
+import { addedHires, answerHeld, dismissAdded, heldRequests, type HeldRequest } from "../room";
 import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
@@ -426,6 +428,28 @@ function answerRequest(x: HeldRequest, approve: boolean) {
   });
 }
 
+/** Retire and Dismiss for an agent that started without the host's Approve, and why one failed. */
+function addedActions({ project, added }: ReturnType<typeof addedHires>[number]): HTMLElement[] {
+  const key = `${project.id} ${added.member} ${added.id}`;
+  const settle = async (act: () => Promise<string | null>) => {
+    const why = await act();
+    if (why) requestErrors.set(key, why);
+    else requestErrors.delete(key);
+    render();
+  };
+  const st = state.status.get(project.id);
+  const agent = typeof st === "object" && "agents" in st ? st.agents.find((a) => a.name === added.name) : undefined;
+  const question = retireQuestion(added.name, agent ?? { state: "idle", active: null }, undefined);
+  const retire = trashButton(`retire-added:${key}`, `Retire ${added.name}`, question, "Retire", () => settle(async () => {
+    const e = await retireAgent(project.id, added.name, true);
+    return e ? `Couldn't retire ${added.name}: ${e.message}` : dismissAdded(project, added);
+  }), "Retire");
+  const dismiss = button("Dismiss", () => void settle(() => dismissAdded(project, added)), "link");
+  dismiss.title = `Take this off your Inbox; ${added.name} goes on working`;
+  const why = requestErrors.get(key);
+  return [h("span", { class: "inbox-request-actions" }, retire, dismiss), ...(why ? [h("p", { class: "room-note", role: "alert" }, why)] : [])];
+}
+
 function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null {
   // A request has no priority to filter by and waits on the host's Approve, so only the project
   // filter applies: a priority filter never hides one.
@@ -487,7 +511,8 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       priorityIcon(null),
       h("span", { class: "inbox-project" }, x.project.name),
       h("span", { class: "inbox-who" }, `${x.who} → a new agent`),
-      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
+      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, x.added.unasked ? `Added ${x.added.name} ${ago(x.added.at, Date.now())}, without asking you. It runs on your Mac and your agent login.` : `Added ${x.added.name}.`),
+      ...(x.added.unasked ? addedActions(x) : []),
     ))),
   );
 }
