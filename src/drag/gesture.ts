@@ -1,8 +1,9 @@
 // Drag on empty space (the arrow cursor) to draw a dotted box. On release,
 // the viewer shows the image of that region. Its Chat button opens the popover. A
-// press that moves no more than DRAG_PX is an ordinary click. A press on text
-// (the I-beam) selects text, and one on something draggable (a board card, a
-// pane edge: the grab hand) drags it. Text selection copies locally and offers
+// press that moves no more than DRAG_PX is an ordinary click. A press in an
+// element that holds text selects text, also beside its words (⌥ draws the box
+// there), and one on something draggable (a board card, a pane edge: the grab
+// hand) drags it. Text selection copies locally and offers
 // an explicit Ask action. Esc or a click outside cancels.
 import "./drag.css";
 import { call, selectedProject, state } from "../app";
@@ -13,6 +14,7 @@ import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
+import { bugReport, conciergeUp } from "../help";
 import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chat } from "../chat";
@@ -20,11 +22,17 @@ import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
-import { guestHere, isGuestIn } from "../role";
+import { guestHere, isGuestIn, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
+
+/** Why neither a box nor selected words over something only the host sees can be asked about. */
+const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
+  // A paste stays open when the window goes to another project: its words are still the first one's.
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  if (paste && paste.dataset.askProject !== project) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
@@ -82,7 +90,8 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
     const range = document.createRange();
     range.selectNodeContents(n);
     const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
-    runs.push({ text: n.textContent, rects });
+    // The whole address of a link that draws it in short.
+    runs.push({ text: (parent.querySelector(":scope > .link-unseen") ? parent : n).textContent!, rects });
   }
   return textUnder(runs, sel, max);
 }
@@ -137,14 +146,16 @@ export function installDragToChat(): void {
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
-  /** Esc ended a drag with the button still down: its release mustn't click. */
+  /** Esc or a right-click ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
-    if (!project || !inAskScope(origin, project.id) || selectsHostOnly(origin, text)) return null;
+    if (!project) return "Open a project to ask about this";
+    if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
+    if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
       if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;
@@ -162,7 +173,7 @@ export function installDragToChat(): void {
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
       void import("../components/composer").then(({ replyQuoting }) => {
-        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message.split("#")[0]);
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
   });
@@ -230,7 +241,7 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
-    if (coversHostOnly(sel)) return captureFailed(outline, "Only you see some of this, so it can't go in a message");
+    if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
@@ -252,19 +263,29 @@ export function installDragToChat(): void {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
+      const imageOnly = () => contextBlock([{ kind: "region", text: "Sketch on the selected image" }], location);
+      const ask = (shown: string, asks: "concierge" | "help") => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
         if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
-        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const context = block ?? imageOnly();
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;
-        }, attachment);
+        }, attachment, "selection", asks);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
+      };
+      const report = bugReport();
+      openViewer({ name: "Selection", picture }, opener, {
+        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
+        // Help is the Concierge's to answer: with none running, there is no one to ask.
+        ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
+        ...(report && { bug: (shown: string) => {
+          if (stillHere()) report(p, { context: block ?? contextBlock([{ kind: "region", text: "A part of the window with no text" }], location), picture: shown });
+        } }),
+      });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {
@@ -286,7 +307,7 @@ export function installDragToChat(): void {
     "pointerdown",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
+      // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       capture = null;
       drawing?.remove();
@@ -296,7 +317,7 @@ export function installDragToChat(): void {
       const project = selectedProject();
       if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
-      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY)) return;
+      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
       if (!startsAsk(target, e.altKey)) return;
       start = { x: e.clientX, y: e.clientY, project: project.id };
     },
@@ -341,6 +362,18 @@ export function installDragToChat(): void {
       swallowClick();
       const p = selectedProject();
       if (p?.id === project) void showSelection(p, sel, kept);
+    },
+    true,
+  );
+
+  // A right-click during the drag. WebKit's context menu takes the release, so no pointerup ends it; a
+  // release that does come does nothing, as after Esc.
+  window.addEventListener(
+    "contextmenu",
+    () => {
+      if (!start) return;
+      endDrag();
+      cancelled = true;
     },
     true,
   );

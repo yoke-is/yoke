@@ -53,7 +53,8 @@ pub fn transcribe_piece(pcm: &str) -> Result<String, (&'static str, String)> {
         ));
     }
     let (paths, decoder) = engine::prepare(&root, &|_| {}).map_err(|m| ("model", m.to_string()))?;
-    let mut vad = transcribe::VadSession::new(&paths).map_err(|m| ("model", m))?;
+    let mut vad =
+        transcribe::VadSession::new(&paths).map_err(|m| ("model", model::cant_open(m)))?;
     let mut segments = vad.accept(&samples);
     segments.extend(vad.finalize());
     Ok(words(segments, |s| decoder.transcribe(s)))

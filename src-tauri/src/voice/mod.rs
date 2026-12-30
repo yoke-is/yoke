@@ -93,11 +93,15 @@ fn err(kind: &str, message: impl Into<String>) -> UiError {
     }
 }
 
+fn cant_open(why: String) -> UiError {
+    err("model", model::cant_open(why))
+}
+
 fn emit(app: &AppHandle, ev: UiEvent) {
     let _ = app.emit(EVENT, ev);
 }
 
-/// Progress callback that emits at most every 100 ms (plus the last tick of each stage).
+/// Progress callback that emits at most every 100 ms (plus the last tick).
 fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
     let last: Mutex<Option<Instant>> = Mutex::new(None);
     move |p: model::Progress| {
@@ -108,7 +112,7 @@ fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
             emit(
                 &app,
                 UiEvent::Other(OtherEvent::ModelProgress {
-                    stage: p.stage.as_str(),
+                    stage: "download",
                     done: p.done,
                     total: p.total,
                 }),
@@ -227,8 +231,7 @@ fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiEr
         let (data, models) = (crate::store::Store::default_dir(), model::default_root());
         Arc::new(move |segment: &[f32]| speaker::check(&data, &models, segment)) as engine::Checker
     });
-    let mut pipeline =
-        Pipeline::with_checker(&paths, decoder, sink, checker).map_err(|m| err("model", m))?;
+    let mut pipeline = Pipeline::with_checker(&paths, decoder, sink, checker).map_err(cant_open)?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
     let capture = capture::Capture::start_shaped(
@@ -425,8 +428,8 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
     }
     let paths = model::model_paths(&models);
     speaker::ensure_model(&models).map_err(|m| err("model", m))?;
-    let extractor = speaker::shared_extractor(&models).map_err(|m| err("model", m))?;
-    let mut vad = transcribe::VadSession::new(&paths).map_err(|m| err("model", m))?;
+    let extractor = speaker::shared_extractor(&models).map_err(cant_open)?;
+    let mut vad = transcribe::VadSession::new(&paths).map_err(cant_open)?;
     let _enrolling = Enrolling::start();
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
     let failure: Arc<Mutex<Option<String>>> = Arc::default();

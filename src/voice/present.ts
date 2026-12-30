@@ -32,8 +32,6 @@ export const MODE_LABEL: Record<Exclude<Mode, "ptt">, string> = { send: "Send", 
 
 const STAGE_LABEL = {
   download: "Downloading speech model",
-  unpack: "Unpacking speech model",
-  verify: "Checking speech model",
   load: "Loading speech model",
 } as const;
 
