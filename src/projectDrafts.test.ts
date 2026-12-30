@@ -206,6 +206,12 @@ it("a saved deployment note's form closes when the project can't be inspected ag
   await tick();
   await tick();
   expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open).toBe(false);
+  form.dispatchEvent(new Event("toggle")); // The replaced form's own can come after that.
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open).toBe(false);
+  const shown = s.box(".deploy-note-write") as unknown as HTMLDetailsElement;
+  shown.open = true;
+  shown.dispatchEvent(new Event("toggle"));
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open, "opened by hand").toBe(true);
 });
 
 it("the deployment note can't be changed while it is being saved, and can when that fails", async () => {

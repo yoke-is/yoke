@@ -171,7 +171,8 @@ function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
-  form.addEventListener("toggle", () => (state.writing = form.open));
+  // One drawn open says so a moment later, when it may have been replaced.
+  form.addEventListener("toggle", () => { if (form.isConnected) state.writing = form.open; });
   return form;
 }
 /** Each project's note and Concierge reply as last drawn. */
