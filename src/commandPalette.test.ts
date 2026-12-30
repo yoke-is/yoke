@@ -52,6 +52,14 @@ it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores fo
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
   key("k", { ctrlKey: true }); expect(input()).toBeNull();
 });
+it("closes on Escape before a listener added to the window later, as a sketch's search adds one", () => {
+  const behind = vi.fn((e: KeyboardEvent) => e.stopPropagation()); window.addEventListener("keydown", behind, true);
+  try {
+    openCommandPalette(); key("Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(behind).not.toHaveBeenCalled();
+    key("Escape"); expect(behind).toHaveBeenCalledOnce();
+  } finally { window.removeEventListener("keydown", behind, true); }
+});
 it("searches both projects' task titles and opens the task after switching projects", async () => {
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
   search("remote repair"); let selectedAtOpen = ""; routes.openBead.mockImplementation(() => { selectedAtOpen = app.state.selected; });

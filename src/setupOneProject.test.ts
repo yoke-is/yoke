@@ -52,8 +52,9 @@ afterEach(async () => {
 });
 
 const buttons = () => [...setupView().querySelectorAll<HTMLButtonElement>(".actions button")];
-/** Setup's main button, which finishes it. */
-const finish = () => setupView().querySelector<HTMLButtonElement>(".actions .btn")!;
+/** The main button of setup's last row, which finishes it. */
+const finish = () => [...setupView().querySelectorAll(".actions")].at(-1)!.querySelector<HTMLButtonElement>(".btn")!;
+const labels = () => buttons().map((b) => b.textContent);
 const names = () => made.map((p) => p.name);
 const settled = () => new Promise((r) => setTimeout(r, 20));
 const add = (name: string) => addProject({ name, folder: "", host: "local", kitchen: "" });
@@ -205,4 +206,28 @@ it("waits for the project list before offering to make one", async () => {
   expect(finish().disabled).toBe(true);
   await loadProjects();
   expect(finish().disabled).toBe(false);
+});
+
+it("a project made without agents is the one setup keeps: it opens it or starts its agents, and makes no other", async () => {
+  made = [{ ...project("Launch"), kitchen: { host: "local", name: "no-swarm:launch" } }];
+  await loadProjects();
+  await startSetup();
+  expect(labels()).toEqual(["Open Launch", "Start agents in Launch", "Skip"]);
+  // Why they didn't start still shows, though the project is there.
+  const now = invoke.getMockImplementation()!;
+  invoke.mockImplementation((cmd: string, a: object) => (cmd === "give_own_team" ? Promise.reject({ kind: "failed", message: "Claude is signed out." }) : now(cmd, a)));
+  buttons().find((b) => b.textContent === "Start agents in Launch")!.click();
+  await settled();
+  expect(setupView().querySelector(".error")!.textContent).toBe("Starting agents in Launch: Claude is signed out.");
+  expect(names()).toEqual(["Launch"]);
+});
+
+it("offers a project without agents only while there is none, once the list is read", async () => {
+  await startSetup();
+  const make = () => buttons().find((b) => b.textContent === "Make a project without agents");
+  expect(make()!.disabled).toBe(true);
+  await loadProjects();
+  expect(make()!.disabled).toBe(false);
+  await add("Launch");
+  expect(make()).toBeUndefined();
 });
