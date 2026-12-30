@@ -139,6 +139,8 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
     const el = draw(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
     expect(by(el)).toEqual(["Dragon"]);
     expect(face(el)).toMatch(/Claude/);
+    // The lead's face stays on what it wrote under an earlier name.
+    expect(face(draw(reply("front-m1", false, "Passing it on.", { from: "Phoenix" })))).toMatch(/Claude/);
     expect(lines(el)).toEqual(["eng1 isn't in this project's swarm any more"]);
     // It doesn't say that whoever the lead gave the message on to has found the answer.
     stands({ stage: "sent", to: "sous", given: { to: "researcher-1", since: at } });
