@@ -520,7 +520,8 @@ impl Lead<'_> {
         const STOPPED: &str =
             "Everything is stopped, so the lead isn't running. Resume starts it again.";
         // Resume opens each project's agents again, which puts the lead back on its old login.
-        const START_IT: &str = "Stop everything, then Resume, to start it again.";
+        const START_IT: &str =
+            "Its saved conversation was kept. File a ticket from Help to finish recovery safely.";
         let gone = self.wait(self.waits.gone, |l| {
             l.phase.as_deref() == Some("failed") && l.execution == replaced && !l.alive
         });
@@ -539,13 +540,25 @@ impl Lead<'_> {
             );
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
-        let reopened =
-            self.unless_stopped(|| self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id)));
-        if let Some(Err(e)) = reopened {
-            eprintln!(
-                "yoke: starting the lead of kitchen {} again: {e}",
-                self.kitchen.name
+        if let Some(stop) = self.known.stop {
+            let reopened = crate::agents_start::bring_back_within(
+                self.b,
+                stop,
+                self.kitchen,
+                Some(&self.kitchen_id),
+                self.waits.ready,
+                &|| false,
             );
+            if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
+            {
+                return format!("Its change of account remains unfinished, so the project has no working lead. {START_IT}");
+            }
+            if !matches!(reopened, crate::agents_start::Started::Up { .. }) {
+                eprintln!(
+                    "yoke: starting the lead of kitchen {} again: {reopened:?}",
+                    self.kitchen.name
+                );
+            }
         }
         let back = self.wait(self.waits.ready, |l| {
             l.works_on(&m.from) && l.execution != replaced && l.session == before.session

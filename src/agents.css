@@ -13,6 +13,8 @@
 .agent .caret > svg { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform 0.12s; }
 .agent .caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
+/* A long name shortens; the mark beside it doesn't. */
+.agent .caret .kind { flex: none; }
 .agent .kind:empty::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
 /* The live view's header shows the agent's mark in the same colour as its row. */

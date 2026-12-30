@@ -77,6 +77,8 @@ interface SettingsData {
   lead_audit?: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  commit_sessions?: boolean;
+  commit_sessions_old_kitchen?: boolean;
   /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
   builder_index?: boolean;
   /** The Builder Index username; the API key itself never comes to the page. */
@@ -291,6 +293,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let pendingLeadAudit: boolean | null = null;
   const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
+  let pendingCommits: boolean | null = null;
   let opened = false;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
@@ -531,7 +534,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
       h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
       h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
-      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it at once, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages always start at once: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts at once, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception. Above Intern, this Mac can first ask for your Touch ID or password. One yes covers your other agents in the same project and folder too, up to that level, until Yoke's node on this Mac restarts. Without a yes, that message fails.")),
     leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
@@ -761,6 +764,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const commitsBox = h("input", { type: "checkbox", name: "commit_sessions" });
+    commitsBox.checked = pendingCommits ?? d?.commit_sessions ?? false;
+    commitsBox.disabled = d === null || pendingCommits !== null;
+    commitsBox.addEventListener("change", () => {
+      if (!d || pendingCommits !== null) return;
+      const on = commitsBox.checked;
+      pendingCommits = on;
+      commitsBox.disabled = true;
+      void save(() => call("set_commit_sessions", { on }),
+        on ? "Yoke matches your pull requests' commits to agent sessions, starting now." : "Yoke no longer matches commits to agent sessions, and deleted what it kept.",
+        () => { pendingCommits = null; });
+    });
+
     const builderBox = h("input", { type: "checkbox", name: "builder_index" });
     builderBox.checked = d?.builder_index ?? false;
     builderBox.disabled = typeof d?.builder_index !== "boolean";
@@ -953,6 +969,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Shipped chart"),
         h("label", { class: "check" }, sessionsBox, "Count agent sessions on this Mac, yours and your agents'"),
         settingsHelp("Yoke reads each session's start time, folder and message count from this Mac's agent history, never what was said. It keeps them on this Mac and shows them only on your own row of a project's Shipped chart. Turning this off deletes what it kept."),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Pull requests"),
+        h("label", { class: "check" }, commitsBox, "Match commits to agent sessions on this Mac"),
+        settingsHelp("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept."),
+        d?.commit_sessions && d.commit_sessions_old_kitchen
+          ? h("p", { class: "help", role: "status" }, "The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.")
+          : null,
       ),
       h(
         "section",
