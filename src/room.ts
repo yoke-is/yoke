@@ -7,7 +7,7 @@ import { tellAboutRequest } from "./attention";
 import { approveLabel, approveTip, denyTip, heldNews, heldTo, heldSince, hireNote, hireStep, needsHost } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
-import { controlContext, withContext } from "./context";
+import { controlContext, showsMessage, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import { onProjectReadable, projectReadable } from "./app";
 import { isRemote, refusedWhilePreparing, withoutAgents, type Project, type UiError } from "./logic";
@@ -1162,7 +1162,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     r.held.some(needsHost) ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
-      return h(
+      return showsMessage(h(
         "div",
         { class: "room-held" },
         h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
@@ -1180,7 +1180,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         hireStep(x) === "starting" ? null : tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
         hireNote(x) ? h("p", { class: "room-hire-note", role: "status" }, hireNote(x)) : null,
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
-      );
+      ), p.id);
     }),
     ...justAdded(r).map((a) => h("div", { class: "room-hire-added", role: "status" }, h("b", {}, `${nameOf(a.member)} → `), `Added ${a.name}.`)),
     note ? h("div", { ...noteAttrs, class: "room-note share-note" }, note, " ", copyInvite, copyInvite && retryControl ? " · " : null, retryControl) : null,

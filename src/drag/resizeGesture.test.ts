@@ -4,6 +4,7 @@ import { loadPanes, paneHandle } from "../components/panes";
 import { startsAsk } from "./selection";
 import { registerTextSelection } from "./textSelection";
 
+vi.mock("./sendToAgent", () => ({ selectionSender: vi.fn() }));
 vi.mock("../app", () => ({ selectedProject: () => ({ id: "p", name: "Demo" }), state: { mode: { kind: "view" }, view: "chat" } }));
 const ask = vi.fn();
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));

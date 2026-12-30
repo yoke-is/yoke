@@ -7,6 +7,7 @@ import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb,
 import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
+import { showsMessage } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { callOwner, isGuestIn } from "../role";
@@ -579,7 +580,7 @@ export function memoryView(p: Project): HTMLElement {
     (id) => guest ? null : libraryPill(p.id, id),
   );
   const body = h("div", { class: "mem-body" }, map, history);
-  return h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
+  return showsMessage(h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body), p.id);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */

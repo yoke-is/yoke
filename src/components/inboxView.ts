@@ -2,6 +2,7 @@ import { call, inboxShown, render, select, setMode, setView, state } from "../ap
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
+import { showsMessage } from "../context";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
@@ -475,7 +476,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const why = requestErrors.get(key);
       const step = hireNote(x.held);
       const since = heldSince(x.held);
-      return h(
+      return showsMessage(h(
         "li",
         { class: "inbox-request" },
         inboxKindIcon("chat"),
@@ -486,7 +487,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         h("span", { class: "inbox-request-actions" }, since && waits ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), waits ? approve : null, hireStep(x.held) === "starting" ? null : deny),
         step ? h("p", { class: "inbox-hire-note", role: "status" }, step) : null,
         why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
-      );
+      ), x.project.id);
     }), ...added.map((x) => h(
       "li",
       { class: "inbox-request" },
@@ -561,6 +562,7 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
         h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => openConversation(i), "inbox-item");
+      showsMessage(row, i.project);
       row.setAttribute("title", `Open your conversation with ${i.who}`);
       return h("li", {}, row);
     })),
@@ -756,6 +758,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
+      showsMessage(row, i.project, i.key);
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
       return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
     }));
