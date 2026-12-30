@@ -650,6 +650,12 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
 /// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
+/// The push is Dolt's own where it can be: a tracker shared through Git is kept there as Git commits,
+/// and by default a push starts that history over at 64 of them, or when it drops old files. Every
+/// Mac then sends and fetches the whole tracker again (2.2 GB for one of ours). Two settings stop
+/// that, and bd 1.2.2 ignores both, so bd pushes only where Dolt is missing or too old to have them,
+/// or where the tracker has no folder of its own on this Mac. A push Dolt fails is never handed to
+/// bd: one push by bd starts the history over for every Mac.
 pub fn pull_next() -> String {
     let order = pull_order();
     let picture = crate::progress_pictures::STEP;
@@ -665,7 +671,10 @@ t=${{YOKE_SYNC_S:-150}}; case $t in ''|0|*[!0-9]*) t=150;; esac; \
 limited() {{ \"$@\" & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
 kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
-wait $s; }}; tracker_sync() {{ limited bd dolt \"$1\" --remote origin; }}; \
+wait $s; }}; tracker_sync() {{ if [ \"$1\" = push ] && dolt config --help 2>/dev/null | grep -q 'git-remote.max-history-commits' && \
+list=$(bd where 2>/dev/null | head -n 1) && list=\"$list/embeddeddolt/$(jq -er '.dolt_database' \"$list/metadata.json\" 2>/dev/null)\" && [ -d \"$list/.dolt\" ]; then \
+(cd \"$list\" && export DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=2000 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false && limited dolt push --silent origin main); \
+else limited bd dolt \"$1\" --remote origin; fi; }}; \
 f=$(mktemp 2>/dev/null) && trap 'rm -f \"$f\"' EXIT || f=/dev/null; \
 sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
@@ -2571,6 +2580,9 @@ printf '%s' '{ready}' | command jq -r --arg x \"$x\" '($x | split(\",\")) as $s 
     /// on `broken` (`dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
     /// sync, `alone` does on a tracker with no remote, and `unlisted` on one whose remotes can't be read); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
+    /// A `broken` of `dolt-new` has a Dolt that can keep the shared history, whose pushes are printed
+    /// with their folder and settings; `dolt-refused` and `dolt-slow` break those pushes, `dolt-old`
+    /// has a Dolt without the settings, and `dolt-away` a tracker with no folder here.
     fn pull(
         ready: &str,
         taken: &str,
@@ -2638,7 +2650,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             hang = hang()
         );
         let tracker = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tracker.path().join("embeddeddolt/test")).unwrap();
+        std::fs::create_dir_all(tracker.path().join("embeddeddolt/test/.dolt")).unwrap();
         std::fs::write(
             tracker.path().join("metadata.json"),
             r#"{"dolt_database":"test"}"#,
@@ -2652,6 +2664,31 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
                 _ => "wren",
             };
             format!("{stubs}; dolt() {{ case $1 in sql) printf 'assignee\\n\"{owner}\"\\n';; fetch) return 0;; *) return 1;; esac; }}")
+        } else if let Some(kind) = broken.strip_prefix("dolt-") {
+            let help = if kind == "old" {
+                "user.name"
+            } else {
+                "git-remote.max-history-commits - maximum"
+            };
+            let push = match kind {
+                "refused" => "echo 'rejected: non-fast-forward' >&2; return 1",
+                "slow" => "sleep 30",
+                _ => "return 0",
+            };
+            // Unlike the others, these need bd to say where the tracker is.
+            let stubs = if kind == "away" {
+                stubs
+            } else {
+                stubs.replacen(
+                    "'where ')",
+                    "'where ') echo \"$TRACKER\"; return;; 'else ')",
+                    1,
+                )
+            };
+            format!(
+                "{stubs}; dolt() {{ case \"$1\" in config) echo '{help}';; \
+push) echo \"${{PWD##*/}} $DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS $DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE: dolt $*\" >> \"$BD_LOG\"; {push};; *) return 1;; esac; }}"
+            )
         } else {
             stubs
         };
@@ -2916,6 +2953,41 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             "a push goes again on top of what another Mac sent: {out}"
         );
         assert!(!out.contains("Could not send the claim on yet"), "{out}");
+    }
+
+    /// One push by bd starts the shared Git history over for every Mac, so Dolt pushes, told to
+    /// keep it, wherever it can.
+    #[test]
+    fn a_claim_is_pushed_without_starting_the_shared_history_over() {
+        let by_dolt = "test 2000 false: dolt push --silent origin main\n";
+        let by_bd = "bd dolt push --remote origin\n";
+        let (code, out) = pull(READY, "", "dolt-new", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.ends_with(&format!(
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\n{by_dolt}kitchen-ticket\n"
+            )),
+            "{out}"
+        );
+        for cannot in ["dolt-old", "dolt-away"] {
+            let (code, out) = pull(READY, "", cannot, false, false);
+            assert_eq!(code, 0, "{cannot}: {out}");
+            assert!(
+                out.ends_with(&format!("{by_bd}kitchen-ticket\n")),
+                "{cannot}: {out}"
+            );
+            assert!(!out.contains("dolt push --silent"), "{cannot}: {out}");
+        }
+        // Refused or cut off, the push is never handed to bd.
+        for (broken, why, tries) in [
+            ("dolt-refused", "(rejected: non-fast-forward)", 2),
+            ("dolt-slow", "(no answer in 1s)", 1),
+        ] {
+            let (_, out) = pull(READY, "", broken, false, false);
+            assert!(out.contains(why), "{broken}: {out}");
+            assert_eq!(out.matches(by_dolt).count(), tries, "{broken}: {out}");
+            assert!(!out.contains(by_bd), "{broken}: {out}");
+        }
     }
 
     /// A copy another Mac's change blocks may show a task that Mac holds as free, so nothing is
