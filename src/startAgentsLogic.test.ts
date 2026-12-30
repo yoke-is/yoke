@@ -18,7 +18,7 @@ const SAYS: Record<string, [string, string | null]> = {
   conversation_unreadable: ["The Concierge's saved conversation can't be read. Check that its disk is connected and that you can open its files, then try again.", null],
   not_signed_in: ["The Claude account these agents use is signed out on this Mac. Sign in, then try again. If they use an account you added to Yoke, sign in from Settings → Accounts.", "Sign in to Claude"],
   binding_mismatch: ["Claude is signed in to a different account on this Mac than the one these agents used. Sign in to that one, then try again. If they use an account you added to Yoke, sign in from Settings → Accounts.", "Sign in to Claude"],
-  binding_unknown: ["Yoke can't tell which Claude account these agents used, so it didn't guess.", null],
+  binding_unknown: ["Yoke cannot confirm the account or finish a change for this saved conversation, so it did not guess. File a ticket from Help to finish recovery safely.", null],
   version_unsupported: ["These agents were saved by a newer version of the software that runs them than this Yoke can use. Update Yoke, then try again.", "Update Yoke"],
   survivor_unknown: ["One of these agents is still running, and Yoke can't tell which. Starting them now could run it twice.", null],
   start_timed_out: ["The Concierge didn't come back within a minute, so Yoke undid the start. Try again.", null],

@@ -54,7 +54,8 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
     press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
-    resume-only) [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
+    resume-only) [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
+      [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
       cp old-account account
       echo > phase; echo true > alive; echo true > ready; echo '{"code":"resumed","attempt":"a1"}' ;;
@@ -736,6 +737,27 @@ fn a_move_kitchen_never_ends_starts_nothing_and_says_so() {
 }
 
 #[test]
+fn an_unfinished_account_change_keeps_its_conversation_and_names_the_recovery_limit() {
+    for code in ["binding_unknown", "still_exiting"] {
+        let s = Stand::new();
+        s.set("on-press", "fails");
+        s.set("refuses-resume", code);
+        let saved = s.get("session");
+        let said = s
+            .run_within(s.known(), Duration::from_secs(2), Duration::from_secs(2))
+            .unwrap_err();
+        assert!(
+            said.contains("change of account remains unfinished"),
+            "{said}"
+        );
+        assert!(said.contains("File a ticket from Help"), "{said}");
+        assert!(!said.contains("Stop everything, then Resume"));
+        assert_eq!(s.get("session"), saved);
+        assert!(s.did().iter().all(|c| c != "open"));
+    }
+}
+
+#[test]
 fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_do() {
     let s = Stand::new();
     s.set("on-press", "fails");
@@ -745,7 +767,7 @@ fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_do() {
         .unwrap_err();
     assert!(said.contains("the project has no working lead"), "{said}");
     assert!(
-        said.ends_with("Stop everything, then Resume, to start it again."),
+        said.ends_with("File a ticket from Help to finish recovery safely."),
         "{said}"
     );
 }

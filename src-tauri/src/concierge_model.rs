@@ -199,6 +199,8 @@ enum End {
     Waiting,
     /// It was asked back on its old model and hasn't been seen to come up.
     AskedBack,
+    /// A change remains unfinished and safe recovery refuses to guess.
+    Unfinished,
     Down,
     /// It is down, and wasn't asked back since everything was stopped.
     Stopped,
@@ -244,6 +246,7 @@ fn switch_within(
         End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
         End::Waiting => BridgeError::Refused(format!("{kept}so it is back on the one it had and waiting for attention. Open Agents to answer its prompt or resolve its pause.")),
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
+        End::Unfinished => BridgeError::Refused("The Concierge’s model change could not be finished safely. Its saved conversation and waiting messages are kept. File a ticket from Help to finish recovery without replacing its conversation.".into()),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
@@ -259,6 +262,7 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Kept => "it didn't start on that, so it stayed on the model it had",
         End::Waiting => "it is back on its old model and waiting for attention",
         End::AskedBack => "it didn't start on that, so it was asked back on the model it had",
+        End::Unfinished => "the change remains unfinished; safe recovery kept its saved conversation and waiting work",
         End::Down => "it didn't start on that, nor again on the model it had",
         End::Stopped => {
             "it didn't start on that, and everything was stopped before it was asked back"
@@ -397,14 +401,17 @@ fn put_back(
     {
         Started::Stopped => return End::Stopped,
         Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => true,
+        Started::Refused { code, .. }
+            if matches!(code.as_str(), "binding_unknown" | "still_exiting") =>
+        {
+            return End::Unfinished
+        }
         Started::Refused { code, .. } => matches!(
             code.as_str(),
             "lead_blocked" | "lead_paused" | "lead_not_ready"
         ),
-        Started::Mismatch { .. }
-        | Started::Unsupported
-        | Started::Failed { .. }
-        | Started::Unreachable { .. } => false,
+        Started::Unsupported => return End::Unfinished,
+        Started::Mismatch { .. } | Started::Failed { .. } | Started::Unreachable { .. } => false,
     };
     if !unstopped() {
         return End::Stopped;
@@ -744,6 +751,31 @@ mod tests {
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
+    }
+
+    #[test]
+    fn an_unfinished_change_is_not_reported_as_an_unknown_signin_or_a_restored_lead() {
+        for code in ["binding_unknown", "still_exiting"] {
+            let rig = Rig::new();
+            let p = rig.project("local", "chef", "/work/chef");
+            says(&rig, "null", false, "null");
+            answers(
+                &rig,
+                "echo '{}'",
+                &format!(
+                    r#"echo '{{"code":"{code}","text":"The change was not finished. kitchen open --resume finishes it."}}'; exit 0"#
+                ),
+            );
+            let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
+            assert!(error.contains("could not be finished safely"), "{error}");
+            assert!(error.contains("File a ticket from Help"), "{error}");
+            assert!(!error.contains("open --resume"));
+            assert!(logged(&rig, &p)
+                .last()
+                .unwrap()
+                .contains("change remains unfinished"));
+            assert!(rig.calls().iter().all(|c| c[0] != "open"));
+        }
     }
 
     #[test]

@@ -626,7 +626,8 @@ fn checked_in(st: &crate::bridge::KitchenStatus) -> bool {
 }
 
 /// Whether `k`, whose supervisor answered `st`, is still being started: a supervisor answers before
-/// its Concierge is back. Once a start has taken too long, the status itself says how it stands.
+/// its Concierge is back. After the grace period, an unchecked lead reads as a failed start.
+/// A checked-in lead or Stop clears the in-memory mark.
 fn starting(
     b: &KitchenBridge,
     stop: &crate::stop::Stop,

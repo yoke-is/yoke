@@ -1537,7 +1537,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     &f.stop,
                     &k,
                     Some("i1"),
-                    Duration::from_millis(500),
+                    Duration::from_secs(5),
                     &|| false,
                 )
             });

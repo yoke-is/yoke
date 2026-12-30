@@ -670,14 +670,31 @@ pub(crate) fn remote_folder(b: &KitchenBridge, host: &str, folder: &str) -> BRes
 }
 
 /// Prefer a running swarm, refusing to guess when the preferred folder match is ambiguous.
-/// Record its id even while it is stopped, so Start agents can identify the saved conversation.
+/// Closed entries are ignored; saved stopped conversations remain attached for safe Start agents.
 fn attach_listed(
+    b: &KitchenBridge,
+    host: &str,
     listed: &[KitchenInfo],
     matches: impl Fn(&KitchenInfo) -> bool,
 ) -> BResult<Option<KitchenInfo>> {
     let mut found: Vec<_> = listed.iter().filter(|k| matches(k)).collect();
     if found.iter().any(|k| k.running) {
         found.retain(|k| k.running);
+    } else {
+        let mut saved = Vec::new();
+        for k in found {
+            let has_saved = match b.kitchen_call(host, &k.id, &["status"]) {
+                Ok(status) => crate::bridge::parse_status(&status)?.sous().is_some(),
+                Err(e) => match crate::kitchen_revive::not_open(&e) {
+                    Some(saved) => saved,
+                    None => return Err(e),
+                },
+            };
+            if has_saved {
+                saved.push(k);
+            }
+        }
+        found = saved;
     }
     let kitchen = match found.as_slice() {
         [] => return Ok(None),
@@ -723,12 +740,12 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             .as_deref()
             .is_some_and(|cwd| (cwd == "/" && path == "/") || cwd.trim_end_matches('/') == path)
     };
-    if let Some(k) = attach_listed(&listed, |k| matches(k, folder))? {
+    if let Some(k) = attach_listed(b, host, &listed, |k| matches(k, folder))? {
         return Ok(k);
     }
     let canonical = remote_folder(b, host, folder)?;
     let canonical = canonical.as_str();
-    if let Some(k) = attach_listed(&listed, |k| matches(k, canonical))? {
+    if let Some(k) = attach_listed(b, host, &listed, |k| matches(k, canonical))? {
         return Ok(k);
     }
     let same_folder =
@@ -753,7 +770,7 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         )
     })
     .and_then(|k| {
-        attach_listed(&[k], |_| true)?.ok_or_else(|| {
+        attach_listed(b, host, &[k], |_| true)?.ok_or_else(|| {
             crate::bridge::BridgeError::Failed("The swarm's identity could not be saved.".into())
         })
     })
@@ -772,7 +789,7 @@ fn open_swarm(
 /// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
 pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     let listed = b.list_kitchens(LOCAL)?;
-    if let Some(k) = attach_listed(&listed, |k| {
+    if let Some(k) = attach_listed(b, LOCAL, &listed, |k| {
         k.cwd
             .as_deref()
             .is_some_and(|cwd| same_project_folder(LOCAL, cwd, folder))
@@ -809,7 +826,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     })?
     .ok_or_else(|| failed("the swarm started but isn't listed".into()))
     .and_then(|k| {
-        attach_listed(&[k], |_| true)?
+        attach_listed(b, LOCAL, &[k], |_| true)?
             .ok_or_else(|| failed("The swarm's identity could not be saved.".into()))
     })
 }
@@ -1916,7 +1933,7 @@ mod tests {
             }
             rig.kitchen_cases(&format!(r#"  ls) root=$(dirname "$0"); running=false; [ -e "$root/up" ] && running=true; printf '{{"operations":["resume-only","start-delivery"],"kitchens":[{{"id":"i7","name":"saved","cwd":"{folder}","running":%s}}]}}\n' "$running" ;;
   resume-only) : > "$(dirname "$0")/up"; echo '{{"code":"resumed","attempt":"a7"}}' ;;
-  status) [ -e "$(dirname "$0")/up" ] || exit 1; echo '{{"kitchen_id":"i7","agents":[{{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true}}]}}' ;;
+  status) [ -e "$(dirname "$0")/up" ] || {{ echo 'ERR_KITCHEN supervisor unavailable: kitchen saved is not open; run kitchen open --resume' >&2; exit 1; }}; echo '{{"kitchen_id":"i7","agents":[{{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true}}]}}' ;;
   start-delivery) echo '{{"code":"released"}}' ;;"#));
             let project = open_named_on(&rig.bridge, host, &folder, "Saved project").unwrap();
             assert_eq!(project.kitchen.name, "saved");
@@ -1948,7 +1965,8 @@ mod tests {
             let folder = rig.dir.path().join("second");
             std::fs::create_dir(&folder).unwrap();
             let folder = folder.display().to_string();
-            rig.kitchen_cases(&format!(r#"  ls) echo '{{"kitchens":[{{"id":"i2","name":"app","cwd":"{folder}","running":false}}]}}' ;;"#));
+            rig.kitchen_cases(&format!(r#"  ls) echo '{{"kitchens":[{{"id":"i2","name":"app","cwd":"{folder}","running":false}}]}}' ;;
+  status) echo 'ERR_KITCHEN supervisor unavailable: kitchen app is not open; run kitchen open --resume' >&2; exit 1 ;;"#));
             let error = open_named_on(&rig.bridge, host, &folder, "Second").unwrap_err();
             assert!(error.to_string().contains("same name"), "{error}");
             assert_eq!(
@@ -1971,6 +1989,24 @@ mod tests {
         assert!(matches!(&error, crate::bridge::BridgeError::Refused(_)));
         assert!(error.to_string().contains("more than one swarm"));
         assert!(rig.calls().iter().all(|c| c[0] != "open"));
+    }
+
+    #[test]
+    fn adding_a_folder_ignores_one_or_two_closed_swarm_entries() {
+        for count in [1, 2] {
+            let rig = crate::bridge::tests::Rig::new();
+            let folder = rig.dir.path().display().to_string();
+            let old: Vec<_> = (0..count).map(|n| serde_json::json!({"id":format!("old{n}"),"name":format!("closed{n}"),"cwd":folder,"running":false})).collect();
+            let on = serde_json::json!({"kitchens":[{"id":"fresh","name":"fresh","cwd":folder,"running":true}]}).to_string();
+            let off = serde_json::json!({"kitchens":old}).to_string();
+            rig.kitchen_cases(&format!(r#"  ls) if [ -e "$(dirname "$0")/fresh" ]; then echo '{on}'; else echo '{off}'; fi ;;
+  status) echo 'ERR_KITCHEN supervisor unavailable: kitchen closed is not open; run kitchen open' >&2; exit 1 ;;
+  open) : > "$(dirname "$0")/fresh" ;;"#));
+            let project = open_named_on(&rig.bridge, "box", &folder, "Fresh").unwrap();
+            assert_eq!(project.kitchen.name, "fresh");
+            assert_eq!(rig.calls().iter().filter(|c| c[0] == "open").count(), 1);
+            assert!(rig.calls().iter().all(|c| c[0] != "resume-only"));
+        }
     }
 
     #[test]
