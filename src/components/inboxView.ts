@@ -23,6 +23,7 @@ import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
+import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
@@ -366,7 +367,7 @@ export function inboxUnreadCount(): number {
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
  *  joined project's tasks and questions have none, so its whole light counts. */
-function projectsNeedingYou(): { project: string; name: string; why: string; blocked: number }[] {
+function projectRows(): { project: string; name: string; why: string; blocked: number }[] {
   return state.projects.filter((p) => !isRemoteAgent(p)).flatMap((p) => {
     const joined = isGuestIn(p.id);
     // Its blocked tasks are counted on a button of their own, which lists them.
@@ -375,9 +376,13 @@ function projectsNeedingYou(): { project: string; name: string; why: string; blo
   });
 }
 
+/** What the Inbox counts by project: each of those rows, and each project's list of Urgent tasks to
+ *  answer, which is a card of its own. */
+const projectsNeedingYou = (): { project: string }[] => [...projectRows(), ...urgentProjects()];
+
 function projectsSection(f: InboxFilter): HTMLElement | null {
   // They have no priority, so only the project filter hides one.
-  const items = ordered(projectsNeedingYou(), { ...f, priorities: [] }, (i) => i.project, () => null);
+  const items = ordered(projectRows(), { ...f, priorities: [] }, (i) => i.project, () => null);
   if (!items.length) return null;
   const title = "Projects that need you";
   return h("section", { class: "inbox-section", "aria-label": title },
@@ -852,6 +857,7 @@ export function inboxView(): HTMLElement {
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     projectsSection(f),
+    urgentSection((project) => keeps(f, project, 0)),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
     section("Mentions", inbox.mentions, now, f),

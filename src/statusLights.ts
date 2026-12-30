@@ -9,7 +9,7 @@ import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { openAsksIn } from "./taskAsks";
 import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, withoutAgents, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
 import { spelled } from "./spelledName";
@@ -55,7 +55,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     sharedWith: sharers(p),
   };
   const st = state.status.get(p.id);
