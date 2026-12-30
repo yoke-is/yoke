@@ -350,6 +350,8 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+const noScreen = () => params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted");
+const NO_SCREEN = { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
 if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
@@ -4312,11 +4314,11 @@ mockIPC(async (cmd, args) => {
     }
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
-      return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+      return noScreen() ? "not_granted" : "granted";
     // macOS answers "not yet" at once and shows its prompt; the mock's person then says yes,
     // so the next screenshot is taken as if Yoke had been reopened.
     case "screenshot_request_access": {
-      const was = params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+      const was = noScreen() ? "not_granted" : "granted";
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
@@ -4353,6 +4355,7 @@ mockIPC(async (cmd, args) => {
     // A short, as the Mac makes it once its recording ends; Stop refuses it as the app's gate does.
     case "short_clip_record":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a short video." };
+      if (noScreen()) throw NO_SCREEN;
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
@@ -4360,6 +4363,7 @@ mockIPC(async (cmd, args) => {
     // refuses a start as the app's gate does, and a stop after it keeps nothing.
     case "screen_video_prepare":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      if (noScreen()) throw NO_SCREEN;
       return null;
     case "screen_video_start":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
