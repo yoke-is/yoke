@@ -21,10 +21,13 @@ export function emptyTab({ title, says, aside, next = [] }: EmptyTab): HTMLEleme
     h("p", {}, says), ...next);
 }
 
+/** `p` has no agents, nor a Concierge: nobody would take up a request. */
+export const noAgents = (p: Project) => peopleOnly(p, state.status.get(p.id));
+
 /** A request to start from, and the button that puts it in `p`'s message box: the person sends it.
- *  Nothing in a project with no agents, where nobody would take it up. */
+ *  Nothing in a project with no agents. */
 export function firstRequest(p: Project, request: string): Child[] {
-  if (peopleOnly(p, state.status.get(p.id))) return [];
+  if (noAgents(p)) return [];
   return [
     h("p", { class: "empty-tab-example" }, `Ask for it in Chat, for example: “${request}”`),
     focusKeyed(button("Put this in the message box", () => writeRequest(p, request), "btn primary"), `empty-tab:${p.id}`),

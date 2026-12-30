@@ -1,5 +1,5 @@
 import "../deploy.css";
-import { call, render, setView, state as app, swarmPreparing } from "../app";
+import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { keepSettingsDraft, projectBox, settingsDraft } from "../settingsDrafts";
 import { stop } from "../stop";
@@ -7,8 +7,8 @@ import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
 import { rereadPrPills } from "./prPill";
-import { peopleOnly, plainSentence, type Project } from "../logic";
-import { emptyTab, firstRequest } from "./emptyTab";
+import { plainSentence, type Project } from "../logic";
+import { emptyTab, firstRequest, noAgents } from "./emptyTab";
 import { firstDeploy, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
@@ -272,8 +272,6 @@ export function conciergeReply(turns: Turn[], projectId: string): string | null 
   return null;
 }
 
-/** No Concierge to ask how `p` ships: the note is the person's to write. */
-const noAgents = (p: Project) => peopleOnly(p, app.status.get(p.id));
 /** The name the note a person is writing for project `id` is kept under. */
 const noteDraft = (id: string) => projectBox("deploy-note", id);
 const loaded = new Map<string, Loaded>();
