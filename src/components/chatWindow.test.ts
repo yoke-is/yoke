@@ -241,6 +241,30 @@ it("grows a window around an old message downward, and offers the newest when th
   expect(view.querySelector(".chat-later")).toBeNull();
 });
 
+it("doesn't offer New messages for the front line's answer to a reply also sent to the channel, which only its thread shows", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { encodeReply } = await import("../replyLogic");
+  dropScrollers(new Set());
+  const context = encodeReply({ id: "t498", source: "message|t498", from: "You", text: "Hi", channel: true });
+  const events = [...thread(500), { type: "sent" as const, id: "also", at: 99_000, to: "w", label: "AD", text: "Why is it slow?", context }];
+  chat.threads.set("w", events);
+  chatView(p as never);
+  await channelsRead();
+  showInChat("w", "t200");
+  let view = chatView(p as never);
+  const pill = () => view.querySelector<HTMLButtonElement>(".chat-new-messages")!.hidden;
+  expect(pill()).toBe(true);
+  const said = (id: string) => ({ type: "reply" as const, id, at: 99_500, file: `front-${id}`, seq: null, is_final: true, text: "It is the badge." });
+  chat.threads.set("w", [...events, said("also")]);
+  view = chatView(p as never);
+  expect(pill()).toBe(true);
+  // One to a message in the channel itself shows there, so it is new there.
+  chat.threads.set("w", [...events, said("also"), said("t499")]);
+  view = chatView(p as never);
+  expect(pill()).toBe(false);
+});
+
 it("still draws a question waiting on the person below a window around an old message", async () => {
   const { chat } = await import("../chat");
   const { chatView, showInChat, dropScrollers } = await import("./chatView");
@@ -1466,6 +1490,14 @@ describe("unopened messages that @-mention the viewer, far from what's drawn", (
     expect(blue(view)).toEqual(["Mentions you: @all look at 200 (and 1 more above)", "Mentions you: @all look at 990"]);
   });
 
+  it("counts a reply also sent to the channel where it shows, not where its thread begins", async () => {
+    const { chat } = await import("../chat");
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "t5", source: "message|t5", from: "You", text: "Hi", channel: true });
+    chat.threads.set("w", mentioning([100, 200]).map((e) => (e.type === "sent" && e.id === "t200" ? { ...e, context } : e)));
+    expect(blue(chatView(p as never))).toEqual(["Mentions you: @all look at 200 (and 1 more above)"]);
+  });
+
   it("goes to the nearest one when its mark is pressed, and then marks those on either side", async () => {
     let view = await press(chatView(p as never), 0);
     expect(view.querySelector('[data-msg="t200"].shown')).not.toBeNull();
@@ -1504,6 +1536,13 @@ describe("messages Yoke stopped asking about unanswered, far from what's drawn",
     view.dropScrollers(new Set());
     threads = chat.threads;
     threads.clear();
+  });
+
+  it("counts a reply also sent to the channel where it shows, not where its thread begins", async () => {
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "t5", source: "message|t5", from: "You", text: "Hi", channel: true });
+    threads.set("w", unanswered([100, 200]).map((e) => (e.type === "sent" && e.id === "t200" ? { ...e, context } : e)));
+    expect(marks(chatView(p as never))).toEqual([["red", `${NONE}Ship 200 (and 1 more above)`]]);
   });
 
   it("keeps a red mark for them without drawing the chat back to them, and goes to the nearest when it is pressed", async () => {

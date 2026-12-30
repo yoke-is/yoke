@@ -30,6 +30,7 @@ import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import "./alsoChannel.css";
 import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
@@ -266,6 +267,8 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** Where each project's next reply in a thread also goes to the channel. */
+const alsoChannel = new Map<string, true>();
 /** Sends holding their words while an earlier message from the same project goes: the box is empty
  *  by then, and only the send has them. */
 let waitingSends = 0;
@@ -305,7 +308,7 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
+  for (const map of [drafts, refs, taskMentions, pastes, retries, alsoChannel] as Map<string, unknown>[]) swap(map);
   swapReplies(swap);
   swapAttachments(swap);
   swapWritten(swap);
@@ -613,6 +616,30 @@ function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
+function choosesAlso(p: Project, on: boolean) {
+  if (on) alsoChannel.set(p.id, true);
+  else alsoChannel.delete(p.id);
+  if (built && current?.id === p.id) showAlso(built, p);
+}
+
+/** Under the box in a thread: whether the reply also goes to the channel. */
+const alsoTick = h("input", { type: "checkbox" });
+const alsoLabel = h("label", { class: "also-channel" }, alsoTick, "Also send to channel");
+alsoTick.addEventListener("change", () => { if (current) choosesAlso(current, alsoTick.checked); });
+
+function showAlso(b: Built, p: Project) {
+  if (!b.wrap.contains(alsoLabel)) b.vc.el.after(alsoLabel);
+  // By where the box is drawn, which it can still be on its way to: the thread's messages make room
+  // for this as it opens.
+  const at = shown ?? p;
+  // The server a project is on, joined or moved there, has no threads: everyone else reads every
+  // reply in the channel.
+  alsoLabel.hidden = !shownPlace || !!onServer(at.id) || !!channelsOf(at.id).moved;
+  alsoTick.checked = alsoChannel.has(p.id);
+  // Until the box has moved, a tick would be for the place it is leaving.
+  alsoTick.disabled = switching;
+}
+
 /** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
  *  but a reply goes to whoever was asked first. */
 function answeringWhom(p: Project): ReplyReference | null {
@@ -623,6 +650,7 @@ function answeringWhom(p: Project): ReplyReference | null {
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  showAlso(b, p);
   // Here, what the message answers goes by who gets it.
   const answering = answeringWhom;
   const guest = isGuestIn(p.id);
@@ -652,6 +680,7 @@ function label(b: Built, p: Project) {
 async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
+  if (current) showAlso(b, current);
   try {
     while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
       const old = current;
@@ -674,6 +703,7 @@ async function switchTo(b: Built) {
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
+    if (current) showAlso(b, current);
     aimBox(b);
   }
 }
@@ -732,6 +762,7 @@ export function dropComposers(keep: Set<string>) {
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
+  for (const id of alsoChannel.keys()) if (gone(id)) alsoChannel.delete(id);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -1044,6 +1075,10 @@ function build(): Built {
         else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
         if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
       };
+      // For this reply alone, and as it was when Send was pressed: one still on its way can come back
+      // with its own meanwhile.
+      const ticked = !!placeOf(p.id) && alsoChannel.has(p.id);
+      choosesAlso(p, false);
       // The controller sends one at a time, but one sent before the box was lent out can still be on
       // its way, with what it carries.
       if (going.has(p.id)) {
@@ -1058,6 +1093,7 @@ function build(): Built {
         }
         if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
+          choosesAlso(p, ticked);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
           if (at === handedOff) {
             handedBack();
@@ -1068,7 +1104,10 @@ function build(): Built {
           return;
         }
         // All it had was already on its way.
-        if (!text && !carries(p.id)) return;
+        if (!text && !carries(p.id)) {
+          if (ticked) choosesAlso(p, true);
+          return;
+        }
       }
       let ok = false;
       let failed: { error: unknown } | null = null;
@@ -1083,6 +1122,8 @@ function build(): Built {
       // then. Asked once they are in the box again.
       const back = () => {
         wroteIn(p.id, channel);
+        // As it was sent: a tick made since would send these words where they weren't meant to go.
+        choosesAlso(p, ticked);
         if (mine) mine.returning = true;
         handedBack(settled);
       };
@@ -1090,7 +1131,8 @@ function build(): Built {
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
-      const reply = answering(p);
+      const answered = answering(p);
+      const reply: ReplyReference | null = answered && ticked ? { ...answered, channel: true } : answered;
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
@@ -1107,9 +1149,9 @@ function build(): Built {
       if (reply && isBareHelp(outgoing.message)) throw refuse("Remove the quote to open Help, or write a message about the quoted text.");
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Send to queue the message.");
-      // What makes this the same send: the words with what's attached, the quote it answers
-      // and the channel. In another channel it is a new message, even if the first went out after all.
-      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
+      // What makes this the same send: the words with what's attached, the quote it answers,
+      // the channel and whether a reply also goes to it. In another channel it is a new message, even if the first went out after all.
+      const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel, ticked]);
       const retry = retries.get(p.id);
       // One that certainly didn't go was taken back out of the thread, and its id stays hidden there.
       const takenBack = retry && chat.threads.get(p.id)?.some((e) => e.type === "cancelled" && e.id === retry.id);

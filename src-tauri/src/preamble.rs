@@ -406,6 +406,7 @@ YOKE_AGENT_JSON
   says why; when it sends none of one, or one misses an agent, sent/FILE.why does.
   To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
   \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
+  With \"answers\", \"also_channel\":true is yoke:also-channel's mark.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -1396,6 +1397,7 @@ mod tests {
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
+        assert!(t.contains("With \"answers\", \"also_channel\":true is yoke:also-channel's mark"));
         assert!(t.ends_with("hello\n"));
     }
 
@@ -3702,6 +3704,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
+        assert!(t.replace("\n  ", " ").contains(
+            "<!-- yoke:also-channel -->, shows it in the channel too: only when the channel needs to see it."
+        ));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 

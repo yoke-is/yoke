@@ -435,6 +435,9 @@ pub enum Event {
         /// The id of the message it answers, whose thread and channel it is in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<String>,
+        /// Shown in the channel as well as in that message's thread.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        also_channel: bool,
     },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
@@ -2355,6 +2358,7 @@ impl Threads {
             text,
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         self.append(thread, std::slice::from_ref(&event))?;
         Ok(event)
@@ -2736,7 +2740,7 @@ impl Threads {
             // The channel each post that names one goes in, and the message each that names one
             // answers, by file, and the project's channels once one does either.
             let mut named: HashMap<String, String> = HashMap::new();
-            let mut answers: HashMap<String, String> = HashMap::new();
+            let mut answers: HashMap<String, channel_post::Answer> = HashMap::new();
             let mut channels = None;
             // Once a memory request waits, the rest of this read's memory requests wait with it, so
             // none goes past one written before it: a read takes the outbox oldest first, by when
@@ -2892,8 +2896,8 @@ impl Threads {
                                 continue;
                             }
                         },
-                        _ if !in_text => Err("it says twice where it goes: name one channel, or the one message it answers, and only in the request's \"channel\" or \"answers\"".into()),
-                        _ => Err("Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> alone on it or <!-- yoke:answers msg-ID -->; a name with --> in it goes in an agent-chat request's \"channel\" instead".into()),
+                        _ if !in_text => Err("it says twice where it goes, or \"also_channel\" without a message it answers: name one channel, or the one message it answers, and only in the request's \"channel\" or \"answers\"; \"also_channel\" goes only with the second".into()),
+                        _ => Err("Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> alone on it or <!-- yoke:answers msg-ID -->, and <!-- yoke:also-channel --> goes only with the second; a name with --> in it goes in an agent-chat request's \"channel\" instead".into()),
                     };
                     match found {
                         Ok(channel) => {
@@ -2941,10 +2945,15 @@ impl Threads {
                 let mut fresh = new_posts(&events, published, now_ms());
                 for event in &mut fresh {
                     if let Event::Posted {
-                        file, answers: to, ..
+                        file,
+                        answers: to,
+                        also_channel: also,
+                        ..
                     } = event
                     {
-                        *to = answers.remove(file);
+                        if let Some(answer) = answers.remove(file) {
+                            (*to, *also) = (Some(answer.id), answer.also_channel);
+                        }
                     }
                 }
                 // In its channel before it is in the thread, as `send_placed` does.
@@ -3712,6 +3721,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             text: p.text,
             by_concierge: true,
             answers: None,
+            also_channel: false,
         })
         .collect()
 }
@@ -5608,6 +5618,7 @@ mod tests {
                 text: "Yoke couldn't send it.".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             };
             assert_eq!(host_only(&refused, &private_ids(&thread)), stays);
             // So does the host's message that quotes the note.
@@ -6326,6 +6337,28 @@ exit 5
                 "{text}"
             );
         }
+        // None of those says it goes to the channel too; these do.
+        let marked = |e: &Event| matches!(e, Event::Posted { answers: Some(to), also_channel: true, .. } if to == "ASKED");
+        assert!(!t.load(&p.id).unwrap().iter().any(marked));
+        let mut both = ask("ASKED");
+        both["also_channel"] = true.into();
+        for (n, text) in [
+            "<!-- yoke:answers msg-ASKED -->\n<!-- yoke:also-channel -->\nFrom a request."
+                .to_string(),
+            "<!-- yoke:also-channel -->\n<!-- yoke:answers msg-ASKED -->\nFrom a request.".into(),
+            format!("{}\n{both}", agent::MARKER),
+        ]
+        .iter()
+        .enumerate()
+        {
+            fs::write(outbox.join(format!("both{n}.md")), text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let last = posted(&rig, &p, &t).pop().unwrap();
+            assert_eq!(last, ("Plans".into(), "From a request.".into()), "{text}");
+            let events = t.load(&p.id).unwrap();
+            assert_eq!(events.iter().filter(|e| marked(e)).count(), n + 1, "{text}");
+        }
         // One post can answer another, by the id its sender was given for it.
         let first = fs::read_to_string(outbox.join("sent/post.md.msg")).unwrap();
         let first = first.trim();
@@ -6392,6 +6425,7 @@ exit 5
                 text: unconfirmed_note("AD"),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             },
         ];
         t.append(&p.id, &before).unwrap();
@@ -6401,7 +6435,7 @@ exit 5
             )
         };
         let unknown = |id: &str| format!("there is no message \"msg-{id}\" in this project's chat");
-        let unreadable = "Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> alone on it or <!-- yoke:answers msg-ID -->; a name with --> in it goes in an agent-chat request's \"channel\" instead";
+        let unreadable = "Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> alone on it or <!-- yoke:answers msg-ID -->, and <!-- yoke:also-channel --> goes only with the second; a name with --> in it goes in an agent-chat request's \"channel\" instead";
         for (first, why) in [
             ("<!-- yoke:answers msg-NONE -->", unknown("NONE")),
             ("<!-- yoke:answers msg-GONE -->", unknown("GONE")),
@@ -6416,6 +6450,15 @@ exit 5
             ("<!-- yoke:answers -->", unreadable.into()),
             ("<!-- yoke:answer msg-OPEN -->", unreadable.into()),
             ("<!--yoke:answers msg-OPEN-->", unreadable.into()),
+            ("<!-- yoke:also-channel -->", unreadable.into()),
+            (
+                "<!-- yoke:channel plans -->\n<!-- yoke:also-channel -->",
+                unreadable.into(),
+            ),
+            (
+                "<!-- yoke:answers msg-OPEN -->\n<!-- yoke:also-chanel -->",
+                unreadable.into(),
+            ),
             (
                 "<!-- yoke:channel plans -->\n<!-- yoke:answers msg-OPEN -->",
                 unreadable.into(),
@@ -6433,16 +6476,37 @@ exit 5
         }
         // A request that says where it goes twice, in itself or in its text, goes nowhere either.
         let marker = |place: &str| format!("<!-- yoke:{place} -->\nThe secret.");
-        for (text, answers, channel) in [
-            ("The secret.".to_string(), "msg-OPEN", Some("plans")),
-            (marker("channel general"), "msg-OPEN", None),
-            (marker("answers msg-OPEN"), "msg-BUG", None),
+        // Nor does one for the channel too that answers no message, or that says so in its text.
+        let secret = || "The secret.".to_string();
+        for (text, place) in [
+            (
+                secret(),
+                serde_json::json!({"answers": "msg-OPEN", "channel": "plans"}),
+            ),
+            (
+                marker("channel general"),
+                serde_json::json!({"answers": "msg-OPEN"}),
+            ),
+            (
+                marker("answers msg-OPEN"),
+                serde_json::json!({"answers": "msg-BUG"}),
+            ),
+            (
+                secret(),
+                serde_json::json!({"channel": "plans", "also_channel": true}),
+            ),
+            (
+                marker("also-channel"),
+                serde_json::json!({"answers": "msg-OPEN"}),
+            ),
+            (
+                marker("also-chanel"),
+                serde_json::json!({"answers": "msg-OPEN"}),
+            ),
         ] {
-            let mut ask = serde_json::json!({"from": agent::chief(&p), "text": text});
-            ask["answers"] = answers.into();
-            if let Some(channel) = channel {
-                ask["channel"] = channel.into();
-            }
+            let mut ask = place;
+            ask["from"] = agent::chief(&p).into();
+            ask["text"] = text.into();
             let post = format!("{}\n{ask}", agent::MARKER);
             fs::write(outbox.join("post.md"), &post).unwrap();
             t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
@@ -6453,7 +6517,11 @@ exit 5
             fs::remove_file(outbox.join("sent/post.md.why")).unwrap();
         }
         let view = crate::channels::view(dir, &p.id).unwrap();
-        let answered = |cook| channel_post::answered(&view, &before, "BUG", Some(cook));
+        let bug = channel_post::Answer {
+            id: "BUG".into(),
+            also_channel: false,
+        };
+        let answered = |cook| channel_post::answered(&view, &before, &bug, Some(cook));
         assert_eq!(answered("birch"), Ok(Some(bugs.id.as_str())));
         assert!(answered("sable").unwrap_err().starts_with("@sable isn't"));
     }
@@ -6589,6 +6657,10 @@ exit 5
             (
                 serde_json::json!({"from": chief, "text": " ", "channel": "product"}),
                 "some text",
+            ),
+            (
+                serde_json::json!({"from": chief, "text": "@birch Hi.", "also_channel": true}),
+                "a post for people needs",
             ),
             (
                 serde_json::json!({"from": "no/one", "text": "Hi.", "channel": "product"}),
@@ -6959,7 +7031,7 @@ exit 5
                     id: "01PLAIN".into(),
                     at: 1,
                     file: "a.md".into(),
-                    text: "No pictures here.".into(), by_concierge: false, answers: None, },
+                    text: "No pictures here.".into(), by_concierge: false, answers: None, also_channel: false, },
                 Event::Sent {
                     ticket: None,
                     group_id: None,
@@ -7039,6 +7111,7 @@ exit 5
                     text: png.clone(),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 }],
             )
             .unwrap();
@@ -7182,6 +7255,7 @@ exit 5
                 text: format!("![wide]({image})"),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -7245,6 +7319,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -7709,6 +7784,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -7756,6 +7832,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();

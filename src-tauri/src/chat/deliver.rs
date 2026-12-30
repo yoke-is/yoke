@@ -858,6 +858,7 @@ impl Threads {
                     ),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 },
             ],
         )
@@ -873,6 +874,7 @@ fn maybe_sent_note(id: &str, label: &str) -> Event {
         text: unconfirmed_note(label),
         by_concierge: false,
         answers: None,
+        also_channel: false,
     }
 }
 

@@ -4141,6 +4141,7 @@ mod tests {
                 text: "after the stop".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }])
         }
         fn beads(&self) -> Result<serde_json::Value, String> {

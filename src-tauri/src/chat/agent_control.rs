@@ -424,6 +424,7 @@ mod tests {
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();

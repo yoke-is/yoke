@@ -2201,6 +2201,7 @@ mod tests {
             text: "unasked".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let w = written(d.path(), "p1").unwrap();
         let private_of = |e: &Event| private_at(&v, &w, 0, e).map(|s| s.channel.id.clone());

@@ -166,6 +166,7 @@ mod tests {
                     text: "Review done.".into(),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 },
             ],
         )
@@ -309,6 +310,7 @@ mod tests {
                 text: "Review done.".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();

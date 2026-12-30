@@ -14422,6 +14422,7 @@ pub(crate) mod tests {
             text: "The build is green.".into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         });
         let both = ["Launch plan", "Nightly build"];
         assert_eq!(names_handed(&mut h, &mut g, &events), both);
@@ -14449,6 +14450,7 @@ pub(crate) mod tests {
             text: "hi".into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let mut answering = posted("answering", "shipped.md");
         if let Event::Posted { answers, .. } = &mut answering {
@@ -14586,6 +14588,7 @@ pub(crate) mod tests {
                 text: "the launch slips a week".into(),
                 by_concierge: true,
                 answers: Some("s1".into()),
+                also_channel: true,
             }]);
             assert!(
                 !out.iter().any(|f| f.kind == "event"),
@@ -14596,7 +14599,7 @@ pub(crate) mod tests {
             }
             let posts = g.thread().into_iter();
             let posts = posts
-                .filter(|e| matches!(e, Event::Posted { answers: Some(to), .. } if to == "s1"));
+                .filter(|e| matches!(e, Event::Posted { answers: Some(to), also_channel: true, .. } if to == "s1"));
             assert_eq!(posts.count(), read, "{people:?}");
         }
     }

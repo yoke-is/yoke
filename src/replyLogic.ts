@@ -14,6 +14,8 @@ export interface ReplyReference {
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
   image?: number;
+  /** The reply was also sent to the channel, not only to its thread. */
+  channel?: true;
   /** The option letter that image is captioned with ("B" for "Option B"), when it is one. */
   option?: string;
 }
@@ -41,6 +43,7 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
     if (meta.unchosen === true) ref.unchosen = true;
     if (meta.image !== undefined) ref.image = meta.image;
+    if (meta.channel === true) ref.channel = true;
     if (meta.option !== undefined) ref.option = meta.option;
     return ref;
   } catch {

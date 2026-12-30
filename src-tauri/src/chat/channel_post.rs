@@ -1,21 +1,31 @@
 //! An outbox post that says where in the chat it goes. `<!-- yoke:channel NAME -->` among the
 //! markers a plain post starts with, or `"channel":"NAME"` in an agent-chat request, names its
-//! channel; `<!-- yoke:answers msg-ID -->`, or `"answers":"msg-ID"`, the message it answers.
+//! channel; `<!-- yoke:answers msg-ID -->`, or `"answers":"msg-ID"`, the message it answers. With
+//! that, `<!-- yoke:also-channel -->`, or `"also_channel":true`, shows it in the channel too.
 
 use super::Event;
 use crate::channels::View;
 
 const CHANNEL: &str = "<!-- yoke:channel ";
 const ANSWERS: &str = "<!-- yoke:answers ";
+const ALSO: &str = "<!-- yoke:also-channel -->";
 const CLOSE: &str = "-->";
+
+/// The message a post answers.
+#[derive(Debug, PartialEq)]
+pub(super) struct Answer {
+    pub(super) id: String,
+    /// Shown in the channel as well as in the message's thread.
+    pub(super) also_channel: bool,
+}
 
 /// Where a post goes, as it says itself.
 #[derive(Debug, PartialEq)]
 pub(super) enum Goes {
     General,
     To(String),
-    /// In the thread and channel of the message with this id.
-    Answers(String),
+    /// In the thread and channel of the message it answers.
+    Answers(Answer),
     /// Something at its start is meant to name a channel or message, but isn't one marker.
     Unreadable,
 }
@@ -32,25 +42,40 @@ fn markers(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel` or a
-/// `yoke:answers`, however it is spelled.
+/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel`, a
+/// `yoke:answers` or a `yoke:also-channel`, however it is spelled.
 fn speaks_of_one(text: &str) -> bool {
     let lines: usize = text
         .split_inclusive('\n')
         .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('<'))
         .map(str::len)
         .sum();
+    let letters = |s: &str| {
+        let kept: String = s.chars().filter(|c| c.is_alphanumeric()).collect();
+        kept.to_lowercase()
+    };
     let mut comments = 0;
     while text[comments..].trim_start().starts_with("<!") {
-        match text[comments..].find(CLOSE) {
+        let from = comments;
+        match text[from..].find(CLOSE) {
             Some(close) => comments += close + CLOSE.len(),
             None => comments = text.len(),
         }
+        if letters(&text[from..comments]).starts_with("yokealso") {
+            return true;
+        }
     }
-    let start = &text[..lines.max(comments)];
-    let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
-    let letters = letters.to_lowercase();
-    letters.contains("yokechannel") || letters.contains("yokeanswer")
+    let letters = letters(&text[..lines.max(comments)]);
+    // Outside a comment "Yoke also changes…" is ordinary words, so there the last is matched as
+    // far as its "channel".
+    [
+        "yokechannel",
+        "yokeanswer",
+        "yokealsochann",
+        "yokealsochane",
+    ]
+    .iter()
+    .any(|word| letters.contains(word))
 }
 
 /// Where a post goes, and the post without the marker that says so. Only one marker, as written
@@ -61,6 +86,7 @@ fn speaks_of_one(text: &str) -> bool {
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
+    let mut also = false;
     let mut rest = String::new();
     while let Some(close) = head.find(CLOSE) {
         let (marker, after) = head.split_at(close + CLOSE.len());
@@ -70,7 +96,15 @@ pub(super) fn split(text: &str) -> (Goes, String) {
             (!name.is_empty()).then(|| name.to_string())
         };
         let place = named(CHANNEL).map(Goes::To);
-        match place.or_else(|| named(ANSWERS).map(|m| Goes::Answers(message_id(&m).into()))) {
+        let answers = || {
+            named(ANSWERS).map(|m| {
+                Goes::Answers(Answer {
+                    id: message_id(&m).into(),
+                    also_channel: false,
+                })
+            })
+        };
+        match place.or_else(answers) {
             Some(place) if goes == Goes::General => {
                 let past = &text[text.len() - body.len() - after.len()..];
                 let past = past.lines().next().unwrap_or_default();
@@ -79,11 +113,17 @@ pub(super) fn split(text: &str) -> (Goes, String) {
                 }
                 goes = place;
             }
+            None if marker.trim() == ALSO => also = true,
             _ => rest.push_str(marker),
         }
         head = after;
     }
     rest.push_str(body);
+    if let Goes::Answers(answer) = &mut goes {
+        answer.also_channel = also;
+    } else if also {
+        return (Goes::Unreadable, text.to_string());
+    }
     if speaks_of_one(&rest) {
         return (Goes::Unreadable, text.to_string());
     }
@@ -103,8 +143,11 @@ pub(super) fn message_id(name: &str) -> &str {
 /// with still draws.
 pub(super) fn signed(from: Option<&str>, text: &str) -> String {
     let (head, body) = markers(text);
-    let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
+    // A marker spelled wrong stays first, where `split` finds it and refuses the post.
+    let by = from
+        .filter(|_| !speaks_of_one(body))
+        .map_or(String::new(), |from| format!("**{from}:**\n\n"));
     format!("{head}\n{by}{body}").trim_start().to_string()
 }
 
@@ -113,16 +156,17 @@ fn who(cook: Option<&str>) -> String {
     cook.map_or("the project's lead".into(), |cook| format!("@{cook}"))
 }
 
-/// The id of the channel that message `id` of the chat `events` is in (none for General), for a
-/// post by `cook` that answers it, or why it isn't posted. The rule is `find`'s: an agent posts
-/// only in a channel that holds it, and never in answer to a message only the host sees
+/// The id of the channel (none for General) that the message a post answers is in, of the chat
+/// `events`, for a post by `cook`, or why it isn't posted. The rule is `find`'s: an agent posts only
+/// in a channel that holds it, and never in answer to a message only the host sees
 /// (`private_to_host`). The reason names only the message, as the sender did.
 pub(super) fn answered<'a>(
     view: &'a View,
     events: &[Event],
-    id: &str,
+    answer: &Answer,
     cook: Option<&str>,
 ) -> std::result::Result<Option<&'a str>, String> {
+    let id = answer.id.as_str();
     let deleted =
         |e: &Event| matches!(e, Event::Cancelled { id: gone, deleted: true, .. } if gone == id);
     // Help's talk is the host's own and has no threads.
@@ -191,4 +235,46 @@ pub(super) fn find<'a>(
         return Err(format!("{who} isn't in the channel \"{name}\""));
     }
     Ok(&channel.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_that_opens_with_ordinary_words_on_yoke_goes_to_general() {
+        for text in [
+            "<summary>Yoke also fixes the scroll</summary>\nDone.",
+            "<b>Yoke also changes its icon</b>",
+            "<!-- yoke:needs-answer --> Yoke also needs a name.",
+        ] {
+            assert_eq!(split(text), (Goes::General, text.to_string()));
+        }
+        for mark in [
+            "<!-- yoke:also -->",
+            "<!-- yoke:also channel -->",
+            "<!--Yoke:Also_Channel-->",
+            "<!-- yoke:also-to-channel -->",
+            "<!-- yoke:also-chnnel",
+            "<yoke:also-chanel>",
+        ] {
+            for first in ["", "<!-- yoke:answers msg-A -->\n"] {
+                let text = format!("{first}{mark}\nThe secret.");
+                assert_eq!(split(&text), (Goes::Unreadable, text.clone()), "{text}");
+            }
+        }
+    }
+    #[test]
+    fn a_misspelled_mark_in_a_json_post_is_refused_whoever_it_is_from() {
+        let goes = |from, text| split(&signed(from, text)).0;
+        for from in [None, Some("birch")] {
+            for text in [
+                "<!--yoke:also-channel-->\nHi.",
+                "<!-- yoke:needs-answer -->\n<!-- yoke:also-chanel -->\nHi?",
+            ] {
+                assert_eq!(goes(from, text), Goes::Unreadable, "{from:?} {text}");
+            }
+            assert_eq!(goes(from, "Yoke also fixes it."), Goes::General);
+        }
+    }
 }

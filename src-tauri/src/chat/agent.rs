@@ -32,6 +32,9 @@ struct Request {
     /// The message (msg-ID) whose thread it is posted in, for people to read likewise.
     #[serde(default)]
     answers: Option<String>,
+    /// With `answers`: shown in the channel as well as in that thread.
+    #[serde(default)]
+    also_channel: bool,
 }
 
 /// An agent-chat request that names a channel or the message it answers: where it goes, the text as
@@ -58,8 +61,11 @@ pub(super) fn channel_post(
     use channel_post::Goes;
     // Naming both leaves it unclear which is meant.
     let to = match (channel, answers) {
-        (Some(name), None) => Goes::To(name.trim().to_string()),
-        (None, Some(id)) => Goes::Answers(channel_post::message_id(id.trim()).to_string()),
+        (Some(name), None) if !request.also_channel => Goes::To(name.trim().to_string()),
+        (None, Some(id)) => Goes::Answers(channel_post::Answer {
+            id: channel_post::message_id(id.trim()).to_string(),
+            also_channel: request.also_channel,
+        }),
         _ => Goes::Unreadable,
     };
     let text = channel_post::signed(from.as_deref(), &request.text);
@@ -564,7 +570,7 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
-                if request.channel.is_some() || request.answers.is_some() {
+                if request.channel.is_some() || request.answers.is_some() || request.also_channel {
                     sender(bridge, source, &request.from)?;
                     return Err(invalid("a post for people needs its channel's name or the msg-ID it answers, and some text, and can't be a thread post too"));
                 }
@@ -705,6 +711,7 @@ impl Threads {
                 thread: true,
                 channel: None,
                 answers: None,
+                also_channel: false,
             };
             if !self.dispatch_agent(
                 bridge,
@@ -789,6 +796,7 @@ impl Threads {
                 thread: true,
                 channel: None,
                 answers: None,
+                also_channel: false,
             };
             let went = self.dispatch_agent(
                 bridge,
@@ -988,6 +996,7 @@ impl Threads {
             thread: thread.is_some(),
             channel: None,
             answers: None,
+            also_channel: false,
         };
         // A thread copy goes again to its own participant, with the thread as it is now.
         let route = if from.person {
@@ -1126,6 +1135,7 @@ impl Threads {
                 text: text.into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )?;
         Ok(())
@@ -2291,6 +2301,7 @@ mod tests {
                     thread: false,
                     channel: None,
                     answers: None,
+                    also_channel: false,
                 },
             )
         };
@@ -2335,6 +2346,7 @@ mod tests {
             thread,
             channel: None,
             answers: None,
+            also_channel: false,
         };
         let to = |text: &str| route(&rig.bridge, &source, &ask(text, false)).map(|r| r.cook);
         for (text, cook) in [
@@ -2429,6 +2441,7 @@ mod tests {
                         thread: false,
                         channel: None,
                         answers: None,
+                        also_channel: false,
                     }
                 )
                 .is_ok(),

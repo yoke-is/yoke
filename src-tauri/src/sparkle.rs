@@ -2396,6 +2396,7 @@ mod tests {
             text: text.into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let events = [
             answer("A.md", "_Shown before review._\n\nTests pass; merged."),
@@ -2824,6 +2825,7 @@ mod tests {
             text: text.into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let answer = |file: &str, text: &str| Event::Reply {
             id: "m1".into(),
@@ -2874,6 +2876,7 @@ mod tests {
                 text: "Research finished".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             },
             Event::Cancelled {
                 id: "m2".into(),
@@ -3004,6 +3007,7 @@ mod tests {
                 text: "Research finished".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             },
             sent("m2", 4_000, "Cap it", Author::default(), None),
         ];
