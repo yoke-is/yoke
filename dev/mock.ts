@@ -425,7 +425,7 @@ if (params.has("members") && params.has("held"))
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
 // `&heldhire=busy`: what the host's app says of Finch after an Approve, as HostRoom::hired settles it.
-type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string }; no_room?: boolean }; approved?: unknown };
+type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string }; no_room?: boolean; unchecked?: boolean }; approved?: unknown };
 const hireQueues = params.get("heldhire") === "busy";
 if (hireQueues) (window as unknown as { __hire: (to: string) => void }).__hire = (to) => {
   const room = rooms.get("01SEEDLOCAL") as { held: MockHire[]; added?: unknown[] };
@@ -437,8 +437,9 @@ if (hireQueues) (window as unknown as { __hire: (to: string) => void }).__hire =
   if (to === "added") {
     room.held = room.held.filter((m) => m !== x);
     room.added = [{ member: x.member, id: x.id, name: x.hire.name, at: Date.now() }];
-  } else if (to === "room") {
+  } else if (to === "room" || to === "unchecked") {
     x.hire.no_room = true;
+    x.hire.unchecked = to === "unchecked";
     x.approved = { state: "approved_by", name: "Me" };
   } else x.hire.start = to === "starting" ? { state: "starting" } : { state: "failed", error: to };
   void emit("room-changed", "01SEEDLOCAL");
