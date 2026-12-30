@@ -25,6 +25,8 @@ pub struct Product {
     /// (signed-in project members, and whoever used one of its `product_links`); None when it
     /// can't say.
     pub visibility: Option<&'static str>,
+    /// A private one that, of the project's people, only its owner and Admins can open.
+    pub admins_only: bool,
     /// Whether that can be changed now: the preview is live and has a sign-in gate.
     pub can_switch: bool,
     /// The relay's word on the preview: `live`, `paused` or `down`; `unknown` when it can't say
@@ -253,11 +255,15 @@ pub fn list(
                 name,
                 visibility: match access.as_deref() {
                     Some("public" | "ungated") => Some("public"),
-                    Some("permissioned") => Some("private"),
+                    Some("permissioned" | "admins") => Some("private"),
                     _ => None,
                 },
+                admins_only: access.as_deref() == Some("admins"),
                 can_switch: state == "live"
-                    && matches!(access.as_deref(), Some("public" | "permissioned")),
+                    && matches!(
+                        access.as_deref(),
+                        Some("public" | "permissioned" | "admins")
+                    ),
                 state,
                 project: site_deploy::project_of(&id).into(),
                 id,
@@ -601,6 +607,7 @@ mod tests {
                 name: "Metrics".into(),
                 url: url.into(),
                 visibility: Some("private"),
+                admins_only: false,
                 can_switch: true,
                 state: "live".into(),
                 description: None,
@@ -820,6 +827,7 @@ mod tests {
         let cases = [
             ("A", "live", Some("permissioned"), Some("private"), true),
             ("B", "live", Some("public"), Some("public"), true),
+            ("I", "live", Some("admins"), Some("private"), true),
             ("C", "live", Some("ungated"), Some("public"), false),
             ("D", "paused", Some("permissioned"), Some("private"), false),
             ("E", "live", None, None, false),
@@ -842,9 +850,10 @@ mod tests {
         for p in list(&store, &[], None, &state, &access) {
             let want = case(&p.id);
             assert_eq!((p.visibility, p.can_switch), (want.3, want.4), "{want:?}");
+            assert_eq!(p.admins_only, p.id == "I", "{want:?}");
         }
         asked.borrow_mut().sort();
-        assert_eq!(*asked.borrow(), ["A", "B", "C", "D", "E"]);
+        assert_eq!(*asked.borrow(), ["A", "B", "C", "D", "E", "I"]);
     }
 
     #[test]
