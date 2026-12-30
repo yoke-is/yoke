@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: null as unknown, shared: true }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));

@@ -280,8 +280,9 @@ through the project's domain keeps the id they had.
 
 `GET /m/<project id>/<message id>` names one message by its two ids (Yoke's 26-character ULIDs) and
 nothing else: no room key, invite secret or token. The page reads nothing about either id and stores
-nothing, so it is the same whether or not the project or message exists and whoever opens it. On a
-phone or tablet it says to open the link on a Mac; elsewhere its button opens
+nothing, so it is the same whether or not the project or message exists and whoever opens it. On an
+iPhone whose Yoke claims these links (`applinks`, under Push) the app opens instead of the page. On a
+phone that loads the page it says to open the link in Yoke; elsewhere its button opens
 `yoke://message?project=<id>&id=<id>`, and Yoke opens the message when that Mac holds the project
 (`src/messageLinkPage.ts`). An id of any other shape gets a bare 404.
 
@@ -523,7 +524,8 @@ refuses it. Alerts for one room replace each other on the phone
 
 `GET /.well-known/apple-app-site-association` names the same team and app under
 `webcredentials`, which is how Apple lets the iPhone app claim an https address on
-this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+this host for its sign-in, and under `applinks` for `/m/*` alone, so a tapped message
+link opens in the app. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
 are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
 shows only when that didn't happen, and asks the person to log in again.
 
@@ -555,7 +557,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs), which also carry a Viewer's joins and leaves of channels, go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
