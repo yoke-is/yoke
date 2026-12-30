@@ -48,7 +48,8 @@ only when all of this holds:
   found by that name;
 - its folder is still that worktree, not one another clone has put in its place since, and no rebase is
   under way in it;
-- its latest commit is exactly the head of a merged GitHub PR;
+- its latest commit is exactly the head of a merged GitHub PR, and when it is the head of several, from
+  whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
