@@ -29,6 +29,9 @@ const LOOK_MS: u64 = 5_000;
 const LOOK_LATER_MS: u64 = 60_000;
 /// How long until one that couldn't be sent, or whose Mac didn't answer, is tried again.
 const AGAIN_MS: u64 = 30_000;
+/// How long the lead may leave a handoff waiting before Yoke types its command into the lead's
+/// running session.
+const STEER_AFTER_MS: u64 = 60_000;
 /// How long after a message a session may still be at its decision or its reply. Whoever runs the
 /// session gives up on it long before; this is for one that nobody runs any more.
 const SESSION_MS: u64 = 60_000;
@@ -245,6 +248,16 @@ impl Threads {
         reach.take_in_findings(r)?;
         let had = r.state();
         r.tick(reach)?;
+        // Only one that was already waiting at the last look: a ticket that went just now, however
+        // late, may be about to run.
+        let waiting = |state| matches!(state, Some(State::Queued | State::Unconfirmed));
+        let since = r.handoff.as_ref().and_then(|a| a.at);
+        if waiting(had)
+            && waiting(r.state())
+            && since.is_some_and(|at| now.saturating_sub(at) >= STEER_AFTER_MS)
+        {
+            r.steer(reach)?;
+        }
         // The lead can take it and answer between two looks.
         let had_by_agent = |state: Option<State>| {
             matches!(
@@ -512,7 +525,9 @@ impl Threads {
         let project = bridge.store().get_project(to)?;
         let moved = (a.ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
+        let agent = (moved.map(|route| route.cook))
+            .or_else(|| a.reminded.clone())
+            .unwrap_or_else(|| a.to.name.clone());
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -524,7 +539,7 @@ impl Threads {
                 let words = ask_again::reminder(id, *at, now_ms(), text);
                 let yoke = ask_again::yoke();
                 let sent = bridge.send_ticket_in_thread(
-                    &project, &agent, &words, None, &yoke, id, thread, self, false,
+                    &project, &agent, &words, None, &yoke, id, thread, self, false, false,
                 )?;
                 sent.ticket_id()
             }
@@ -533,6 +548,7 @@ impl Threads {
         if let Some(mut r) = locked.read()? {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
                 now.ticket.clone_from(&ticket);
+                now.reminded = Some(agent);
                 locked.save(&r)?;
             }
         }
@@ -710,6 +726,7 @@ impl<'a> Reach<'a> {
                 context.as_deref(),
                 front_desk::FIND_FOR_LEAD,
                 &original,
+                false,
             );
         }
         let hand_off =
@@ -747,6 +764,7 @@ impl<'a> Reach<'a> {
             self.thread,
             self.threads,
             hand_off,
+            crate::preamble::in_card_discussion(super::own_words(text)),
         )?;
         let said = record.reply.text.as_deref().filter(|_| to == LEAD);
         let body = match said {
@@ -855,13 +873,17 @@ impl<'a> Reach<'a> {
     }
 
     /// The current attempt's ticket, as moves off a usage limit have left it, and who has it.
-    fn ticket(&self) -> Option<(String, Option<String>)> {
-        let ticket = self.last.as_ref()?.handoff.as_ref()?.ticket.clone()?;
-        let route = crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, &ticket);
-        Some(match route {
-            Some(route) => (route.ticket, Some(route.cook)),
-            None => (ticket, None),
-        })
+    fn ticket(&self) -> (Option<String>, Option<String>) {
+        let Some(a) = self.last.as_ref().and_then(|r| r.handoff.as_ref()) else {
+            return (None, None);
+        };
+        let route = (a.ticket.as_deref()).and_then(|t| {
+            crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, t)
+        });
+        match route {
+            Some(route) => (Some(route.ticket), Some(route.cook)),
+            None => (a.ticket.clone(), a.reminded.clone()),
+        }
     }
 
     /// How a ticket that Yoke itself wrote went.
@@ -1094,9 +1116,16 @@ impl Hands for Reach<'_> {
         if self.stopped() || self.interrupted() {
             return Turn::Unknown;
         }
-        let (ticket, moved) = self.ticket().unzip();
-        let agent = moved.flatten().unwrap_or_else(|| to.into());
-        let turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
+        let (ticket, moved) = self.ticket();
+        let agent = moved.unwrap_or_else(|| to.into());
+        let mut turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
+        // A steered lead can have the message while its ticket still waits, so that ticket doesn't
+        // say how the turn goes. The lead's own state does.
+        let steered =
+            (self.last.as_ref()).is_some_and(|r| r.handoff.as_ref().is_some_and(|a| a.steered));
+        if steered && turn == Turn::Unknown {
+            turn = pickup::turn_of(self.bridge, self.project, &agent, None);
+        }
         if turn != Turn::Over {
             return turn;
         }
@@ -1113,7 +1142,7 @@ impl Hands for Reach<'_> {
     }
 
     fn seat(&mut self, to: &str) -> Seat {
-        let moved = self.ticket().and_then(|(_, cook)| cook);
+        let (_, moved) = self.ticket();
         let researcher = (self.last.as_ref())
             .and_then(|r| r.handoff.as_ref())
             .is_some_and(|a| a.to.researcher);
@@ -1206,19 +1235,62 @@ impl Hands for Reach<'_> {
         self.asked(sent, "saying it is cancelled")
     }
 
-    /// Nothing steers the lead yet, so nothing is typed.
-    fn type_take(&mut self, _: &str, _: &str, _: u32) {}
-
-    fn lead_can_be_steered(&mut self) -> bool {
-        false
+    fn type_take(&mut self, to: &str, id: &str, n: u32) {
+        let line = take_line(to, id, n);
+        let typing = crate::agents::Typing::Unseen;
+        match crate::agents::type_line(self.bridge, self.project, to, &line, typing) {
+            Ok(typed) if typed.sent => {}
+            // Never typed again: the queued ticket still has the command.
+            Ok(typed) => eprintln!(
+                "yoke: {id} was typed to {to}, but Enter wasn't pressed: {}",
+                typed.detail.unwrap_or_default()
+            ),
+            Err(e) => eprintln!("yoke: {id} may not have been typed to {to}: {e}"),
+        }
     }
+
+    /// Looked at before the one try is used up, so a lead at a question now is steered once it has
+    /// been answered. [`crate::agents::type_line`] looks once more just before it types.
+    fn lead_can_be_steered(&mut self) -> bool {
+        let Some(roster) = self.roster() else {
+            return false;
+        };
+        let ready = (roster.agents.iter())
+            .find(|a| a.name == LEAD)
+            .is_some_and(|a| !blocked(a) && a.paused.is_none());
+        if !ready {
+            return false;
+        }
+        match crate::agents::peek(self.bridge, self.project, LEAD, false) {
+            Ok(screen) => screen.state != "blocked" && !crate::agents::at_question(&screen.lines),
+            Err(e) => {
+                eprintln!("yoke: the lead's screen can't be read for {}: {e}", self.id);
+                false
+            }
+        }
+    }
+}
+
+/// The command that gives `agent` attempt `n`'s message.
+fn take_command(agent: &str, id: &str, n: u32) -> String {
+    format!("\"$HOME/.yoke/handoffs/take\" {agent} {id}.{n}")
+}
+
+/// What is typed into the lead's running session for attempt `n`: one line, and none of the
+/// person's words.
+fn take_line(agent: &str, id: &str, n: u32) -> String {
+    format!(
+        "[Yoke] A person's message has waited over a minute for you. Run this command now, answer the message it gives you, then go on with what you were doing: {}",
+        take_command(agent, id, n)
+    )
 }
 
 /// The ticket for attempt `n`: how to take the message, and none of its words.
 fn ticket_text(project: &str, agent: &str, id: &str, n: u32) -> String {
     format!(
-        "[Yoke · message {id}]\n{}\nA person's message is waiting for you. Run this command now. It gives you the message, and how to answer it, once:\n\n\"$HOME/.yoke/handoffs/take\" {agent} {id}.{n}\n\nIf it says the message is already in hand, or isn't yours, there is nothing to do for it.",
-        crate::waiting::ahead(project, agent)
+        "[Yoke · message {id}]\n{}\nA person's message is waiting for you. Run this command now. It gives you the message, and how to answer it, once:\n\n{}\n\nIf it says the message is already in hand, or isn't yours, there is nothing to do for it.",
+        crate::waiting::ahead(project, agent),
+        take_command(agent, id, n)
     )
 }
 
@@ -1372,8 +1444,12 @@ mod tests {
         }
 
         fn message(&self, to: &str, session: bool) {
+            self.message_saying(WORDS, to, session);
+        }
+
+        fn message_saying(&self, text: &str, to: &str, session: bool) {
             let m = NewMessage {
-                text: WORDS,
+                text,
                 context: None,
                 channel: None,
                 target: target(to),
@@ -1453,12 +1529,7 @@ mod tests {
             let said = match text.lines().find(|l| l.contains("/handoffs/take\"")) {
                 Some(command) => {
                     assert!(!text.contains(WORDS), "the words are in the ticket: {text}");
-                    let out = std::process::Command::new("/bin/sh")
-                        .args(["-c", command])
-                        .env("HOME", self.rig.dir.path())
-                        .output()
-                        .unwrap();
-                    String::from_utf8(out.stdout).unwrap()
+                    self.shell(command)
                 }
                 None => text,
             };
@@ -1467,6 +1538,53 @@ mod tests {
                 self.read.push(format!("{agent}: {said}"));
             }
             got
+        }
+
+        /// Each line typed into an agent, with that agent.
+        fn typed(&self) -> Vec<(String, String)> {
+            (self.rig.calls().into_iter())
+                .filter(|c| c[0] == "type")
+                .map(|c| {
+                    let at = c.iter().position(|a| a == "--").unwrap();
+                    (c[at + 1].clone(), c[at + 2].clone())
+                })
+                .collect()
+        }
+
+        /// The lead's screen.
+        fn screen(&self, state: &str, lines: &[&str]) {
+            let screen = serde_json::json!({"agent": "sous", "state": state, "lines": lines});
+            fs::write(self.rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+        }
+
+        /// The lead is in a long turn, with the message's ticket behind it.
+        fn lead_is_busy(&self) {
+            self.says(&["sous", "researcher-1"], &[("t1", "sous", "queued")]);
+            self.at_work();
+            self.screen("busy", &["Working (esc to interrupt)", "  k/sous | sous"]);
+        }
+
+        /// The lead runs the command typed into it. Whether it gave the person's words.
+        fn runs_typed(&mut self, i: usize) -> bool {
+            let (agent, line) = self.typed().swap_remove(i);
+            assert!(!line.contains(WORDS), "the words are typed: {line}");
+            assert!(!line.contains('\n') && line.chars().count() <= crate::agents::MAX_LINE);
+            let command = &line[line.find("\"$HOME").unwrap()..];
+            let said = self.shell(command);
+            let got = said.contains(WORDS);
+            if got {
+                self.read.push(format!("{agent}: {said}"));
+            }
+            got
+        }
+
+        fn shell(&self, command: &str) -> String {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", command])
+                .env("HOME", self.rig.dir.path())
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
         }
 
         /// The agents run every ticket they haven't, and work on what it gave them.
@@ -1562,6 +1680,32 @@ mod tests {
                 let left = fs::read_dir(&dir).map_or(0, |d| d.count());
                 assert_eq!(left, 0, "{folder}");
             }
+        }
+    }
+
+    #[test]
+    fn a_card_s_discussion_post_keeps_its_brief_for_whoever_answers_the_person() {
+        let post = format!("re: task-x1 grill this plan. {WORDS}");
+        for (to, text, briefed) in [
+            ("sous", post.as_str(), true),
+            ("eng1", &post, true),
+            // It finds things out for the lead, who holds the discussion.
+            ("researcher-1", &post, false),
+            ("sous", WORDS, false),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.message_saying(text, "sous", true);
+            w.word(|r, h| r.line(FL, Line::Handoff(target(to)), h).map(|_| ()));
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            w.agents_run();
+            assert_eq!(w.read.len(), 1, "{to}: {text}");
+            assert!(w.read[0].starts_with(&format!("{to}: ")), "{}", w.read[0]);
+            assert_eq!(
+                w.read[0].contains("posted in a card's Discussion"),
+                briefed,
+                "{to}: {}",
+                w.read[0]
+            );
         }
     }
 
@@ -1735,6 +1879,38 @@ mod tests {
             Some("t2"),
             "its turn is the one that counts"
         );
+    }
+
+    #[test]
+    fn asking_again_twice_after_a_move_reaches_the_agent_that_has_it_now() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m1".into(),
+            cook: "eng1-moved".into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        let on_it = |ticket| {
+            w.says(
+                &["sous", "eng1-moved"],
+                &[(ticket, "eng1-moved", "delivered")],
+            )
+        };
+        on_it("m1");
+        w.ask_again().unwrap();
+        on_it("t2");
+        w.ask_again().unwrap();
+        on_it("t3");
+        let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["eng1", "eng1-moved", "eng1-moved"]);
+        w.later(2 * MINUTE);
+        let a = w.record().unwrap().handoff.unwrap();
+        assert_eq!((a.state, a.n), (State::Taken, 1), "its new agent is on it");
+        assert_eq!(w.tickets().len(), 3);
     }
 
     #[test]
@@ -2149,6 +2325,199 @@ mod tests {
             w.later(LOOK_MS);
             assert_eq!(w.replies().len(), 1, "a late answer isn't shown");
         }
+    }
+
+    #[test]
+    fn a_busy_lead_is_typed_the_command_once_a_message_has_waited_a_minute() {
+        for host in [LOCAL, "box"] {
+            for ticket_first in [false, true] {
+                let mut w = World::on(host);
+                w.hand_to("sous");
+                w.lead_is_busy();
+                w.later(STEER_AFTER_MS - 5_000);
+                assert!(w.typed().is_empty(), "{host}: a minute isn't up");
+                w.later(6_000);
+                assert_eq!(w.typed().len(), 1, "{host}");
+                assert_eq!(w.typed()[0].0, "sous");
+                assert!(w.rig.calls().iter().any(|c| c[0] == "press"));
+                // One gets the words, whichever runs first.
+                if ticket_first {
+                    assert!(w.run(0) && !w.runs_typed(0), "{host}");
+                } else {
+                    assert!(w.runs_typed(0) && !w.run(0), "{host}");
+                }
+                assert_eq!(w.read.len(), 1, "{host}");
+                w.later(LOOK_MS);
+                assert_eq!(w.progress(), Some(Progress::PickedUp), "{host}");
+                w.later(5 * MINUTE);
+                assert_eq!((w.typed().len(), w.tickets().len()), (1, 1), "{host}");
+                w.writes(&w.id, "It was the badge.");
+                w.later(MINUTE);
+                assert_eq!(w.progress(), Some(Progress::Answered), "{host}");
+                assert!(!w.run(0) && !w.runs_typed(0), "{host}: no words after it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lead_at_a_question_blocked_or_paused_is_typed_nothing_until_it_can_be() {
+        let roster = |field: &str, value: serde_json::Value| {
+            let mut lead = serde_json::json!({"name": "sous", "role": "sous", "state": "busy", "active": "t0"});
+            lead[field] = value;
+            serde_json::json!({"kitchen_id": "i1", "agents": [lead]}).to_string()
+        };
+        let busy = ["Working (esc to interrupt)", "  k/sous | sous"];
+        type Hold = (&'static str, Box<dyn Fn(&World)>);
+        let holds: Vec<Hold> = vec![
+            (
+                "a question",
+                Box::new(|w| w.screen("busy", &["Do you want to proceed?", "❯ 1. Yes", "  2. No"])),
+            ),
+            (
+                "a blocked screen",
+                Box::new(move |w| w.screen("blocked", &busy)),
+            ),
+            (
+                "a screen that can't be read",
+                Box::new(|w| fs::write(w.rig.dir.path().join("peek.json"), "no").unwrap()),
+            ),
+            (
+                "blocked",
+                Box::new(move |w| {
+                    let text = roster("blocked", serde_json::json!({"reason": "permission"}));
+                    fs::write(w.rig.dir.path().join("plain.json"), text).unwrap()
+                }),
+            ),
+            (
+                "paused",
+                Box::new(move |w| {
+                    let text = roster("paused", serde_json::json!("usage limit"));
+                    fs::write(w.rig.dir.path().join("plain.json"), text).unwrap()
+                }),
+            ),
+        ];
+        for (what, hold) in holds {
+            let mut w = World::on(LOCAL);
+            w.hand_to("sous");
+            w.lead_is_busy();
+            hold(&w);
+            w.later(2 * MINUTE);
+            w.later(MINUTE);
+            let pressed = |w: &World| (w.rig.calls().iter()).any(|c| c[0] == "press");
+            assert!(w.typed().is_empty() && !pressed(&w), "{what}");
+            w.lead_is_busy();
+            w.later(MINUTE);
+            assert_eq!(w.typed().len(), 1, "{what}: its one try was used up");
+        }
+    }
+
+    #[test]
+    fn a_line_that_may_not_have_been_typed_isn_t_typed_again_and_its_ticket_still_works() {
+        // The call fails with no word on whether it typed; or Yoke stops at the save before it.
+        for stop in [false, true] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("sous");
+            w.lead_is_busy();
+            if stop {
+                crash::AT.set(Some((crash::SAVES.get(), true)));
+            } else {
+                let hook = w.rig.dir.path().join("kitchen-hook");
+                let arms = fs::read_to_string(&hook).unwrap();
+                let fails = "case \"$1\" in\n  type) echo 'connection lost' >&2; exit 1 ;;";
+                fs::write(&hook, arms.replacen("case \"$1\" in", fails, 1)).unwrap();
+            }
+            w.later(MINUTE + 1_000);
+            assert_eq!(w.crashed, stop);
+            assert!(w.record().unwrap().handoff.unwrap().steered);
+            w.later(5 * MINUTE);
+            w.restart();
+            w.later(5 * MINUTE);
+            assert_eq!(w.typed().len(), usize::from(!stop), "stop: {stop}");
+            assert_eq!(w.tickets().len(), 1);
+            assert!(w.run(0), "the ticket still gives the words");
+            w.later(MINUTE);
+            assert_eq!(w.progress(), Some(Progress::PickedUp));
+        }
+    }
+
+    #[test]
+    fn only_the_lead_is_steered_and_nothing_is_typed_while_stopped_or_after_a_cancel() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        w.lead_is_busy();
+        w.later(10 * MINUTE);
+        assert!(w.typed().is_empty(), "a researcher is left to its queue");
+
+        let mut w = World::on(LOCAL);
+        w.hand_to("sous");
+        w.lead_is_busy();
+        let file = w.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&file, "{}").unwrap();
+        w.later(2 * MINUTE);
+        assert!(w.typed().is_empty(), "stopped");
+        fs::remove_file(&file).unwrap();
+        w.threads
+            .cancel(&w.rig.bridge, &w.project.id, &w.id)
+            .unwrap();
+        w.later(2 * MINUTE);
+        assert!(w.typed().is_empty(), "cancelled");
+    }
+
+    #[test]
+    fn a_steered_lead_that_stops_with_its_ticket_still_queued_is_asked_again() {
+        for paused in [false, true] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("sous");
+            w.lead_is_busy();
+            w.later(MINUTE + 1_000);
+            assert!(w.runs_typed(0));
+            w.later(LOOK_MS);
+            assert_eq!(w.progress(), Some(Progress::PickedUp));
+            // Still at work, its ticket behind it.
+            w.later(10 * MINUTE);
+            assert_eq!(w.tickets().len(), 1, "paused: {paused}");
+            // Interrupted, or at its usage limit, before the ticket could run.
+            w.says(&["sous", "researcher-1"], &[("t1", "sous", "queued")]);
+            if paused {
+                for file in ["plain.json", "full.json"] {
+                    let path = w.rig.dir.path().join(file);
+                    let text = fs::read_to_string(&path).unwrap();
+                    let text = text.replace(
+                        "\"name\":\"sous\"",
+                        "\"name\":\"sous\",\"paused\":\"usage limit\"",
+                    );
+                    // The lead is the first agent listed.
+                    let text = text.replacen("\"state\":\"idle\"", "\"state\":\"paused\"", 1);
+                    fs::write(path, text).unwrap();
+                }
+            }
+            w.later(MINUTE);
+            assert_eq!(w.tickets().len(), 2, "paused: {paused}");
+            assert!(!w.run(0), "the first ticket gives no words");
+            assert!(!w.runs_typed(0), "nor does the line typed before");
+            assert!(w.run(1), "the second does");
+            w.at_work();
+            w.later(MINUTE);
+            w.writes(&w.id.clone(), "It was the badge.");
+            w.later(MINUTE);
+            assert_eq!(w.progress(), Some(Progress::Answered), "paused: {paused}");
+            assert_eq!(w.replies().iter().filter(|r| r.2).count(), 1);
+            w.no_files_left();
+        }
+    }
+
+    #[test]
+    fn a_ticket_that_goes_late_gets_a_look_before_the_lead_is_steered() {
+        let mut w = World::on(LOCAL);
+        w.flag("down", true);
+        w.hand_to("sous");
+        w.lead_is_busy();
+        w.later(10 * MINUTE);
+        w.flag("down", false);
+        w.later(MINUTE);
+        assert_eq!((w.tickets().len(), w.typed().len()), (1, 0));
+        w.later(MINUTE);
+        assert_eq!((w.tickets().len(), w.typed().len()), (1, 1));
     }
 
     #[test]

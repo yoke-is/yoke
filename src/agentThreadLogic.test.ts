@@ -4,6 +4,7 @@ import { threadPostError } from "./agentThreadLogic";
 describe("threadPostError", () => {
   it("says in plain words why the core turned a post down", () => {
     expect(threadPostError({ kind: "invalid", message: "unknown @agent; use a project's Concierge or an agent here" }).why).toContain("doesn't know one of those names");
+    expect(threadPostError({ kind: "invalid", message: "two agents here were given that name; use the agent's own name" })).toEqual({ why: "Two agents share that name. Use the agent's own name instead.", went: false });
     expect(threadPostError({ kind: "invalid", message: "say something after @agent" })).toEqual({ why: "Write something after the names.", went: false });
     expect(threadPostError({ kind: "invalid", message: "this project already has 24 unanswered thread posts, counting one for each participant." }).why).toContain("waiting for answers");
   });
