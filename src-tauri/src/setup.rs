@@ -774,7 +774,7 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             })
     })?;
     if !out.success() {
-        return Err(not_started(" on its Mac", &out.stderr));
+        return Err(not_started(host, &out.stderr));
     }
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(same_folder(b.list_kitchens(host)?))
@@ -803,16 +803,18 @@ fn slow_start() -> crate::bridge::BridgeError {
 /// Why a `kitchen open` that printed `stderr` failed, as a refusal: the window hides a failed
 /// command's words that name a tool, as "SSH" does. The project's `on-open.sh` prints there too,
 /// and that can hold anything, so only Kitchen's own line of it is shown or logged.
-fn not_started(place: &str, stderr: &str) -> crate::bridge::BridgeError {
+fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
     if stderr.contains(crate::bridge::MAY_STILL_FINISH) {
         return slow_start();
     }
+    let elsewhere = host != LOCAL;
+    let place = if elsewhere { " on its Mac" } else { "" };
     let could_not = format!("Could not start this project's swarm{place}");
     let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
     let reason = (stderr.lines().rev()).find_map(|line| line.strip_prefix("ERR_KITCHEN "));
     crate::bridge::BridgeError::Refused(if let Some(why) = reason {
         format!("{could_not}: {why}")
-    } else if no_desktop.iter().any(|said| stderr.contains(said)) {
+    } else if elsewhere && no_desktop.iter().any(|said| stderr.contains(said)) {
         format!("{could_not}. Log in to the selected Mac's desktop as its SSH account, then retry.")
     } else {
         format!("{could_not}. Check its folder and setup, then retry.")
@@ -892,7 +894,7 @@ fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
         })
     })?;
     if !out.success() {
-        return Err(not_started("", &out.stderr));
+        return Err(not_started(LOCAL, &out.stderr));
     }
     Ok(())
 }
@@ -2075,6 +2077,13 @@ mod tests {
             let says = crate::bridge::BridgeError::Refused("Could not start this project's swarm on its Mac. Log in to the selected Mac's desktop as its SSH account, then retry.".into());
             assert_eq!([start, add], [says.clone(), says]);
         }
+        // The person is at this Mac already.
+        let (rig, folder) = opening("echo 'Bootstrap failed: 5' >&2; exit 1");
+        let here = open_here(&rig.dir.path().join("kitchen"), &folder, &[]).unwrap_err();
+        assert_eq!(
+            here.to_string(),
+            "Could not start this project's swarm. Check its folder and setup, then retry."
+        );
     }
 
     #[test]
