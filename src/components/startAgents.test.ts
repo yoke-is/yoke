@@ -119,6 +119,14 @@ it.each([["not_running", "Chef's agents aren't running"], ["agents_newer", "Yoke
   expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
 });
 
+it.each([["supervisor_older", "Yoke can't work with Chef's agents yet"], ["version_unsupported", "Yoke can't work with Chef's agents yet"], ["survivor_unknown", "Chef's agents aren't running"]])("start refused as %s: File a ticket is described as reporting that %s", async (code, wrong) => {
+  press("Start agents");
+  settle(refused(code));
+  await vi.waitFor(() => expect(draw()!.querySelector(".restart-problem")).not.toBeNull());
+  const ticket = [...draw()!.querySelectorAll("button")].find((b) => b.textContent === "File a ticket")!;
+  expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
+});
+
 it("a press that errors says so and can be tried again", async () => {
   press("Start agents");
   refuse({ kind: "failed", message: "it broke" });
