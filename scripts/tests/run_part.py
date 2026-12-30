@@ -1,0 +1,46 @@
+"""Run one part of a slow unittest file, so its parts can run side by side.
+
+    python3 -B scripts/tests/run_part.py FOLDER FILE PART PARTS SECONDS
+
+Part 0 of 4 is every fourth test from the first. Past SECONDS it stops, and names the test that was running and those that never started.
+"""
+import os
+import sys
+import threading
+import unittest
+
+
+def tests(suite):
+    for one in suite:
+        yield from tests(one) if isinstance(one, unittest.TestSuite) else [one]
+
+
+def main(folder, name, part, parts, seconds):
+    mine = list(tests(unittest.defaultTestLoader.discover(folder, name)))[int(part)::int(parts)]
+    if not mine:
+        sys.exit(f"no tests in part {part} of {name}")
+    left = [test.id() for test in mine]
+    running = []
+
+    class Result(unittest.TextTestResult):
+        def startTest(self, test):
+            left.remove(test.id())
+            running[:] = [test.id()]
+            super().startTest(test)
+
+    def stop():
+        # A test may have replaced sys.stderr.
+        print(f"\nSTOPPED after {seconds} s. Running: {', '.join(running) or 'none'}. Not started ({len(left)}): {', '.join(left) or 'none'}",
+              file=sys.__stderr__, flush=True)
+        os._exit(1)
+
+    limit = threading.Timer(float(seconds), stop)
+    limit.daemon = True
+    limit.start()
+    ran = unittest.TextTestRunner(resultclass=Result, verbosity=2).run(unittest.TestSuite(mine))
+    limit.cancel()
+    sys.exit(not ran.wasSuccessful())
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
