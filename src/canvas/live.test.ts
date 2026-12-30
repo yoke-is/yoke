@@ -16,9 +16,10 @@ import { guestPanel, guestTake, guestViewer, hostClosed, hostPanel } from "./liv
 /** A bead whose comments name canvas `c1` as added to it. */
 const added = { comments: [{ text: "Canvas: .yoke/canvas/yoke-1/c1.excalidraw (drawn in Yoke)" }] };
 
-/** Guest m1's answers to the host asking, in `parts`, for what it lacks: nothing (an empty Yjs update). */
+/** Guest m1's answers, as an older Yoke gives them, to the host asking in `parts` for what it lacks:
+ *  nothing (an empty Yjs update). */
 const nothingNew = (parts: Part[]): Incoming[] =>
-  parts.filter((p) => p.op === "sync1").map((p) => ({ ...p, op: "sync2", id: `rs-${p.id}-abcdefgh-1-1`, data: "AAA=", from: "m1", role: "collaborator" }));
+  parts.filter((p) => p.op === "sync1").map((p) => ({ ...p, op: "sync2", id: `${p.id}x`, data: "AAA=", from: "m1", role: "collaborator" }));
 
 describe("a guest's live canvas tab", () => {
   it("draws what the host sent after the tab read the canvas but before the editor was listening", async () => {
@@ -742,8 +743,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     };
     /** m1 presses Send in window `g`, the first to join when not said. */
     const send = (g = guests[0]) => {
-      g.room.sending("yoke-1/c1");
-      s.asks = [ask];
+      s.asks = [{ ...ask, id: `g0a1b2c-${g.room.window}` }];
       void take();
     };
     /** Waits, the room's clock still, for `done`: a hash or a picture is slow on a busy Mac. */
@@ -823,8 +823,6 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     const h = await setup();
     const m1 = h.join("m1");
     const canvas = await m1.room.open("yoke-1/c1");
-    // They sent this canvas before, so only the request tells this answer from the one waited for.
-    m1.room.sending("yoke-1/c1");
     // The host asks m1 for what it lacks; the answer is still on its way when m1 draws more, which is lost.
     h.s.parts = m1.out.splice(0);
     void h.take();
@@ -890,6 +888,13 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await idle.room.open("yoke-1/c1");
     (await drew.room.open("yoke-1/c1")).edit([box("y")], {});
     await h.run(500, true);
+    // Sent from the other one before.
+    h.send(idle);
+    await h.run(2_000);
+    await h.answered(1);
+    h.scenes.length = 0;
+    (await drew.room.open("yoke-1/c1")).edit([box("z")], {});
+    await h.run(500, true);
     idle.out.length = drew.out.length = 0;
     h.send(drew);
     await h.run(300, true);
@@ -903,7 +908,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     void h.take();
     await h.run(500, true);
     await h.answered(1);
-    expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+    expect(h.scenes.map(shapes)).toEqual([["x", "y", "z"]]);
   });
 
   it("and big answers two windows of the same person gave to one request, their parts mixed, are both taken in", async () => {
@@ -938,7 +943,8 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
     await h.run(500, true);
     m1.out.length = 0;
-    h.send();
+    h.s.asks = [ask];
+    void h.take();
     await h.run(300, true);
     h.s.parts = (await h.answer(m1)).map((p) => ({ ...p, id: "Ab3dEf6hIj9kLm2n" }));
     void h.take();

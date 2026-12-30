@@ -1240,12 +1240,30 @@ impl GuestRoom {
         cook: Option<&str>,
         channel: Option<&str>,
     ) -> Result<(), String> {
-        self.queue_to(text, context, canvas, cook, None, channel)
+        self.queue_to(new_id(), text, context, canvas, cook, None, channel)
+    }
+
+    /// A canvas's Send to agents, its id ending in the `tag` of the window it was pressed in, which
+    /// the host's window waits to hear from (`SENT_FROM` in `src/canvas/live.ts`). A host from
+    /// before takes the id as any other.
+    fn queue_canvas_ask(
+        &mut self,
+        text: &str,
+        canvas: crate::room::CanvasRef,
+        tag: &str,
+    ) -> Result<(), String> {
+        if !(1..=16).contains(&tag.len()) || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("that isn't a window's tag".into());
+        }
+        let id = format!("{}-{tag}", new_id());
+        self.queue_to(id, text, None, Some(canvas), None, None, None)
     }
 
     /// `queue_for`, or with `agent`, to that Owner's own agent.
+    #[allow(clippy::too_many_arguments)]
     fn queue_to(
         &mut self,
+        id: String,
         text: &str,
         context: Option<&str>,
         canvas: Option<crate::room::CanvasRef>,
@@ -1274,7 +1292,7 @@ impl GuestRoom {
             crate::room::to_people(keys.and_then(|k| k.last()).map(String::as_str))
         });
         self.j.outbox.push(Pending {
-            id: new_id(),
+            id,
             text: text.into(),
             context: context.map(str::to_string),
             canvas,
@@ -4184,7 +4202,7 @@ impl Guest {
         channel: Option<&str>,
     ) -> Result<(), String> {
         self.with(id, |r| {
-            r.queue_to(text, None, None, None, Some(to), channel)?;
+            r.queue_to(new_id(), text, None, None, None, Some(to), channel)?;
             r.note_own_ask(to, text);
             Ok::<(), String>(())
         })??;
@@ -4229,13 +4247,13 @@ impl Guest {
 
     /// Ask the host to send `bead`'s canvas `canvas` to agents: it goes like a message, through
     /// Admit and Hold, and the host's window takes the snapshot.
-    pub fn ask_canvas(&self, id: &str, bead: &str, canvas: &str) -> Result<(), String> {
+    pub fn ask_canvas(&self, id: &str, bead: &str, canvas: &str, tag: &str) -> Result<(), String> {
         let text = format!("Send the canvas on {bead} to agents");
         let c = crate::room::CanvasRef {
             bead: bead.into(),
             canvas: canvas.into(),
         };
-        self.with(id, |r| r.queue_for(&text, None, Some(c), None, None))??;
+        self.with(id, |r| r.queue_canvas_ask(&text, c, tag))??;
         self.wake(id);
         Ok(())
     }
@@ -6548,17 +6566,15 @@ pub(crate) mod tests {
         h.admit("m1", &sous, &sam()).1.unwrap();
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
         h.tick(&sous, true);
-        g.queue_for(
-            "Send the canvas on b-1 to agents",
-            None,
-            Some(crate::room::CanvasRef {
-                bead: "b-1".into(),
-                canvas: "c1".into(),
-            }),
-            None,
-            None,
-        )
-        .unwrap();
+        let canvas = crate::room::CanvasRef {
+            bead: "b-1".into(),
+            canvas: "c1".into(),
+        };
+        let text = "Send the canvas on b-1 to agents";
+        for tag in ["", "a-b", "abcdefghijklmnopq"] {
+            assert!(g.queue_canvas_ask(text, canvas.clone(), tag).is_err());
+        }
+        g.queue_canvas_ask(text, canvas, "Ab3dEf6h").unwrap();
         let mut seq = 0;
         let out = relayed(
             g.unacked().into_iter().map(|(_, f)| f).collect(),
@@ -6571,6 +6587,8 @@ pub(crate) mod tests {
             (asks[0].bead.as_str(), asks[0].canvas.as_str()),
             ("b-1", "c1")
         );
+        // The window it was pressed in, for the host's to wait for.
+        assert!(asks[0].id.ends_with("-Ab3dEf6h"), "{}", asks[0].id);
         assert!(sous.sent.borrow().is_empty());
     }
 

@@ -32,8 +32,8 @@ export interface LivePanel {
   problems(f: (message: string) => void): () => void;
   /** Hand this Mac's unsent edits to the room now. */
   flush(): Promise<void>;
-  /** On a guest's Mac: Send is being pressed here, so the host waits for what this window holds. */
-  sending(): void;
+  /** This window's name among those of the same person, for the host to wait for what it holds. */
+  window: string;
   close(): void;
 }
 
@@ -61,8 +61,9 @@ export interface CanvasOptions {
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
    *  Concierge, answering whether it was told. Without it there is no Send button. */
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
-  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
-  askHost?: () => Promise<void>;
+  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy once it
+   *  has what `window` holds. */
+  askHost?: (window: string) => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
   onShare?: () => void;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
@@ -389,14 +390,13 @@ export class CanvasPanel {
 
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
-  private async ask(askHost: () => Promise<void>) {
+  private async ask(askHost: (window: string) => Promise<void>) {
     this.status.textContent = this.words("Asking the project owner to send it to agents…");
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
-      this.live?.sending();
-      await askHost();
+      await askHost(this.live!.window);
       this.status.textContent = this.words("Asked the project owner to send it to agents. Your message in the chat shows how it went.");
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${this.why(e)}`;

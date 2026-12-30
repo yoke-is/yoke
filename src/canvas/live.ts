@@ -208,6 +208,9 @@ function inTurn(canvas: string, f: () => Promise<void>): Promise<void> {
   return mine;
 }
 
+/** The window a guest pressed Send in, which its Yoke puts at the end of the Send's id. */
+const SENT_FROM = /^g[0-9a-f]+-([a-zA-Z0-9]+)$/;
+
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
   const doc = `${a.bead}/${a.canvas}`;
   const canvas = await room.open(doc);
@@ -216,7 +219,7 @@ async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member:
   };
   mayLack();
   // What the sender drew last may not be here: a restart or a Stop drops edits this window hadn't taken in.
-  if (!(await room.caughtUp(doc, a.member))) throw new Error("your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again");
+  if (!(await room.caughtUp(doc, a.member, SENT_FROM.exec(a.id)?.[1]))) throw new Error("your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again");
   // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
   while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
   mayLack();
@@ -300,7 +303,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean,
       },
     },
     flush: () => room.flushNow(doc),
-    sending: () => room.sending(doc),
+    window: room.window,
     problems(f) {
       listeners.add(f);
       return () => listeners.delete(f);
