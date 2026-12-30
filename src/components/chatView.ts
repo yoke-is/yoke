@@ -1859,7 +1859,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
     // A file is on this Mac only for one the host attached in a project here.
-    const pictures = messagePictures(body, files?.files, hostFiles && p.kitchen.host === "local" ? t.id : undefined);
+    const pictures = messagePictures(body, files?.files, hostFiles && p.kitchen.host === "local" ? t.id : undefined, sourceOfPart(t));
     const beside = drawing?.panel ? "thread" : "chat";
     const attached = attachedButtons(p.id, t.id, files?.files ?? [], pictures, beside);
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
