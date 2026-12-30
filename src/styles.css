@@ -1306,6 +1306,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+.add-form .add-without-agents:not([hidden]) { display: flex; flex-direction: column; gap: 4px; }
+.add-form .add-without-agents label { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
+.add-form .add-without-agents p { margin: 0; }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
@@ -1347,6 +1350,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .note { margin-top: 4px; }
 
 /* Host setup checklist */
+.setup-kinds { margin: 8px 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.form-view .setup .setup-agents { margin-top: 28px; }
+.no-agents .actions { flex-wrap: wrap; }
 .setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }

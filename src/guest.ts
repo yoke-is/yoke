@@ -656,10 +656,10 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
     start();
   };
   return h("div", { class: "add-form" },
-    h("h2", {}, state.relayUp ? "Start your own project" : "Set up this Mac"),
-    h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+    h("h2", {}, "Start your own project"),
+    h("p", { class: "note" }, `Make a project on this Mac${state.relayUp ? " and invite people to it" : ""}. You don't need agents to make one.${joined ? " The project you joined stays in Projects." : ""}`),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Set up this Mac", () => void host(), "btn"), { disabled: hosting })));
+    h("div", { class: "actions" }, Object.assign(button(hosting ? "Starting…" : "Start a project", () => void host(), "btn"), { disabled: hosting })));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,

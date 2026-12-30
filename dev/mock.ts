@@ -84,6 +84,7 @@
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
+//   guestagentless      mode=guest: the host's project has no agents, so messages are to its people (hides every agent)
 //   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
@@ -134,7 +135,8 @@
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
-//   mode=fresh          a first run: no projects until Host setup opens one
+//   mode=fresh          a first run, on a Mac with none of the agents' tools: no projects until Host
+//                       setup opens one or Add project makes one, which has no agents until setup installs them
 //   mode=guest          this Mac is a guest in every project
 //   movedproject        every project is on its project server: a private channel can't be opened again
 //   movefail            moving a limit-paused agent to another account fails
@@ -468,6 +470,14 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+// `__adminBrings("finch")`: an Admin let in to the selected project adds an agent from their own Mac.
+(window as unknown as { __adminBrings: (project: string, name: string) => void }).__adminBrings = (project, name) => {
+  const p = load().find((x) => x.name === project)!;
+  const room = rooms.get(p.id) as { members: unknown[]; owner_agents?: unknown[] };
+  room.members = [...room.members, { id: "m-ana", name: "Ana Ruiz", role: "owner", admitted: true }];
+  room.owner_agents = [{ member: "m-ana", owner: "Ana Ruiz", name, runtime: "claude" }];
+  void emit("room-changed", p.id);
+};
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
@@ -1738,6 +1748,8 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+/** A Mac without what agents run in, as `cant_run_agents` in bridge.rs: a project made there has none. */
+const agentless = (host: string) => host === "local" && ["kitchen", "claude", "tmux"].some((t) => !setupDone.has(t));
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED || id === SECOND ? { ...seed[0], id } : undefined);
 // The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
@@ -2105,7 +2117,7 @@ mockIPC(async (cmd, args) => {
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
       if (params.has("slowswarm")) await new Promise((r) => setTimeout(r, 4000));
-      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
+      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.kitchen.name.startsWith("no-swarm:") ? p.kitchen.name : p.folder.split("/").filter(Boolean).pop() || p.id } }));
       save(projects); return projects;
     }
     case "list_projects": {
@@ -2139,8 +2151,10 @@ mockIPC(async (cmd, args) => {
       // new folder under ~/Projects. A simplified copy of setup::folder_for_new for dev pages:
       // it doesn't give a taken name a -2.
       const folder = a.folder.trim() || `/Users/me/Projects/${a.name.trim().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}._-]/gu, "").replace(/^\.+/, "") || "Project"}`;
-      const kitchen = folder.split("/").filter(Boolean).pop() ?? "project";
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
+      const id = `01MOCK${Date.now()}`;
+      const alone = a.host === "local" && (!!a.withoutAgents || agentless(a.host));
+      const kitchen = alone ? `no-swarm:${id}` : folder.split("/").filter(Boolean).pop() ?? "project";
+      const p: Project = { id, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
       if (a.storage) {
         const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
         p.storage = { environment, tasks, memories, chat };
@@ -2148,7 +2162,7 @@ mockIPC(async (cmd, args) => {
       }
       save([...load(), p]);
       if (a.host === "local")
-        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
+        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} ${alone ? "without agents" : "with its own swarm"} in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
     }
     case "rename_project": {
@@ -2275,7 +2289,7 @@ mockIPC(async (cmd, args) => {
       const was = all.find((o) => o.id !== p.id && o.kitchen.name === p.kitchen.name);
       const after = { host: "local", name: folderName(p.folder) };
       save(all.map((x) => (x.id === p.id ? { ...x, kitchen: after } : x)));
-      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "own_team", summary: `Gave ${p.name} its own Concierge, started in ${p.folder}, and set up beads there. Before, it shared ${was?.name ?? p.kitchen.name}'s.`, before: p.kitchen, after, undone: false };
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "own_team", summary: `Gave ${p.name} its own Concierge, started in ${p.folder}, and set up beads there. ${p.kitchen.name.startsWith("no-swarm:") ? "Before, it had none." : `Before, it shared ${was?.name ?? p.kitchen.name}'s.`}`, before: p.kitchen, after, undone: false };
       actions.push(act);
       return act;
     }
@@ -2317,6 +2331,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (p?.kitchen.name.startsWith("no-swarm:")) return { kitchen_id: "", agents: [] };
       if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
@@ -2371,6 +2386,7 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
+      if (guestIn(a.id) && params.has("guestagentless")) return { kitchen_id: "", agents: [], without_agents: true };
       const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") ? { awaiting_release: true } : {};
       return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
@@ -2449,6 +2465,13 @@ mockIPC(async (cmd, args) => {
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
+        record(a.id, s);
+        placeInChannel(a.id, s.id, a.channel);
+        return s;
+      }
+      // As chat/deliver.rs: with no agents in the project, it is for its people.
+      if (to?.kitchen.name.startsWith("no-swarm:")) {
+        const s: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: "", unwatched: true, ...(context ? { context } : {}) };
         record(a.id, s);
         placeInChannel(a.id, s.id, a.channel);
         return s;

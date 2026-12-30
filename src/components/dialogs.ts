@@ -11,11 +11,12 @@ import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import { holdForPress } from "../pressHold";
-import { isRemote, isRemoteAgent, type KitchenStatus, type Project, type UiError } from "../logic";
+import { noAgentsYet } from "./noAgents";
+import { isRemote, isRemoteAgent, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
-import { prepareInvite, roomFacts } from "../room";
+import { prepareInvite, roomFacts, shareAs, type RoomRole } from "../room";
 import { withSettingsLinks } from "../settingsLink";
 import { AGENT_TYPES, guestHireText, heldHireText, folderLabel, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
@@ -68,10 +69,12 @@ function noteOpener() {
   opener = controlInUse();
 }
 
-/** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
-export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+/** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it.
+ *  `role`: the one Share starts on, in place of its usual one. */
+export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string, role: RoomRole | null = null) {
   const guest = isGuestIn(project);
   if (guest && (browserGuest || !admittedOwner(project))) return;
+  if (kind === "invite" && !guest) shareAs(project, role);
   noteOpener();
   open = { kind, project, bead, canvas };
   botsEl = null;
@@ -249,7 +252,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : withoutAgents(p) ? noAgentsYet(p, closeDialog) : addAgentForm(p)));
 }
 
 /** Stop it, for the agent `agent` just started on this Mac's node for its project `id`. */
