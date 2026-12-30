@@ -99,6 +99,8 @@ A task is not done until you have run the checks for what you touched and pasted
 The macOS Rust legs also run when `scripts/private-image-tracker-probe.py` changes:
 the real-image tracker test executes that script.
 
+- A change that adds a quota, a daily count or a rate limit: before its first commit, list who draws on each count (the host, a member signed in, a member signed out or whose session has lapsed, someone outside the project) and, for each, what they see when it runs out and how they get past it. Paste the list into the PR body and test each row. A video link's daily loads needed all four: outsiders used up the members' loads, a member on a public link had no way to sign in, and one whose session had lapsed was told only to come back tomorrow (`src/sharedVideoClient.test.ts` and `relay/test/videoLinks.test.ts` now test them).
+
 ## How we work
 - Brainstorm, plan, test first, implement, review.
 - A change that departs from a rule in this file or REVIEW.md edits that rule's text in the same PR: a reviewer judges against the rule as written, not against a reason in the PR body. When the host asked for the exception, cite their message id in the new text; when no one did, stop and ask (an agent reports NEEDS_CONTEXT) before building on it.
@@ -128,6 +130,8 @@ the real-image tracker test executes that script.
 - When both sides of a merge add a step to the same flow, write a test that runs one side's case through the other's input, and check that it would catch the break before you push: each side's tests leave the other's input at its old default, so the merged flow can break with both suites green.
 - When a PR deliberately leaves an integration to sibling work still in flight, file the bead for that wiring before the PR opens, with `bd dep add` so it waits on both sides, and say in the PR body what is left for later, so a review doesn't raise the gap as a finding.
 - When a change removes the code or UI a test guard was written for, delete the guard: don't re-aim it at the new code. A check that measures the real result in the browser (a `dev/*.check.mjs`) beats a scan of stylesheet or source text, which each review round finds a new way around.
+- When one test guard replaces others, or a duplicate test is deleted, compare how each reads its input (raw text, parsed rules, the rendered page), not only which values it refuses. Before the first review, run old and new over generated inputs that also vary what surrounds the match: strings, comments, escapes, `url()`, letter case, nesting, an unclosed end. Keep each case the old one catches and the new one misses as a test. For CSS, draw the same inputs in Chromium and WebKit and compare the guard's answer with what they show. The new guard refuses what it can't read instead of passing it.
+  Three left-bar guards became one (`src/noLeftAccents.test.ts`) after 630 generated declarations found no gap; each varied only its values, and review then found nested rules, a brace in a string and `URL()` one round at a time.
 - Run a fix commit, the `roborev comment` and `roborev close` for the FAIL it fixes, and the `git push` as separate tool calls: the push gate reads a whole command before any of it runs, so a chain that ends in a push while that FAIL is still open is refused entire, and its commit and close don't run either.
 - A bead says what its builder would otherwise learn late.
   A bead that suggests words for a screen names, for each step in them, the control on main that does it (`file:line`), or says that nobody has checked.
