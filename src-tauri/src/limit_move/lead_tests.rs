@@ -54,7 +54,8 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
     press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
-    recover-change) [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
+    recover-change) case " $* " in *" --check "*) echo '{"code":"supported"}'; exit 0 ;; esac
+      [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
       [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
       cp old-account account
@@ -117,7 +118,10 @@ impl Stand {
     /// The commands that change something, in order.
     fn did(&self) -> Vec<String> {
         (self.rig.calls().into_iter())
-            .filter(|c| !matches!(c[0].as_str(), "status" | "peek" | "ls"))
+            .filter(|c| {
+                !matches!(c[0].as_str(), "status" | "peek" | "ls")
+                    && !c.iter().any(|a| a == "--check")
+            })
             .map(|c| c[0].clone())
             .collect()
     }

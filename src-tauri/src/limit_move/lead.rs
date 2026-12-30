@@ -270,7 +270,7 @@ impl Lead<'_> {
     pub(super) fn run(&self, m: &Move, began: impl FnOnce() -> Result<()>) -> Result<()> {
         self.allowed(m)
             .ok_or_else(|| failed("the lead keeps its account"))?;
-        if !crate::agents_start::can_recover_change(self.b, &self.kitchen.host)? {
+        if !crate::agents_start::can_recover_change(self.b, self.kitchen)? {
             return Err(failed(
                 "This version cannot safely recover an account change; the lead keeps its account.",
             ));

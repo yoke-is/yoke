@@ -296,10 +296,10 @@ fn restart(
     look: Duration,
 ) -> Result<End> {
     let k = b.kitchen_of(project)?;
-    if !crate::agents_start::can_recover_change(b, &k.host).map_err(|_| {
+    if !crate::agents_start::can_recover_change(b, &k).map_err(|_| {
         BridgeError::Refused("Yoke couldn't check whether this version can recover a model change. Nothing was changed.".into())
     })? {
-        return Err(BridgeError::Refused("This version can't safely recover a Concierge model change. Nothing was changed. Update Yoke, then try again.".into()));
+        return Err(BridgeError::Refused("This version can't safely recover a Concierge model change. Nothing was changed. File a ticket from Help.".into()));
     }
     let mut already = false;
     let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
@@ -507,7 +507,8 @@ mod tests {
 
     fn cases(rig: &Rig, body: &str) {
         rig.kitchen_cases(&format!(r#"{body}
-  ls) echo '{{"operations":["resume-only","start-delivery","recover-change"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;"#));
+  ls) echo '{{"operations":["resume-only","start-delivery","recover-change"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
+  recover-change) echo '{{"code":"supported"}}' ;;"#));
     }
 
     /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.
@@ -516,7 +517,7 @@ mod tests {
             rig,
             &format!(
                 r#"  lead-model) {lead_model} ;;
-  recover-change) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+  recover-change) case " $* " in *" --check "*) echo '{{"code":"supported"}}' ;; *) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;; esac ;;
   start-delivery) echo '{{"code":"released"}}' ;;
   status) cat "$(dirname "$0")/lead.json" ;;"#
             ),
@@ -551,7 +552,9 @@ mod tests {
 
     fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
         let calls = rig.calls().into_iter();
-        calls.filter(|c| c[0] == sub).collect()
+        calls
+            .filter(|c| c[0] == sub && !c.iter().any(|a| a == "--check"))
+            .collect()
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Start agents: brings a project's stopped kitchen back with the same agents, one attempt at a
-//! time. It only ever runs `kitchen resume-only`, which brings the saved agents back with their own
-//! conversations or changes nothing, and never `open`, `close` or a fresh conversation.
+//! time. It uses resume-only for ordinary starts and recover-change for a failed lead change.
+//! Both preserve saved conversations or change nothing; neither opens a fresh conversation.
 //!
 //! The kitchen is the one Yoke recorded for the project. Its Mac's `kitchen ls` has to show the
 //! same id and folder, or nothing is started.
@@ -243,11 +243,20 @@ pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bo
 }
 
 /// Whether this engine can undo a failed lead change without replacing its conversation.
-pub(crate) fn can_recover_change(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
-    let listed = list(b, host)?;
-    Ok([RESUME_ONLY, START_DELIVERY, RECOVER_CHANGE]
+pub(crate) fn can_recover_change(b: &KitchenBridge, k: &KitchenRef) -> crate::bridge::Result<bool> {
+    let listed = list(b, &k.host)?;
+    if ![RESUME_ONLY, START_DELIVERY, RECOVER_CHANGE]
         .iter()
-        .all(|needed| listed.operations.iter().any(|o| o == needed)))
+        .all(|needed| listed.operations.iter().any(|o| o == needed))
+    {
+        return Ok(false);
+    }
+    // ls names the client binary; the running supervisor can still be an older build.
+    let answer = b.kitchen_call(&k.host, &k.name, &[RECOVER_CHANGE, "--check"])?;
+    let answer: serde_json::Value = serde_json::from_str(&answer).map_err(|_| {
+        BridgeError::Failed("The engine's recovery check could not be read.".into())
+    })?;
+    Ok(answer["code"] == "supported")
 }
 
 /// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and
@@ -992,6 +1001,7 @@ mod tests {
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only|recover-change)
     root=$(dirname "$0")
+    case " $* " in *" --check "*) if [ -e "$root/old-supervisor" ]; then echo '{"code":"version_unsupported"}'; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
     if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi
     if [ -e "$root/says" ]; then code=$(cat "$root/says"); : > "$root/refused"; text="Kitchen's words."; [ -e "$root/words" ] && text=$(cat "$root/words"); echo "{\"code\":\"$code\",\"text\":\"$text\"}"; exit 0; fi
     if ! mkdir "$root/lock" 2>/dev/null; then echo '{"code":"starting","text":"t","attempt":"a1"}'; exit 0; fi
@@ -1136,19 +1146,23 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let f = Fake::on("local");
         let k = f.b.store().get_project(&f.id).unwrap().kitchen;
         f.set("no-recover-change");
-        assert!(!can_recover_change(&f.b, "local").unwrap());
+        assert!(!can_recover_change(&f.b, &k).unwrap());
         assert_eq!(
             recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
             Started::Unsupported
         );
         assert_eq!(f.asked("recover-change") + f.asked("resume-only"), 0);
         f.unset("no-recover-change");
-        assert!(can_recover_change(&f.b, "local").unwrap());
+        f.set("old-supervisor");
+        assert!(!can_recover_change(&f.b, &k).unwrap());
+        assert_eq!(f.leads(), 0, "capability probes must never start a lead");
+        f.unset("old-supervisor");
+        assert!(can_recover_change(&f.b, &k).unwrap());
         assert_eq!(
             recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
             up()
         );
-        assert_eq!(f.asked("recover-change"), 1);
+        assert_eq!(f.asked("recover-change"), 3);
         assert_eq!(f.asked("resume-only"), 0);
         assert_eq!(f.asked("start-delivery"), 1);
     }
