@@ -14,20 +14,25 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(({ project }) => {
-    localStorage.setItem("yoke.view", "board");
+    const params = new URLSearchParams(location.search);
+    localStorage.setItem("yoke.view", params.has("fromChat") ? "chat" : "board");
     const events = Array.from({ length: 180 }, (_, index) => ({
       type: "sent", id: `m${index}`, at: Date.UTC(2026, 11, 1, 10, index),
       text: index === 20 ? "The shared message from earlier in this project." : `Project update ${index}`,
       to: project, label: "AD",
     }));
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify(events));
-    let next = new URLSearchParams(location.search).has("sharedTask")
+    let next = params.has("sharedTask")
       ? { project: "01SEEDREMOTE", kind: "task", id: "yoke-ph1" }
       : { project, kind: "message", id: "m20" };
     let invoke;
     Object.defineProperty((window.__TAURI_INTERNALS__ ??= {}), "invoke", {
       configurable: true,
       get: () => invoke && ((cmd, ...rest) => {
+        // A big project on a busy tracker: the board's first list takes longer than ten seconds.
+        if (cmd === "beads_list" && params.has("slowList") && window.slowList) {
+          return new Promise((done) => setTimeout(done, 12_000)).then(() => invoke(cmd, ...rest));
+        }
         if (cmd !== "take_shared_item_link") return invoke(cmd, ...rest);
         const destination = next;
         next = null;
@@ -73,6 +78,24 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&remotecooks=1&sharedTask=1`);
   await title("yoke-ph1", "Remote work for ph-1", "01SEEDREMOTE");
   console.log("Launch destination switched from the default project and opened the exact task.");
+
+  // From the chat, with the board's first list slower than the old ten-second give-up.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&fromChat=1&slowList=1`);
+  await message.waitFor();
+  await page.evaluate(() => { window.slowList = true; });
+  await open("task", "yoke-7k2.5");
+  // SHOT_DIR: what the window shows 11 s in, past the old give-up, and once the task opens.
+  const shot = (name) => process.env.SHOT_DIR && page.screenshot({ path: `${process.env.SHOT_DIR}/${process.env.SHOT_TAG ?? "shot"}-${name}.png` });
+  if (process.env.SHOT_DIR) {
+    await page.waitForTimeout(11_000);
+    await shot("11s");
+  }
+  const drawer = page.locator(`[data-scroll-scope="task:${project}:yoke-7k2.5"] .title-edit`);
+  await drawer.waitFor({ timeout: 20_000 });
+  await shot("opened");
+  assert.equal(await drawer.inputValue(), "Ask for microphone access on first use");
+  assert.equal(await page.getByText("This item isn't available in the project.", { exact: true }).count(), 0);
+  console.log("A task opened from the chat waits for a slow first list instead of saying it isn't there.");
   assert.deepEqual(errors, []);
   await context.close();
   if (page.video()) console.log(`Recording: ${await page.video().path()}`);

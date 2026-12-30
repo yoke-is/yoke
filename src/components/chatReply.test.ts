@@ -8,7 +8,7 @@ const events: ChatEvent[] = [{ type: "sent", id: "original", at: 1, text: "The o
 it("puts a Reply button before More, choosing the original visible words and id", () => {
   const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() };
   const [reply, menu] = replyActions("original", () => "The original question", thread) as [HTMLButtonElement, HTMLDetailsElement];
-  expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply", "Reply"]);
+  expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply in thread", "Reply in thread"]);
   expect(document.documentElement.style.getPropertyValue("--reply-icon")).toMatch(/^url\("data:image\/svg\+xml,/);
   expect(menu.className).toBe("msg-menu");
   menu.open = true;

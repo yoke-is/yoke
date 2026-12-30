@@ -10,6 +10,8 @@ export interface ReplyReference {
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
   image?: number;
+  /** The option letter that image is captioned with ("B" for "Option B"), when it is one. */
+  option?: string;
 }
 
 export const MAX_QUOTE = 8000;
@@ -30,9 +32,11 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
     if (!meta || Array.isArray(meta) || typeof meta.id !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(meta.id)
       || typeof meta.source !== "string" || !meta.source || meta.source.length > 4096
       || typeof meta.from !== "string" || meta.from.length > 256 || typeof meta.text !== "string" || meta.text.length > MAX_QUOTE
-      || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))) return null;
+      || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))
+      || (meta.option !== undefined && (meta.image === undefined || typeof meta.option !== "string" || !/^[A-H]$/.test(meta.option)))) return null;
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
     if (meta.image !== undefined) ref.image = meta.image;
+    if (meta.option !== undefined) ref.option = meta.option;
     return ref;
   } catch {
     return null;

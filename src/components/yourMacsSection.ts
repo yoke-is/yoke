@@ -2,7 +2,8 @@
 // seen, with Pair for this Mac when it isn't paired, Unpair on its own row and Remove, after a
 // confirm, on each other Mac's. Read when Settings opens and every few seconds while it stays open.
 import { button, h } from "../dom";
-import { ACCOUNT_CHANGED, offersPair, refusalText, removeDetail, yourMacRows, type NodeMac } from "../yourMacsLogic";
+import { plainSentence } from "../logic";
+import { ACCOUNT_CHANGED, offersPair, removeDetail, yourMacRows, type NodeMac } from "../yourMacsLogic";
 import { confirmDialog } from "./confirmDialog";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -109,7 +110,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     } catch (e) {
       // Kept only for the account they were read for.
       if (!(keepOnFailure && readFor === asked)) readMacs = null;
-      readFailure = refusalText(e);
+      readFailure = plainSentence(call, e, { from: "Yoke's server", failed: "Yoke couldn't read your list of Macs." });
     }
     readFor = asked;
   };
@@ -143,7 +144,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
     } catch (e) {
       // Said to the account that asked, not to one signed in since.
       if (who() === asked) {
-        actionError = refusalText(e);
+        actionError = plainSentence(call, e, cmd === "node_revoke" ? { from: "Yoke's server", failed: "Yoke couldn't remove that Mac." } : { from: "This Mac's Yoke node", failed: `Yoke couldn't ${cmd === "node_pair" ? "pair" : "unpair"} this Mac.` });
         actionFor = asked;
       }
       keepOnFailure = target !== undefined;
@@ -168,7 +169,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       "section",
       { class: "your-macs-section" },
       h("h2", {}, "Paired Macs"),
-      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved. Remove another Mac here when it's lost or you no longer use it."),
+      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them and which tasks they're on, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved. Remove another Mac here when it's lost or you no longer use it."),
       list,
       note,
       failure,

@@ -34,7 +34,7 @@ export function agentRequestControls(p: Project, event: AgentChat, row: HTMLElem
     current.error = await agentRequestAction(p,event.id,action,action === "resend" && current.acknowledged) ?? "";
     current.confirm=false;current.acknowledged=false;render();
   };
-  const kids: Node[] = [h("span",{class:"agent-request-status"},[event.resend_of ? "Host resend" : "",requestStatus(request)].filter(Boolean).join(" · "))];
+  const kids: Node[] = [h("span",{class:"agent-request-status"},[event.resend_of ? "Owner resend" : "",requestStatus(request)].filter(Boolean).join(" · "))];
   if (current.confirm) {
     const check=h("input",{type:"checkbox","data-agent-control":"acknowledge"}) as HTMLInputElement;
     check.checked=current.acknowledged;check.disabled=busy;

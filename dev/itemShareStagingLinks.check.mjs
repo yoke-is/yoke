@@ -43,7 +43,7 @@ try {
     await page.screenshot({ path: join(shots, 'public.png') });
 
     assert.equal(await open(memberLink), 401);
-    await page.getByRole('link', { name: 'Sign in to Yoke', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Sign up or log in', exact: true }).waitFor();
     assert.equal(await page.locator('article:visible').count(), 0);
     assert.equal(await page.getByText(memberText, { exact: false }).count(), 0);
     await page.screenshot({ path: join(shots, 'members-signed-out.png') });

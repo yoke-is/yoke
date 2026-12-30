@@ -1,11 +1,14 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, SquarePen } from "lucide";
+import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { callOwner } from "../role";
+import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
-import { iconButton, ShareBoxIcon } from "./icons";
+import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
@@ -15,6 +18,8 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
+  edit?: () => void;
 }
 
 export interface ViewerActions {
@@ -25,6 +30,8 @@ export interface ViewerActions {
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
   requiresAnnotationToChat?: boolean;
+  /** Records the area this image was taken from as a video, once the viewer has closed. */
+  video?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -57,7 +64,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
-  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
+  const edit = v.edit ? button("Edit sketch", () => { shut(); v.edit!(); }, "btn viewer-edit") : null;
+  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, edit, close);
   const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
@@ -130,7 +138,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
+      v.pdf ? [close, body] : [...(edit ? [edit] : []), close, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
       )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
@@ -144,7 +152,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     }
   });
   document.addEventListener("keydown", key, true);
-  document.body.append(scrim);
+  topLayer().append(scrim);
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
@@ -172,7 +180,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(SquarePen, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
   const chat = iconButton(MessageSquare, "Chat", () => {
@@ -190,8 +198,14 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
+  const video = actions.video && iconButton(Video, "Video", () => {
+    if (busy) return;
+    close();
+    actions.video?.();
+  }, "viewer-action viewer-video");
+  const camera = video && cameraToggle();
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
@@ -295,7 +309,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
   if (!path) return partial("The PDF isn't on this Mac.");
   const { call, host } = await backend();
   if (!open()) return;
-  if (!host) return partial("The PDF is on the project owner's Mac.");
+  if (!host) return partial(callOwner("The PDF is on the project owner's Mac."));
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
   const add = (got: Pages) => {

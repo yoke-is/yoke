@@ -11,8 +11,10 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?reactions&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
-  const sent = page.locator('[data-msg="01REACT"]');
-  const reply = page.locator('[data-msg="01REACT#0"]');
+  await page.locator('.thread .thread-bar[data-thread="01REACT"]').click();
+  const panel = page.locator('.thread-panel');
+  const sent = panel.locator('[data-msg="01REACT"]');
+  const reply = panel.locator('[data-msg="01REACT#0"]');
   await reply.waitFor();
   await reply.scrollIntoViewIfNeeded();
   const chips = (m) => m.locator('.reaction-chip').evaluateAll((cs) => cs.map((c) => `${c.textContent}|${c.getAttribute('aria-pressed')}|${c.title}`));

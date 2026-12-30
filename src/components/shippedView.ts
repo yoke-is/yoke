@@ -94,7 +94,7 @@ function visibility(pr: Product, s: Shelf, place: "tile" | "panel", home: string
  *  address would ask them to sign in. */
 function goTo(pr: Product, s: Shelf) {
   if (pr.visibility !== "private" || pr.state !== "live") return void call("open_url", { url: pr.url }).catch(() => {});
-  const failed = `Couldn't open ${pr.name}. Sign in and try again.`;
+  const failed = `Couldn't open ${pr.name}. Log in and try again.`;
   const say = (error?: string) => { s.error = error; render(); };
   void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
@@ -198,7 +198,7 @@ export function shippedView(p: Project): HTMLElement {
   let body: HTMLElement;
   if (shelf.error && !list.length) body = h("p", { class: "shipped-note", role: "alert" }, shelf.error);
   else if (!list.length && shelf.loading) body = h("ul", { class: "shipped-grid", "aria-busy": "true" }, h("li", { class: "shipped-tile loading" }, h("div", { class: "shipped-thumb none" }), h("p", {}, "Checking…")));
-  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Deploy", () => setView("deploy"), "link"), " puts it out.");
+  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Ship", () => setView("deploy"), "link"), " puts it out.");
   else body = h("div", {},
     shelf.error ? h("p", { class: "shipped-note", role: "alert" }, shelf.error) : null,
     h("ul", { class: "shipped-grid", ...(shelf.loading ? { "aria-busy": "true" } : {}) }, ...list.map((pr) => tile(pr, shelf, now))));

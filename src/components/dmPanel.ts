@@ -3,6 +3,7 @@
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
+import { settingsInFront } from "../settingsFront";
 import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
@@ -106,8 +107,10 @@ function make(p: Project, other: string, name: string): Drawn {
   return d;
 }
 
-/** The open conversation in project `p`, if there is one. */
+/** The open conversation in project `p`, if there is one. Under a channel's settings it isn't drawn:
+ *  drawing it marks it read. */
 export function dmPanel(p: Project): HTMLElement | null {
+  if (settingsInFront(p.id)) return null;
   const other = dmOpen(p.id);
   if (!other) {
     drawn = null;

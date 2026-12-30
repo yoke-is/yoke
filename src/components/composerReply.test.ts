@@ -104,14 +104,14 @@ describe("a Viewer's composer", () => {
     const s = app.state as Record<string, unknown>;
     try {
       s.role = "guest";
-      s.joined = { access: "viewer" };
+      s.joined = [{ room: p.id, name: "Sam", access: "viewer" }];
       document.body.replaceChildren(composer(p as never));
       const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
       expect(box.disabled).toBe(true);
       expect(box.placeholder).toBe("You can view only");
       expect(document.querySelectorAll("textarea").length).toBe(1);
       expect([...document.querySelectorAll("button")].some((b) => /send/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))).toBe(false);
-      s.joined = { access: "collaborator" };
+      s.joined = [{ room: p.id, name: "Sam", access: "collaborator" }];
       document.body.replaceChildren(composer(p as never));
       expect(document.querySelector<TextBox>(".vc-text")!.disabled).toBe(false);
     } finally {

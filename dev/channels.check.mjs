@@ -20,7 +20,10 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".channels .channel-row").length === 2);
   assert.deepEqual(await rows.allTextContents(), ["General", "launch"]);
   assert.equal(await panel.locator(".channel-row.current .channel-name").textContent(), "launch");
-  await panel.getByRole("button", { name: "Undo" }).waitFor();
+  // Undoing it is in the channel's settings.
+  await panel.getByRole("button", { name: "launch settings" }).click();
+  const undo = page.getByRole("button", { name: "Undo adding it" });
+  await undo.waitFor();
 
   const words = "Draft the launch post for Friday.";
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -29,7 +32,8 @@ try {
   const sent = page.locator(".thread .msg", { hasText: words });
   await sent.first().waitFor();
   // Something was sent in it, so it stays.
-  await panel.getByRole("button", { name: "Undo" }).waitFor({ state: "detached" });
+  await undo.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channels-${process.env.SHOT_TAG ?? "after"}.png` });
 
   await panel.locator(".channel-row", { hasText: "General" }).click();

@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
+import { refusalWords, toUiError } from "../logic";
 import { MAX_BYTES, PART_CHARS } from "./wire";
 
 export { MAX_BYTES, PART_CHARS } from "./wire";
@@ -198,7 +199,7 @@ export class SharedCanvas {
   applyKeeping(update: Uint8Array, origin: string) {
     // A delete of something this document doesn't hold yet would wait in Yjs and land
     // with a later peer's update, past this check: refuse the whole update.
-    if (!deletesKnown(this.doc, update)) throw new Error("a change deleting what the host doesn't have was refused");
+    if (!deletesKnown(this.doc, update)) throw new Error("a change deleting what the owner doesn't have was refused");
     const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
     const files = new Map(this.files.entries());
     this.doc.transact(() => {
@@ -462,7 +463,7 @@ export class CanvasRoom {
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);
       } catch (e) {
-        const from = "from" in p ? p.from : "the host";
+        const from = "from" in p ? p.from : "the owner";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
         warned.add(`${p.doc}/${from}`);
       }
@@ -497,7 +498,7 @@ export class CanvasRoom {
           e.saved++;
         }
       }, (s) => {
-        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${refusalWords(toUiError(s.error), { from: "the project folder", failed: "something went wrong." })}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
     }
@@ -513,7 +514,7 @@ export class CanvasRoom {
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
     if (!e) return;
-    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the host is away, so your latest drawing hasn't reached them yet");
+    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the owner is away, so your latest drawing hasn't reached them yet");
     clearTimeout(e.timer);
     const before = e.sending;
     await this.flush(doc, e);

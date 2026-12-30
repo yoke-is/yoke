@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const jobs = {
   jobs: {
@@ -32,7 +32,6 @@ const openProjectTask = vi.hoisted(() => vi.fn());
 vi.mock("./chatTaskPanel", async () => ({ ...(await vi.importActual<typeof import("./chatTaskPanel")>("./chatTaskPanel")), openProjectTask }));
 // The first test imports the whole panel, which a loaded machine can take seconds over.
 vi.setConfig({ testTimeout: 30_000 });
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const names = (el: HTMLElement) => [...el.querySelectorAll(".agent .name")].map((n) => n.textContent);
@@ -124,6 +123,19 @@ describe("leads view", () => {
     for (const a of st.agents) delete a.blocked;
     const el = await panel();
     expect(el.querySelector(".job .job-line.urgent")?.textContent).toBe("task-9 needs you");
+  });
+
+  it("doesn't list an agent held only at an optional tip as needing you", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const st = app.state.status.get("p") as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude blocked, needs approval: Bash" };
+    const { prompts } = await import("../agentPrompts");
+    prompts.open.set("p", [{ id: "t1", project: "p", agent: "ops", optional: true } as never]);
+    const el = await panel();
+    const job = el.querySelector<HTMLElement>(".job")!;
+    expect(job.querySelector(".job-line.urgent")).toBeNull();
+    expect(job.textContent).not.toContain("Needs your OK");
   });
 
   it("gives a guest no Accept exception", async () => {

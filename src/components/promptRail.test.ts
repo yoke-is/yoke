@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
 import { textBox } from "../voice/textBox";
 
@@ -72,18 +72,20 @@ describe("the rail", () => {
   let thread: HTMLElement;
   let prompts: RailPrompt[];
   let reads = 0;
+  /** Each measure of the thread or a prompt, and each redraw of the rail's line, in order. */
+  let steps: string[] = [];
 
   // 100 prompts 400 px apart in a 40 000 px thread, seen 400 px at a time.
   beforeEach(() => {
     document.body.replaceChildren();
     thread = document.createElement("div");
     let top = 0;
-    Object.defineProperty(thread, "scrollHeight", { value: 40_000 });
-    Object.defineProperty(thread, "clientHeight", { value: 400 });
-    Object.defineProperty(thread, "scrollTop", { get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
+    Object.defineProperty(thread, "scrollHeight", { get: () => (steps.push("measure"), 40_000) });
+    Object.defineProperty(thread, "clientHeight", { get: () => (steps.push("measure"), 400) });
+    Object.defineProperty(thread, "scrollTop", { get: () => (steps.push("measure"), top), set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
     prompts = Array.from({ length: 100 }, (_, i) => {
       const el = document.createElement("div");
-      Object.defineProperty(el, "offsetTop", { get: () => (reads++, i * 400) });
+      Object.defineProperty(el, "offsetTop", { get: () => (steps.push("measure"), reads++, i * 400) });
       thread.append(el);
       return { el, text: `prompt ${i}\nsecond line`, at: Date.now() - 120_000, who: i % 2 ? "You" : "Ada" };
     });
@@ -97,6 +99,45 @@ describe("the rail", () => {
     return r.el;
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
+
+  it("measures everything before it writes, and nothing when told of a place to go back to", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    const line = r.el.querySelector<HTMLElement>(".rail-line")!;
+    const write = line.replaceChildren.bind(line);
+    line.replaceChildren = (...nodes) => { steps.push("write"); write(...nodes); };
+    steps = [];
+    r.back({ el: prompts[3].el, at: Date.now(), stay: 1_000, fade: 1_000, open: () => {} });
+    r.back(null);
+    expect(steps).toEqual([]);
+    r.layout();
+    expect(steps.filter((s) => s === "write")).toHaveLength(1);
+    expect(steps.at(-1)).toBe("write");
+    // The dot of the prompt being read still shows, from what was measured.
+    expect(line.querySelectorAll("i.cur")).toHaveLength(1);
+  });
+
+  it("ends the line at its lowest mark only near the end of the chat, and runs it past one far up", () => {
+    // The chat is 100 views tall, so a message's place on the 400 px rail is a hundredth of its place there.
+    const at = (top: number, answer?: number) => {
+      const place = (y: number) => {
+        const el = document.createElement("div");
+        Object.defineProperty(el, "offsetTop", { get: () => y * 100 });
+        return el;
+      };
+      const r = promptRail(thread, []);
+      r.update([{ el: place(top), text: "hello", at: 0, who: "Ada" }], answer === undefined ? [] : [{ el: place(answer), label: "Needs you", open: () => {} }]);
+      r.layout();
+      return r.el.querySelector<HTMLElement>(".rail-line")!.style.getPropertyValue("--rail-end");
+    };
+    expect(at(120)).toBe("");
+    expect(at(331)).toBe("");
+    expect(at(332)).toBe("328px");
+    expect(at(360)).toBe("356px");
+    // A waiting question's mark counts as one too, near the end or not.
+    expect(at(40, 120)).toBe("");
+    expect(at(40, 360)).toBe("358.5px");
+  });
 
   it("draws a dot per prompt (or cluster) and fills the current one", () => {
     const rail = mount();
@@ -438,28 +479,67 @@ describe("the place a send left", () => {
     let opened = 0;
     const at = Date.now() - 5_000;
     r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     const dot = r.el.querySelector<HTMLButtonElement>(".rail-back")!;
     expect(dot.getAttribute("aria-label")).toBe("Back to where you were reading");
     expect(dot.style.animationDuration).toBe("4000ms");
     expect(parseInt(dot.style.animationDelay)).toBeGreaterThan(24_000);
     expect(parseInt(dot.style.animationDelay)).toBeLessThanOrEqual(25_000);
     r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     expect(r.el.querySelector(".rail-back")).toBe(dot);
     dot.click();
     expect(opened).toBe(1);
     r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
+    r.layout();
     expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
     expect(r.el.querySelector(".rail-back")).not.toBe(dot);
     // Fading, it still goes back.
     r.back({ el: msg, at: Date.now() - 33_000, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
     r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
     expect(opened).toBe(2);
     // Faded, its button no longer goes back, even before it is taken away.
     let late = 0;
     r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.layout();
     r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
     expect(late).toBe(0);
     r.back(null);
     expect(r.el.querySelector(".rail-back")).toBeNull();
+  });
+});
+
+describe("a resized thread", () => {
+  it("is measured for its marks once, on the next frame, never in the observer", () => {
+    const resized: (() => void)[] = [], frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    try {
+      const thread = document.createElement("div"), msg = document.createElement("div");
+      thread.append(msg);
+      document.body.append(thread);
+      let height = 1000, measured = 0;
+      Object.defineProperty(msg, "offsetTop", { get: () => 500 });
+      Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+      Object.defineProperty(thread, "scrollHeight", { get: () => { measured++; return height; } });
+      const rail = promptRail(thread, [{ el: msg, text: "Pick an icon", at: 0, who: "You" }]);
+      rail.layout();
+      const top = () => rail.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers) i")!.style.top;
+      expect(top()).toBe("200px");
+      expect(resized).toHaveLength(1);
+      height = 2000;
+      measured = 0;
+      resized[0]();
+      resized[0]();
+      expect(measured).toBe(0);
+      expect(frames).toHaveLength(1);
+      frames.shift()!(0);
+      expect(top()).toBe("100px");
+      resized[0]();
+      expect(frames).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

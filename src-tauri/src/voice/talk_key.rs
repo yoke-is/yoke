@@ -42,11 +42,44 @@ struct Change {
 /// Start forwarding Fn to the page. Call once, on the main thread (Tauri's setup).
 #[cfg(target_os = "macos")]
 pub fn watch(app: tauri::AppHandle) {
-    use block2::RcBlock;
-    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
-    use std::ptr::NonNull;
     use tauri::Emitter;
-    let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+    match monitor(move |down| {
+        let _ = app.emit(EVENT, Change { down });
+    }) {
+        // Kept for the app's life.
+        Some(m) => std::mem::forget(m),
+        None => eprintln!("voice: AppKit refused the Fn key monitor; Fn can't be the talk key"),
+    }
+}
+
+/// Install the AppKit local monitor that calls `on_change` with each Fn press and release and
+/// keeps Fn from AppKit while it is the talk key. `None` when AppKit refuses it. Dropping the
+/// returned monitor leaves it installed; pass it to `NSEvent::removeMonitor` to take it out.
+#[cfg(target_os = "macos")]
+pub fn monitor(
+    on_change: impl Fn(bool) + 'static,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    let block = handler(on_change);
+    // SAFETY: the block returns the event it was given or null, as a local monitor must.
+    unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &block)
+    }
+}
+
+/// A local monitor's block for modifier-change events.
+#[cfg(target_os = "macos")]
+pub type Handler = block2::RcBlock<
+    dyn Fn(std::ptr::NonNull<objc2_app_kit::NSEvent>) -> *mut objc2_app_kit::NSEvent,
+>;
+
+/// The monitor's block: it reports each Fn change to `on_change` and returns null for an event
+/// AppKit must not handle, else the event itself.
+#[cfg(target_os = "macos")]
+pub fn handler(on_change: impl Fn(bool) + 'static) -> Handler {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    use std::ptr::NonNull;
+    block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit passes a live event for the length of the call.
         let e = unsafe { event.as_ref() };
         let code = e.keyCode();
@@ -54,23 +87,14 @@ pub fn watch(app: tauri::AppHandle) {
             code,
             e.modifierFlags().contains(NSEventModifierFlags::Function),
         ) {
-            let _ = app.emit(EVENT, Change { down });
+            on_change(down);
         }
         if swallow(code, FN_IS_TALK_KEY.load(Ordering::Relaxed)) {
             std::ptr::null_mut()
         } else {
             event.as_ptr()
         }
-    });
-    // SAFETY: the block returns the event it was given or null, as a local monitor must. The
-    // monitor is kept for the app's life.
-    let monitor = unsafe {
-        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &block)
-    };
-    match monitor {
-        Some(m) => std::mem::forget(m),
-        None => eprintln!("voice: AppKit refused the Fn key monitor; Fn can't be the talk key"),
-    }
+    })
 }
 
 #[cfg(test)]

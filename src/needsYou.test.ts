@@ -20,7 +20,7 @@ it("shows Needs you only in Blocked and explains the request in plain words", as
   await openBead(b.id);
   await vi.waitFor(()=>expect(el.querySelector('.unblock h3')?.textContent).toBe('Needs you'));
   expect(el.querySelector('.unblock')?.textContent).toContain('Ask the Concierge to explain these technical terms');
-  expect(el.querySelector('.comment')?.textContent).toContain('org_id and kid with a capture');
+  expect(el.querySelector('.card-comment')?.textContent).toContain('org_id and kid with a capture');
   expect(el.querySelector('.needs-you-action .how')?.textContent).toContain('Approve sharing org_id');
   expect(el.querySelector('.approve')).not.toBeNull();
 });
@@ -44,7 +44,7 @@ it("moving a human-blocked task into In progress clears the request and its pane
   await vi.waitFor(()=>expect(writes).toContainEqual({kind:'status',status:'in_progress'}));
   await vi.waitFor(()=>expect(el.querySelector('[data-column="in_progress"] [data-bead]')).not.toBeNull());
   await openBead(b.id);
-  await vi.waitFor(()=>expect(el.querySelector('.drawer dl')).not.toBeNull());
+  await vi.waitFor(()=>expect(el.querySelector('.drawer .arci-rows')).not.toBeNull());
   expect(el.querySelector('.unblock')).toBeNull();
-  expect(el.querySelector('.drawer .labels')).toBeNull();
+  expect(el.querySelector('.drawer .label-chip')).toBeNull();
 });

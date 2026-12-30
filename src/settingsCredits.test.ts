@@ -28,8 +28,8 @@ it("names a Credits section right after Autonomy, in the section list too, with 
 });
 
 it("says plainly why the balance is unavailable when signed out", async () => {
-  const el = open({ active: false, balance_units: null, problem: "Sign in to Yoke to see your credits." });
-  await vi.waitFor(() => expect(el.querySelector('section[aria-label="Credits"]')?.textContent).toContain("Sign in to Yoke to see your credits."));
+  const el = open({ active: false, balance_units: null, problem: "Sign up or log in to Yoke to see your credits." });
+  await vi.waitFor(() => expect(el.querySelector('section[aria-label="Credits"]')?.textContent).toContain("Sign up or log in to Yoke to see your credits."));
   expect(el.querySelector('[aria-label="Credit balance"]')?.textContent).toBe("Credit balance unavailable");
 });
 
@@ -40,6 +40,6 @@ it("keeps Memory's consent, costs, gating and retention facts available under Mo
   const details = memory.querySelector<HTMLDetailsElement>("details")!;
   expect(details).not.toBeNull();
   expect(details.open).toBe(false);
-  for (const fact of ["Sparkle (sparkle.ai)", "tickets and reports", "only when someone opens Memory", "Library text only when the host chooses", "turn a project on here", "AI Enabled is on", "Library text also requires Yoke credits", "credits are available", "3 credits per minute", "bills your own account", "keeps what it's sent"])
+  for (const fact of ["Sparkle (sparkle.ai)", "tickets and reports", "only when someone opens Memory", "Library text only when the owner chooses", "turn a project on here", "AI Enabled is on", "Library text also requires Yoke credits", "credits are available", "3 credits per minute", "bills your own account", "keeps what it's sent"])
     expect(details.textContent).toContain(fact);
 });
