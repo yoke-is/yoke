@@ -4025,6 +4025,7 @@ printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
 /// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
+/// A `kept` note moves into `sent/` with its file, as a `why` or `link` one does.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
