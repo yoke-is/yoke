@@ -6960,23 +6960,11 @@ impl HostRoom {
             .placed
             .remove(message);
         let asked = Held {
-            member: member.into(),
-            id: message.into(),
             text,
-            context: None,
-            canvas: None,
             // Named even for the Concierge: none would mean the front desk, who may not have it.
             cook: Some(agent.clone()),
             channel,
-            in_private: false,
-            spell: None,
-            logged: false,
-            hire: None,
-            offer: None,
-            held_at: None,
-            capped: None,
-            approved: None,
-            spent: None,
+            ..Self::asked_of(member, message, "", "")
         };
         match self.channel_refusal(member, &asked) {
             Some(Shut::ChannelsUnread) => return Err(CHANNELS_UNREAD.into()),
