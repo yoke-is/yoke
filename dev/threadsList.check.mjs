@@ -38,7 +38,9 @@ async function run(engine, who) {
     // An old thread waits on the person: its question came in after anything they wrote.
     await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
-    await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    await page.waitForFunction(([id, text]) => window.__chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
     const row = page.locator('.threads-row');
     const items = page.locator('.threads-list .threads-item');
@@ -54,16 +56,23 @@ async function run(engine, who) {
       await page.locator('.channel-row', { hasText: 'launch' }).click();
       await page.locator('.channels .channel-settings').click();
       await page.locator('.channel-settings-panel').waitFor();
+      if (who === 'narrow') {
+        // A side panel can cover the channels in a narrow window; its close button stays in reach.
+        if (out) await page.screenshot({ path: `${out}/settings-open-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+        await page.getByRole('button', { name: 'Close launch settings', exact: true }).click();
+        await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
+      }
     }
     await row.click({ timeout: 10_000 });
     await page.locator('.threads-list').waitFor();
     if (out) await page.screenshot({ path: `${out}/settings-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
     assert.equal(await page.locator('.channel-settings-panel').count(), 0, "a channel's settings close when the list of threads opens");
-    // Only the unread at first, and a read one that waits on the person; the one just opened drops
+    // Only the unread at first, with a line that says how many read ones wait on the person; the one just opened drops
     // out, and closing it leaves the keyboard in the list.
     const pick = (words) => page.locator('.threads-picks button', { hasText: words }).click();
-    const unread = [['f3', '#General', true], ['f1', '#General', false], ['f0', '#General', true]];
-    await until(unread.slice(0, 2), 'only the unread, and what waits on the person, at first');
+    const unread = [['f3', '#General', true], ['f0', '#General', true]];
+    const owed = page.locator('.threads-owed');
+    await until(unread.slice(0, 2), 'only the unread at first');
     assert.equal(await items.count(), unread.length);
     if (out) await page.screenshot({ path: `${out}/unread-${name}.png` });
     await items.first().press('Enter');
@@ -73,7 +82,10 @@ async function run(engine, who) {
     await page.locator('.thread-panel .side-panel-close').click();
     await page.locator('.thread-panel').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Unread', 'the keyboard stays in the list');
-    await pick('All');
+    assert.equal(await owed.innerText(), "1 thread you've read needs you");
+    await owed.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'All', 'the keyboard stays in the list');
+    assert.equal(await owed.count(), 0);
     await until([[launch, '#launch', false], ['g', '#General', false]], 'both channels, the newest reply first');
     // An old reply, but the one that names the person.
     await record(answer('f5', Date.now() - 290 * 60_000, `@${guest ? 'Sam' : 'Me'} please look.`));

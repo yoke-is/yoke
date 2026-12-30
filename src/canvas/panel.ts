@@ -75,13 +75,14 @@ export class CanvasPanel {
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
   private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
-  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", "aria-label": "Export", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
   private readonly offMenu = (ev: Event) => {
     const escape = ev instanceof KeyboardEvent && ev.key === "Escape";
     // This Escape is the menu's: the card behind it stays open.
     if (escape) ev.stopPropagation();
+    if (escape) this.exportBox.querySelector<HTMLElement>(".export-canvas")?.focus();
     if (escape || (!(ev instanceof KeyboardEvent) && !this.exportBox.contains(ev.target as Node))) this.showExportMenu(false);
   };
   /** An export's save panel is open: another waits for it. */
@@ -155,6 +156,7 @@ export class CanvasPanel {
     this.share.addEventListener("click", () => this.opts.onShare?.());
     const exportButton = iconButton(ExportIcon, "Export", () => this.showExportMenu(this.exportMenu.hidden), "export-canvas");
     exportButton.setAttribute("aria-haspopup", "menu");
+    exportButton.setAttribute("aria-expanded", "false");
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -313,6 +315,8 @@ export class CanvasPanel {
 
   private showExportMenu(open: boolean) {
     this.exportMenu.hidden = !open;
+    this.exportBox.querySelector(".export-canvas")?.setAttribute("aria-expanded", String(open));
+    if (open) this.exportMenu.querySelector<HTMLElement>("button")?.focus();
     const listen = open ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
     listen("pointerdown", this.offMenu, true);
     listen("keydown", this.offMenu, true);

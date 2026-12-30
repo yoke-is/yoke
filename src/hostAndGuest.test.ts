@@ -153,6 +153,8 @@ async function say(words: string) {
 async function launch() {
   stopAppTimers();
   vi.resetModules();
+  // A fresh copy: no pause before a redraw is on the page, as in src/vitestSetup.ts.
+  (await import("./scrollStill")).STILL.ms = 0;
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
@@ -539,6 +541,89 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]);
     Object.assign(otherRoom, was);
     Object.assign(other, { id: OTHER });
+  });
+
+  it("keeps a direct message being typed open, with its words, when the project moves to a new room", async () => {
+    inOther = true;
+    await launch();
+    const { state } = await import("./app");
+    const { openDm, closeDm, dmOpen } = await import("./dm");
+    await open("Comet");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "Before you ship the map";
+    const to = "f".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      await waitFor(() => expect(state.selected).toBe(to));
+      await waitFor(() => expect(box()?.value).toBe("Before you ship the map"));
+      expect(dmOpen(to)).toBe("user_omar");
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(true);
+      closeDm();
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
+
+  it("takes a direct message to no project when it can't tell which one moved", async () => {
+    joined = true;
+    inOther = true;
+    await launch();
+    await open("Comet");
+    const { openDm, dmOpen } = await import("./dm");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "For Omar alone";
+    const to = "a".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      // Both rooms went and one came: it can be either's.
+      joined = false;
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      const { state } = await import("./app");
+      await waitFor(() => expect(state.joined.map((v) => v.room)).toEqual([to]));
+      await waitFor(() => expect(state.projects.map((p) => p.id)).toContain(to));
+      expect(dmOpen(to)).toBeNull();
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(false);
+      openDm(to, "user_omar");
+      await waitFor(() => expect(box()?.value).toBe(""));
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
+
+  it("keeps a direct message being typed when the project moves to a room this Mac was already in", async () => {
+    joined = true;
+    inOther = true;
+    await launch();
+    await open("Rocket");
+    const { openDm, closeDm } = await import("./dm");
+    openDm(ROOM, "user_lena");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "About the countdown";
+    try {
+      joined = false;
+      Object.assign(otherRoom, { moved_from: [ROOM] });
+      listeners.get("guest-changed")!({ payload: ROOM });
+      const { state } = await import("./app");
+      await waitFor(() => expect(state.selected).toBe(OTHER));
+      await waitFor(() => expect(box()?.value).toBe("About the countdown"));
+      closeDm();
+    } finally {
+      delete otherRoom.moved_from;
+    }
   });
 });
 

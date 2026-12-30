@@ -160,7 +160,7 @@ mod tests {
         store
             .add_mac("Studio Mac", "/studio", kitchen.clone())
             .unwrap();
-        let project = store.add_mac("Pool House Mac Mini", "/", kitchen).unwrap();
+        let project = store.add_mac("Sunroom Mac Mini", "/", kitchen).unwrap();
         let id = &project.id;
         assert!(!brief(&rig.bridge, &project, &|| true).unwrap());
         assert!(tickets(&rig).is_empty(), "Stop sends nothing");
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(
             sent[0].1,
             format!(
-                "Yoke notice, not from a person: You are the Concierge of the Yoke project \"Pool House Mac Mini\", project id {id}. \
+                "Yoke notice, not from a person: You are the Concierge of the Yoke project \"Sunroom Mac Mini\", project id {id}. \
                  To tell its people something in the project's Yoke thread (an answer a ticket asks for there, finished work, a question), \
                  write Markdown to ~/.yoke/outbox/{id}/<name>.md on your machine: a new name each time, written as <name>.md.tmp and then renamed. \
                  This holds for a ticket that reached you straight from another agent too. \

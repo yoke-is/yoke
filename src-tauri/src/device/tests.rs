@@ -775,3 +775,33 @@ fn a_revocation_from_before_its_device_was_let_back_in_counts_no_more() {
     assert_eq!(w.take(by_a), Err(Refusal::Settled));
     assert_eq!(w.h, before, "and the host is asked nothing");
 }
+
+#[test]
+fn a_lost_revocation_of_several_devices_still_tells_of_those_not_let_back_in() {
+    let mut w = world();
+    let (b, add_b) = w.added_a();
+    let (c, add_c) = w.added(&b);
+    let s = w.revoke_stmt(&w.a, &b, &[], &[&c]);
+    needs_confirmation(w.take(s.clone()));
+    // The countersignature is lost, and the host lets c back in.
+    let lost =
+        countersigned(w.h.countersign_revocation(&w.host, &s, Some(Confirmation::default())));
+    assert_eq!(revoked_by(&lost), [b.id(), c.id()]);
+    w.h.admit_device(&w.host, ANN, c.public(), "Ann's iMac", 30)
+        .unwrap();
+
+    let again = countersigned(w.take(s.clone()));
+    assert_eq!(revoked_by(&again), [b.id()]);
+    let mut v = w.view();
+    for a in [&add_b, &add_c, &again] {
+        v.apply(a).unwrap();
+    }
+    assert!(!v.trusts(&b.id()) && v.trusts(&c.id()));
+    assert!(w.revoked(&b) && !w.revoked(&c));
+    assert_eq!(countersigned(w.take(s.clone())), again, "made once");
+    // With both back it says nothing any more.
+    w.h.admit_device(&w.host, ANN, b.public(), "Ann's iPad", 40)
+        .unwrap();
+    assert_eq!(w.take(s), Err(Refusal::Settled));
+    assert!(!w.revoked(&b) && !w.revoked(&c));
+}

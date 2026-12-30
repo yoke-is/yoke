@@ -264,3 +264,8 @@ describe("moment kinds", () => {
     expect([it.kind, kindLabel(it.kind)]).toEqual(["memory", "Memory"]);
   });
 });
+
+it("spells who a memory is credited to as they do", () => {
+  expect(creditLine({ human: "drodio", via: null, source: "person" })).toBe("DROdio");
+  expect(creditLine({ human: "drodio", via: "ranker", source: "person" })).toBe("DROdio via ranker");
+});
