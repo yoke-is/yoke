@@ -247,6 +247,20 @@ async function voice(browser, engine, kind) {
   return `${engine} voice ${kind}`;
 }
 
+/** A taller window moves the row with the focused Blocked button beside the description: the card keeps to its newest message. */
+async function taller(browser, engine) {
+  const { page, context, errors } = await open(browser, ['low', 1280, 700], CARDS.blocked);
+  await page.locator('.drawer .task-top .blocked-button').focus();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('.drawer .task-side .blocked-button').waitFor({ state: 'attached' });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await page.evaluate(() => document.activeElement.className), 'blocked-button', `${engine}: the button keeps focus`);
+  assert.ok((await read(page)).fromEnd <= 2, `${engine}: a taller window keeps the newest message in view`);
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} taller`;
+}
+
 /** A card opened while Speak is the saved mode doesn't listen until its box is used: pressing the
  *  Speak button, which WebKit doesn't focus, is enough. A canvas over the card stops it. */
 async function saved(browser, engine) {
@@ -336,6 +350,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
+      () => taller(browser, engine),
       ...['task', 'epic'].map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.
