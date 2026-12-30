@@ -650,12 +650,13 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
 /// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
-/// The push is Dolt's own where it can be: a tracker shared through Git is kept there as Git commits,
-/// and by default a push starts that history over at 64 of them, or when it drops old files. Every
-/// Mac then sends and fetches the whole tracker again (2.2 GB for one of ours). Two settings stop
-/// that, and bd 1.2.2 ignores both, so bd pushes only where Dolt is missing or too old to have them,
-/// or where the tracker has no folder of its own on this Mac. A push Dolt fails is never handed to
-/// bd: one push by bd starts the history over for every Mac.
+/// A tracker shared through Git is pushed by Dolt itself. It is kept there as Git commits, and by
+/// default a push starts that history over at 64 of them, or when it drops old files. Every Mac then
+/// sends and fetches the whole tracker again (2.2 GB for one of ours). Two settings stop that, and
+/// bd 1.2.2 ignores both, so bd pushes there only where Dolt is missing or too old to have them. A
+/// push Dolt fails is never handed to bd: one push by bd starts the history over for every Mac.
+/// Dolt reports each push to DoltHub unless its settings say not to, so it runs with a settings
+/// folder of Yoke's own. That has no DoltHub login, which a push through Git doesn't use.
 pub fn pull_next() -> String {
     let order = pull_order();
     let picture = crate::progress_pictures::STEP;
@@ -672,8 +673,10 @@ limited() {{ \"$@\" & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
 kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
 wait $s; }}; tracker_sync() {{ if [ \"$1\" = push ] && dolt config --help 2>/dev/null | grep -q 'git-remote.max-history-commits' && \
-list=$(bd where 2>/dev/null | head -n 1) && list=\"$list/embeddeddolt/$(jq -er '.dolt_database' \"$list/metadata.json\" 2>/dev/null)\" && [ -d \"$list/.dolt\" ]; then \
-(cd \"$list\" && export DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=2000 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false && limited dolt push --silent origin main); \
+list=$(bd where 2>/dev/null | head -n 1) && list=\"$list/embeddeddolt/$(jq -er '.dolt_database' \"$list/metadata.json\" 2>/dev/null)\" && grep -q '\"url\": *\"git+' \"$list/.dolt/repo_state.json\" 2>/dev/null; then \
+(own=~/.yoke/keep-busy/dolt; set=\"$own/.dolt/config_global.json\"; \
+[ -f \"$set\" ] || {{ mkdir -p \"$own/.dolt\" && echo '{{\"metrics.disabled\":\"true\"}}' >\"$set.$$\" && mv \"$set.$$\" \"$set\"; }} && \
+cd \"$list\" && export DOLT_ROOT_PATH=\"$own\" DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=2000 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false && limited dolt push --silent origin main); \
 else limited bd dolt \"$1\" --remote origin; fi; }}; \
 f=$(mktemp 2>/dev/null) && trap 'rm -f \"$f\"' EXIT || f=/dev/null; \
 sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
@@ -2582,7 +2585,8 @@ printf '%s' '{ready}' | command jq -r --arg x \"$x\" '($x | split(\",\")) as $s 
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
     /// A `broken` of `dolt-new` has a Dolt that can keep the shared history, whose pushes are printed
     /// with their folder and settings; `dolt-refused` and `dolt-slow` break those pushes, `dolt-old`
-    /// has a Dolt without the settings, and `dolt-away` a tracker with no folder here.
+    /// has a Dolt without the settings, `dolt-away` a tracker with no folder here, and `dolt-hub` one
+    /// that isn't shared through Git.
     fn pull(
         ready: &str,
         taken: &str,
@@ -2675,6 +2679,18 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
                 "slow" => "sleep 30",
                 _ => "return 0",
             };
+            let remote = if kind == "hub" {
+                "https://doltremoteapi.dolthub.com/a/b"
+            } else {
+                "git+https://example.invalid/a.git"
+            };
+            std::fs::write(
+                tracker
+                    .path()
+                    .join("embeddeddolt/test/.dolt/repo_state.json"),
+                format!(r#"{{"remotes": {{"origin": {{"name": "origin", "url": "{remote}"}}}}}}"#),
+            )
+            .unwrap();
             // Unlike the others, these need bd to say where the tracker is.
             let stubs = if kind == "away" {
                 stubs
@@ -2687,7 +2703,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             };
             format!(
                 "{stubs}; dolt() {{ case \"$1\" in config) echo '{help}';; \
-push) echo \"${{PWD##*/}} $DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS $DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE: dolt $*\" >> \"$BD_LOG\"; {push};; *) return 1;; esac; }}"
+push) echo \"${{PWD##*/}} $DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS $DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE $(cat \"$DOLT_ROOT_PATH/.dolt/config_global.json\"): dolt $*\" >> \"$BD_LOG\"; {push};; *) return 1;; esac; }}"
             )
         } else {
             stubs
@@ -2959,7 +2975,8 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     /// keep it, wherever it can.
     #[test]
     fn a_claim_is_pushed_without_starting_the_shared_history_over() {
-        let by_dolt = "test 2000 false: dolt push --silent origin main\n";
+        let by_dolt =
+            "test 2000 false {\"metrics.disabled\":\"true\"}: dolt push --silent origin main\n";
         let by_bd = "bd dolt push --remote origin\n";
         let (code, out) = pull(READY, "", "dolt-new", false, false);
         assert_eq!(code, 0, "{out}");
@@ -2969,7 +2986,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             )),
             "{out}"
         );
-        for cannot in ["dolt-old", "dolt-away"] {
+        for cannot in ["dolt-old", "dolt-away", "dolt-hub"] {
             let (code, out) = pull(READY, "", cannot, false, false);
             assert_eq!(code, 0, "{cannot}: {out}");
             assert!(
