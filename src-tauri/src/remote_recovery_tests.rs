@@ -127,6 +127,42 @@ fn changed_prompt_is_not_pressed() {
 }
 
 #[test]
+fn a_prompt_that_only_counted_down_is_declined_and_another_command_is_not() {
+    for (command, declined) in [("touch protected.txt", true), ("touch other.txt", false)] {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let screen = |file: &str, command: &str, left: &str| {
+            let countdown = format!("⚠ Claude Code will automatically block this request in {left}, to avoid holding up an unattended session");
+            let path = rig.dir.path().join(file);
+            let lines = json!([
+                "─────────────────────",
+                "Bash command",
+                command,
+                countdown,
+                "Do you want to proceed?",
+                "❯ 1. Yes",
+                "  2. No, and tell Claude what to do differently (esc)"
+            ]);
+            let read = json!({"agent": "sous", "state": "blocked", "lines": lines});
+            fs::write(&path, read.to_string()).unwrap();
+            crate::quote::sh_quote(path.to_str().unwrap())
+        };
+        let first = screen("first.json", "touch protected.txt", "1:58");
+        let then = screen("then.json", command, "1:57");
+        // The first read shows one screen, the reads after it the other, until Escape.
+        rig.kitchen_cases(&format!(
+            "  peek) if [ -e {first} ]; then cat {first}; rm -f {first}; exit 0; fi; [ -e {then} ] && exec cat {then}; echo '{{\"agent\":\"sous\",\"state\":\"idle\",\"lines\":[\"ready\"]}}' ;;\n  press) rm -f {then}; echo '{{\"ok\":true}}' ;;"
+        ));
+        let sent = Threads::new(rig.bridge.store().dir()).send(&rig.bridge, &p.id, &p, "continue");
+        assert_eq!(sent.is_ok(), declined, "{command}: {sent:?}");
+        for call in ["press", "ticket"] {
+            let made = rig.calls().iter().any(|c| c[0] == call);
+            assert_eq!(made, declined, "{command}: {call}");
+        }
+    }
+}
+
+#[test]
 fn an_unrecognized_blocked_screen_is_not_treated_as_clear() {
     let rig = Rig::new();
     let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
@@ -208,7 +244,7 @@ fn stop_does_not_create_attention_rows() {
     fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
     let t = Threads::new(rig.bridge.store().dir());
     assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
-    assert!(t.load(&p.id).unwrap().is_empty());
+    assert!(crate::chat::shown(&t.load(&p.id).unwrap()).is_empty());
 }
 
 #[test]
@@ -224,7 +260,7 @@ fn repeated_recovery_failure_does_not_duplicate_attention() {
     for _ in 0..2 {
         assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
     }
-    assert_eq!(t.load(&p.id).unwrap().len(), 1);
+    assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
 }
 
 #[test]
@@ -303,6 +339,13 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     assert!(text.contains("was not delivered"));
     assert!(!text.contains("could not confirm delivery"));
     assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
+    // The sender is a Concierge, not a connected session: its outbox says why, the chat doesn't.
+    let why = fs::read_to_string(outbox.join("sent/request.md.why")).unwrap();
+    assert!(
+        why.starts_with("Agent message was not delivered to AP: it is blocked at a prompt Yoke doesn't recognize."),
+        "{why}"
+    );
+    assert!(!text.contains("a prompt Yoke doesn't recognize"), "{text}");
     let request = first
         .iter()
         .find_map(|event| match event {
@@ -322,10 +365,15 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     .unwrap();
     fs::write(outbox.join("request.md"), payload).unwrap();
     assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events, first);
-    assert!(rig
-        .calls()
+    let calls = rig.calls();
+    assert!(calls.iter().all(|c| c[0] != "press"));
+    // Nothing goes to AP again; only the sender's swarm is told, once.
+    let tickets: Vec<_> = calls
         .iter()
-        .all(|c| c[0] != "press" && c[0] != "ticket"));
+        .filter(|c| c[0] == "ticket")
+        .map(|c| (c[2].as_str(), c[4].as_str()))
+        .collect();
+    assert_eq!(tickets, [("ad", "sous")]);
 }
 
 #[test]
