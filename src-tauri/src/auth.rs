@@ -202,8 +202,13 @@ fn yokes_own(cfg: &Config, built: Option<Config>) -> bool {
 /// `YOKE_CLERK_*` or `clerk.json` set up. A server chosen in Settings may not name it, so a
 /// token from it never goes there.
 pub(crate) fn yokes_issuer(issuer: &str) -> bool {
-    let set_up = (!cfg!(test)).then(|| Config::load().ok()).flatten();
-    (built_in().into_iter().chain(set_up)).any(|c| same_issuer(&c.issuer, issuer))
+    // Tests never read the app's own clerk.json.
+    let set_up = if cfg!(test) {
+        Config::from_sources(|k| std::env::var(k).ok(), Path::new(""), None)
+    } else {
+        Config::load()
+    };
+    (built_in().into_iter().chain(set_up.ok())).any(|c| same_issuer(&c.issuer, issuer))
 }
 
 /// An address as its scheme, host and port only, the port only when it isn't the scheme's
@@ -2230,7 +2235,14 @@ pub(crate) mod tests {
         const MINE: &str = "https://my.server";
         const CASE: &str = "YOKE_TEST_SERVER_CASE";
         let Ok(case) = std::env::var(CASE) else {
-            for (case, relay) in [("chosen", None), ("overridden", Some(STAGING_RELAY))] {
+            for (case, set) in [
+                ("chosen", None),
+                ("overridden", Some(("YOKE_RELAY", STAGING_RELAY))),
+                (
+                    "names Yoke's",
+                    Some(("YOKE_CLERK_ISSUER", "https://clerk.yoke.test")),
+                ),
+            ] {
                 let home = tempfile::tempdir().unwrap();
                 let mut run = std::process::Command::new(std::env::current_exe().unwrap());
                 run.args(["--exact", "--nocapture"])
@@ -2238,10 +2250,10 @@ pub(crate) mod tests {
                     .env("HOME", home.path())
                     .env("YOKE_DATA_DIR", home.path())
                     .env(CASE, case)
-                    .env_remove("YOKE_RELAY");
-                if let Some(relay) = relay {
-                    run.env("YOKE_RELAY", relay);
-                }
+                    .env("YOKE_CLERK_CLIENT_ID", "client_yoke")
+                    .env("YOKE_CLERK_ISSUER", "https://clerk.other.test")
+                    .env_remove("YOKE_RELAY")
+                    .envs(set);
                 let out = run.output().unwrap();
                 let said = String::from_utf8_lossy(&out.stdout);
                 assert!(out.status.success(), "{case}: {out:?}");
@@ -2249,6 +2261,23 @@ pub(crate) mod tests {
             }
             return;
         };
+        if case == "names Yoke's" {
+            // However it got into server.json, a server naming Yoke's sign-in is never used.
+            let c = crate::server::Choice {
+                address: MINE.into(),
+                issuer: "https://Clerk.yoke.test/".into(),
+                client_id: "mac".into(),
+            };
+            let dir = crate::store::Store::default_dir();
+            assert!(crate::server::choose(&dir, Some(c.clone()), 1).is_err());
+            crate::store::write_json(&dir.join("server.json"), &c).unwrap();
+            assert_eq!(crate::server::chosen_in(&dir), None);
+            let why = crate::server::problem(&dir).unwrap();
+            assert!(why.contains("Yoke's own sign-in"), "{why}");
+            let used = with_chosen(&c, |a| Ok(a.cfg.clone()));
+            assert!(matches!(used, Err(AuthError::NotConfigured(_))));
+            return;
+        }
         let token = |user: &str| {
             let claims = format!(r#"{{"sub":"{user}"}}"#);
             format!("h.{}.s", B64.encode(claims.as_bytes()))
