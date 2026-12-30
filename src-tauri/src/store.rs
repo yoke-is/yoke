@@ -173,9 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
-    /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub natural_speech: bool,
+    /// Whether prepared replies may go to the natural-voice provider, once the person has chosen.
+    /// Until then it is off, except for an account the relay turns it on for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_speech: Option<bool>,
     /// Escape hatch for the check of tasks that need the person, which is on by default. Replies
     /// aren't checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

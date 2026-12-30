@@ -18,6 +18,8 @@ mod output;
 
 #[cfg(any(target_os = "macos", test))]
 mod natural;
+#[cfg(target_os = "macos")]
+mod natural_default;
 
 pub const WORD_EVENT: &str = "tts_word";
 pub const LEVEL_EVENT: &str = "tts_level";
@@ -252,6 +254,8 @@ pub struct Speech {
     /// Held across "make this the current utterance" and the synth calls that follow, so two
     /// speaks reach the synth in the order they became current. Sinks never take it.
     order: Mutex<()>,
+    #[cfg(target_os = "macos")]
+    natural_default: natural_default::NaturalDefault,
 }
 
 impl Speech {
@@ -260,11 +264,20 @@ impl Speech {
             synth,
             inner: Arc::default(),
             order: Mutex::new(()),
+            #[cfg(target_os = "macos")]
+            natural_default: Default::default(),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the Google voice is on: as the person chose, else as the relay last said for the
+    /// account signed in.
+    #[cfg(target_os = "macos")]
+    fn natural_on(&self, chosen: Option<bool>, user: Option<&str>) -> bool {
+        chosen.unwrap_or_else(|| user.is_some_and(|u| self.natural_default.known(u)))
     }
 
     #[cfg(target_os = "macos")]
@@ -528,7 +541,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{natural, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
+    use super::{natural, natural_default, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -610,6 +623,7 @@ mod commands {
     #[tauri::command]
     pub async fn tts_natural_preference(
         bridge: State<'_, Arc<KitchenBridge>>,
+        stop: State<'_, Arc<crate::stop::Stop>>,
         speech: State<'_, Arc<Speech>>,
         on: Option<bool>,
     ) -> Result<bool, UiError> {
@@ -621,7 +635,23 @@ mod commands {
                 }
                 Ok(on)
             }
-            None => Ok(bridge.config().natural_speech),
+            None => {
+                let config = bridge.config();
+                let speech = Arc::clone(&speech);
+                if config.natural_speech.is_some() || config.no_ai_enabled || stop.is_stopped() {
+                    let user = crate::auth::last_known_person().map(|p| p.user_id);
+                    return Ok(speech.natural_on(config.natural_speech, user.as_deref()));
+                }
+                crate::blocking(&bridge, move |_| {
+                    let Ok(Some(person)) = crate::auth::person() else {
+                        return Ok(false);
+                    };
+                    Ok(speech.natural_default.ask(&person.user_id, || {
+                        natural_default::read(&crate::relay::base(), &crate::relay::clerk_token())
+                    }))
+                })
+                .await
+            }
         }
     }
 
@@ -649,7 +679,9 @@ mod commands {
                     message: Refusal::AiOff.message().into(),
                 });
             }
-            Ok(config.natural_speech && generation == live.natural_generation())
+            let user = crate::auth::last_known_person().map(|p| p.user_id);
+            Ok(live.natural_on(config.natural_speech, user.as_deref())
+                && generation == live.natural_generation())
         };
         if !check()? {
             return Ok(natural::Reply::Unavailable);
@@ -776,6 +808,19 @@ mod tests {
         let s = Arc::clone(&seen);
         let emit: Emit = Arc::new(move |e| s.lock().unwrap().push(e));
         (speech, stub, seen, emit)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_google_voice_is_on_by_choice_or_for_an_account_the_relay_names() {
+        let (speech, ..) = setup();
+        assert!(!speech.natural_on(None, Some("one")));
+        speech.natural_default.ask("one", || Some(true));
+        assert!(speech.natural_on(None, Some("one")));
+        assert!(!speech.natural_on(Some(false), Some("one")));
+        assert!(!speech.natural_on(None, Some("two")));
+        assert!(!speech.natural_on(None, None));
+        assert!(speech.natural_on(Some(true), None));
     }
 
     #[cfg(target_os = "macos")]
