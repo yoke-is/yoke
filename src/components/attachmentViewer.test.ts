@@ -244,7 +244,8 @@ describe("the attachment viewer", () => {
     shareButton(viewer).click();
     setCaption(viewer, "Look");
     const choice = shareChoice(viewer, label);
-    expect(choice.title).toBe("Copies the picture and opens a new post");
+    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent)
+      .toBe("X, LinkedIn and Facebook copy the picture too.");
     choice.click();
     await flush();
     expect(done).toEqual([

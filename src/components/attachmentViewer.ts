@@ -372,7 +372,8 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     open(LinkedInLogo, "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
     open(FacebookLogo, "Facebook", "https://www.facebook.com/post/create", false),
   ];
-  for (const destination of destinations) destination.title = "Copies the picture and opens a new post";
+  const help = h("p", { class: "viewer-share-help", id: "viewer-share-help" }, "X, LinkedIn and Facebook copy the picture too.");
+  for (const destination of destinations) destination.setAttribute("aria-describedby", help.id);
   native.title = "Share via macOS";
   const copyImage = button([icon(Copy), "Copy image"], () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
@@ -389,7 +390,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   blog.setAttribute("aria-expanded", "false");
   panel.append(
     h("div", { class: "viewer-share-quick" }, copyImage, native),
-    h("div", { class: "viewer-share-sites" }, ...destinations, blog),
+    h("div", { class: "viewer-share-sites" }, ...destinations, blog, help),
     blogs.section, captionField,
     h("div", { class: "viewer-share-foot" }, copyCaption, h("span", {}, "Optional")),
   );
