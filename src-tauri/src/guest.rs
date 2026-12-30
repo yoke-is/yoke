@@ -14217,6 +14217,7 @@ pub(crate) mod tests {
             text: "The build is green.".into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         });
         let both = ["Launch plan", "Nightly build"];
         assert_eq!(names_handed(&mut h, &mut g, &events), both);
@@ -14244,6 +14245,7 @@ pub(crate) mod tests {
             text: "hi".into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let mut answering = posted("answering", "shipped.md");
         if let Event::Posted { answers, .. } = &mut answering {

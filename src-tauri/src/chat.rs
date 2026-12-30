@@ -5580,6 +5580,7 @@ mod tests {
                 text: "Yoke couldn't send it.".into(),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             };
             assert_eq!(host_only(&refused, &private_ids(&thread)), stays);
             // So does the host's message that quotes the note.
@@ -6465,7 +6466,11 @@ exit 5
             fs::remove_file(outbox.join("sent/post.md.why")).unwrap();
         }
         let view = crate::channels::view(dir, &p.id).unwrap();
-        let answered = |cook| channel_post::answered(&view, &before, "BUG", Some(cook));
+        let bug = channel_post::Answer {
+            id: "BUG".into(),
+            also_channel: false,
+        };
+        let answered = |cook| channel_post::answered(&view, &before, &bug, Some(cook));
         assert_eq!(answered("birch"), Ok(Some(bugs.id.as_str())));
         assert!(answered("sable").unwrap_err().starts_with("@sable isn't"));
     }

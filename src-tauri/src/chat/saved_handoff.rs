@@ -341,6 +341,7 @@ impl Threads {
                     ),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 };
                 self.note(reach.thread, &[line(state), note])
             }
