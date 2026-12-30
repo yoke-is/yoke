@@ -547,6 +547,8 @@ fn a_message_says_why_it_cant_wake_an_agent_whose_folder_isnt_its_real_path() {
             fs::rename(&m.work, &real).unwrap();
             std::os::unix::fs::symlink(&real, &m.work).unwrap();
         }
+        // The node may still be saving that it ended.
+        let mut s = m.n.shared.lock();
         let file = m.n.dir.join("agents/agents.json");
         let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         if older {
@@ -557,7 +559,8 @@ fn a_message_says_why_it_cant_wake_an_agent_whose_folder_isnt_its_real_path() {
             row["folder"] = json!(format!("{}{end}", parent.unwrap()));
         }
         fs::write(&file, saved.to_string()).unwrap();
-        m.n.shared.lock().agents = agents::Agents::open(&m.n.dir).unwrap();
+        s.agents = agents::Agents::open(&m.n.dir).unwrap();
+        drop(s);
         let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
         let r = body(&m.c.ask("m1", "agent.message", said));
         assert_eq!(r["error"], why, "{end}: {r}");
