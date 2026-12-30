@@ -256,6 +256,13 @@ describe('Claude sign-in code draft',()=>{
   input.focus();fail(new Error('exchange failed'));await flush();
   expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');expect(document.activeElement).toBe(input);
  });
+ it('keeps a selection made backwards through a redraw, with the end that moves',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half-typed';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  input.focus();input.setSelectionRange(2,6,'backward');fail(new Error('exchange failed'));await flush();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,6,'backward']);
+ });
  it('keeps the code after a failed submission so it can be retried',async()=>{
   const view=await signin();codeInput(view).value='fake-once#state';
   let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
@@ -714,6 +721,12 @@ it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, an
  const rows=[...view.querySelectorAll('.worker-tools li')];
  expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
  expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
+});
+it("says when setup left Yoke's own swarm engine there as it is, at the sign-in step too",async()=>{
+ const kept="newer than this Yoke's, so left as it is";
+ const view=await form();app.call.mockResolvedValueOnce({phase:'signin',provider:'claude',free_gb:40,tools:[{id:'Swarm engine',ready:true,for_yoke:true,kept},{id:'Session host',ready:true}],detail:'Sign in'});click(view,'Check this Mac');await flush();
+ const rows=[...view.querySelectorAll('.worker-tools li')];
+ expect(rows.map(r=>r.textContent)).toEqual([`ReadySwarm engine · installed for Yoke · ${kept}`,'ReadySession host']);
 });
 it('keeps the line above the sign-in step still while it checks in the background',async()=>{
  const view=await form();

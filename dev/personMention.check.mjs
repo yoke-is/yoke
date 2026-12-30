@@ -1,5 +1,5 @@
 // Headless check of @-mentioning people in a shared project: the composer's @ list, then the sent
-// message's person pill.
+// message's person pill, which shows their card under the pointer and no tooltip beside it.
 //   python3 scripts/check-ui.py -- node dev/personMention.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -38,6 +38,17 @@ try {
   }
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/${tag}-3-sent.png` });
+  const priya = page.locator('.msg .bubble button.person-mention').first();
+  await priya.hover();
+  await page.locator('.person-card').waitFor();
+  await page.screenshot({ path: `${out}/${tag}-4-card.png` });
+  // The browser shows the nearest `title` at or above what the pointer is on.
+  const titles = await priya.evaluate((el) => [el, ...el.querySelectorAll('*')].map((n) => n.closest('[title]')?.title ?? null).filter(Boolean));
+  const cdp = await page.context().newCDPSession(page);
+  const { root } = await cdp.send('DOM.getDocument');
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.msg .bubble button.person-mention' });
+  const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  assert.deepEqual([titles, nodes[0].description?.value], [[], 'Priya Nair'], 'no tooltip beside the card, and their full name still describes the mention');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

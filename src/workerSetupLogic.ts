@@ -9,8 +9,9 @@ export function parentFolder(path: string): string | null { return path === "/" 
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";
-  /** `for_yoke`: it runs from the copy setup installed for Yoke, off the person's own PATH. */
-  tools: { id: string; ready: boolean; for_yoke?: boolean }[];
+  /** `for_yoke`: it runs from the copy setup installed for Yoke, off the person's own PATH.
+   *  `kept`: why setup leaves Yoke's own copy there as it is. */
+  tools: { id: string; ready: boolean; for_yoke?: boolean; kept?: string }[];
   free_gb: number;
   detail: string;
   cleanup_pending?: boolean;
