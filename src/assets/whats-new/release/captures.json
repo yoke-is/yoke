@@ -1,55 +1,55 @@
 {
-  "version": "0.1.52",
-  "source": "24dbe227224522a06cd17b313bfe235a11d8143b",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "preview-admins",
-      "file": "preview-admins.png",
-      "alt": "A project’s live preview in the Ship tab, with its access set to Admins only",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Pick Admins only, beside Permissioned and Public.",
-          "x": 18.5,
-          "y": 26.4
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "This line says who can open the preview now.",
-          "x": 49.5,
-          "y": 19
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "board-add",
-      "file": "board-add.png",
-      "alt": "The Board’s filter row, with + Epic and + Task at its end and the form for a new task open",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Press + Task, or + Epic beside it.",
-          "x": 95.7,
-          "y": 10.3
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Type its name and press Return. It’s on the Board, and opens.",
-          "x": 85.7,
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
           "y": 16.8
         }
       ]
     },
     {
-      "id": "codex-limits",
-      "file": "codex-limits.png",
-      "alt": "Settings → Accounts, where the Agents list shows how much of its limit a Codex agent on another Mac has used",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "A Codex agent on another of your Macs, with how much of its limit is used and when it resets.",
-          "x": 68,
-          "y": 57.7
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "A Claude agent there shows its limits as of its last reply.",
-          "x": 68,
-          "y": 50.1
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

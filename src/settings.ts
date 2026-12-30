@@ -1,11 +1,14 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { MOVED_SECTIONS } from "./settingsLink";
 import { settingsSearch } from "./settingsSearch";
+import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
+import { buildCleanupSection } from "./buildCleanup";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
@@ -24,6 +27,7 @@ import { yourMacsSection } from "./components/yourMacsSection";
 import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
+import { macLogins } from "./components/macLogins";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -39,6 +43,7 @@ import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
+import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
 
@@ -151,7 +156,8 @@ export function focusSettingsSearch(): boolean {
   return focusSearch?.() ?? false;
 }
 
-/** Select a Settings section, including one whose integration is still loading. */
+/** Select a Settings section, or one part of a section by its heading, including one whose
+ *  integration is still loading. */
 export function focusSettingsSection(label: string) {
   requestedSection = label;
   revealSection?.();
@@ -229,14 +235,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
-    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    const label = requestedSection;
+    if (label === null) return;
+    const named = (el: HTMLElement, heading: string) => el.querySelector(heading)?.textContent;
+    const heading = MOVED_SECTIONS[label] ?? label;
+    const target = sections.find((section) => named(section, "h2") === heading)
+      ?? sections.flatMap((section) => [...section.querySelectorAll<HTMLElement>(":scope > section")]).find((part) => named(part, ":scope > h3") === heading);
     if (!target) return;
-    const label = requestedSection!;
+    const section = named(sections.find((s) => s.contains(target))!, "h2")!;
     queueMicrotask(() => {
       if (!target.isConnected || requestedSection !== label) return;
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
-      highlight(label);
+      highlight(section);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
@@ -356,6 +367,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -808,6 +820,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
+      h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
       readAloud.element,
       sendKeySection(),
       h(
@@ -836,6 +849,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
@@ -847,8 +861,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementsNote.el,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      fleetSection(call),
+      h("section", { class: "settings-macs" }, h("h2", {}, "Macs"), fleetSection(call), yourMacs.element, macs.element),
       autoscaleSection(call),
+      buildCleanupSection(call),
       yourVoice,
       pushToTalk,
       h(
@@ -895,6 +910,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
@@ -963,8 +979,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
-      yourMacs.element,
-      macs.element,
       h(
         "section",
         {},

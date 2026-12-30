@@ -550,6 +550,7 @@ it("says above the chat that the project's agents aren't running, with Kitchen's
     return note?.textContent ?? null;
   };
   try {
+    await vi.waitFor(() => expect(said("not_running")).toContain("safely yet"));
     expect(said("not_running")).toBe("This project's agents aren't running.This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code");
     expect(said("kitchen_closed")).toBe("This project's agents aren't running.");
     expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code");

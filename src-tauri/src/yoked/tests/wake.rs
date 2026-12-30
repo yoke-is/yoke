@@ -90,6 +90,12 @@ impl Mac {
         body(&self.c.ask(id, "agent.message", level))
     }
 
+    /// [`Mac::message`] to an agent that ended.
+    fn message_ended(&mut self, id: &str, agent: &str, text: &str) -> Value {
+        let level = json!({"agent": agent, "text": text, "autonomy": "teammate"});
+        body(&wake(&mut self.c, id, &level))
+    }
+
     /// Wait until run `id` said its turn ended and nothing of it runs.
     fn ended(&self, id: &str) {
         wait_for(&format!("{id} to end"), &|| {
@@ -112,6 +118,11 @@ impl Mac {
     }
 }
 
+/// Send message `id`, `said`, to an agent that ended.
+fn wake(c: &mut Client, id: &str, said: &Value) -> Message {
+    c.ask_once_ended(id, "agent.message", said, &|r| r["busy"] == true)
+}
+
 #[test]
 fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     let mut m = Mac::new();
@@ -120,7 +131,7 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
 
     // At the level its person has it at now, not the one it ran at.
     let said = json!({"agent": "a1", "text": "second words", "autonomy": "intern"});
-    let r = body(&m.c.ask("m1", "agent.message", said.clone()));
+    let r = body(&wake(&mut m.c, "m1", &said));
     assert_eq!(
         (&r["ok"], &r["result"]),
         (&json!(true), &json!("m1")),
@@ -157,7 +168,7 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     assert_eq!(m.lines("args.txt").len(), 2);
 
     // Its first id still finds it, and only its first and latest runs keep files.
-    assert_eq!(m.message("m2", "a1", "third words")["result"], "m2");
+    assert_eq!(m.message_ended("m2", "a1", "third words")["result"], "m2");
     m.ended("m2");
     assert!(m.lines("args.txt")[2].contains("--resume s1"));
     let kept = |id: &str| m.n.dir.join("agents").join(id).exists();
@@ -169,7 +180,7 @@ fn a_message_resumes_a_codex_agents_thread() {
     let mut m = Mac::new();
     m.start("a1", json!({"runtime": "codex"}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "second words")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "second words")["ok"], true);
     m.ended("m1");
     let sent = m.lines("in.txt");
     let threads: Vec<_> = (sent.iter())
@@ -191,7 +202,7 @@ fn a_message_to_an_agent_at_work_does_nothing_and_can_be_sent_again() {
     assert_eq!(m.lines("args.txt").len(), 1);
     let r = m.c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
-    let r = m.message("m1", "a1", "hello");
+    let r = m.message_ended("m1", "a1", "hello");
     assert_eq!(r["ok"], true, "{r}");
     m.ended("m1");
 }
@@ -201,7 +212,7 @@ fn stop_with_an_earlier_id_ends_the_run_a_message_started() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "hold")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "hold")["ok"], true);
     let pid = pid_in(&m.work.join("holding.pid"));
     let r = m.c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
@@ -224,7 +235,7 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
         let mut other = Client::connected(&m.n);
         let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
         // one-shot: a test's message, joined below.
-        let woken = std::thread::spawn(move || other.ask("m1", "agent.message", said));
+        let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
         file_when_written(&m.bin.join("checking"));
         // Another message finds it already being woken.
         assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
@@ -254,7 +265,7 @@ fn a_message_after_a_stop_waits_for_the_run_that_stop_caught_starting() {
     let mut other = Client::connected(&m.n);
     let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
     // one-shot: a test's message, joined below.
-    let woken = std::thread::spawn(move || other.ask("m1", "agent.message", said));
+    let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
     wait_for("m1 to be starting", &|| {
         m.n.shared.lock().agents.get("m1").is_some()
     });
@@ -265,7 +276,7 @@ fn a_message_after_a_stop_waits_for_the_run_that_stop_caught_starting() {
     drop(fs::read(held.join("settings.json")).unwrap());
     let r = body(&woken.join().unwrap());
     assert_eq!(r["error"], super::super::CANCELLED, "{r}");
-    let r = m.message("m2", "a1", "me too");
+    let r = m.message_ended("m2", "a1", "me too");
     assert_eq!(r["ok"], true, "{r}");
     m.ended("m2");
 }
@@ -349,7 +360,7 @@ fn a_message_is_refused_with_why_when_it_can_wake_nothing() {
         (old.id, old.session, old.pid) = ("old".into(), None, None);
         s.agents.restore(vec![old]).unwrap();
     }
-    refused(m.message("m5", "old", "hi"), "Start it again");
+    refused(m.message_ended("m5", "old", "hi"), "Start it again");
     // Nor may a message take the id of an agent whose own request the node has forgotten.
     refused(m.message("old", "a1", "hi"), "under another");
     m.c.ask("s1", "stop", json!({"agents_only": true}));
@@ -384,10 +395,13 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "second words")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "second words")["ok"], true);
     m.ended("m1");
-    let answer =
-        |m: &mut Mac, run: &str| body(&m.c.ask("q", "agent.answer", json!({"agent": run})));
+    let answer = |m: &mut Mac, run: &str| {
+        let of = json!({"agent": run});
+        let working = |r: &Value| r["state"] == "working";
+        body(&m.c.ask_once_ended("q", "agent.answer", &of, &working))
+    };
     let (first, second) = (answer(&mut m, "a1"), answer(&mut m, "m1"));
     assert_eq!(first["state"], "done", "{first}");
     assert_eq!(second["outcome"], "completed", "{second}");
