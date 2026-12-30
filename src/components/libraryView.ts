@@ -18,6 +18,7 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
+import { say } from "./listenButton";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
 import { signedInPerson } from "../signin";
@@ -111,7 +112,7 @@ let micTurn = 0;
 let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
-interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date; saving?: boolean }
+interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date; saving?: boolean; says?: string }
 /** Finished recordings, each waiting for Save or Discard in the Library of the project it was made in. */
 const takes = new Set<Take>();
 const account = () => signedInPerson()?.user_id ?? null;
@@ -207,9 +208,10 @@ function unwatch() {
   watching = null;
 }
 
-async function add(p: Project, label: string, item: Record<string, unknown>): Promise<LibraryItem | null> {
+/** `aside`: the caller shows that it is saving, and catches why it failed. */
+async function add(p: Project, label: string, item: Record<string, unknown>, aside = false): Promise<LibraryItem | null> {
   const s = shelf(p.id);
-  s.saving.push(label);
+  if (!aside) s.saving.push(label);
   s.error = undefined;
   s.copied = undefined;
   s.downloaded = undefined;
@@ -220,10 +222,11 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
     else void load(p);
     return added;
   } catch (e) {
+    if (aside) throw e;
     s.error = `Couldn't add ${label}: ${why(e)}`;
     return null;
   } finally {
-    s.saving.splice(s.saving.indexOf(label), 1);
+    if (!aside) s.saving.splice(s.saving.indexOf(label), 1);
     render();
   }
 }
@@ -711,22 +714,28 @@ function discardTake(t: Take) {
   takes.delete(t);
 }
 
+/** Shows `words` in the recording's row and announces them once: a role there would repeat them at each redraw. */
+function tell(t: Take, words: string) {
+  t.says = words;
+  if (waitingTake(t.project) === t) say(words);
+  render();
+}
+
 async function saveTake(p: Project) {
   const t = waitingTake(p.id);
   if (!t || t.saving) return;
-  if (t.blob.size > MAX_BYTES) {
-    shelf(p.id).error = "That recording is too long for the Library (25 MB at most).";
-    render();
-    return;
-  }
+  if (t.blob.size > MAX_BYTES) return tell(t, "That recording is too long for the Library (25 MB at most).");
   t.saving = true;
+  tell(t, "Adding the recording…");
   try {
-    const added = await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) });
+    const added = await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) }, true);
     // Discarded meanwhile: the panel may hold a new recording by now.
     if (added && takes.has(t)) {
       discardTake(t);
       closeAdder(shelf(p.id), "record");
     }
+  } catch (e) {
+    tell(t, `Couldn't add the recording: ${why(e)}`);
   } finally {
     t.saving = false;
     render();
@@ -780,7 +789,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   const tab = (a: Adder, ic: Icon, label: string) => {
     const b = button([icon(ic), label], toggle(a), "lib-add");
     b.setAttribute("aria-expanded", String(s.adder === a || (a === "record" && (recording?.project === p.id || !!waitingTake(p.id)))));
-    return b;
+    return a === "record" ? focusKeyed(b, "lib-record") : b;
   };
   const adders = h(
     "div",
@@ -809,7 +818,8 @@ function recordingRow(p: Project): HTMLElement | null {
     );
   }
   if (done) {
-    const save = focusKeyed(button("Save to Library", () => void saveTake(p), "lib-btn primary"), "lib-save");
+    // Save's fallback is there only while saving, or it would take focus at once and a failed save not give it back.
+    const save = focusKeyed(button("Save to Library", () => void saveTake(p), "lib-btn primary"), "lib-save", ...(done.saving ? ["lib-record"] : []));
     save.disabled = !!done.saving;
     // The row, not Save, takes focus from Stop: a second Enter mustn't save.
     return focusKeyed(h(
@@ -818,8 +828,9 @@ function recordingRow(p: Project): HTMLElement | null {
       h("audio", { controls: "", src: done.url, class: "lib-take" }),
       h("span", { class: "lib-muted" }, clock(done.length)),
       save,
-      button("Discard", () => (discardTake(done), render()), "lib-btn danger"),
-    ), "lib-take");
+      focusKeyed(button("Discard", () => (discardTake(done), render()), "lib-btn danger"), "lib-discard", "lib-record"),
+      done.says ? h("p", { class: `lib-status${done.saving ? "" : " error"}` }, done.says) : null,
+    ), "lib-take", "lib-record");
   }
   return null;
 }

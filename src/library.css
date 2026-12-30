@@ -36,12 +36,14 @@
 /* A recording, and its Stop, stay in sight however far the page is scrolled; what gets focus stops short of them. */
 .library .lib-recording { position: sticky; top: -16px; z-index: 1; }
 .library:has(.lib-recording) { scroll-padding-top: 116px; }
+.library:has(.lib-recording .lib-status) { scroll-padding-top: 184px; }
 .library .lib-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
 .library .lib-rec-time { font-variant-numeric: tabular-nums; }
 .library .lib-take { height: 32px; }
 
 .library .lib-status { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--muted); }
 .library .lib-status.error { color: var(--danger); }
+.library .lib-recording .lib-status { display: block; flex: 1 0 100%; max-height: 72px; overflow: auto; overflow-wrap: anywhere; }
 .library .lib-note { margin: 24px 0; color: var(--muted); display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .library .lib-note p { margin: 0; }
 

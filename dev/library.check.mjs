@@ -57,6 +57,12 @@ try {
   await page.getByRole('button', { name: 'Stop recording' }).focus();
   await page.waitForTimeout(1200);
   await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Save to Library' }).focus();
+  await page.evaluate(() => { document.querySelector('main.library').scrollTo(0, 9999); const t = window.__TAURI_INTERNALS__, was = t.invoke; t.invoke = (c, ...a) => c === 'library_add' ? (t.invoke = was, Promise.reject(new Error('full'))) : was.call(t, c, ...a); });
+  await page.keyboard.press('Enter');
+  const failed = await page.locator('main.library').getByText("Couldn't add the recording").boundingBox();
+  assert.ok(failed.y > 0 && failed.y + failed.height < 420, 'why a save failed stays in sight');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Save to Library', 'and Save has focus again');
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.getByRole('button', { name: 'Save to Library' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.lib-item[data-kind=audio]').length === 2);

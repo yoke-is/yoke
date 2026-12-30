@@ -171,8 +171,18 @@ describe("a save that ends while the microphone is on", () => {
     await settle();
     const base = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd) => { if (cmd === "library_add") throw new Error("Full"); return base(cmd); });
+    // Announced once, and shown once, in the row that stays in sight.
+    const says = (words: string) => {
+      expect(document.querySelector(".visually-hidden[role=status]")?.textContent).toBe(words);
+      expect([...show().querySelectorAll(".lib-status")].map((x) => [x.textContent, x.getAttribute("role"), !!x.closest(".lib-recording")])).toEqual([[words, null, true]]);
+    };
     press("Save to Library");
+    says("Adding the recording…");
     await settle();
+    says("Couldn't add the recording: something went wrong. Try again, and use Report a problem if it keeps happening.");
+    vi.spyOn(Blob.prototype, "size", "get").mockReturnValueOnce(26 * 1024 * 1024);
+    press("Save to Library");
+    says("That recording is too long for the Library (25 MB at most).");
     app.call.mockImplementation(base);
     app.call.mockClear();
     const end = holdAdd();
@@ -242,10 +252,24 @@ describe("another add panel while the microphone is on", () => {
     (document.activeElement as HTMLElement).click();
     await flush();
     keepingFocus(show);
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Finished recording");
+    // happy-dom focuses anything; a browser only a group with a tabindex.
+    expect(document.activeElement?.matches('[aria-label="Finished recording"][tabindex="-1"]')).toBe(true);
     // One waiting is never recorded over.
     start.click();
     expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["Save to Library", "Discard"])("%s hands focus to Record audio once the recording is gone", async (name) => {
+    app.render.mockImplementation(() => keepingFocus(show));
+    await startRecording();
+    press("Stop recording");
+    await flush();
+    const b = [...show().querySelectorAll("button")].find((x) => x.textContent === name)!;
+    if (name !== "Discard") app.call.mockResolvedValueOnce({ id: "n1", kind: "audio", title: "Saved", added_at: 0 } as never);
+    b.focus();
+    b.click();
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Record audio"));
+    app.render.mockReset();
   });
 
   it("a file read for memories closes neither the recording nor the form opened meanwhile", async () => {
