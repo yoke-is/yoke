@@ -102,6 +102,7 @@
 //   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
+//   library=draft       the demo items, and a sketch kept as a draft
 //   lifecycle           history from a short-lived agent that is gone
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
@@ -144,6 +145,8 @@
 //                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
+//   nameless            with members=N: one more admitted person has no name, and the room says
+//                       they came in by email invite three days ago
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
@@ -175,12 +178,12 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
+//   taskrefs            a reply that names tasks in backticks, alone and inside commands
 //   people              the People page as a host sees it, with two guests in the first room; the first
 //                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
-//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   pictures            two agents of the first project have a latest picture; app saves another before
 //                       each later read. With mode=guest, only access=owner is sent them
@@ -238,6 +241,7 @@
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
 //                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
+//   signincheck=late    with signedin: who is signed in can't be checked until window.mockSignInReached is set
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
@@ -423,7 +427,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }], ...(params.has("domains") ? { left_domain: [{ id: "user_kim", name: "Kim", domain: "ibm.com" }] } : {}) });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }, ...(params.has("nameless") ? [{ id: "mn", name: "Someone with no name", admitted: true }] : [])], ...(params.has("nameless") && { came: { mn: { by: "address", at: Date.now() - 3 * 86_400_000 } } }), ...(params.has("domains") ? { left_domain: [{ id: "user_kim", name: "Kim", domain: "ibm.com" }] } : {}) });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -1199,7 +1203,7 @@ const macsAgents: KitchenStatus["agents"] = [
 ];
 /** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
 let ownerClaim: boolean | null = null;
-const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : { not_mine: "user_mock" }) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
@@ -1218,8 +1222,6 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
-/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
-let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -1629,6 +1631,13 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
 }
 
+// `?taskrefs`: a reply naming tasks in backticks alone (pills), in commands and ones it doesn't have (code).
+if (params.has("taskrefs") && !thread(seed[0].id).some((e) => e.id === "01TASKREFS")) {
+  const id = "01TASKREFS", at = Date.now() - 60_000, p = seed[0].id;
+  record(p, { type: "sent", id, at, text: "Where are the voice tasks?", to: p, label: "AD" });
+  record(p, { type: "reply", id, at: at + 30_000, file: `${id}.md`, seq: null, is_final: true, text: "I claimed `task-7k2.4` under `yoke-7k2`.\n\n- **`yoke-7k2.6`** is next\n- `task-7k2.5` waits on it\n\nTo read one, run `bd show yoke-7k2.4`. I found no `task-nope`.\n\n```\nbd show yoke-7k2.4\n```" });
+}
+
 // `?reactions`: cheap acks: an agent's ✅ on your message, and 👍 from it and you on its reply.
 if (params.has("reactions") && !thread(seed[0].id).some((e) => e.id === "01REACT")) {
   const id = "01REACT", at = Date.now() - 90_000, p = seed[0].id;
@@ -1960,7 +1969,13 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
+    const carried = (file: string) => {
+      const events = thread(a.id);
+      const gone = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+      return events.some((e) => e.type === "sent" && e.author?.role !== "guest" && !gone.has(e.id) && e.text.split("\n").some((l) => l.startsWith("- /") && l.endsWith(file)));
+    };
+    const library = params.get("library");
+    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -2000,7 +2015,7 @@ mockIPC(async (cmd, args) => {
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
     // `?signincheck=fail`: the saved sign-in can't be checked (offline at launch), until Sign in.
     case "auth_person":
-      if (params.get("signincheck") === "fail" && !person) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+      if (params.get("signincheck") === "late" ? !("mockSignInReached" in window) : params.get("signincheck") === "fail" && !person) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
       return person;
     case "auth_available":
       return !params.has("nosignin");
@@ -2097,7 +2112,7 @@ mockIPC(async (cmd, args) => {
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
-      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
+      if (code) throw { kind: code === "name_needed" ? code : "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
       const room = String(a.link).includes(SECOND) ? SECOND : INVITED;
       joined = [...joined.filter((id) => id !== room), room];
       rejoined = true;
@@ -3450,11 +3465,10 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
+      return { paired: phonePaired, devices: phones, error: null };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
-      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
@@ -3867,6 +3881,11 @@ mockIPC(async (cmd, args) => {
         { host: "studio.local", problem: null, agents: { working: 0, idle: 2, blocked: 0, other: 0 }, queued: 0, room: 6, capacity: 8, free_memory_percent: 70, idle_cpu_percent: 91, claimed: [], claims_problem: null },
         { host: "offline.local", problem: "offline.local didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, free_memory_percent: null, idle_cpu_percent: null, claimed: null, claims_problem: null },
       ];
+    // Settings → Disk space: a run that cleared folders, one that found none, and one that failed.
+    case "build_cleanup_state": {
+      const run = (project: string, host: string, hours: number, outcome: string, n: number) => ({ at: Date.now() / 1000 - hours * 3600 - 60, project, host, outcome, cleared: Array.from({ length: n }, (_, i) => ({ worktree: `/work/${i}`, folder: "node_modules" })), free_before: n ? 15.2e9 : null, free_after: n ? 23.1e9 : null, unconfirmed: null });
+      return { pause: mockStop.stopped ? "stopped" : null, folders: 3, running: false, runs: [run("Yoke", "local", 3, "done", 4), run("Yoke", "studio.local", 5, "done", 0), run("Garden", "offline.local", 1, "failed", 0)] };
+    }
     case "autoscale_kept":
       return null;
     case "autoscale_state":
