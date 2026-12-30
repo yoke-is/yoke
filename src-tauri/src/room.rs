@@ -6350,12 +6350,9 @@ impl HostRoom {
     /// `passes` for the message `h`. With no agents in the project one that asks for none goes to
     /// its people; a Send to agents is not one of those.
     fn passes_held(&self, h: &Held, sous: &dyn Sous) -> Option<Approval> {
-        let for_people = h.cook.is_none() && h.canvas.is_none() && sous.without_agents();
-        if for_people && !self.room.auto_approve {
-            return Some(Approval::Rule {
-                by: sous.host_name(),
-                rule: FOR_PEOPLE.into(),
-            });
+        let for_people = for_people(h, sous);
+        if for_people.is_some() && !self.room.auto_approve {
+            return for_people;
         }
         self.passes(&h.member, h.cook.as_deref(), sous)
     }
@@ -6464,9 +6461,10 @@ impl HostRoom {
     }
 
     /// Held already for its agent's day of requests from other people, and that agent still
-    /// has none left today: nothing to try again until the day turns or the limit is raised.
+    /// has none left today: nothing to try again until the day turns, the limit is raised or the
+    /// project's agents go.
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
-        h.capped.is_some() && {
+        h.capped.is_some() && for_people(h, sous).is_none() && {
             let cook = cap_cook(h, sous);
             let role = self.role_of(&h.member);
             let (dir, project) = (&self.store_dir, &self.room.project);
@@ -6623,6 +6621,9 @@ impl HostRoom {
             let Some(approval) = pick(&h) else {
                 continue;
             };
+            // Whatever let it through to an agent, one that comes back meanwhile mustn't get it.
+            let for_people = (h.capped.as_ref()).and_then(|_| for_people(&h, sous));
+            let approval = for_people.unwrap_or(approval);
             // One new agent at a time: the next is kept as approved until it can start.
             if h.hire.is_some() {
                 let (sent, done) = self.approve_hire(&m, &h, approval, sous);
@@ -8558,6 +8559,16 @@ const VIEWERS_BYTES: usize = 16_000;
 
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
+
+/// What lets `h` through when it is only for the project's people: there are no agents, and it
+/// asks for none, as a Send to agents or a new agent does.
+fn for_people(h: &Held, sous: &dyn Sous) -> Option<Approval> {
+    let asks_none = h.cook.is_none() && h.canvas.is_none() && h.hire.is_none();
+    (asks_none && sous.without_agents()).then(|| Approval::Rule {
+        by: sous.host_name(),
+        rule: FOR_PEOPLE.into(),
+    })
+}
 
 /// The agent a request from someone else is counted against: the one it names, else whoever
 /// `send` goes to (the Front desk agent, or the Concierge). A Send to agents goes to the
@@ -10636,6 +10647,63 @@ pub(crate) mod tests {
         );
         assert!(h.room.held.is_empty());
         assert_eq!(sous.to_cook.borrow().len(), 2);
+    }
+
+    #[test]
+    fn one_held_for_the_leads_day_goes_only_to_people_once_the_agents_are_gone() {
+        for approved in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = !approved;
+            limit_of(d.path(), 1, 0);
+            let sams = Some(vec!["m1".to_string()]);
+            let (desk, _) = crate::channels::add(d.path(), "P", "Desk", None, sams, "Dan").unwrap();
+            for (n, id) in ["c1", "c2", "c3"].into_iter().enumerate() {
+                let ask = serde_json::json!({"text": id, "channel": desk.id});
+                h.on_frame(send(&h, n as u64 + 1, "m1", id, ask), &sous, &sam());
+                if approved {
+                    let _ = h.approve("m1", id, &sous);
+                }
+            }
+            assert_eq!(sous.sent.take().len(), 1, "the day's one");
+            assert!(h.room.held.iter().all(|x| x.capped.is_some()));
+            h.cancel_send("m1", "c3", &sous).1.unwrap();
+            // Opened to everyone meanwhile: it stays its people's.
+            crate::channels::set_people(d.path(), "P", &desk.id, None, "Dan").unwrap();
+            // Agents that come back at any moment never get it, and it waits if they already have.
+            let saved = std::fs::read(&h.path).unwrap();
+            for looks in 0..8 {
+                std::fs::write(&h.path, &saved).unwrap();
+                h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+                sous.agentless_for.set(looks);
+                h.release_passing(&sous);
+                assert!(sous.sent.borrow().is_empty(), "an agent got it");
+                assert!(looks > 0 || h.room.held.len() == 1);
+            }
+            let before = sous.ids.borrow().len();
+            std::fs::write(&h.path, &saved).unwrap();
+            sous.agentless_for.set(usize::MAX);
+            // Yoke quits as it goes, and it still goes once.
+            sous.quits.set(Some(true));
+            h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            quits_in(|| h.release_passing(&sous));
+            h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            let out = h.release_passing(&sous);
+            assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+            assert!(h.release_passing(&sous).is_empty() && h.room.held.is_empty());
+            assert_eq!(sous.ids.borrow().len(), before + 1);
+            let id = sous.ids.borrow()[before].clone();
+            let line = Event::Cancelled {
+                id: id.clone(),
+                at: 1,
+                deleted: false,
+            };
+            let chat = crate::chat::Threads::new(d.path());
+            chat.add_from_server("P", &[line]).unwrap();
+            assert!(h.hidden_from("m2").unwrap().contains(&id));
+            assert!(!h.hidden_from("m1").unwrap().contains(&id));
+        }
     }
 
     #[test]
