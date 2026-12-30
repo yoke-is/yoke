@@ -106,6 +106,45 @@ sleep 0.5; s=$(date +%s); kill -TERM $waiter; wait $waiter 2>/dev/null; st=$?
 expect "a waiter that is stopped ends at once, not at its next try" "143 yes" "$st $([ $(( $(date +%s) - s )) -lt 8 ] && echo yes)"
 kill $live 2>/dev/null; wait $live 2>/dev/null
 
+# Fills slot 0 with a live process, in $live.
+busy() { mkdir -p "$YOKE_SLOT_DIR/0"; sleep 60 & live=$!; printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"; }
+idle() { kill $live 2>/dev/null; wait $live 2>/dev/null; }
+said() { for _ in $(seq 100); do grep -q 'waiting' "$1" && return; sleep 0.1; done; }
+
+fresh; busy; : > "$tmp/err"
+YOKE_SLOTS=1 YOKE_SLOT_RETRY=5 bash "$slot" -- sh -c "echo older >> $tmp/order" 2> "$tmp/err" & older=$!
+said "$tmp/err"; idle
+YOKE_SLOTS=1 bash "$slot" -- sh -c "echo newer >> $tmp/order" 2> "$tmp/err2"; wait $older
+expect "a new waiter doesn't overtake an older one that is between tries" "older newer" "$(paste -sd' ' - < "$tmp/order")"
+expect "and says why it waits beside a free slot" yes "$(grep -q 'earlier work is waiting' "$tmp/err2" && echo yes)"
+expect "and nothing is left in the queue" "" "$(ls "$YOKE_SLOT_DIR.waiting")"
+
+for sig in TERM KILL; do
+  fresh; busy; : > "$tmp/err"
+  YOKE_SLOTS=1 YOKE_SLOT_RETRY=2 bash "$slot" -- true 2> "$tmp/err" & older=$!
+  said "$tmp/err"; kill -$sig $older; wait $older 2>/dev/null; idle
+  s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=30 bash "$slot" -- true 2>/dev/null
+  expect "a waiter ended by SIG$sig holds nobody back" "yes " "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes) $(ls "$YOKE_SLOT_DIR.waiting")"
+done
+
+fresh; mkdir -p "$YOKE_SLOT_DIR.waiting"
+sleep 60 & live=$!
+echo 1 > "$YOKE_SLOT_DIR.waiting/1000000000.$live"; touch -t 202001010000 "$YOKE_SLOT_DIR.waiting/1000000000.$live"
+s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=30 bash "$slot" -- true 2>/dev/null
+expect "a place whose process stopped trying (or whose PID was reused) holds nobody back" yes "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes)"
+idle
+
+fresh; busy; : > "$tmp/err"
+YOKE_SLOTS=2 YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=90 bash "$slot" -- true 2> "$tmp/err" & older=$!
+said "$tmp/err"
+s=$(date +%s); YOKE_SLOTS=2 YOKE_SLOT_TIMEOUT=30 bash "$slot" -- true 2>/dev/null
+expect "a waiter the load keeps to slot 0 doesn't reserve slot 1" yes "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes)"
+idle; wait $older
+
+fresh; d="$tmp/cap"; mkdir -p "$d"
+for i in 1 2 3 4 5; do YOKE_SLOTS=2 bash "$slot" -- sh -c "touch $d/in.\$\$; ls $d | grep -c '^in' >> $d/seen; sleep 1; rm $d/in.\$\$" 2>/dev/null & done; wait
+expect "queued jobs all run, never more than the cap at once" "5 2" "$(wc -l < "$d/seen" | tr -d ' ') $(sort -n "$d/seen" | tail -1)"
+
 fresh; mkfifo "$tmp/in$n"
 YOKE_SLOTS=1 bash "$slot" --hold --label vitest < "$tmp/in$n" > "$tmp/out$n" & holder=$!
 exec 3> "$tmp/in$n"

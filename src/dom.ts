@@ -46,8 +46,9 @@ export function mount(parent: Element, nodes: Child[]) {
  * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
  * as a button is while its own press runs, that one gets focus in the first redraw that finds
  * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal
- * opened over it, a redraw came without it, or the window went to show something else: `moved` says
- * this redraw does that.
+ * opened over it, or the window went to show something else: `moved` says this redraw does that.
+ * When a redraw comes without it, the first of its fallbacks on the page takes its place; with none
+ * there, the wait ends.
  */
 export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
@@ -69,6 +70,8 @@ export function keepingFocus(f: () => void, moved = false) {
 
 /** The key of the disabled control that gets focus once a redraw finds it enabled. */
 let awaited: string | null = null;
+/** The keys to try when a redraw has taken that control away instead. */
+let instead: string[] = [];
 const stopWaiting = () => {
   awaited = null;
 };
@@ -77,6 +80,7 @@ function awaitEnabled(key: string | undefined) {
   const to = keyed(key);
   if (!key || !to?.matches(":disabled") || behindModal(to)) return;
   awaited = key;
+  instead = to.dataset.focusFallback?.split("\n") ?? [];
   document.addEventListener("focusin", stopWaiting, { once: true });
   // Clicking plain text, or a button in WebKit, moves no focus.
   document.addEventListener("pointerdown", stopWaiting, { once: true, capture: true });
@@ -84,7 +88,7 @@ function awaitEnabled(key: string | undefined) {
 
 function focusAwaited() {
   if (!awaited) return;
-  const to = keyed(awaited);
+  const to = [awaited, ...instead].map(keyed).find((el) => el);
   // A modal can open without taking focus. It ends the wait even while the control is disabled,
   // so closing it before then doesn't bring focus back.
   const behind = !!to && behindModal(to);
@@ -123,6 +127,11 @@ export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbac
 function keyed(key: string | undefined): HTMLElement | null {
   if (!key) return null;
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
+}
+
+/** Whether `el` is on the page, or a redraw put another element with its key there (see focusKeyed). */
+export function stillShown(el: HTMLElement): boolean {
+  return el.isConnected || keyed(el.dataset.focusKey) !== null;
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {

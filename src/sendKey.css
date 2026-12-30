@@ -3,3 +3,9 @@
 :root[data-cmd-return-sends] .return-sends, :root:not([data-cmd-return-sends]) .cmd-return-sends { display: none; }
 .vc > .send-key-hint { margin: 4px 4px 0; }
 .card-chat > .send-key-hint { margin-top: 4px; }
+/* In a short window the line lies in the space already kept under the box, so the terminal, a sketch or
+   a card's chat gets its room. That space is 10px or more, and 4px on a card (.task-compose). */
+@media (max-height: 640px) {
+  .vc > .send-key-hint { line-height: 12px; margin: 0 4px -8px; }
+  .task-compose .vc > .send-key-hint { margin-bottom: -4px; }
+}

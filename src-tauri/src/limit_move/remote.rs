@@ -58,10 +58,31 @@ pub fn remote_accounts(
         }
         // The entry only picks the login: Kitchen has it run Claude's whole command line.
         launcher.push("claude".into());
+        // Kitchen hands the launcher this folder, so one the launcher sets itself wins.
+        if let Some(dir) = entry["config_dir"].as_str() {
+            launcher.splice(0..0, ["env".into(), format!("CLAUDE_CONFIG_DIR={dir}")]);
+        }
         listed.push(view(name, &format!("{host}: {name}"), name, &readings, now));
         launchers.insert(name.clone(), launcher);
     }
     (listed, launchers)
+}
+
+/// A Claude account that is the login folder `dir`, unnamed.
+pub(crate) fn folder_account(dir: &str) -> Account {
+    Account {
+        id: String::new(),
+        provider: "claude".into(),
+        label: String::new(),
+        dir: dir.to_string(),
+        expected_email: None,
+        keychain: false,
+        keeps_folder: false,
+        token_filed_at: None,
+        keep_duplicate: false,
+        trust_projects: None,
+        trusted: Vec::new(),
+    }
 }
 
 /// One account of the other Mac as the planner sees it. `dir` is empty only for its own login,
@@ -76,16 +97,8 @@ pub(super) fn view(
 ) -> Listed {
     let account = Account {
         id: id.to_string(),
-        provider: "claude".into(),
         label: label.to_string(),
-        dir: dir.to_string(),
-        expected_email: None,
-        keychain: false,
-        keeps_folder: false,
-        token_filed_at: None,
-        keep_duplicate: false,
-        trust_projects: None,
-        trusted: Vec::new(),
+        ..folder_account(dir)
     };
     let meter = accounts::kitchen_meter(readings, None, &account, now);
     Listed {
@@ -433,6 +446,38 @@ mod tests {
             [
                 ("claude-default", Some(SignIn::In)),
                 ("in", Some(SignIn::In)),
+                ("out", Some(SignIn::Out)),
+            ]
+        );
+    }
+
+    /// Kitchen gives an account's launcher its `config_dir`, and a folder the launcher sets wins.
+    #[test]
+    fn an_account_with_a_config_dir_there_is_asked_about_the_login_in_that_folder() {
+        let (rig, _) = remote_rig(true);
+        register(&rig, &[]);
+        let config = serde_json::json!({"accounts": {
+            "in": {"launcher": ["/usr/bin/env"], "config_dir": "/logins/in"},
+            "launcher-wins": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/logins/in"], "config_dir": "/logins/out"},
+            "out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
+        fs::write(
+            rig.dir.path().join(".kitchen/kitchen.json"),
+            config.to_string(),
+        )
+        .unwrap();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let (_, accts, _) = remote.read().unwrap();
+        let asked: Vec<_> = accts
+            .iter()
+            .map(|a| (a.view.account.id.as_str(), remote.signed_in(&a.view)))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("claude-default", Some(SignIn::In)),
+                ("in", Some(SignIn::In)),
+                ("launcher-wins", Some(SignIn::In)),
                 ("out", Some(SignIn::Out)),
             ]
         );
