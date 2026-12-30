@@ -53,6 +53,8 @@ struct FakeDisk {
     stays: Cell<bool>,
     /// How many more times an image left unlocked is busy when it is ejected.
     held: Cell<u32>,
+    /// Set: whether a key opens an image can't be told.
+    untried: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -149,6 +151,12 @@ impl Disk for FakeDisk {
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
+    }
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String> {
+        match self.untried.get() {
+            true => Err("timed out".into()),
+            false => Ok(std::fs::read(bundle.join("key")).map_err(|e| e.to_string())? == key),
+        }
     }
     fn busy_gap(&self) -> std::time::Duration {
         std::time::Duration::ZERO
@@ -309,6 +317,32 @@ fn a_key_the_keychain_gives_back_wrong_is_never_used() {
         Err("the Keychain didn't give the key back as saved".into())
     );
     assert!(!p.making().exists() && !p.bundle.exists());
+}
+
+#[test]
+fn a_key_is_only_said_to_open_an_image_when_a_wrong_one_is_refused() {
+    let no = |said: &str| Err(said.to_string());
+    let wrong = "hdiutil: imageinfo failed - Authentication error";
+    let right_only = |k: &[u8]| if k == b"right" { Ok(()) } else { no(wrong) };
+    assert_eq!(accepts(&right_only, b"right"), Ok(true));
+    assert_eq!(accepts(&right_only, b"other"), Ok(false));
+    assert_eq!(
+        accepts(&|_| Ok(()), b"right"),
+        Err("macOS took a wrong key too".into())
+    );
+    // Neither answer can be told from a failure to answer.
+    assert_eq!(
+        accepts(&|_| no("timed out"), b"right"),
+        Err("timed out".into())
+    );
+    let then_fails = |k: &[u8]| {
+        if k == b"right" {
+            Ok(())
+        } else {
+            no("timed out")
+        }
+    };
+    assert_eq!(accepts(&then_fails, b"right"), Err("timed out".into()));
 }
 
 #[test]
@@ -630,25 +664,54 @@ fn a_copy_of_another_id_that_comes_while_an_image_is_made_is_left_as_it_is() {
 }
 
 #[test]
-fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
+fn a_damaged_copy_is_never_taken_for_an_id_nor_written_over() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
     let good = std::fs::read(&id).unwrap();
-    std::fs::write(&copy, "cut sh").unwrap();
-    std::fs::remove_file(&id).unwrap();
-    let why = open(&p, &keys, &disk).unwrap_err();
-    assert!(why.contains("can't be read as an id"), "{why}");
-    assert!(!id.exists());
-    std::fs::write(&id, &good).unwrap();
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    make(&direct, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
-    // Nor is one that isn't text.
-    std::fs::write(&copy, [0xff; 32]).unwrap();
-    let another = Place::project(d.path(), "p-2", "https://sign-in", "acct-1").unwrap();
-    make(&another, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
+    // The last still holds the right id, after the byte-order mark an editor added.
+    let marked = [b"\xef\xbb\xbf", &good[..]].concat();
+    for damaged in [b"cut sh".to_vec(), vec![0xff; 32], marked] {
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::remove_file(&id).unwrap();
+        let why = open(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("can't be read as an id"), "{why}");
+        assert!(!id.exists());
+        for held in [b"0123456789abcdef0123456789abcdef", &good[..]] {
+            std::fs::write(&id, held).unwrap();
+            let why = make(&direct, &keys, &disk).unwrap_err();
+            let may = format!("The right id may still be in {}", copy.display());
+            assert!(why.contains(&may), "{why}");
+            assert_eq!(std::fs::read(&copy).unwrap(), damaged);
+        }
+    }
+    std::fs::write(&copy, &good).unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+}
+
+#[test]
+fn an_unfinished_image_is_kept_while_the_id_is_not_the_one_its_copy_holds() {
+    for at in [Step::KeyKept, Step::Noted] {
+        let (d, keys, disk, p) = stand_ins();
+        // Another image, so the id has its copy before this one's making reaches it.
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        make(&direct, &keys, &disk).unwrap();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let id = d.path().join("private/id");
+        let (first, saved) = (std::fs::read(&id).unwrap(), keys.items.borrow().clone());
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        let why = settle(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("names different keys"), "{at:?}: {why}");
+        assert!(p.making().exists(), "{at:?}");
+        assert_eq!(*keys.items.borrow(), saved, "{at:?}");
+        // With the right id back, what was left is cleared and the image can be made.
+        std::fs::write(&id, &first).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        assert_eq!(keys.items.borrow().len(), 2, "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
 }
 
 #[test]
@@ -672,11 +735,13 @@ fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
     let (d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
     let theirs = d.path().join("theirs.txt");
-    std::fs::write(&theirs, "theirs").unwrap();
+    // The right id, with a line break that writing through the link would drop.
+    let held = std::fs::read_to_string(d.path().join("private/id")).unwrap() + "\n";
+    std::fs::write(&theirs, &held).unwrap();
     let copy = d.path().join("private/made");
     std::os::unix::fs::symlink(&theirs, &copy).unwrap();
     make(&p, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), held);
     assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
@@ -773,6 +838,12 @@ fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_m
     assert!(disk.attached.borrow().is_empty());
     left_unlocked();
     assert_eq!(open(&p, &keys, &disk), Ok(()));
+    close(&p, &disk, false).unwrap();
+    // For longer than macOS was seen to hold one, 10 seconds.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.held.set(40);
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    assert_eq!(disk.held.get(), 0);
     close(&p, &disk, false).unwrap();
     // One that stays busy is a program's.
     disk.attached.borrow_mut().insert(p.bundle.clone());
@@ -1118,20 +1189,16 @@ fn a_link_where_an_image_opens_is_refused() {
 
 mod moving;
 mod shared;
+mod tracker;
 
-/// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
-/// person's.
-#[cfg(target_os = "macos")]
-fn real_allowed(var: impl Fn(&str) -> Option<String>) -> bool {
-    var("GITHUB_ACTIONS").as_deref() == Some("true")
-        && var("YOKE_REAL_HDIUTIL").as_deref() == Some("1")
-}
+mod power_loss;
+mod second;
 
 #[test]
 #[cfg(target_os = "macos")]
 fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
     let with = |set: &'static [(&str, &str)]| {
-        real_allowed(|k| {
+        super::power_loss::real_allowed(|k| {
             (set.iter())
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
@@ -1148,7 +1215,7 @@ fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
 
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
 /// nothing asks for a password; the Keychain is still the stand-in. These mount volumes, so they run
-/// only in ci.yml's macOS job ([`real_allowed`]).
+/// only in ci.yml's macOS job ([`real_allowed`](super::power_loss::real_allowed)).
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
@@ -1156,7 +1223,7 @@ mod real {
     /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
         assert!(
-            real_allowed(|k| std::env::var(k).ok()),
+            crate::private_image::power_loss::real_allowed(|k| std::env::var(k).ok()),
             "mounts disk images: runs only in ci.yml's macOS job"
         );
     }
@@ -1184,7 +1251,8 @@ mod real {
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_opens_an_image_cut_off_at_any_step_of_copying_files_in() {
-        use super::move_in::{copy_until, Step};
+        use super::move_in::Step;
+        use crate::private_image::second::{copy_twice, Which};
         asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
@@ -1192,19 +1260,26 @@ mod real {
         let sources = moving::originals(d.path());
         let words = moving::contents(d.path());
         let cuts = RefCell::new(Vec::new());
-        let copied = copy_until(&p, &keys, &Hdiutil, "p-1", &sources, &|step| {
-            let to = d.path().join(format!("{step:?}.sparsebundle"));
-            as_cut_off(&p.bundle, &to);
-            cuts.borrow_mut().push((step, to));
+        let second = p.second();
+        let _second = Opened(&second);
+        let of = |which| match which {
+            Which::First => &p,
+            Which::Second => &second,
+        };
+        let copied = copy_twice(&p, &keys, &Hdiutil, "p-1", &sources, &|which, step| {
+            let to = d.path().join(format!("{which:?}-{step:?}.sparsebundle"));
+            as_cut_off(&of(which).bundle, &to);
+            cuts.borrow_mut().push((which, step, to));
             Ok(())
         });
         drop(copied.unwrap());
+        assert!(!Hdiutil.mounted(&second.at));
         close(&p, &Hdiutil, false).unwrap();
         assert!(!contains(&d.path().join("private"), b"private words"));
         assert_eq!(moving::contents(d.path()), words, "the originals changed");
-        let key = keys.items.borrow()[&p.id().unwrap()].clone();
-        assert_eq!(cuts.borrow().len(), 5);
-        for (step, bundle) in cuts.into_inner() {
+        assert_eq!(cuts.borrow().len(), 10);
+        for (which, step, bundle) in cuts.into_inner() {
+            let key = keys.items.borrow()[&of(which).id().unwrap()].clone();
             let cut = Place {
                 at: bundle.with_extension("open"),
                 bundle,
@@ -1213,11 +1288,15 @@ mod real {
             let _guard = Opened(&cut);
             std::fs::create_dir(&cut.at).unwrap();
             (Hdiutil.attach(&cut.bundle, &cut.at, &key))
-                .unwrap_or_else(|e| panic!("cut off at {step:?}: {e}"));
+                .unwrap_or_else(|e| panic!("cut off at {which:?} {step:?}: {e}"));
             // Once the copy is said to be flushed, every file is there whole.
             if !matches!(step, Step::Opened | Step::Cleared) {
                 let kept = cut.at.join("incoming/p-1");
-                assert_eq!(moving::read(&kept), moving::as_copied(&words), "{step:?}");
+                assert_eq!(
+                    moving::read(&kept),
+                    moving::as_copied(&words),
+                    "{which:?} {step:?}"
+                );
             }
             unmount(&cut, &Hdiutil, &cut.bundle, true).unwrap();
         }
@@ -1303,10 +1382,19 @@ mod real {
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
+        // Which key opens it is told while it is open, and leaves it open.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        assert_eq!(Hdiutil.unlocks(&p.bundle, b"not-the-key"), Ok(false));
+        assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
+        // An open image also hides that what its key unlocks is gone from the disk.
+        let (token, aside) = (p.bundle.join("token"), d.path().join("token"));
+        std::fs::rename(&token, &aside).unwrap();
+        assert_ne!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        std::fs::rename(&aside, &token).unwrap();
         close(&p, &Hdiutil, true).unwrap();
         // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
         // macOS can let go of an image by itself once its folder is unmounted.
-        let key = keys.items.borrow()[&p.id().unwrap()].clone();
         let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
         Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
