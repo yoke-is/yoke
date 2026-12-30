@@ -99,20 +99,20 @@ const isReply = (key: string) => key.includes("#");
 
 /** The messages the Inbox's `items` stand for, as ⌘K keys them. An item is an event of the thread;
  *  a reviewer's edit is found as the reply it is drawn in place of. Replies read together share an
- *  id and a time, so their words tell them apart. */
+ *  id and a time, so their words, saved or as drawn, tell them apart. */
 function listedKeys(items: Viewpoint["inbox"], events: ChatEvent[], byId: ReadonlyMap<string, Place>): Set<string> {
   if (!items.length) return new Set();
   const listed = new Map(items.map((i) => [`${i.key} ${i.at}`, i.text]));
   const keys = new Map<string, string>();
-  const replies = new Map<string, string>();
-  for (const { turn } of byId.values()) turn.replies.forEach((r, n) => replies.set(r.key, `${turn.id}#${n}`));
+  const replies = new Map<string, { key: string; text: string }>();
+  for (const { turn } of byId.values()) turn.replies.forEach((r, n) => replies.set(r.key, { key: `${turn.id}#${n}`, text: r.text }));
   const drawn = drawnPlaces(events);
   events.forEach((e, i) => {
     const item = `${e.id} ${e.at}`;
     if (!("text" in e) || !listed.has(item)) return;
     const reply = replies.get(drawn[i].key);
     // Of two with the same words, the Inbox lists the later.
-    if ((!reply && e.type !== "reply") || e.text === listed.get(item)) keys.set(item, reply ?? e.id);
+    if ((!reply && e.type !== "reply") || [e.text, reply?.text].includes(listed.get(item))) keys.set(item, reply?.key ?? e.id);
   });
   return new Set(keys.values());
 }
@@ -164,8 +164,9 @@ function testsIn(f: Filters, { events, messages, v }: Searched) {
   const replyOf = (m: MessageHit) => byId.get(turnOf(m.key))!.turn.replies[Number(m.key.split("#")[1])];
   if (f.on.has("me")) {
     // As written: a found message's own text is one line, and quotes and code are told by theirs.
+    // A mention follows a space, so the marks before a name in bold or italics go.
     const written = (m: MessageHit) => (isReply(m.key) ? replyOf(m) : byId.get(m.key)!.turn).text;
-    const named = new Set(messages.filter((m) => m.text.includes("@") && mentionsAny(stripMarkers(written(m)), v.handles)).map((m) => m.key));
+    const named = new Set(messages.filter((m) => m.text.includes("@") && mentionsAny(stripMarkers(written(m)).replace(/\*+(?=@)/g, ""), v.handles)).map((m) => m.key));
     const roots = new Set(messages.filter((m) => mine(m) || named.has(m.key)).map(rootOf));
     roots.delete(null);
     tests.push((m) => roots.has(rootOf(m)) || (named.has(m.key) && !mine(m)));

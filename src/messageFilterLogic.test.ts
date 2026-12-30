@@ -101,6 +101,8 @@ it("tells quotes and code apart line by line, as the chat does, when looking for
     sent("q", kim, "Status?"), reply("q", "> Status?\n\n@Dan it is green"),
   ];
   expect(find(events, { on: ["me"] })).toEqual(["fenced", "q", "q#0", "quoted"]);
+  const marked = [sent("bold", kim, "- **@Dan**: look"), sent("italic", kim, "*@Dan* look"), sent("code", kim, "**`@Dan`** is a handle"), sent("quote", kim, "See:\n> **@Dan** look")];
+  expect(find(marked, { on: ["me"] })).toEqual(["bold", "italic"]);
 });
 it("lists only the answer the Inbox shows, not a progress reply read with it at the same time", () => {
   const [ask, working, done] = [sent("q", dan, "Status?"), reply("q", "Working on it", { is_final: false }), reply("q", "Done")];
@@ -111,6 +113,19 @@ it("lists only the answer the Inbox shows, not a progress reply read with it at 
     const { replies } = inboxOf([project], new Map([["p", events]]), dan, ["Dan"], { p: { k: "", n: 0 } });
     expect(replies.map((i) => i.text)).toEqual(["Done"]);
     expect(find(events, { on: ["inbox"] }, "", { inbox: replies })).toEqual(["q#1"]);
+  }
+});
+it("finds a question the Inbox words as the chat draws it, not as it was saved", () => {
+  const page = { id: "site", url: "http://localhost:3000/", title: "Site" };
+  const fence = (o: object) => `\`\`\`preview\n${JSON.stringify({ ...page, ...o })}\n\`\`\``;
+  const ask = "\n\n<!-- yoke:needs-answer -->";
+  const published = { type: "posted", id: "pub", at: 99, file: "yoke-preview/one.json", text: fence({ url: "https://built.example.test/", publishedFrom: page.url }) } as ChatEvent;
+  const edit = reply("q", `_Reviewer edit: names it_\n\nShip the site?${ask}\n\n<!-- yoke:reviews a.md -->`, { file: "b.md" });
+  for (const after of [[reply("q", `Ship it?\n\n${fence({})}${ask}`), published], [reply("q", `Ship it?${ask}`, { file: "a.md" }), edit]]) {
+    const events = [sent("q", dan, "Status?"), ...after];
+    const { answer } = inboxOf([{ id: "p", name: "P", concierge: "AD", reachable: new Set<string>() }], new Map([["p", events]]), dan, ["Dan"], {});
+    expect(answer.map((i) => i.text)).not.toEqual([(after[0] as { text: string }).text]);
+    expect(find(events, { on: ["inbox"] }, "", { inbox: answer })).toEqual(["q#0"]);
   }
 });
 it("finds a renamed researcher's findings under the lead's message by its handle, unless two agents had that name", () => {
