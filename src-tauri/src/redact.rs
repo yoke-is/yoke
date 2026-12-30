@@ -202,7 +202,7 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             r"(?x) (?P<open> {ESCAPE} (?: \] | %5[dD] ) [0-9]+ (?: ; | %3[bB] ) )
                  | (?P<close> {BELL} | %1[bB]%5[cC] | (?P<escape> {ESCAPE} ) (?P<slashes> \\+ ) )
                  | {ESCAPE} (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[abfABF] )* (?: %20 )? [@-Z\\-~]
+                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[a-fA-F] )* (?: %20 )? [@-Z\\-~]
                  | (?: \x{{9b}} | {EIGHT_BIT} ) [0-?]* [\x20-/]* [@-Z\\-~]
                  | (?: \(B )? \[ [0-9;]* m (?: \(B )?
                  | \[ (?: [0-2]? K | 1G )"
@@ -244,8 +244,12 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             continue;
         }
         if found.name("close").is_some() {
-            // The end of one that was cut short is a code by itself.
-            code.start = title.map_or(code.start, |title| title.start);
+            // The end of one that was cut short is a code by itself, but a bell ends a word as it is.
+            match title {
+                Some(title) => code.start = title.start,
+                None if &text[code.clone()] == "\u{7}" => continue,
+                None => {}
+            }
         }
         coded.push_str(&text[at..code.start]);
         map.extend((at..code.start).map(|b| b..b + 1));
@@ -1712,7 +1716,7 @@ mod tests {
     ];
 
     /// Rarer codes, and rarer ways a copy writes one's escape.
-    const RARER_CODES: [&str; 51] = [
+    const RARER_CODES: [&str; 52] = [
         // `less` without `-R`, with grep's own colours.
         "ESC[01;31mESC[K",
         "ESC(BESC[m",
@@ -1733,6 +1737,7 @@ mod tests {
         "%1b%5b1%3b31m",
         "%1B%5B2K",
         "%1B%5B%3F25l",
+        "%1b%5b%3e4%3b2m",
         "%1B%5B2%20q",
         // The escapes lost.
         "[K",
@@ -1939,6 +1944,9 @@ mod tests {
                 format!("{line}\u{1b}[31m\u{E000}s28\u{E001}\u{1b}[0m ok"),
                 "{level:?}"
             );
+            let split = format!("{line}so\u{7}AKIAABCD\u{1b}[7mEFGHIJKLMNOP");
+            let out = redact(&split, level, &People::default());
+            assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
         }
     }
 
