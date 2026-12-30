@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::node::{Failed, FrontLine, Piece};
+use super::readers::Readers;
 use super::said;
 use super::scope::{Epochs, Scope, Switches};
 use super::session::{AccountId, Session};
@@ -400,7 +401,7 @@ pub trait Desk: Send + Sync {
 /// Why a message gets no session: it goes the way it went before there was a front line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoSession {
-    /// AI Enabled is off, or everything is stopped.
+    /// AI Enabled is off, everything is stopped, or no project has Instant replies on.
     Off,
     /// This Mac's node can't be used, or starts no session now: why, in words for a person.
     Node(String),
@@ -435,7 +436,8 @@ struct State {
     /// When it last tried to reach one, unless its sessions were ended on purpose since.
     tried: Option<Instant>,
     rooms: Option<Vec<AccountId>>,
-    /// AI Enabled is on and nothing is stopped, as last looked at.
+    /// As last looked at: some project has Instant replies on, AI Enabled is on and nothing is
+    /// stopped.
     ai: bool,
     /// Between [`Halt::halt`] and [`Halt::resume`].
     halted: bool,
@@ -489,6 +491,7 @@ impl Pool {
     pub fn open(bridge: Arc<KitchenBridge>, stop: &Arc<Stop>) -> Arc<Pool> {
         let desk = Mac {
             bridge,
+            readers: Readers::default(),
             stop: stop.clone(),
         };
         let pool = Arc::new(Pool::with(Box::new(desk)));
@@ -615,6 +618,25 @@ impl Pool {
         let ids = s.book.end_where(|h| h.session.session == session);
         self.0.end_each(&s, ids);
         self.0.tend(&mut s);
+    }
+
+    /// End every session of `project`, those answering too: its Instant replies went off.
+    pub fn leave(&self, project: &str) {
+        self.0.leave(project);
+    }
+
+    /// Why no message can have a session now, in words for a person. None while one can, and while
+    /// instant replies are off or everything is stopped.
+    pub fn trouble(&self) -> Option<String> {
+        let s = self.0.lock();
+        if !s.on() {
+            return None;
+        }
+        if s.node.is_none() {
+            return Some(s.unreachable.clone());
+        }
+        let none = s.rooms.as_ref().is_some_and(Vec::is_empty);
+        none.then(|| NoSession::Accounts.to_string())
     }
 
     /// Someone's access in `project`, or a channel's readers or agents, changed, and the new
@@ -846,6 +868,14 @@ impl Inner {
         self.end_each(s, ids);
     }
 
+    fn leave(self: &Arc<Self>, project: &str) {
+        let mut s = self.lock();
+        let of = |h: &Held| h.session.bound().is_some_and(|b| b.project == project);
+        let ids = s.book.end_where(of);
+        self.end_each(&s, ids);
+        self.tend(&mut s);
+    }
+
     /// Look at everything the book goes by, every [`LOOK`], until the pool is dropped.
     fn keep(self: Arc<Self>) {
         let mut counted = Instant::now();
@@ -883,7 +913,11 @@ impl Inner {
             for project in projects {
                 match self.desk.epochs(&project) {
                     Ok(epochs) => self.end_stale(&mut self.lock(), &project, &epochs),
-                    Err(e) => eprintln!("yoke: couldn't check who instant replies are for: {e}"),
+                    // What a session knows may no longer be its channel's to read.
+                    Err(e) => {
+                        eprintln!("yoke: couldn't check who instant replies are for: {e}");
+                        self.leave(&project);
+                    }
                 }
             }
             if let Some(node) = node.filter(|_| counted.elapsed() >= COUNT) {
@@ -992,6 +1026,7 @@ impl Halt for Halts {
 /// This Mac and its app.
 struct Mac {
     bridge: Arc<KitchenBridge>,
+    readers: Readers,
     stop: Arc<Stop>,
 }
 
@@ -1002,14 +1037,19 @@ impl Desk for Mac {
     }
 
     fn switches(&self) -> Switches {
+        let config = self.bridge.config();
         Switches {
             stopped: self.stop.is_stopped(),
-            ai: !self.bridge.config().no_ai_enabled,
+            ai: !config.no_ai_enabled && !config.instant_replies.is_empty(),
         }
     }
 
     fn epochs(&self, project: &str) -> io::Result<Epochs> {
-        Epochs::load(self.bridge.store().dir(), project)
+        // A message already under way is given to no other session, and no answer to it counts.
+        if !self.bridge.instant_replies(project) {
+            return Err(io::Error::other(NoSession::Off.to_string()));
+        }
+        self.readers.epochs(self.bridge.store().dir(), project)
     }
 
     fn accounts(&self) -> Result<Vec<AccountId>, String> {

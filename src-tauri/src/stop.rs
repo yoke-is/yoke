@@ -1674,6 +1674,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "stop_all",
     "stop_state",
     "stop_suspended_kitchens",
+    // Off ends sessions. On only saves the choice: Stop keeps the front line from starting any.
+    "set_instant_replies",
     // The signed-in person's own name and photo, changed only when they press Save.
     "auth_remove_photo",
     "auth_set_name",
@@ -1682,6 +1684,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "front_desks",
     "has_beads",
     "ideas_list",
+    "instant_replies",
     "kitchen_status",
     "kitchens_overview",
     "list_kitchens",

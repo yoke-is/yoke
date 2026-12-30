@@ -12,7 +12,7 @@
 //! room never sent, such as the merge queue or an agent's hours, is left out.
 
 use crate::beads::{self, Bead};
-use crate::bridge::{AgentState, KitchenBridge};
+use crate::bridge::{AgentState, KitchenBridge, KitchenStatus};
 use crate::channels::{self, View, GENERAL};
 use crate::chat::{display_name, now_ms, Author, Event, Role, Threads};
 use crate::stop::{self, Halt};
@@ -584,7 +584,7 @@ pub(crate) fn note_room(file: &Path, facts: Option<RoomFacts>) {
 
 /// The project's room, from memory or, when it hasn't been opened since launch, from its file.
 /// None for a project that isn't shared.
-fn room_of(dir: &Path, project: &str) -> Result<Option<Arc<RoomFacts>>, &'static str> {
+pub(crate) fn room_of(dir: &Path, project: &str) -> Result<Option<Arc<RoomFacts>>, &'static str> {
     if let Some(facts) = lock(&ROOMS).get(&crate::room::path(dir, project)) {
         return Ok(Some(Arc::clone(facts)));
     }
@@ -650,6 +650,8 @@ struct Kept {
     name: String,
     tasks: Option<Timed<Tasks>>,
     agents: Option<Timed<Agents>>,
+    /// What `agents` was made from.
+    status: Option<Timed<KitchenStatus>>,
     chat: Option<Timed<Chat>>,
     shipping: Option<Timed<Shipping>>,
     /// The lead's "what matters now".
@@ -917,6 +919,12 @@ impl Facts {
         });
     }
 
+    /// The agents `project`'s swarm last listed, and when it was asked.
+    pub(crate) fn status(&self, project: &str) -> Option<(u64, Arc<KitchenStatus>)> {
+        let status = self.kept(project)?.status?;
+        Some((status.at, status.what))
+    }
+
     /// The facts for `asked`, from memory. An error says why there are none.
     pub fn snapshot(&self, asked: &Asked) -> Result<Snapshot, &'static str> {
         let kept = (lock(&self.kept).get(asked.project).cloned())
@@ -1046,6 +1054,7 @@ impl Facts {
         let mut watched = lock(&self.kept);
         if let Some(kept) = watched.get_mut(&project.id) {
             kept.agents = Some(Timed::new(at, agents));
+            kept.status = Some(Timed::new(at, status));
             lock(&self.tickets).insert(project.id.clone(), words);
         }
     }

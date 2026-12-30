@@ -1151,3 +1151,41 @@ fn an_account_that_failed_a_message_gets_the_next_one_last_and_loses_its_spares(
     taken.send("limit", |_| {}).unwrap_err();
     assert_eq!(ready(&pool), 2, "nothing could take their place");
 }
+
+#[test]
+fn this_mac_starts_no_session_until_a_project_has_instant_replies_on() {
+    let rig = crate::bridge::tests::Rig::new();
+    let project = rig.project(crate::store::LOCAL, "k", "/");
+    let desk = Mac {
+        bridge: Arc::new(rig.bridge),
+        readers: Readers::default(),
+        stop: Arc::new(Stop::load(rig.dir.path())),
+    };
+    let on = |on: bool| desk.bridge.set_instant_replies(&project.id, on).unwrap();
+    assert!(!desk.switches().ai);
+    assert!(desk.epochs(&project.id).is_err());
+    on(true);
+    assert!(desk.switches().ai);
+    assert!(desk.epochs(&project.id).is_ok());
+    assert!(desk.epochs("other").is_err());
+    on(false);
+    assert!(!desk.switches().ai);
+    // One under way is given to no other session.
+    assert!(desk.epochs(&project.id).is_err());
+}
+
+#[test]
+fn leaving_a_project_ends_its_sessions_and_no_other_s() {
+    let (pool, _set, node) = open();
+    let general = scope("general", Writer::Host);
+    let mut other = general.clone();
+    other.project = "p2".into();
+    let hold = |s: &Scope| {
+        let taken = pool.take(s, HANG).unwrap();
+        taken.session().session.clone()
+    };
+    let (ours, theirs) = (hold(&general), hold(&other));
+    pool.leave("p1");
+    wait_for("its end", || !node.runs(&ours));
+    assert!(node.runs(&theirs));
+}

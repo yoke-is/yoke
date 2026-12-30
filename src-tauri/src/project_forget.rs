@@ -48,6 +48,7 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
             "model choices",
             crate::agent_models::forget_project(store, id),
         ),
+        ("Instant replies", b.set_instant_replies(id, false)),
         (
             "Concierge's model",
             crate::concierge_model::forget_project(store, id),

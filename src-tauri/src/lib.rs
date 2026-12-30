@@ -406,6 +406,7 @@ const HOST_ONLY: &[&str] = &[
     "front_desks",
     "give_own_team",
     "host_name",
+    "instant_replies",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -473,6 +474,7 @@ const HOST_ONLY: &[&str] = &[
     "set_default_instructions",
     "set_front_desk",
     "set_improving",
+    "set_instant_replies",
     "set_plow_home",
     "set_tool_path",
     "setup_install",
@@ -2142,6 +2144,26 @@ async fn set_concierge_model(
     .await
 }
 
+/// Whether project `id` has Instant replies on, and why they don't work now if they don't.
+#[tauri::command]
+fn instant_replies(
+    instant: State<'_, Arc<chat::InstantReplies>>,
+    id: String,
+) -> chat::InstantStanding {
+    instant.standing(&id)
+}
+
+#[tauri::command]
+async fn set_instant_replies(
+    b: State<'_, Bridge>,
+    instant: State<'_, Arc<chat::InstantReplies>>,
+    id: String,
+    on: bool,
+) -> R<chat::InstantStanding> {
+    let instant = Arc::clone(instant.inner());
+    blocking(&b, move |_| Ok(instant.set(&id, on)?)).await
+}
+
 #[tauri::command]
 async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
     blocking(&b, move |b| {
@@ -3713,6 +3735,7 @@ fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
     b: State<'_, Bridge>,
+    instant: State<'_, Arc<chat::InstantReplies>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -3727,6 +3750,7 @@ async fn chat_send(
     channel: Option<String>,
     message: Option<String>,
 ) -> R<Option<Event>> {
+    let instant = Arc::clone(instant.inner());
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
         kind: "invalid".into(),
@@ -3796,19 +3820,35 @@ async fn chat_send(
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
-            let cook = cook.as_deref().filter(|c| *c != "sous");
-            t.send_from_host(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-                group_id,
-                &sketches.unwrap_or_default(),
-                intake,
-                message,
-            )
+            let named = cook.as_deref().filter(|c| *c != "sous");
+            let sketches = sketches.unwrap_or_default();
+            // Several agents' copies of one message, and sketches, go to their agents as they are.
+            let alone = to.id == id && group_id.is_none() && sketches.is_empty();
+            let usual = |message: Option<String>| {
+                t.send_from_host(
+                    b,
+                    &id,
+                    &to,
+                    named,
+                    &text,
+                    context.as_deref(),
+                    group_id,
+                    &sketches,
+                    intake,
+                    message,
+                )
+            };
+            if !alone {
+                return usual(message);
+            }
+            let asked = chat::HostMessage {
+                text: &text,
+                context: context.as_deref(),
+                cook: cook.as_deref(),
+                channel: channel.as_deref(),
+                id: message,
+            };
+            instant.send_or(&to, asked, usual)
         };
         let dir = b.store().dir();
         let placed = |message: Option<String>| match message {
@@ -11463,6 +11503,12 @@ pub fn run() {
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
             );
             stop.govern(Arc::new(front_facts::Governed(Arc::clone(&facts))) as Arc<dyn stop::Halt>);
+            app.manage(chat::InstantReplies::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&facts),
+                Arc::clone(&stop),
+            ));
             app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
@@ -11639,6 +11685,8 @@ pub fn run() {
             concierge_model,
             set_concierge_model,
             set_improving,
+            instant_replies,
+            set_instant_replies,
             remove_project,
             list_kitchens,
             kitchen_status,

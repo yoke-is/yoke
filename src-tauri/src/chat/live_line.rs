@@ -300,7 +300,7 @@ impl Threads {
         }
     }
 
-    fn tell_front_text(&self, thread: &str, id: &str, text: Option<&str>) {
+    pub(super) fn tell_front_text(&self, thread: &str, id: &str, text: Option<&str>) {
         if let Some(tell) = self.front_text.get() {
             tell(FrontText {
                 thread: thread.into(),

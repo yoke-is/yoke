@@ -694,6 +694,26 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Whether the host turned on Instant replies for `project`.
+    pub(crate) fn instant_replies(&self, project: &str) -> bool {
+        let config = self.config.lock().unwrap();
+        config.instant_replies.iter().any(|p| p == project)
+    }
+
+    pub(crate) fn set_instant_replies(&self, project: &str, on: bool) -> Result<()> {
+        let mut current = self.config.lock().unwrap();
+        let mut next = current.clone();
+        next.instant_replies.retain(|p| p != project);
+        if on {
+            next.instant_replies.push(project.into());
+        }
+        if next.instant_replies != current.instant_replies {
+            self.save_config(&next)?;
+            *current = next;
+        }
+        Ok(())
+    }
+
     /// Guest mode on or off: while on, every tool lookup and run is refused.
     pub fn set_guest(&self, on: bool) {
         self.guest.store(on, Ordering::SeqCst);

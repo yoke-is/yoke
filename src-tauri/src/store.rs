@@ -183,6 +183,10 @@ pub struct Config {
     /// Project id to the existing cook the owner picked to handle incoming chat.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub front_desks: BTreeMap<String, String>,
+    /// Projects whose host turned on Instant replies: a front-line session answers or hands on the
+    /// host's messages there (`crate::chat::InstantReplies`). Off unless listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instant_replies: Vec<String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
