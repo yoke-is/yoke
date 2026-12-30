@@ -703,7 +703,16 @@ fn ask(bridge: &KitchenBridge, threads: &Threads, swarm: &str, tasks: &[Waiting]
             update_ticket(bridge, swarm, &id, Some(sent))
         }
         // The ticket may have gone before the connection did, so it is waited for like any other.
-        Err(BridgeError::Unconfirmed(_) | BridgeError::Unreachable(_)) => Ok(()),
+        Err(BridgeError::Unconfirmed(_)) => Ok(()),
+        // It never left this Mac, so it isn't one of the two tickets each task goes in.
+        Err(BridgeError::Unreachable(_)) => {
+            update_ticket(bridge, swarm, &id, None)?;
+            mark(&|review| {
+                review.id = review.earlier.take().unwrap_or_default();
+                review.retried = false;
+                review.sent = false;
+            })
+        }
         Err(_) => {
             update_ticket(bridge, swarm, &id, None)?;
             mark(&|review| review.sent = false)
@@ -1227,6 +1236,38 @@ mod failure_tests {
         fs::remove_file(rig.dir.path().join("ticket-refused")).unwrap();
         assert!(check().unwrap().is_some());
         assert_eq!(ticket_count(), 2, "no more dispatches after the retry");
+    }
+
+    #[test]
+    fn a_review_ticket_that_never_reached_its_mac_uses_up_no_attempt() {
+        let (rig, project, threads, _) = setup();
+        let text = "Finish sign-in.";
+        let task = [(&project, text)];
+        let of = || record(&rig, &project, &format!("task/{text}"), text);
+        let asleep = || {
+            let wake = rig.unreachable_for_tickets();
+            for _ in 0..3 {
+                scan(&rig, &threads, &task);
+            }
+            wake();
+        };
+        asleep();
+        assert_eq!(sent(&rig).len(), 0);
+        assert!(sent_tickets(&rig.bridge).unwrap().is_empty());
+        scan(&rig, &threads, &task);
+        assert_eq!(sent(&rig).len(), 1, "sent as soon as its Mac is back");
+
+        // The swarm lost that one. Its answer still counts while the second can't go.
+        let (_, first, _) = of();
+        swarm_says(&rig, "failed", "");
+        age_ticket(&rig, ASK_SWARM_MS + 1);
+        asleep();
+        let (_, review, hash) = of();
+        assert_eq!((&review.id, review.earlier), (&first.id, None));
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        scan(&rig, &threads, &task);
+        assert_eq!(sent(&rig).len(), 2);
+        assert_eq!(of().1.earlier, Some(first.id));
     }
 
     #[test]

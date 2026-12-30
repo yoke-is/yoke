@@ -35,7 +35,7 @@ leg "a fork's doesn't" "" FROM=someone/yoke
 leg "a deleted fork's doesn't" "" "FROM=a deleted fork"
 leg "nor when main can't be read" "" MAIN=fail
 leg "nor when the pull request can't be read" "" FROM=fail
-for f in src-tauri/src/speech/mac.rs src-tauri/src/speech.rs src-tauri/tests/speech_render.rs src-tauri/Cargo.toml src-tauri/Cargo.lock .github/actions/rust/action.yml; do
+for f in src-tauri/src/speech/mac.rs src-tauri/src/speech.rs src-tauri/tests/speech_render.rs scripts/ci/voice-tests.sh src-tauri/Cargo.toml src-tauri/Cargo.lock .github/actions/rust/action.yml; do
   leg "nor one that changes $f" "" "FILES=src/a.ts"$'\n'"$f"
 done
 leg "nor when its files can't be read" "" FILES=fail
@@ -59,9 +59,9 @@ if grep -qF '{"name":"voice","rust":true,' "$ci"; then echo "ok   the voice leg 
 while read -r t; do
   if ! grep -rqF "fn ${t##*::}(" src-tauri/src && ! [ -f "src-tauri/tests/$t.rs" ]; then echo "FAIL no such test: $t"; fail=1; fi
 done < scripts/ci/own-mac-skip.txt
-if grep -qF '{"name":"default features","ui":true,"rust":true,' "$ci" && [ "$(grep -c 'own-mac-skip.txt' "$ci")" = 1 ]; then
+if grep -qF '{"name":"default features","ui":true,"rust":true,' "$ci" && ! grep -q 'own-mac-skip.txt' "$ci"; then
   echo "ok   the leg that stays on GitHub runs what ours skips"
 else
-  echo "FAIL the default features leg or the skip list's use changed"; fail=1
+  echo "FAIL the default features leg changed, or skips tests"; fail=1
 fi
 exit $fail

@@ -52,7 +52,7 @@ impl Bound {
 }
 
 /// The id of the account a session runs on: never empty, so a session can't be made without one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountId(String);
 
@@ -168,6 +168,22 @@ fn chooses_a_login(name: &str) -> bool {
         || name == "YOKE_ACCOUNT_LAUNCHED"
 }
 
+/// Every variable this process has that could choose a login.
+fn login_variables() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| chooses_a_login(name))
+        .collect()
+}
+
+/// This Mac's own login, whatever other one this process was started on.
+pub fn this_macs_own() -> adapters::Login {
+    adapters::Login {
+        clear: login_variables(),
+        ..Default::default()
+    }
+}
+
 /// The login of account `id`. An account that is unknown or signed out is an error: it never
 /// means this Mac's own login, which has an id of its own and is used only by it.
 pub fn login(store: &Store, id: &AccountId) -> Result<Login, NoLogin> {
@@ -224,10 +240,7 @@ impl Login {
         adapters::Login {
             command: self.command.clone(),
             set: self.set.clone(),
-            clear: std::env::vars_os()
-                .filter_map(|(name, _)| name.into_string().ok())
-                .filter(|name| chooses_a_login(name))
-                .collect(),
+            clear: login_variables(),
         }
     }
 }

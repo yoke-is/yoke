@@ -39,8 +39,9 @@ const beads = [
   task(32, 'Show reports on the map', 'closed', { parent: 'trail-30', assignee: 'Marcus Webb', closed_at: iso(150) }),
 ];
 
-const ana = { name: 'Ana Lee', this_mac: false };
-const marcus = { name: 'Marcus Webb', this_mac: false };
+// Ana is the mock's signed-in person, so Yoke lists these agents under the viewer.
+const ana = { name: 'Ana Lee', user_id: 'user_mock', this_mac: false };
+const marcus = { name: 'Marcus Webb', user_id: 'm0', this_mac: false };
 const agent = (name, backend, owner, active) => ({ name, role: 'eng', state: active ? 'busy' : 'idle', active: active ?? null, active_seconds: 240, backend, owner });
 const room = { online: true, hold: false, held: [], members: ['Marcus Webb', 'Lena Ortiz', 'Dev Okafor'].map((name, i) => ({ id: `m${i}`, name, admitted: true, role: i === 2 ? 'viewer' : 'collaborator' })) };
 const answers = {
@@ -63,7 +64,7 @@ const answers = {
   starter_ci_state: { plan: null, reason: null, pending: null },
   knightwatch_pulls: { mode: 'automatic', pulls: [] },
   site_deploy_state: {
-    local: true, site: 'dist', live: 'https://ydp-trailhead.example.workers.dev', skipped: [], can_roll_back: true,
+    local: true, site: 'dist', live: 'https://ydp-trailhead.example.workers.dev', access: 'permissioned', skipped: [], can_roll_back: true,
     pack: { state: 'live', paid_until: NOW + 21 * 86_400_000, price_credits: 5 },
     history: [[4, 'Ana Lee', '3f2a9c4'], [190, 'Marcus Webb', 'a81d0e7']].map(([m, by, commit]) => ({ at: ago(m) / 1000, project: PROJECT, action: 'deploy', ok: true, url: 'https://ydp-trailhead.example.workers.dev', by, commit })),
   },
@@ -90,7 +91,7 @@ try {
     page.setDefaultTimeout(15000);
     await page.clock.setFixedTime(NOW);
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
     });
     await page.route('**/dev/beads.local.json*', (route) => route.fulfill({ json: beads }));
@@ -121,9 +122,12 @@ try {
     await page.context().close();
     console.log(`${name}.webp`);
   };
-  await save(await open('chat'), 'chat', ['Hikers lose signal', 'twice the size', 'cedar']);
+  // Replies show in their thread, so open the one that hands out the work.
+  const chat = await open('chat');
+  await chat.getByText('1 reply').first().click();
+  await save(chat, 'chat', ['Hikers lose signal', 'Three agents, three pieces', 'cedar', 'juniper']);
   await save(await open('board'), 'board', ['Offline maps', 'Share a hike with one link']);
-  await save(await open('deploy'), 'deploy', ['ydp-trailhead', 'Marcus Webb'], 480);
+  await save(await open('deploy'), 'deploy', ['ydp-trailhead', 'Permissioned: only signed-in', 'Marcus Webb'], 480);
   const share = await open('chat');
   await share.getByRole('button', { name: /invite people/i }).first().click();
   await save(share, 'multiplayer', ['Share a secret link', 'Dev Okafor']);
