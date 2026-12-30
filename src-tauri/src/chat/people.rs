@@ -722,4 +722,43 @@ mod tests {
             .iter()
             .all(|id| deliver::handoff_of(&events, id).is_none()));
     }
+
+    #[test]
+    fn a_message_kept_for_people_is_deleted_or_cancelled_with_no_agent_told() {
+        let mut s = shared();
+        let with_agents = s.project.clone();
+        s.project.kitchen = crate::store::KitchenRef::no_swarm(&s.project.id);
+        let save = |p: &Project| {
+            s.rig
+                .bridge
+                .store()
+                .save_projects(std::slice::from_ref(p))
+                .unwrap()
+        };
+        save(&s.project);
+        let id_of = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            e => panic!("not sent: {e:?}"),
+        };
+        let first = id_of(send(&s, &Author::default(), "never mind", None));
+        let theirs = id_of(send(&s, &guest(), "nor this", None));
+        let later = id_of(send(&s, &Author::default(), "or this", None));
+        let over = |id: &str, deleted: bool| {
+            let events = s.threads.load(&s.project.id).unwrap();
+            (events.iter()).any(
+                |e| matches!(e, Event::Cancelled { id: i, deleted: d, .. } if i == id && *d == deleted),
+            )
+        };
+        let (bridge, thread) = (&s.rig.bridge, &s.project.id);
+        s.threads.delete(bridge, thread, &first).unwrap();
+        assert!(over(&first, true));
+        s.threads.cancel_by(bridge, thread, &theirs, "m1").unwrap();
+        assert!(over(&theirs, false));
+        // An agent that came since never had it, so it isn't told to skip it.
+        save(&with_agents);
+        s.threads.delete(bridge, thread, &later).unwrap();
+        assert!(over(&later, true));
+        assert_eq!(s.notes(), Vec::<String>::new());
+        assert!(s.rig.calls().iter().all(|c| c[0] != "ticket"));
+    }
 }

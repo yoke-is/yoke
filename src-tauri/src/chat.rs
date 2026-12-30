@@ -2139,17 +2139,27 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, sender, to_cook, private)) = events.iter().find_map(|e| match e {
-            Event::Sent {
-                id,
-                to,
-                text,
-                author,
-                cook,
-                ..
-            } if id == message => Some((to, text, author, cook.as_deref(), private_to_host(e))),
-            _ => None,
-        }) else {
+        let Some((to, text, sender, to_cook, private, asked)) =
+            events.iter().find_map(|e| match e {
+                Event::Sent {
+                    id,
+                    to,
+                    text,
+                    author,
+                    cook,
+                    label,
+                    ..
+                } if id == message => Some((
+                    to,
+                    text,
+                    author,
+                    cook.as_deref(),
+                    private_to_host(e),
+                    !label.is_empty(),
+                )),
+                _ => None,
+            })
+        else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
@@ -2217,9 +2227,11 @@ impl Threads {
             true => IMESSAGE_CANCELLED,
             false => text,
         };
-        // No agent has one that never went out, so there is nobody to tell.
-        let went = deliver::handoff_of(&events, message)
-            .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
+        // No agent has one that never went out, or was kept for people (`keep_for_people`), so there
+        // is nobody to tell.
+        let went = asked
+            && deliver::handoff_of(&events, message)
+                .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
         let told = match went {
             true => bridge.cancel_to_sous(
                 &bridge.store().get_project(to)?,

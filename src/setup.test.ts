@@ -123,6 +123,21 @@ describe("host setup", () => {
     Object.assign(app.state, { projects: [] });
   });
 
+  it("says that starting agents trusts the folder, only where they can be started", async () => {
+    const trusts = "Starting a project's agents tells Claude to trust its folder";
+    Object.assign(app.state, { projects: [garden] });
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain(trusts);
+    app.call.mockResolvedValue(ready());
+    await startSetup();
+    expect(setupView().textContent).toContain(trusts);
+    expect(setupView().textContent).toContain("Start agents in Garden");
+    Object.assign(app.state, { projects: [{ ...garden, kitchen: { host: "local", name: "garden" } }] });
+    expect(setupView().textContent).not.toContain(trusts);
+    Object.assign(app.state, { projects: [], setup: false });
+  });
+
   it("shows the start with its Undo at once in a chat already on screen", async () => {
     Object.assign(app.state, { projects: [garden], role: "host" });
     let log: object = { id: "A1", at: 1, project: "g", kind: "added", summary: "Added Garden", before: garden.kitchen, after: garden.kitchen, undone: false };
