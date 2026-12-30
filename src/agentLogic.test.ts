@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine, needsRestart, restartSays } from "./agentLogic";
 import { promptCandidates } from "./promptLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
@@ -249,6 +249,23 @@ describe("a held agent's row, in plain words", () => {
     for (const line of [heldLine({ blocked: { reason: MOD } }), heldLine({ blocked: { reason: DELIVERY } })]) expect(line).not.toMatch(/kitchen|peek|mod\b/i);
   });
 
+  // Kitchen's startup reasons that name its delivery mod but no prompt.
+  const IN_TURN = "eng1's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.";
+  const UNENDED = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart eng1 on the delivery mod. To restart it with its conversation: run kitchen attach eng1, type /exit at its prompt, press Ctrl-b then d to leave the kitchen's window, then run kitchen open --resume.";
+  const NO_FOLDER = "eng1's Claude started before kitchen's delivery mod, and kitchen left it running because its folder /old no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out eng1.";
+
+  it.each([undefined, "startup"])("claims a one-time prompt only for a missed check-in, not for every start on hold (kind %s)", (kind) => {
+    const held = (reason: string) => ({ blocked: { id: "startup", kind, reason } });
+    expect(heldLine(held(IN_TURN))).toBe("Can't take tickets yet: it restarts by itself when its turn ends");
+    expect(heldLine(held(UNENDED))).toBe("Needs a restart to take tickets: its interrupted turn was never seen to end");
+    // The steps are in kitchen's own words.
+    expect(heldDetails(held(UNENDED))).toContain("type /exit at its prompt");
+    expect(heldLine(held(NO_FOLDER))).toBe("Can't take tickets: its folder is gone. It restarts once the folder is back");
+    // A restart that failed for another reason keeps kitchen's words.
+    expect(heldLine(held("eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: no space left."))).toMatch(/^Blocked: eng1's Claude was stopped .* no space left/);
+    expect(heldLine(held(MOD))).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
+  });
+
   it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {
     expect(heldDetails({ blocked: { reason: MOD } })).toBe(MOD);
     expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
@@ -273,7 +290,7 @@ describe("an agent whose kitchen says which kind of block it is", () => {
 
   it("goes by the kind, whatever the reason says", () => {
     for (const reason of [STALLED, ASKS, STARTING, UNSURE, STOPPED, "new words"]) {
-      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 0]);
+      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 1]);
       expect(read("approval", reason), reason).toEqual(["blocked", "blocked", reason === ASKS ? "Needs your OK: Bash(git push)" : OK_ON_SCREEN, 1]);
       expect(read("unconfirmed", reason), reason).toEqual(["blocked", "blocked", NOT_REACHED, 1]);
     }
@@ -629,5 +646,36 @@ describe("waitingOnYouLine", () => {
     expect(waitingOnYouLine([{ at: at(18, 9) }, { at: at(19, 9) }, { at: at(20, 9) }], now)).toBe(`Waiting on your answer · 3 questions since ${new Date(at(18, 9)).toLocaleDateString([], { month: "short", day: "numeric" })}`);
     const today = at(20, 15, 4);
     expect(waitingOnYouLine([{ at: today }], now)).toBe(`Waiting on your answer · 1 question since ${new Date(today).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
+  });
+});
+
+describe("an agent held for a turn that was never seen to end", () => {
+  // Kitchen's words before and after it had `kitchen restart`.
+  const OLD = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart eng1 on the delivery mod. To restart it with its conversation: run kitchen attach eng1, type /exit at its prompt, press Ctrl-b then d to leave the kitchen's window, then run kitchen open --resume.";
+  const NEW = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart eng1 on the delivery mod by itself. To restart it now with its conversation, run kitchen restart eng1. If that turn is still running, this ends it.";
+  const IN_TURN = "eng1's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.";
+
+  it("needs a restart, and no other held agent does", () => {
+    for (const reason of [OLD, NEW]) expect(needsRestart({ blocked: { id: "startup", kind: "startup", reason } })).toBe(true);
+    for (const blocked of [null, { reason: IN_TURN }, { reason: "permission prompt" }]) expect(needsRestart({ blocked })).toBe(false);
+  });
+
+  it("says how its restart ended, and nothing once it is back", () => {
+    expect(restartSays("Builder", { state: "back" })).toBeNull();
+    expect(restartSays("Builder", { state: "starting" })).toBe("Builder is still starting. Its row shows when it's back.");
+    const held = (left: boolean, why: string | null, reason: string) => restartSays("Builder", { state: "held", left, why, blocked: { kind: "startup", reason } });
+    expect(held(true, "Claude is not logged in", OLD)).toBe("Builder wasn't restarted, and is as it was: Claude is not logged in.");
+    expect(held(true, null, NEW)).toBe("Builder wasn't restarted, and is as it was.");
+    // Its words name the delivery mod, but no prompt waits.
+    expect(held(false, "no space left", "eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: no space left. Run kitchen open --resume to start it again with its conversation.")).toBe(
+      "Builder was stopped and didn't start again: no space left. Its conversation is kept.",
+    );
+    expect(held(false, null, "No startup check-in within 30 seconds; the agent may be waiting at a popup.")).toBe(
+      "Builder didn't start again. Didn't finish starting: it may be waiting at a one-time prompt on its live screen",
+    );
+    expect(needsRestart({ blocked: { reason: "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again." } })).toBe(true);
+    expect(restartSays("Builder", { state: "down" })).toContain("hasn't started again");
+    expect(restartSays("Builder", { state: "stopped" })).toBe("Everything was stopped before Builder was back.");
+    expect(restartSays("Builder", { state: "unknown" })).toContain("couldn't see whether Builder is back");
   });
 });

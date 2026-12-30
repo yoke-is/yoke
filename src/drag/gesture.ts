@@ -14,18 +14,25 @@ import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
-import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
+import { bugReport, conciergeUp } from "../help";
+import { HOST_ONLY, hostOnlyIds, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
-import { guestHere, isGuestIn } from "../role";
+import { guestHere, isGuestIn, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
+
+/** Why neither a box nor selected words over something only the host sees can be asked about. */
+const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
+  // A paste stays open when the window goes to another project: its words are still the first one's.
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  if (paste && paste.dataset.askProject !== project) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
@@ -41,7 +48,7 @@ const CHAT_ROW = ".msg[data-msg]";
 function selectsHostOnly(origin: Element | null, text: string): boolean {
   if (origin?.closest(`[${HOST_ONLY}]`)) return true;
   const selection = window.getSelection();
-  if ([...(origin?.querySelectorAll(`[${HOST_ONLY}]`) ?? [])].some((el) => selection?.containsNode(el, true))) return true;
+  if (origin && hostOnlyParts(origin).some((el) => selection?.containsNode(el, true))) return true;
   return !origin?.closest(CHAT_ROW) && hostOnlyWords(text);
 }
 
@@ -83,15 +90,24 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
     const range = document.createRange();
     range.selectNodeContents(n);
     const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
-    runs.push({ text: n.textContent, rects });
+    // The whole address of a link that draws it in short.
+    runs.push({ text: (parent.querySelector(":scope > .link-unseen") ? parent : n).textContent!, rects });
   }
   return textUnder(runs, sel, max);
+}
+
+/** What in `root` only the host sees: what is marked so, and each pill that cites a message of theirs. Words
+ *  beside such a pill would go with its short label, not the id that keeps the message private. */
+function hostOnlyParts(root: ParentNode): Element[] {
+  const threads = [...chat.threads.values()].map(hostOnlyIds);
+  const cited = [...root.querySelectorAll<HTMLElement>("[data-cites]")].filter((pill) => threads.some((ids) => ids.has(pill.dataset.cites!)));
+  return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
 }
 
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
-  const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
+  const rows = hostOnlyParts(document).map(visibleRect);
   return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
 }
 
@@ -138,14 +154,16 @@ export function installDragToChat(): void {
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
-  /** Esc ended a drag with the button still down: its release mustn't click. */
+  /** Esc or a right-click ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
-    if (!project || !inAskScope(origin, project.id) || selectsHostOnly(origin, text)) return null;
+    if (!project) return "Open a project to ask about this";
+    if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
+    if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
       if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;
@@ -163,7 +181,7 @@ export function installDragToChat(): void {
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
       void import("../components/composer").then(({ replyQuoting }) => {
-        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message.split("#")[0]);
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
   });
@@ -231,7 +249,7 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
-    if (coversHostOnly(sel)) return captureFailed(outline, "Only you see some of this, so it can't go in a message");
+    if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
@@ -253,19 +271,29 @@ export function installDragToChat(): void {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
+      const imageOnly = () => contextBlock([{ kind: "region", text: "Sketch on the selected image" }], location);
+      const ask = (shown: string, asks: "concierge" | "help") => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
         if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
-        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const context = block ?? imageOnly();
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;
-        }, attachment);
+        }, attachment, "selection", asks);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
+      };
+      const report = bugReport();
+      openViewer({ name: "Selection", picture }, opener, {
+        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
+        // Help is the Concierge's to answer: with none running, there is no one to ask.
+        ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
+        ...(report && { bug: (shown: string) => {
+          if (stillHere()) report(p, { context: block ?? contextBlock([{ kind: "region", text: "A part of the window with no text" }], location), picture: shown });
+        } }),
+      });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {
@@ -287,7 +315,7 @@ export function installDragToChat(): void {
     "pointerdown",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
+      // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       capture = null;
       drawing?.remove();
@@ -342,6 +370,18 @@ export function installDragToChat(): void {
       swallowClick();
       const p = selectedProject();
       if (p?.id === project) void showSelection(p, sel, kept);
+    },
+    true,
+  );
+
+  // A right-click during the drag. WebKit's context menu takes the release, so no pointerup ends it; a
+  // release that does come does nothing, as after Esc.
+  window.addEventListener(
+    "contextmenu",
+    () => {
+      if (!start) return;
+      endDrag();
+      cancelled = true;
     },
     true,
   );

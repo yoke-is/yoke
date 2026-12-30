@@ -1,5 +1,6 @@
 // What the Share this Project dialog shows for secret links and the invite history.
 import type { RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { ROLE_NAMES } from "./roleNames";
 
 /** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
@@ -172,4 +173,4 @@ export const personOutcome = (p: { admitted: boolean; asked_again?: boolean }) =
 
 /** The heading of the card for someone waiting to join. */
 export const waitingTitle = (m: { name: string; asked_again?: boolean }) =>
-  m.asked_again ? `${m.name} asked to join again` : `${m.name} is waiting to join`;
+  m.asked_again ? `${spelled(m.name)} asked to join again` : `${spelled(m.name)} is waiting to join`;
