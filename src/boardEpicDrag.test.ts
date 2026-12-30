@@ -306,6 +306,22 @@ describe("dragging an epic card between lanes", () => {
     expect(stopped.writes.filter((w) => w.status === "in_progress")).toEqual([]);
   });
 
+  it("restarts the work on Undo after the person left the Board before the stop finished", async () => {
+    const { el, writes, tell } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    let told!: (ok: boolean) => void;
+    tell.mockImplementationOnce(() => new Promise((yes) => (told = yes)));
+    drag(el, "backlog");
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(tell).toHaveBeenCalled());
+    stopBoard();
+    told(true);
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Stopped 1 task on epic-e1.Undo"));
+    document.querySelector<HTMLButtonElement>(".toast button")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Restarted 1 task on epic-e1."));
+    expect(writes.filter((w) => w.kind === "status").map((w) => w.status)).toEqual(["open", "in_progress"]);
+  });
+
   it("closes the question on Escape, stopping nothing", async () => {
     const { el, writes } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));

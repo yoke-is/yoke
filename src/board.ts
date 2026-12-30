@@ -146,6 +146,8 @@ export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T
 export type Tell = (text: string) => Promise<boolean>;
 /** How long a move's toast (and its Undo) stays. */
 export const TOAST_MS = 8000;
+/** How long an Undo waits to hear who has the task: bd itself may take minutes. */
+const UNDO_READ_MS = 20_000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
@@ -2617,9 +2619,8 @@ class Board {
   }
 
   /** The tasks as bd has them now, read past the poll's cache (this window's unsaved edits left out);
-   *  null when the board is stopped or the read failed. The board is redrawn from bd as well. */
+   *  null when the read failed. The board is redrawn from bd as well, unless the person has left it. */
   private async fresh(): Promise<Map<string, Bead> | null> {
-    if (this.stopped) return null;
     try {
       const { beads } = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: "" }), null);
       void this.reread();
@@ -3111,14 +3112,18 @@ class Board {
     if (waiting && this.detail?.id === shown) await this.open(id);
   }
 
-  /** Undo of an add: closes it, which keeps its history, unless someone has taken it since. */
+  /** Undo of an add: closes it, which keeps its history, unless someone has taken it since or
+   *  nobody can tell. */
   private async unadd(id: string, label: string) {
-    const now = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id }).catch(() => null);
-    const taken = now?.bead?.assignee?.trim();
-    if (taken) this.toast(`Didn't close ${label}: ${spelled(taken)} has taken it.`);
-    else if ((await this.write(id, { kind: "status", status: "closed" })) !== null) {
+    const late = new Promise<null>((done) => setTimeout(done, UNDO_READ_MS, null));
+    const now = (await Promise.race([this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id }).catch(() => null), late]))?.bead;
+    const taken = now?.assignee?.trim();
+    const already = now?.status === "closed";
+    if (!now) this.toast(`Couldn't check whether someone has taken ${label}, so it was left open.`, () => void this.unadd(id, label));
+    else if (taken && !already) this.toast(`Didn't close ${label}: ${spelled(taken)} has taken it.`);
+    else if (already || (await this.write(id, { kind: "status", status: "closed" })) !== null) {
       if (this.blocking?.id === id) this.blocking = null;
-      this.toast(`Closed ${label}.`);
+      this.toast(already ? `${label} was already closed.` : `Closed ${label}.`);
     }
     void this.reread();
     if (this.detail?.id === id) await this.reload(id);

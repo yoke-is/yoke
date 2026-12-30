@@ -75,12 +75,37 @@ it("closes the new task on Undo, and the question a drop on Blocked asked", asyn
   expect(el.querySelector(".board-prompt")).toBeNull();
 });
 
-it("leaves the task on Undo once someone has taken it, and says who", async () => {
+it.each([
+  ["someone has taken it", { assignee: "Ana" }, "Didn't close task-9: Ana has taken it."],
+  ["it is closed already", { assignee: "Ana", status: "closed" }, "task-9 was already closed."],
+])("changes nothing on Undo once %s, and says so", async (_, since, says) => {
   const { el, beads, writes } = await drop("backlog");
   await vi.waitFor(() => expect(el.textContent).toContain("Added task-9"));
-  beads[0].assignee = "Ana";
+  Object.assign(beads[0], since);
   undo();
-  await vi.waitFor(() => expect(el.textContent).toContain("Didn't close task-9: Ana has taken it."));
+  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toBe(says));
+  expect(writes()).toEqual([]);
+});
+
+it.each([["fails", "on"], ["never answers", "off"]] as const)("leaves the task open when the read before an Undo %s, %s the Board, and offers Undo again", async (how, where) => {
+  const { call, beads, writes } = await drop("backlog");
+  if (where === "off") stopBoard();
+  const says = (words: string) => vi.waitFor(() => expect(document.querySelector(".board-toast, .toast")?.textContent).toBe(words));
+  await says("Added task-9 to Backlog.Undo");
+  beads[0].assignee = "Ana";
+  const answer = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd, args) => (cmd !== "bead_show" ? answer(cmd, args) : how === "fails" ? Promise.reject(new Error("bd is busy")) : new Promise(() => {})));
+  vi.useFakeTimers();
+  try {
+    undo();
+    await vi.advanceTimersByTimeAsync(how === "fails" ? 0 : 20_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await says("Couldn't check whether someone has taken task-9, so it was left open.Undo");
+  call.mockImplementation(answer);
+  undo();
+  await says("Didn't close task-9: Ana has taken it.");
   expect(writes()).toEqual([]);
 });
 
