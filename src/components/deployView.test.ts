@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: vi.fn(() => false) }));
+vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: vi.fn(() => false), state: { status: new Map() } }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => []) }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), firstDeploy: () => null, reloadPreview: vi.fn() }));
 vi.mock("./composer", () => ({ writeRequest: vi.fn() }));

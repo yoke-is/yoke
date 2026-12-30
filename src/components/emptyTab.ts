@@ -1,6 +1,7 @@
 // What Build, Ship and Use say in a project with nothing there yet: what the tab is for, and one way
 // to get the first thing in.
-import type { Project } from "../logic";
+import { state } from "../app";
+import { peopleOnly, type Project } from "../logic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { accessIn, onServer } from "../role";
 import { writeRequest } from "./composer";
@@ -20,8 +21,10 @@ export function emptyTab({ title, says, aside, next = [] }: EmptyTab): HTMLEleme
     h("p", {}, says), ...next);
 }
 
-/** A request to start from, and the button that puts it in `p`'s message box: the person sends it. */
+/** A request to start from, and the button that puts it in `p`'s message box: the person sends it.
+ *  Nothing in a project with no agents, where nobody would take it up. */
 export function firstRequest(p: Project, request: string): Child[] {
+  if (peopleOnly(p, state.status.get(p.id))) return [];
   return [
     h("p", { class: "empty-tab-example" }, `Ask for it in Chat, for example: “${request}”`),
     focusKeyed(button("Put this in the message box", () => writeRequest(p, request), "btn primary"), `empty-tab:${p.id}`),

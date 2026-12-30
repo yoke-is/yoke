@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: () => false }));
+const app = vi.hoisted(() => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: () => false, state: { status: new Map<string, unknown>() } }));
 const chat = vi.hoisted(() => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => [] as unknown[]) }));
 const writeRequest = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ access: "contributor", server: undefined as object | undefined }));
@@ -15,6 +15,7 @@ import { deployView, discoveryView } from "./deployView";
 import { noTasks } from "./emptyTab";
 import { firstDeploy } from "./sitePreview";
 import type { Project } from "../logic";
+import { keepSettingsDraft, projectBox } from "../settingsDrafts";
 
 let n = 0;
 let project: Project;
@@ -35,6 +36,8 @@ const NO_ORIGIN = "No GitHub.com origin was detected. Other hosts and folders ca
 const value = { repository: null, methods: [], instructions: null, warnings: [NO_ORIGIN], needs_instructions: true };
 const state = (more: object = {}, over: object = {}) => ({ loading: false, sending: false, sent: false, value: { ...value, ...more }, ...over });
 const ship = (more: object = {}, over: object = {}) => discoveryView(project, state(more, over) as never, vi.fn());
+/** Words typed in the project's deployment note and not saved; null clears them. */
+const typed = (words: string | null) => keepSettingsDraft(projectBox("deploy-note", project.id), words);
 const intro = (view: HTMLElement) => view.querySelector(".empty-tab");
 
 it("says what Ship is for while nothing has shipped, with a request to start from that it doesn't send", async () => {
@@ -47,6 +50,21 @@ it("says what Ship is for while nothing has shipped, with a request to start fro
   expect(chat.sendMessage).not.toHaveBeenCalled();
   const other = view.querySelector<HTMLDetailsElement>(".deploy-already")!;
   expect([other.open, !!other.querySelector(".deploy-document"), !!other.querySelector(".deploy-note-write")]).toEqual([false, true, true]);
+});
+
+it.each(["this Mac", "the host's Mac"])("offers no request to agents where %s has none in the project", async (where) => {
+  if (where === "this Mac") project = { ...project, kitchen: { host: "local", name: `no-swarm:${project.id}` } };
+  else app.state.status.set(project.id, { without_agents: true });
+  await reads({});
+  for (const tab of [intro(ship())!, noTasks(project)]) {
+    expect(tab.querySelector("h2")).not.toBeNull();
+    expect([tab.querySelector(".empty-tab-example"), tab.querySelector("button.primary")]).toEqual([null, null]);
+  }
+  // Nor to a Concierge that isn't there: only the note to write, once something else ships it too.
+  for (const view of [ship(), ship({ methods: [{ name: "Release", evidence: "v1", candidate: true }] })]) {
+    expect(view.querySelector(".deploy-title")!.textContent).not.toContain("Concierge");
+    expect(view.querySelector(".deploy-note-write > summary")!.textContent).toBe("Write it yourself");
+  }
 });
 
 it("keeps the other ways to say how it ships open across a redraw, once opened", async () => {
@@ -158,7 +176,8 @@ it("goes by the last read of the site, not by how a deploy went", async () => {
 
 it("keeps the other ways to say how it ships closed once closed, with a note half typed or after a failed request", async () => {
   await reads({});
-  for (const over of [{ draft: "Ships from CI" }, { sendError: "Couldn't send" }]) {
+  for (const [words, over] of [["Ships from CI", {}], [null, { sendError: "Couldn't send" }]] as const) {
+    typed(words);
     const s = state({}, over);
     const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return v.querySelector<HTMLDetailsElement>(".deploy-already")!; };
     const first = draw();
@@ -186,7 +205,8 @@ it("opens the other ways again when a request sent from there fails after they w
 
 it("opens both folds again when saving the note fails after they were closed", async () => {
   await reads({});
-  const s = state({}, { draft: "Ships from CI" });
+  typed("Ships from CI");
+  const s = state();
   const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return [".deploy-already", ".deploy-note-write"].map((c) => v.querySelector<HTMLDetailsElement>(c)!); };
   const first = draw();
   let fail!: (e: Error) => void;

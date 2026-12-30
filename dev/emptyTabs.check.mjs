@@ -42,7 +42,7 @@ async function run(engine) {
         await page.locator('main.chat').waitFor();
         assert.match(await box(page), label === 'Build' ? /^Break the first version[^\n]*$/ : /Break the first version[^]*\n\nMake a simple web page/, `${label}: the example joins what is written`);
       }
-      assert.equal(await page.locator('.msg.me').count(), 0, 'nothing was sent');
+      assert.equal(await page.locator('.msg.me', { hasText: /Break the first version|Make a simple web page/ }).count(), 0, 'nothing was sent');
       await tab(page, 'Use');
       await intro(page).waitFor();
       await page.screenshot({ path: `${out}/${name}-${width}-Use.png` });

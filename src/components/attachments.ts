@@ -1,6 +1,7 @@
 // The composer's Attach file, Screenshot and Canvas icons, what is attached to the next message (inside
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
+import { used } from "../called";
 import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
@@ -12,7 +13,7 @@ import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
-import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
+import { dmGroups, dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
@@ -45,6 +46,13 @@ const unplacedTracker = {
   attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
   place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
 };
+
+/** Whether project `id`'s message box, in its channel or any of its threads, holds the file `path`,
+ *  which the Library kept a copy of. A sketch attached for another Mac has a path there, so it goes by its id. */
+export function inMessageBox(id: string, path: string): boolean {
+  return [...files].some(([held, list]) => held.split("\0")[0] === id
+    && list.some((f) => f.path !== undefined && (f.path === path || (!!f.sketch && path.endsWith(`/Sketch-${f.sketch}.png`)))));
+}
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
@@ -382,6 +390,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     },
     dm: {
       people: () => dmPeople(p),
+      groups: (people) => dmGroups(p, people),
       send: (draft, png, people) => sendDm(draft, sketchName(draft), png, people),
       sent: (people) => sketchSent(p, people),
     },
@@ -408,7 +417,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       // One whose channel nobody knows counts as written in the channel on screen as it is
       // attached, and Send asks where it goes.
       const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
-      if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+      if (isGuestIn(p.id)) {
+        await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+        used("sketch_attached");
+        return;
+      }
       const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
       if (!connectionsRunning()) throw new Error("stopped");
       const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
