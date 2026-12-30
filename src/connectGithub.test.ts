@@ -107,6 +107,14 @@ describe('Continue with GitHub', () => {
       mountEmailPage(clerkWith({ client: { signIn: {} } }), config);
       await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
       expect(said()).toBeNull();
+
+      // Nor does the page that connects GitHub, which joins nothing.
+      open();
+      sessionStorage.setItem('yoke-sign-in-github', String(Date.now()));
+      sessionStorage.setItem('yoke-sign-in-invited', 'invited=Garden');
+      mountEmailPage(clerkWith({ client: { signIn: {} } }), { ...config, back: null });
+      await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
+      expect(said()).toBeNull();
     } finally { history.replaceState(null, '', location.pathname); }
   });
 
