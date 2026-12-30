@@ -92,6 +92,13 @@ describe("a message to people waits on no agent", () => {
     expect(await under(mine)).toBe("");
   });
 
+  it("names no agent, and offers no cancel, on one kept in a project without agents", async () => {
+    const kept = (more = {}) => toDana(0, { label: "", ...more });
+    expect((await menu(null, kept()))?.title).toBe("Deletes this message for everyone in the project.");
+    expect(await menu({}, kept({ author: { id: "g", name: "Lee", role: "guest" } }))).toBeNull();
+    expect((await menu(null, toDana()))?.title).toContain("stops the agent answering it");
+  });
+
   it("still waits on the Concierge for one that is to it", async () => {
     expect(await under(toDana(0, { unwatched: undefined }))).toContain("Waiting for");
     expect(await under(toDana(11 * MINUTES, { unwatched: undefined }))).toContain("No answer");

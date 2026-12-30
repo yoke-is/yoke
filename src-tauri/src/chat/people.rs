@@ -89,17 +89,19 @@ fn mentioned(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `e` is a message a person wrote to other people.
+/// Whether `e` is a message a person wrote to other people. One with no label had no agent to go
+/// to (`crate::store::Project::without_agents`).
 pub(crate) fn to_people(e: &Event) -> bool {
     match e {
         Event::Sent {
             unwatched: true,
             author,
             text,
+            label,
             ..
         } => match author.role {
             Role::Guest => true,
-            Role::Host => !mentioned(text).is_empty(),
+            Role::Host => label.is_empty() || !mentioned(text).is_empty(),
             _ => false,
         },
         _ => false,
@@ -880,5 +882,149 @@ mod tests {
             .unwrap()
             .iter()
             .all(|e| !to_people(e)));
+    }
+
+    #[test]
+    fn with_no_agents_in_the_project_a_message_is_kept_for_its_people() {
+        let mut s = shared();
+        let with_agents = s.project.clone();
+        let mut alone = s.project.clone();
+        alone.kitchen = crate::store::KitchenRef::no_swarm(&alone.id);
+        s.rig
+            .bridge
+            .store()
+            .save_projects(&[alone.clone()])
+            .unwrap();
+        s.project = alone;
+        for author in [Author::default(), guest()] {
+            let e = send(&s, &author, "shall we start?", None);
+            assert!(to_people(&e), "{e:?}");
+        }
+        // An invited person's, through the room.
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        use crate::room::Sous;
+        assert!(sous.without_agents());
+        // What everyone let in is sent: no agents of the host's, not a read that failed, so an
+        // Owner's own still go out with it.
+        let shared = sous.agents(&Default::default()).unwrap();
+        assert_eq!(shared["agents"], serde_json::json!([]));
+        assert_eq!(shared["without_agents"], true);
+        // One that asks for the Concierge, as the Board's do, isn't theirs: it is refused and
+        // leaves nothing in the chat, from the host and from another project alike.
+        let count = || s.threads.load(&s.project.id).unwrap().len();
+        let before = count();
+        let ask = |thread: &str, intake: bool| {
+            (s.threads).send_from_host(
+                &s.rig.bridge,
+                thread,
+                &s.project,
+                None,
+                "start it",
+                None,
+                None,
+                &[],
+                intake,
+                None,
+            )
+        };
+        for refused in [ask(&s.project.id, false), ask("another", true)] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("This project has no agents yet."), "{why}");
+        }
+        assert!(sous
+            .send_operations("b-1: work on it", &guest(), None)
+            .is_err());
+        assert_eq!(count(), before);
+        assert!(s.threads.load("another").unwrap().is_empty());
+        let e = (sous.send_to_people("me too", None, &guest(), None))
+            .unwrap_or_else(|_| panic!("not kept"));
+        assert!(to_people(&e), "{e:?}");
+        // Yoke's own setup message is for an agent, so it says there is none.
+        let setup = (s.threads)
+            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .unwrap_err();
+        assert!(setup.to_string().contains("no agents yet"), "{setup}");
+
+        // Both stay, with nothing said about delivery, and nothing is asked of a swarm.
+        let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        let outbox = (s.threads).read_outbox(&s.rig.bridge, &s.project.id, false, &|| true);
+        assert!(outbox.is_empty(), "{outbox:?}");
+        s.looks(270, 1200);
+        assert_eq!(s.notes(), Vec::<String>::new());
+
+        // An agent that comes later isn't handed what was said before it came.
+        (s.rig.bridge.store())
+            .save_projects(&[with_agents])
+            .unwrap();
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        assert!(!sous.without_agents());
+        assert!(sous.send_to_people("late", None, &guest(), None).is_err());
+        let t = Threads::new(s.rig.bridge.store().dir());
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        let events = t.load(&s.project.id).unwrap();
+        let kept: Vec<&String> = (events.iter().filter(|e| to_people(e)))
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept
+            .iter()
+            .all(|id| deliver::handoff_of(&events, id).is_none()));
+    }
+
+    #[test]
+    fn a_message_kept_for_people_is_deleted_or_cancelled_with_no_agent_told() {
+        let mut s = shared();
+        let with_agents = s.project.clone();
+        s.project.kitchen = crate::store::KitchenRef::no_swarm(&s.project.id);
+        let save = |p: &Project| {
+            s.rig
+                .bridge
+                .store()
+                .save_projects(std::slice::from_ref(p))
+                .unwrap()
+        };
+        save(&s.project);
+        let id_of = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            e => panic!("not sent: {e:?}"),
+        };
+        let first = id_of(send(&s, &Author::default(), "never mind", None));
+        let theirs = id_of(send(&s, &guest(), "nor this", None));
+        let later = id_of(send(&s, &Author::default(), "or this", None));
+        let over = |id: &str, deleted: bool| {
+            let events = s.threads.load(&s.project.id).unwrap();
+            (events.iter()).any(
+                |e| matches!(e, Event::Cancelled { id: i, deleted: d, .. } if i == id && *d == deleted),
+            )
+        };
+        let (bridge, thread) = (&s.rig.bridge, &s.project.id);
+        s.threads.delete(bridge, thread, &first).unwrap();
+        assert!(over(&first, true));
+        s.threads.cancel_by(bridge, thread, &theirs, "m1").unwrap();
+        assert!(over(&theirs, false));
+        // An agent that came since never had it, so it isn't told to skip it.
+        save(&with_agents);
+        s.threads.delete(bridge, thread, &later).unwrap();
+        assert!(over(&later, true));
+        assert_eq!(s.notes(), Vec::<String>::new());
+        assert!(s.rig.calls().iter().all(|c| c[0] != "ticket"));
     }
 }
