@@ -34,13 +34,16 @@ def main(folder, name, part, parts, seconds):
             running.clear()
 
     def stop():
-        # A test may have replaced sys.stderr.
-        print(f"\nSTOPPED after {seconds} s. Running: {', '.join(running) or 'none'}. Not started ({len(left)}): {', '.join(left) or 'none'}",
-              file=sys.__stderr__, flush=True)
-        # The whole group: a command a test left running would hold the caller's pipes open, and this report with them.
-        os.killpg(0, signal.SIGKILL)
+        try:
+            # A test may have replaced sys.stderr.
+            print(f"\nSTOPPED after {seconds} s. Running: {', '.join(running) or 'none'}. Not started ({len(left)}): {', '.join(left) or 'none'}",
+                  file=sys.__stderr__, flush=True)
+        finally:
+            # The whole group: a command a test left running would hold the caller's pipes open, and this report with them.
+            os.killpg(0, signal.SIGKILL)
 
-    os.setpgrp()
+    if os.getpgrp() != os.getpid():  # a session's first process leads its group already, and may not ask again
+        os.setpgrp()
     limit = threading.Timer(float(seconds), stop)
     limit.daemon = True
     limit.start()
