@@ -159,8 +159,8 @@ function toPeople(e: ChatEvent): boolean {
   return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
-/** Whether `e` is a message to people that no agent was given: `given_to_no_agent` in
- *  src-tauri/src/chat/people.rs. */
+/** Whether `e` is a message to people that no agent was given: an invited person's
+ *  (`given_to_no_agent` in src-tauri/src/chat/people.rs), or the host's own in a project without agents. */
 function noAgent(e: ChatEvent): boolean {
   return e.type === "sent" && !e.label && !e.cook && toPeople(e);
 }

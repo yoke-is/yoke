@@ -2190,12 +2190,12 @@ impl Threads {
             }
             _ => {}
         }
-        if sent_with_id(&events, message).is_some_and(given_to_no_agent) {
-            return Err(BridgeError::Invalid(NO_AGENT_HAS_IT.into()));
-        }
-        if !open_messages(&events, now_ms())
-            .iter()
-            .any(|(id, _)| id == message)
+        // One no agent was given waits for none, so it isn't among the open ones.
+        let for_people = sent_with_id(&events, message).is_some_and(given_to_no_agent);
+        if !for_people
+            && !open_messages(&events, now_ms())
+                .iter()
+                .any(|(id, _)| id == message)
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
@@ -3124,9 +3124,6 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
 }
 
 const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
-
-const NO_AGENT_HAS_IT: &str =
-    "no agent was given that message, so there is nothing to cancel; people can read it in the chat";
 
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 
