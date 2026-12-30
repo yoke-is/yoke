@@ -77,6 +77,7 @@ afterEach(() => {
 /** What main.ts's draw does: settle the agent panel, then the first panel open has the column. */
 const draw = (inChat = true): string | null => {
   agent.keepAgentPanelFor("p");
+  channels.keepChannelSettingsFor("p");
   const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? supportPanel.supportDmPanel() ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
   const list = channels.channelsPanel(p, [], new Set());
   channels.markOnlyShown(list, panel?.dataset.panel);
@@ -92,6 +93,14 @@ const others = {
   dm: () => dm.openDm("p", "m1"),
   "agent-chat-log": () => log.openAgentChatLog("p"),
 };
+
+it("closes a channel's settings when another project is chosen, whatever panel shows there", () => {
+  settings();
+  expect(draw()).toBe("channel-settings");
+  // The other project's log is open, so draw() never asks for the settings there.
+  channels.keepChannelSettingsFor("q");
+  expect(draw()).toBeNull();
+});
 
 describe.each(Object.entries(others))("a channel's settings and the %s panel", (name, open) => {
   it("shows the settings over it from the gear, and it again once they close", () => {
