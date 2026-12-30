@@ -273,8 +273,9 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
     let action =
         format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
     let mut fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
-    // A restart cuts in on whatever the Concierge was doing, which isn't said here.
-    fact.said = (end != End::NotRunning).then(|| crate::audit_subject::Said {
+    // It may have cut in on whatever the Concierge was doing, which isn't said here. One that isn't
+    // running now may have been until this.
+    fact.said = Some(crate::audit_subject::Said {
         mid_work: true,
         ..Default::default()
     });
@@ -519,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_names_who_asked_only_when_no_work_was_cut_into() {
+    fn an_entry_doesnt_guess_whose_work_was_cut_into() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
         let config = rig.bridge.store().dir().join("config.json");
@@ -533,7 +534,7 @@ mod tests {
             .iter()
             .map(|e| [&e.accountable, &e.first_asked_by].map(|n| n.as_deref()))
             .collect();
-        assert_eq!(named, [[Some("Not known"); 2], [Some("DROdio"); 2]]);
+        assert_eq!(named, [[Some("Not known"); 2]; 2]);
     }
 
     fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
