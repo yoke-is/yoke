@@ -1,9 +1,10 @@
 // Settings > Server: use a Yoke server the person runs instead of yoke.is. Before Yoke keeps
-// one, the person confirms its address and the domain its sign-in page is on, and again
-// whenever the server names a different sign-in.
+// one, the person confirms its address and the domain its sign-in page is on. Signing in refuses a
+// server that has named another since, until it is confirmed here again.
 import { button, h } from "./dom";
 import { confirmDialog } from "./components/confirmDialog";
 import { settingsHelp } from "./settingsDetails";
+import { loadPerson } from "./signin";
 import type { Call } from "./settings";
 
 export type Choice = { address: string; issuer: string; client_id: string };
@@ -26,8 +27,8 @@ export function serverSection(call: Call): HTMLElement {
   const address = h("input", { name: "server_address", type: "url", "aria-label": "Server address", placeholder: "https://example.com", spellcheck: "false" });
   const shown = h("p", { role: "status" });
   const notice = h("div", {});
-  // What the latest check of the chosen server found, apart from the notice and its Undo.
-  const checked = h("div", {});
+  // Why a saved choice isn't used, apart from the notice and its Undo.
+  const problem = h("p", { class: "notice" });
   let busy = false;
 
   // What leaving the chosen server costs: what is shared there waits until it is chosen again.
@@ -52,7 +53,7 @@ export function serverSection(call: Call): HTMLElement {
     } catch (e) {
       notice.replaceChildren(h("p", { class: "notice" }, msg(e)));
     }
-    await draw();
+    await Promise.all([draw(), loadPerson()]); // each server has a sign-in of its own
   };
 
   const undo = async () => {
@@ -63,7 +64,7 @@ export function serverSection(call: Call): HTMLElement {
     } catch (e) {
       notice.replaceChildren(h("p", { class: "notice" }, msg(e)));
     }
-    await draw();
+    await Promise.all([draw(), loadPerson()]); // each server has a sign-in of its own
   };
 
   const check = button("Use this server", () => void (async () => {
@@ -89,7 +90,7 @@ export function serverSection(call: Call): HTMLElement {
   });
   useYoke.hidden = true; // until the first draw knows the choice and what leaving it costs
 
-  // Only the latest draw writes, so a slow check of a server the person just left says nothing.
+  // Only the latest draw writes, so a slow read of the choice before a change says nothing.
   let draws = 0;
   async function draw() {
     const mine = ++draws;
@@ -102,26 +103,16 @@ export function serverSection(call: Call): HTMLElement {
       return;
     }
     if (mine !== draws) return;
-    checked.replaceChildren();
     const c = view?.chosen ?? null;
     current = c?.address ?? null;
     leaving = c && !view?.overridden_by ? ` Anything shared on ${c.address} stops working until you choose it again and reopen Yoke. Nothing is deleted.` : "";
-    if (view?.problem) checked.replaceChildren(h("p", { class: "notice" }, view.problem));
+    problem.textContent = view?.problem ?? "";
+    problem.hidden = !view?.problem;
+    // Ready to be asked again: a server that named another sign-in is confirmed from here.
+    if (c && !address.value) address.value = c.address;
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;
-    useYoke.hidden = !c;
-    if (!c) return;
-    // A server that now names a different sign-in is asked about again before Yoke uses it.
-    try {
-      const now = await call<Choice>("server_check", { address: c.address });
-      if (mine !== draws) return;
-      if (now.issuer !== c.issuer || now.client_id !== c.client_id) {
-        const review = button("Review", () => confirm(now, review));
-        checked.replaceChildren(h("p", { class: "notice" }, `${c.address} now asks you to sign in at ${host(now.issuer)}. `, review));
-      }
-    } catch (e) {
-      if (mine === draws) checked.replaceChildren(h("p", { class: "notice" }, `Couldn't check ${c.address}'s sign-in just now: ${msg(e)}`));
-    }
+    useYoke.hidden = !c && !view?.problem;
   }
 
   el.append(
@@ -133,7 +124,7 @@ export function serverSection(call: Call): HTMLElement {
     shown,
     h("div", { class: "row" }, address, check, useYoke),
     notice,
-    checked,
+    problem,
   );
   void draw();
   return el;

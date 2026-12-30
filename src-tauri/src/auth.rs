@@ -1407,18 +1407,8 @@ fn for_server<T>(
     server: &str,
     f: impl FnOnce(&mut Auth) -> Result<T, AuthError>,
 ) -> Result<T, AuthError> {
-    match chosen_for(server, crate::server::active()) {
-        Some(c) => with_chosen(&c, f),
-        None => with_own(f),
-    }
-}
-
-/// The server in use (`server::active`), when `server` is that one.
-fn chosen_for(
-    server: &str,
-    active: Option<crate::server::Choice>,
-) -> Option<crate::server::Choice> {
-    active.filter(|c| server_name(server) == server_name(&c.address))
+    let chosen = crate::server::active().filter(|c| server_name(server) == server_name(&c.address));
+    with_for(chosen.as_ref(), f)
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -2190,13 +2180,6 @@ pub(crate) mod tests {
             "its browser sign-in goes straight to the issuer"
         );
 
-        // A request takes the chosen sign-in only for that server; Yoke's own takes the rest.
-        assert_eq!(
-            chosen_for("https://MY.server/", Some(mine.clone())),
-            Some(mine.clone())
-        );
-        assert_eq!(chosen_for(PRODUCTION_RELAY, Some(mine.clone())), None);
-        assert_eq!(chosen_for("https://my.server", None), None);
         // Each keeps its refresh token in its own Keychain item; Yoke's own keeps today's.
         assert_eq!(vault_for(None).account, "refresh");
         assert_eq!(vault_for(Some(&mine)).account, "refresh:https://my.server");

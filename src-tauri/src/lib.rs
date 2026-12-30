@@ -1275,13 +1275,6 @@ struct ServerView {
     problem: Option<String>,
 }
 
-fn server_error(message: String) -> UiError {
-    UiError {
-        kind: "account".into(),
-        message,
-    }
-}
-
 #[tauri::command]
 fn server_get() -> ServerView {
     ServerView {
@@ -1294,9 +1287,7 @@ fn server_get() -> ServerView {
 /// What the server at `address` says its sign-in is, for the person to confirm.
 #[tauri::command]
 async fn server_check(address: String) -> R<server::Choice> {
-    on_auth(move || Ok(server::announced(&address)))
-        .await?
-        .map_err(server_error)
+    on_auth(move || server::announced(&address).map_err(auth::AuthError::Account)).await
 }
 
 /// Use `choice` from now on (none: yoke.is), once the person confirmed it. It must still be
@@ -1305,26 +1296,22 @@ async fn server_check(address: String) -> R<server::Choice> {
 async fn server_set(choice: Option<server::Choice>) -> R<Option<server::Choice>> {
     on_auth(move || {
         if let Some(c) = &choice {
-            if let Err(e) = auth::unchanged(c, server::announced(&c.address)) {
-                return Ok(Err(e.to_string()));
-            }
+            auth::unchanged(c, server::announced(&c.address))?;
         }
-        let dir = store::Store::default_dir();
-        Ok(server::choose(&dir, choice, limit_move::now_secs() as u64).map_err(|e| e.to_string()))
+        let (dir, at) = (store::Store::default_dir(), limit_move::now_secs() as u64);
+        server::choose(&dir, choice, at).map_err(|e| auth::AuthError::Account(e.to_string()))
     })
-    .await?
-    .map_err(server_error)
+    .await
 }
 
 /// Put back the server chosen before the last change; gives back the one now chosen.
 #[tauri::command]
 async fn server_undo() -> R<Option<server::Choice>> {
     on_auth(move || {
-        let dir = store::Store::default_dir();
-        Ok(server::undo(&dir, limit_move::now_secs() as u64).map_err(|e| e.to_string()))
+        let (dir, at) = (store::Store::default_dir(), limit_move::now_secs() as u64);
+        server::undo(&dir, at).map_err(|e| auth::AuthError::Account(e.to_string()))
     })
-    .await?
-    .map_err(server_error)
+    .await
 }
 
 /// Sign out here; with `expected_user`, only while that person is the one signed in.
