@@ -317,6 +317,7 @@ export async function loadProjects() {
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
     const own = projects.filter((p) => !isGuestIn(p.id));
+    void loadThreads(joined, true);
     if (own.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
       state.preparingSwarms = true;
       swarmsChecked = false;
@@ -345,6 +346,8 @@ export async function loadProjects() {
         state.projects = projects;
         render();
         tellReadable();
+        // Not before its Mac's check: until then its channels and replies are refused too (`call`).
+        void loadThreads(here(projects).filter((p) => swarmReady(p.id)), true);
         if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
       };
       const hosts = [...new Set(own.map((p) => p.kitchen.host))];

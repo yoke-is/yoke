@@ -214,6 +214,26 @@ it("counts no project as readable after a launch while everything is stopped, un
  expect([projectReadable("p"),told]).toEqual([true,["p"]]);
 });
 
+it("reads each project's chat once its own Mac is checked, and a joined project's at once",async()=>{
+ vi.resetModules();
+ const {state,loadProjects}=await import("./app"), {loadThreads}=await import("./chat");
+ const p=(id:string,host="local")=>({...projects[0],id,folder:`/${id}`,kitchen:{host,name:id}});
+ const here=p("here"), broken=p("broken"), far=p("far","imac"), own=[here,broken,far], rows=[...own,p("room","the owner's Mac")];
+ const finish:Record<string,()=>void>={};
+ invoke.mockImplementation(async(cmd:string,a?:{host:string})=>cmd==="list_projects"?rows:cmd!=="ensure_project_swarms"?{agents:[]}
+  :new Promise(resolve=>{finish[a!.host]=()=>resolve({projects:own,ready:a!.host==="imac"?[far]:[here],failed:[],blocked:a!.host==="imac"?[]:["broken"],message:null});}));
+ Object.assign(state,{role:"host",selected:"here",joined:[{room:"room",member:"m",name:"Ana"}]});
+ vi.mocked(loadThreads).mockClear();
+ const asked=()=>vi.mocked(loadThreads).mock.calls.map(([list,early])=>[list.map(x=>x.id).join(),!!early]);
+ const loading=loadProjects();
+ await vi.waitFor(()=>expect(Object.keys(finish)).toHaveLength(2));
+ expect(asked()).toEqual([["room",true]]);
+ finish.local!();
+ await vi.waitFor(()=>expect(asked()).toEqual([["room",true],["here",true]]));
+ finish.imac!(); await loading;
+ expect(asked()).toEqual([["room",true],["here",true],["far",true],["here,broken,far,room",false]]);
+});
+
 it("tells of a project again after a check that failed outright, since what came during it was left alone",async()=>{
  vi.resetModules();
  const {state,loadProjects,onProjectReadable}=await import("./app");
