@@ -16,7 +16,9 @@ import { conciergeOff, exitedConcierge } from "../kitchenRestartLogic";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { startSetup } from "../setup";
+import { noAgentsForGuest, noAgentsYet } from "./noAgents";
+import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -34,7 +36,7 @@ import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
-import { ownerAgentsGroup } from "./ownerAgents";
+import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -144,6 +146,8 @@ function swarmAgents(p: Project): HTMLElement {
   else if ("kind" in st) body = isUnreachable(st) || !st.details
     ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
     : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
+  else if (withoutAgents(p)) body = noAgentsYet(p);
+  else if (peopleOnly(p, st) && !listedOwnerAgents(p).length) body = noAgentsForGuest(canAddAgents(p) ? () => addAgents(p) : null);
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
@@ -160,7 +164,7 @@ function swarmAgents(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's Macs keep their places.
   if (!listed && macs.length) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => addAgents(p), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
   // A channel's panel lists only its own agents; the pictures are every agent's.
   // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
@@ -171,6 +175,12 @@ function swarmAgents(p: Project): HTMLElement {
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
   return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : heldNote(p, "panel"), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+}
+
+/** Add agents to `p`: to one without any, this Mac is set up to run them first. */
+function addAgents(p: Project) {
+  if (withoutAgents(p)) void startSetup();
+  else openDialog("bots", p.id);
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
@@ -323,8 +333,10 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
+  // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
+  const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`

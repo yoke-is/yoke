@@ -318,7 +318,17 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
   };
 
-  const open = (label: string, destination: string, url: string, prefill: boolean) => button(label, () => void run(async () => {
+  /** `paste`: the site takes no picture from a link, so it goes on the clipboard first. */
+  const open = (label: string, destination: string, url: string, prefill: boolean, paste = false) => button(label, () => void run(async (picture) => {
+    if (paste) {
+      try {
+        await copyDisplayedImage(image, picture);
+      } catch {
+        return `Couldn't copy the picture, so ${destination} wasn't opened. Try again.`;
+      }
+      // Closing the viewer while the picture is copied calls the browser off.
+      if (!image.isConnected) return "";
+    }
     const text = caption.value;
     const hasCaption = !!text.trim();
     const link = new URL(url);
@@ -326,6 +336,9 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     const fits = link.href.length <= MAX_OPEN_URL;
     const { call } = await backend();
     await call("open_url", { url: fits ? link.href : url });
+    if (paste) return hasCaption && !fits
+      ? "Picture copied. The caption was too long for the link: paste the picture in your post first (⌘V), then use Copy caption."
+      : `Picture copied. Paste it into your post in ${destination} (⌘V).`;
     if (hasCaption && !fits) return "The caption was too long for the composer link. Use Copy caption to paste it in your post.";
     if (hasCaption && !prefill) return `Use Copy caption and add the image to your post in ${destination}.`;
     if (hasCaption && destination === "LinkedIn") return "Add the image to your post. Use Copy caption if LinkedIn leaves the caption blank.";
@@ -344,8 +357,11 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   }, "Couldn't copy the caption. Try again.", true));
   copyCaption.disabled = true;
   caption.addEventListener("input", () => { copyCaption.disabled = !caption.value.trim(); });
+  const x = open("Open X composer", "X", "https://x.com/intent/tweet", true, true);
+  const xHelp = h("p", { class: "viewer-share-help", id: "viewer-share-x-help" }, "X can't take a picture from Yoke, so this copies it: paste it into your post (⌘V). If X asks you to sign in, do that, then come back and press this again.");
+  x.setAttribute("aria-describedby", xHelp.id);
   const destinations = [
-    open("Open X composer", "X", "https://x.com/intent/tweet", true),
+    x,
     open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
     open("Open Facebook", "Facebook", "https://www.facebook.com/", false),
   ];
@@ -357,6 +373,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   // Read on each use, since the blogs' controls arrive once their list is read.
   const controls = (): HTMLElement[] => [native, caption, ...blogs.controls, copyCaption, ...destinations, copyImage];
   panel.append(native, captionField, blogs.section, copyCaption, ...destinations, copyImage);
+  x.after(xHelp);
   return { trigger, panel, controls, dismiss };
 }
 
