@@ -148,8 +148,6 @@ pub struct AddedHire {
 
 /// What the asker's Yoke is told of one that needs no Approve: it knows it by these words.
 pub const STARTS_ITSELF: &str = "It starts by itself, with nobody to ask";
-/// How many agents that started unasked the host's window lists, the newest ones.
-const ADDED_KEPT: usize = 50;
 
 /// A look at whether the Mac has room for the agents that wait for it.
 pub(super) struct Look {
@@ -460,8 +458,6 @@ impl HostRoom {
                                 a.left = true;
                             }
                             self.room.added.push(added);
-                            let old = self.room.added.len().saturating_sub(ADDED_KEPT);
-                            self.room.added.drain(..old);
                         } else if held {
                             self.added.push(added);
                         }
@@ -1086,6 +1082,19 @@ exec "$d/ssh-rig" "$@" < "$in"
                 "Approved automatically: an Admin asked to add it"
             ]
         );
+    }
+
+    #[test]
+    fn every_agent_that_started_unasked_stays_listed_however_many_came_after() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        let names: Vec<_> = (0..60).map(|i| format!("finch{i}")).collect();
+        for name in &names {
+            ask(&mut h, &sous, name);
+            answer(&sous, 0, Ok(()));
+            round(&mut h, &sous);
+        }
+        assert_eq!(added(&h), names);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // The host's Inbox lists an agent that an invited Admin's request started without Approve: who asked,
-// and Retire and Dismiss, which takes it away. Whoever asked reads that it starts by itself.
+// and Dismiss, which takes it away. Whoever asked reads that it starts by itself.
 //   python3 scripts/check-ui.py -- node dev/adminAgentStarted.check.mjs   (SHOT_DIR for the shots)
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -24,13 +24,9 @@ try {
     await p.getByRole("button", { name: /^Inbox/ }).first().click();
     const row = p.locator(".inbox-request", { has: p.locator(".inbox-hire-added") });
     await row.waitFor();
-    assert.match(await row.innerText(), /a new agent[\s\S]*Added wren 4 min ago, without asking you\. It runs on your Mac and your agent login\./);
-    await row.getByRole("button", { name: "Retire" }).waitFor();
+    assert.match(await row.innerText(), /a new agent[\s\S]*Added wren 4 min ago, without asking you\. It runs on your Mac and your agent login\. You can retire it in the agents panel\./);
+    assert.equal(await row.getByRole("button", { name: "Retire" }).count(), 0);
     await shoot(row, `${out}/inbox-started-${scheme}.png`);
-    await row.getByRole("button", { name: "Retire" }).click();
-    await row.getByText("Retire wren?").waitFor();
-    await shoot(row, `${out}/inbox-retire-${scheme}.png`);
-    await row.getByRole("button", { name: "Cancel" }).click();
     await row.getByRole("button", { name: "Dismiss" }).click();
     await row.waitFor({ state: "detached" });
     await p.close();

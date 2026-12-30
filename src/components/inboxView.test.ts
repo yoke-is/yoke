@@ -839,7 +839,7 @@ it("an approved agent says it is queued, starting, failed or added, and only one
   expect([done.querySelector(".inbox-hire-added")!.textContent, done.querySelector(".inbox-count"), inboxBadge() - before[0]]).toEqual(["Added eng2.", null, 0]);
 });
 
-it("lists an agent that started unasked with Retire and Dismiss, and counts nothing", async () => {
+it("lists an agent that started unasked with Dismiss alone, and counts nothing", async () => {
   const { inboxView, inboxBadge } = await import("./inboxView");
   const before = inboxBadge();
   const added = { member: "m1", id: "a1", name: "eng2", at: Date.now() - 5 * 60_000, unasked: true };
@@ -847,25 +847,17 @@ it("lists an agent that started unasked with Retire and Dismiss, and counts noth
   const row = () => inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-request")!;
   const press = (label: string) => [...row().querySelectorAll("button")].find((b) => b.textContent === label)!.click();
   expect(row().querySelector(".inbox-who")!.textContent).toBe("Nadia → a new agent");
-  expect(row().querySelector(".inbox-hire-added")!.textContent).toBe("Added eng2 5 min ago, without asking you. It runs on your Mac and your agent login.");
+  expect(row().querySelector(".inbox-hire-added")!.textContent).toBe("Added eng2 5 min ago, without asking you. It runs on your Mac and your agent login. You can retire it in the agents panel.");
   expect(inboxBadge()).toBe(before);
+  // Retire goes by name, and an agent by this name can be a later one.
+  expect([...row().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Dismiss"]);
   room.dismissAdded.mockResolvedValueOnce("Couldn't reach it.");
   press("Dismiss");
   await vi.waitFor(() => expect(row().querySelector("[role=alert]")?.textContent).toBe("Couldn't reach it."));
   expect(room.dismissAdded).toHaveBeenCalledWith({ id: "p", name: "Yoke" }, added);
-  // Once it has left, an agent by its name is another one: there is nothing to retire here.
   room.added = [{ ...room.added[0], added: { ...added, left: true } }];
   expect(row().querySelector(".inbox-hire-added")!.textContent).toBe("Added eng2 5 min ago, without asking you. It has left since.");
   expect([...row().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["Dismiss", "Take this off your Inbox"]]);
-  room.added = [{ ...room.added[0], added }];
-  // Retire asks first, then takes the row away too.
-  app.call.mockClear();
-  room.dismissAdded.mockClear().mockResolvedValue(null);
-  press("Retire");
-  expect(app.call).not.toHaveBeenCalledWith("agent_retire", expect.anything());
-  press("Retire");
-  await vi.waitFor(() => expect(room.dismissAdded).toHaveBeenCalledTimes(1));
-  expect(app.call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "eng2", warned: true });
   room.added = [];
 });
 
