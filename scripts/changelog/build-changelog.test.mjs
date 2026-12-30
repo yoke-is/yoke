@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitFixtureEnv } from "../git-fixture-env";
 import { mkdtempSync } from "../temp-folder";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, runInEmptyFolder, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, curate, lateCommits, leak, onlyShas, partition, prompt, readCommits, runInEmptyFolder, MODEL, sync, SYSTEM, withDescriptions } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -113,6 +113,29 @@ describe("partition", () => {
   });
 });
 
+describe("withDescriptions", () => {
+  const read = (answer) => {
+    const asked = [], warned = [];
+    const fetcher = async (url, o) => { asked.push([url, o.headers.authorization]); return answer(url); };
+    return { asked, warned, o: { token: "t", fetcher, warn: (m) => warned.push(m) } };
+  };
+  it("gives the model the pull request's own words", async () => {
+    const r = read(() => ({ ok: true, json: async () => ({ body: "Groundwork.\n\nNothing in the app calls it yet." }) }));
+    const batch = await withDescriptions([c(), c({ sha: "b".repeat(40), pr: null })], r.o);
+    expect(r.asked).toEqual([["https://api.github.com/repos/yoke-is/yoke/pulls/42", "Bearer t"]]);
+    expect(prompt(batch)).toContain("description: Groundwork. Nothing in the app calls it yet.");
+    expect(prompt(batch).match(/description:/g)).toHaveLength(1);
+    expect(r.warned).toEqual([]);
+  });
+  it("writes from the commit alone, with a warning, when the description can't be read", async () => {
+    for (const answer of [() => ({ ok: false, status: 403 }), () => { throw new Error("offline"); }]) {
+      const r = read(answer);
+      expect(await withDescriptions([c()], r.o)).toEqual([c()]);
+      expect(r.warned).toHaveLength(1);
+    }
+  });
+});
+
 describe("leak", () => {
   const e = (summary) => ({ title: "Title", summary, bullets: [] });
   const none = new Set();
@@ -209,8 +232,8 @@ describe("sync", () => {
 // Each case starts node processes, up to six, which can pass 5 s on a busy machine.
 describe("callCli", { timeout: 30_000 }, () => {
   const script = fileURLToPath(new URL("./build-changelog.mjs", import.meta.url));
-  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, the auth variables it was given and
-  // its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
+  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, its input, the auth variables it was
+  // given and its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
   // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers;
   // "hang" never answers.
   const fake = () => {
@@ -220,7 +243,7 @@ describe("callCli", { timeout: 30_000 }, () => {
 const fs = require("node:fs");
 const mode = process.env.FAKE_MODE;
 const env = {};
-for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) env[k] = process.env[k] ?? null;
+for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN", "GH_TOKEN"]) env[k] = process.env[k] ?? null;
 const count = ${JSON.stringify(join(dir, "count"))};
 const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
 fs.writeFileSync(count, String(n + 1));
@@ -230,7 +253,7 @@ if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API 
 if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
 if (mode === "limit") { process.stdout.write(JSON.stringify({ is_error: true, result: process.env.FAKE_SAYS })); process.exit(0); }
 if (mode === "garbled") { process.stdout.write("not json"); process.exit(0); }
-process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
+process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1, input: fs.readFileSync(0, "utf8") }) }));
 `);
     chmodSync(bin, 0o755);
     return bin;
@@ -249,10 +272,17 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
   const noWait = async () => {};
 
   it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", async () => {
-    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site", GH_TOKEN: "gh" };
     const out = JSON.parse(await withEnv(vars, () => callCli([c()], { wait: noWait })));
-    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
+    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null, GH_TOKEN: null });
     expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
+  });
+  it("curates a batch from its pull requests' descriptions too, however late in one the news comes", async () => {
+    const body = `${"Checks and tables. ".repeat(300)}\n\nNothing in the app calls it yet.`;
+    const fetcher = async () => ({ ok: true, json: async () => ({ body }) });
+    const out = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => curate([c()], { fetcher })));
+    expect(out.input).toContain("description: Checks and tables.");
+    expect(out.input).toContain("Nothing in the app calls it yet.");
   });
   it("runs with no tools, settings or MCP servers", async () => {
     const { args } = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: noWait })));
@@ -374,6 +404,7 @@ describe("prompt and chunks", () => {
     for (const slug of CATEGORIES) expect(SYSTEM).toContain(`"${slug}"`);
     expect(SYSTEM).toMatch(/NO PII/);
     expect(SYSTEM).toMatch(/say "swarm", never "kitchen"/);
+    expect(SYSTEM).toMatch(/nothing changes for people yet .* skip the commit/);
   });
   it("splits entries and skips into posts of at most 100 items", () => {
     const parts = chunks(Array.from({ length: 150 }, (_, i) => ({ sha: String(i) })), [{ sha: "s" }]);

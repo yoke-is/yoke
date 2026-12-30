@@ -16,8 +16,9 @@ const shoot = async (panel, path) => {
     try { return await panel.screenshot({ path, animations: 'disabled' }); } catch (e) { if (!left || !/not attached|not visible|to be stable/.test(e.message)) throw e; }
   }
 };
-const says = { off: "This project's agents aren't running.", 'mac-off': "Agents on imac aren't running.", closed: "This project's agents aren't running.", refused: "Yoke couldn't read this project's agents.", exited: 'Not running', 'mac-exited': 'Not running' };
-const UNSAFE = "This version of Yoke can't restart them safely yet. File a ticket Troubleshoot in Claude Code";
+const VERSION = "Yoke can't work with this project's agents yet.";
+const says = { off: "This project's agents aren't running.", 'mac-off': "Agents on imac aren't running.", closed: "This project's agents aren't running.", refused: "Yoke couldn't read this project's agents.", exited: 'Not running', 'mac-exited': 'Not running', newer: VERSION, older: VERSION, 'mac-newer': VERSION.replace("this project's agents", 'the agents on imac'), 'mac-older': VERSION.replace("this project's agents", 'the agents on imac') };
+const UNSAFE = "This version of Yoke can't restart them safely yet. File a ticket for help bringing them back. File a ticket Troubleshoot in Claude Code";
 const tag = process.env.SHOT_TAG ?? 'after';
 try {
   const errors = [];
@@ -35,7 +36,7 @@ try {
       assert.equal(await line.count(), 1, flag);
       assert.doesNotMatch(await page.locator('body').innerText(), /ERR_KITCHEN/, `${flag}: Kitchen's own error stays under Details`);
       assert.equal(await page.getByRole('button', { name: /^(Start agents|Try again)/ }).count(), 0, flag);
-      assert.equal(await page.locator('.restart-chat').count(), flag === 'off' || flag === 'closed' ? 1 : 0, `${flag}: the chat says so too`);
+      assert.equal(await page.locator('.restart-chat').count(), /^(off|closed|newer|older)$/.test(flag) ? 1 : 0, `${flag}: the chat says so too`);
       if (flag === 'off' || flag === 'closed') {
         const strip = page.locator('.restart-chat');
         assert.ok((await strip.innerText()).startsWith(words), flag);

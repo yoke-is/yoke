@@ -102,8 +102,8 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before
-    // that list, which they haven't opened since, aren't in it), and out of those they left that keep
-    // their device chain or asked to join. A failed room stays on the list for the retry.
+    // that list, which they haven't opened since, aren't in it), and out of those they are out of that
+    // still hold something of theirs (`keepsAnyOf`) or that they asked to join. A failed room stays on the list for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
     // Again while the marker is refused: a room can note itself after it was cleared, or after the list was read.
     for (let tries = 0; ; tries++) {
