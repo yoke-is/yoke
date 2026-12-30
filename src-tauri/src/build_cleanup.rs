@@ -95,7 +95,7 @@ pub struct Cleared {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Done,
-    /// Stop or a stricter Autonomy ended it with work left.
+    /// Stop, a stricter Autonomy or a quit ended it with work left.
     Stopped,
     Failed,
     /// Not looked at: a project whose tasks aren't in bd has the same folder, under another name.
@@ -858,7 +858,7 @@ fn clean(
                 folders,
                 id: id.clone(),
                 run: Some(Run {
-                    outcome: Outcome::Failed,
+                    outcome: Outcome::Stopped,
                     unconfirmed: Some(worktree.clone()),
                     problem: Some("Yoke quit during a removal".into()),
                     ..run.clone()
@@ -1661,7 +1661,7 @@ mod tests {
             end(unfinished(d.path(), launched).unwrap(), &w, d.path());
             let [run] = runs().try_into().unwrap();
             assert_eq!(run.unconfirmed.as_deref(), Some("/b"));
-            assert_eq!((run.at, run.outcome), (1000, Outcome::Failed));
+            assert_eq!((run.at, run.outcome), (1000, Outcome::Stopped));
             // The one that was seen to go still counts.
             assert_eq!(run.cleared, [cleared("/a", "node_modules")]);
 
@@ -1671,7 +1671,8 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
             w.told.borrow_mut().clear();
-            w.tick(d.path(), 1000 + 4 * DAY).unwrap();
+            // The folder is due at once.
+            w.tick(d.path(), launched).unwrap();
             let [run] = runs().try_into().unwrap();
             assert_eq!((run.unconfirmed, run.outcome), (None, Outcome::Done));
             log_quit(d.path()).unwrap();
