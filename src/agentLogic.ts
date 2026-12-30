@@ -63,8 +63,8 @@ function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
- * blocked, but nothing waits on an answer: the agent's own screen sits idle
- * and done, and its queued work waits until it is restarted or released.
+ * blocked. Its screen usually sits idle and done, though it can still show a prompt;
+ * its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   const kind = blockKind(a);
@@ -75,7 +75,10 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
 const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
   ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
-  ["startup", /delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["startup", /when the turn ends/i, () => "Can't take tickets yet: it restarts by itself when its turn ends"],
+  ["startup", /hasn't seen it end/i, () => "Needs a restart to take tickets: its interrupted turn was never seen to end"],
+  ["startup", /its folder .* no longer exists\. Recreate the folder/is, () => "Can't take tickets: its folder is gone. It restarts once the folder is back"],
+  ["startup", /startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
   ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 
@@ -394,7 +397,7 @@ export type LightColor = "red" | "amber" | "green" | "gray";
 export interface TaskFacts {
   column?: Column | null;
   needsYou?: boolean;
-  /** A question it asked in the thread waits on the person's answer. */
+  /** A question it asked in the thread, or a prompt on its screen, waits on the person's answer. */
   asked?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;

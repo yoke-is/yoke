@@ -9,6 +9,7 @@ import { provideHelpOffer } from "./help";
 import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
+import { spelled } from "./spelledName";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
@@ -136,7 +137,7 @@ function leaveGroup(): void {
   const shown = gone.find((c) => c.id === open?.conversation);
   if (!shown) return;
   open = null;
-  toast(`You're no longer on the Yoke team, so your conversation with ${shown.with.name} closed.`, { plain: true });
+  toast(`You're no longer on the Yoke team, so your conversation with ${spelled(shown.with.name)} closed.`, { plain: true });
 }
 
 /** Read what came since the last read. Resolves with an error sentence, or null. */
@@ -151,6 +152,7 @@ export async function refreshSupport(): Promise<string | null> {
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
       if (!page || sameAccount() !== me) return null;
       const joined = member === null && page.member !== null && last > 0;
+      if (member !== null && page.member === null) team = team.filter((m) => m.handle !== member);
       member = page.member;
       everRead = true;
       conversations = mergePage(conversations, page.conversations);
