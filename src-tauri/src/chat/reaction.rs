@@ -89,20 +89,24 @@ impl Threads {
             ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let events = self.load(thread)?;
-        if !targets(&events).contains(target) {
+        let stands = self.outbox_index(thread, |seen| {
+            targets(&seen.events).contains(target).then(|| {
+                let on_it = seen.reactions.iter().rev().find(|e| {
+                    matches!(e, Event::Reaction { target: t, emoji: j, author: a, .. }
+                        if t == target && j == emoji && same(a, &author))
+                });
+                on_it.cloned()
+            })
+        })?;
+        let Some(stands) = stands else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "that message isn't in this thread",
             ));
-        }
-        let stands = events.iter().rev().find(|e| {
-            matches!(e, Event::Reaction { target: t, emoji: j, author: a, .. }
-                if t == target && j == emoji && same(a, &author))
-        });
-        if let Some(e @ Event::Reaction { on: was, .. }) = stands {
-            if *was == on {
-                return Ok(e.clone());
+        };
+        if let Some(e) = stands {
+            if matches!(e, Event::Reaction { on: was, .. } if was == on) {
+                return Ok(e);
             }
         }
         let event = Event::Reaction {
@@ -138,7 +142,7 @@ impl Threads {
         if name.is_empty() || !known(&name)? {
             return Ok(None);
         }
-        let Some(target) = named(&self.load(thread)?, &r.to) else {
+        let Some(target) = self.outbox_index(thread, |seen| named(&seen.events, &r.to))? else {
             return Ok(None);
         };
         let author = Author {
@@ -222,6 +226,21 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_hosts_reaction_to_an_invited_persons_message_is_there_after_a_restart() {
+        let (d, t) = thread();
+        let mut events = t.load("P").unwrap();
+        let Event::Sent { id, author, .. } = &mut events[0] else {
+            panic!("{events:?}")
+        };
+        (*id, *author) = ("m2".into(), Author::guest("u1", "Sam"));
+        t.append("P", &events[..1]).unwrap();
+        t.react("P", "message|m2", "👍", true, Author::default())
+            .unwrap();
+        let r = reactions(&Threads::new(d.path()));
+        assert_eq!((r.len(), r[0].0.as_str(), r[0].2), (1, "message|m2", true));
     }
 
     #[test]

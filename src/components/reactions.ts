@@ -123,6 +123,11 @@ export function reactionAdd(p: Project, anchor: string, elsewhere: readonly stri
     menu.open = false;
     summary.focus();
   });
+  // WebKit doesn't focus a clicked button: in a thread, focus would go to the message list, which
+  // closes the picker below before the click lands.
+  menu.addEventListener("mousedown", (e) => {
+    if (e.target instanceof Element && e.target.closest(".reaction-picker")) e.preventDefault();
+  });
   menu.addEventListener("focusout", (e) => {
     if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget)) menu.open = false;
   });
