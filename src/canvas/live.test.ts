@@ -922,7 +922,8 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await h.run(2_000);
     await h.answered(1);
     expect([m1.problems, h.scenes, h.refused]).toEqual([[TOO_BIG], [], ["the owner's Yoke couldn't send it: an image on the canvas hasn't come through. Images over 1 MB aren't shared live. Delete it or use a smaller one, then send it again"]]);
-    canvas.edit([{ ...img, version: 2, isDeleted: true }], {});
+    // Another picked, then left unplaced: nobody sees it, so it doesn't hold up the Send or go with it.
+    canvas.edit([{ ...img, version: 2, isDeleted: true }, box("picked", { type: "image", fileId: "none", width: 0, height: 0 })], {});
     await h.send();
     await h.run(2_000);
     await h.answered(2);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasBrief, hasDrawing } from "./brief";
+import { canvasBrief, forAgents, hasDrawing } from "./brief";
 
 const scene = {
   type: "excalidraw",
@@ -70,6 +70,14 @@ describe("a canvas's brief for agents", () => {
     expect(hasDrawing('{"type":"excalidraw","elements":[]}')).toBe(false);
     expect(hasDrawing(JSON.stringify({ elements: [{ id: "x", type: "text", isDeleted: true }] }))).toBe(false);
     expect(hasDrawing("")).toBe(false);
+  });
+
+  it("leaves out an image picked but never placed, and refuses one on the canvas with no data", () => {
+    const image = (width: number, height: number) => ({ id: `${width}x${height}`, type: "image", fileId: "big", width, height });
+    const unplaced = image(0, 0), shape = { id: "r", type: "rectangle", width: 0, height: 0 };
+    expect(JSON.parse(forAgents(JSON.stringify({ type: "excalidraw", elements: [unplaced, shape] })))).toEqual({ type: "excalidraw", elements: [shape] });
+    expect(hasDrawing(JSON.stringify({ elements: [unplaced] }))).toBe(false);
+    for (const seen of [image(0, 5), image(5, 0)]) expect(() => forAgents(JSON.stringify({ elements: [seen] }))).toThrow(expect.objectContaining({ kind: "image" }));
   });
 
   it("says when there are no words to give, and refuses what isn't a scene", () => {

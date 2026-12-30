@@ -448,7 +448,7 @@ describe("live canvas", () => {
     expect([[...h.files.keys()], Object.keys(h.scene().files)]).toEqual([[], ["big"]]);
   });
 
-  it("lets a Collaborator undo and redo a paste over 1 MB, and still puts back the owner's own such image", async () => {
+  it("lets a Collaborator undo and redo a paste over 1 MB, and still puts back the owner's own such image and any that was shared", async () => {
     const r = room();
     const c = await r.join("m1", true, "collaborator").open("yoke-1"), h = await r.host.open("yoke-1");
     h.edit([image("owners")], file("owners", MAX_BYTES));
@@ -459,9 +459,11 @@ describe("live canvas", () => {
       await settle();
       expect(h.elements.get("big")).toMatchObject({ version, isDeleted });
     }
-    c.edit([image("owners", 2, { isDeleted: true })], {});
+    h.edit([image("small")], file("small", 9));
     await settle();
-    expect(c.elements.get("owners")).toMatchObject({ isDeleted: false });
+    c.edit(["owners", "small"].map((id) => image(id, 2, { isDeleted: true })), {});
+    await settle();
+    for (const id of ["owners", "small"]) expect(c.elements.get(id)).toMatchObject({ isDeleted: false });
   });
 
   it("keeps an image that an Owner's copy holds only as deleted", () => {
@@ -486,6 +488,15 @@ describe("live canvas", () => {
       host[take](peer.answer(Y.encodeStateVector(host.doc)), "remote");
       expect(host.elements.get("x")).toMatchObject({ version: 3, isDeleted: true });
     }
+  });
+
+  it("keeps an image whose data never came when a Collaborator's copy lacks its entry", () => {
+    const [host, peer] = [new Shared(), new Shared()];
+    host.edit([image("big")], {});
+    peer.apply(host.answer(Y.encodeStateVector(peer.doc)), "remote");
+    peer.doc.transact(() => peer.elements.delete("big"));
+    host.applyKeeping(peer.answer(Y.encodeStateVector(host.doc)), "remote");
+    expect(host.elements.get("big")).toMatchObject({ isDeleted: false });
   });
 
   it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {

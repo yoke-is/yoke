@@ -84,14 +84,14 @@ it("never says a drawing is kept when closing would drop it, whatever is drawn, 
   expect([...seen].sort()).toEqual(["Close", "Close without adding", "Close without saving"]);
 });
 
-it("doesn't send the owner's canvas to agents while an image on it has no data here, and says why", async () => {
+it.each([[5, []], [0, ["r"]]])("sends the owner's canvas to agents without an image never placed, and not at all while one on it has no data here: %s wide", async (size, goes) => {
   const sent: string[] = [];
-  const scene = JSON.stringify({ elements: [{ id: "i", type: "image", fileId: "big" }], files: {} });
-  const call = async (cmd: string) => (cmd === "canvas_load" ? scene : void sent.push(cmd));
+  const scene = JSON.stringify({ elements: [{ id: "i", type: "image", fileId: "big", width: size, height: size }, { id: "r", type: "rectangle" }], files: {} });
+  const call = async (cmd: string, a: { scene: string }) => (cmd === "canvas_load" ? scene : cmd === "canvas_send" ? void sent.push(...JSON.parse(a.scene).elements.map((e: { id: string }) => e.id)) : undefined);
   const panel = new CanvasPanel("t-1", "p", call as never, document.createElement("div"), { canvas: "c", attached: true, kind: "task", onSent: async () => true } as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
   await panel.start();
   panel.el.querySelector<HTMLButtonElement>(".send-canvas")!.click();
   await settle();
-  expect(panel.el.querySelector(".canvas-status")!.textContent).toMatch(/^Couldn't send it: an image on the canvas hasn't come through/);
-  expect(sent).toEqual([]);
+  expect(panel.el.querySelector(".canvas-status")!.textContent).toMatch(size ? /^Couldn't send it: an image on the canvas hasn't come through/ : /^Sent to agents/);
+  expect(sent).toEqual(goes);
 });

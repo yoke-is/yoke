@@ -10,7 +10,7 @@ import { CanvasRoom, mayOpenSoon, type El, type Files, type Incoming, type Part,
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
 import { plainWords, refusedWhilePreparing } from "../logic";
-import { canvasBrief, hasDrawing, needsImages } from "./brief";
+import { canvasBrief, forAgents, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
 export interface CanvasAsk {
@@ -222,9 +222,9 @@ async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member:
   // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
   while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
   mayLack();
-  const scene = canvas.text();
-  if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
-  needsImages(scene);
+  const drawn = canvas.text();
+  if (!hasDrawing(drawn)) throw new Error("there's nothing on the canvas to send");
+  const scene = forAgents(drawn);
   const brief = canvasBrief(scene, a.bead, a.canvas);
   if (!brief) throw new Error("the canvas couldn't be put into words for agents");
   const png = await loadAdapter()
