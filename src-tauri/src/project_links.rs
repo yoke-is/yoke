@@ -294,8 +294,8 @@ impl<'a> ProjectLinks<'a> {
         }))
     }
 
-    /// Each link that lets a project read another now, as the reader and its source. None when that
-    /// can't be told.
+    /// Each link that lets a project read another now, as the reader and its source. Empty when
+    /// that can't be told.
     fn holding(&self) -> Vec<(Project, Project)> {
         let _writing = writing();
         let Ok((saved, all)) = self.load() else {
@@ -316,9 +316,9 @@ impl<'a> ProjectLinks<'a> {
             .collect()
     }
 
-    /// Make `change` to the links or to a project, then delete at once the answers lying with agents who may no longer read the
-    /// project they came from. A link that ends another way has them deleted when Yoke next looks in
-    /// that project's outbox.
+    /// Make `change` to the links or to a project, then delete at once the answers lying with agents
+    /// who may no longer read the project they came from. A link that ends another way has them
+    /// deleted when Yoke next looks in that project's outbox.
     pub fn change<T, E>(&self, change: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
         let before = self.holding();
         let done = change(self)?;
