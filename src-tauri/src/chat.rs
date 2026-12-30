@@ -23,9 +23,7 @@ pub use live_line::{FrontText, HandoffLine};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
-pub(crate) use agent::{
-    chief as lead_name, is_line_break, slug as project_handle, uncertain_request, ACK_MARKER,
-};
+pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -33,6 +31,7 @@ pub(crate) mod agent_limits {
         MAX_AGENT_POSTS_IN_A_ROW, MAX_OPEN_THREAD_COPIES, MAX_THREAD_MENTIONS,
     };
 }
+pub(crate) use agent::{is_line_break, ACK_MARKER};
 mod agent_control;
 mod channel_post;
 mod deliver;
