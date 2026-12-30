@@ -953,8 +953,7 @@ int main(int argc, char **argv) {
     }
 
     /// A root leading its own session, with a child in a session of its own, so only its parent
-    /// leads to it. Both have a tag, which no test here looks for. Ends what is left of both when
-    /// dropped.
+    /// leads to it. Both have a tag no test here looks for. Ends what is left of both when dropped.
     struct Family {
         root: std::process::Child,
         child: i32,

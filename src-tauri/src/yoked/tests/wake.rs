@@ -406,8 +406,7 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     assert_eq!(answer(&mut m, "none")["state"], "ended");
     // One stopped while it started, until the node has ended all of it.
     m.n.shared.lock().ending.insert("none".into());
-    let of = json!({"agent": "none"});
-    let r = body(&m.c.ask("q-ending", "agent.answer", of));
+    let r = body(&m.c.ask("q-ending", "agent.answer", json!({"agent": "none"})));
     assert_eq!(r["state"], "working", "{r}");
 }
 

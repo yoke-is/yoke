@@ -7174,13 +7174,7 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
 
 /// A listing that skipped every process but this one, as one does a process it can't read.
 fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
-    let this = std::process::id() as i32;
-    Some(
-        super::tree::listed()?
-            .into_iter()
-            .filter(|p| p.pid == this)
-            .collect(),
-    )
+    Some(vec![super::tree::info(std::process::id() as i32)?])
 }
 
 #[test]
@@ -7499,16 +7493,16 @@ fn a_stop_that_cant_read_what_an_ended_agent_left_never_says_it_ended() {
     );
 }
 
+#[cfg(target_os = "macos")]
 thread_local! {
-    /// How many more times [`listed_for_now`] lists this thread's `Vec`; after that it fails.
-    static LISTINGS: std::cell::RefCell<(usize, Vec<super::tree::Proc>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+    /// How many more times [`listed_for_now`] lists this process (`tree::end` reads the rest).
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(target_os = "macos")]
 fn listed_for_now() -> Option<Vec<super::tree::Proc>> {
-    LISTINGS.with_borrow_mut(|(left, procs)| {
-        *left = left.checked_sub(1)?;
-        Some(procs.clone())
-    })
+    LISTINGS.set(LISTINGS.get().checked_sub(1)?);
+    listed_only_this()
 }
 
 #[cfg(target_os = "macos")]
@@ -7533,10 +7527,9 @@ fn a_stop_that_couldnt_list_ends_the_session_of_a_tagged_process_that_just_ended
         leader.kill().unwrap();
         leader.wait().unwrap();
         assert!(tree::running(member));
-        LISTINGS.set((1, procs.to_vec()));
+        LISTINGS.set(1);
         tree::with_listing(listed_for_now, || {
-            let listed = || Some(procs.to_vec());
-            let got = agents::stop_listing(after.get(id), Duration::ZERO, listed);
+            let got = agents::stop_listing(after.get(id), Duration::ZERO, || Some(procs.to_vec()));
             assert!(!got.unwrap().1, "{pid:?}");
         });
         // It has no tag, so no later Stop finds it.
@@ -7549,29 +7542,38 @@ fn a_stop_that_couldnt_list_ends_the_session_of_a_tagged_process_that_just_ended
 fn a_stop_that_couldnt_list_before_the_kill_keeps_the_agents_own_session_for_the_next() {
     use super::agents::{self, Agents, Life};
     use super::tree;
-    let home = tempfile::tempdir().unwrap();
-    let id = &tree::own_id("t-own-session");
-    unconfirmed(home.path(), id, Some(id));
-    let mut after = Agents::open(&home.path().join("yoked")).unwrap();
-    let (mut leader, member) = tree::tests::tagged_and_untagged(home.path(), id, false);
-    let _member = Kill(member);
-    // Saved as ended while its own process runs.
-    let own = leader.id() as i32;
-    after.set(id, Life::Exited, Some(own), None).unwrap();
-    // Enough listings to ask it to end, and none after that.
-    LISTINGS.set((2, tree::listed().unwrap()));
-    let grace = Duration::from_millis(500);
-    tree::with_listing(listed_for_now, || {
-        let got = agents::stop_listing(after.get(id), grace, || Some(vec![tree::info(own)?]));
-        assert!(!got.unwrap().1);
-    });
-    assert!(!tree::running(own), "it has to end when asked");
-    leader.wait().unwrap();
-    // A kill would have ended it by now.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(tree::running(member), "what it started unseen is lost");
-    assert!(agents::stop(after.get(id), grace).unwrap().1);
-    assert!(!tree::running(member), "the next Stop missed it");
+    // Saved as ended, while its own process runs, once it ended, or with no start time.
+    for case in ["runs", "ended", "no start"] {
+        let home = tempfile::tempdir().unwrap();
+        let id = &tree::own_id("t-own-session");
+        unconfirmed(home.path(), id, Some(id));
+        let mut after = Agents::open(&home.path().join("yoked")).unwrap();
+        let (mut leader, member) = tree::tests::tagged_and_untagged(home.path(), id, false);
+        let _member = Kill(member);
+        let own = leader.id() as i32;
+        after.set(id, Life::Exited, Some(own), None).unwrap();
+        if case == "ended" {
+            leader.kill().unwrap();
+            leader.wait().unwrap();
+        } else if case == "no start" {
+            without_a_start(home.path(), id);
+            after = Agents::open(&home.path().join("yoked")).unwrap();
+        }
+        // Enough listings to ask it to end, and none after that.
+        LISTINGS.set(2);
+        let grace = Duration::from_millis(500);
+        tree::with_listing(listed_for_now, || {
+            let got = agents::stop_listing(after.get(id), grace, listed_only_this);
+            assert!(!got.unwrap().1, "{case}");
+        });
+        assert!(!tree::running(own), "{case}: it has to end when asked");
+        leader.wait().unwrap();
+        // A kill would have ended it by now.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(tree::running(member), "{case}: what it started is lost");
+        assert!(agents::stop(after.get(id), grace).unwrap().1, "{case}");
+        assert!(!tree::running(member), "{case}: the next Stop missed it");
+    }
 }
 
 /// Save agent `id` as having no start time, so its pid alone can't tell its process from another's.
