@@ -382,7 +382,7 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
   if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
   const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
   if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
-  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
+  return h("p", { class: "note front-desk-saved" }, `When Yoke can't reply at once, messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.

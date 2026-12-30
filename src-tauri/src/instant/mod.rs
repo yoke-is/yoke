@@ -1,7 +1,6 @@
 //! The shared contract for instant replies: section 16 of
 //! `docs/superpowers/specs/2026-12-22-instant-concierge-design.md`. `chat::saved_handoff` runs
-//! the steps for real, and `chat::InstantReplies` starts the host's messages on them in each project
-//! that has Instant replies on.
+//! the steps for real, and `chat::InstantReplies` starts the host's messages on them.
 //!
 //! - [`scope`]: who wrote a message and where, and what `authorize` answers for it.
 //! - [`session`]: one front-line session, the account it runs on and what it is bound to.

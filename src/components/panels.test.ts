@@ -1082,7 +1082,7 @@ describe("agents panel", () => {
     const { agents } = await import("../agents");
     agents.frontDesks = { p: "app" };
     const note = (await panel()).querySelector<HTMLElement>(".front-desk-saved")!;
-    expect(note.textContent).toBe("Messages that name no agent go to app first. Send them to the Concierge");
+    expect(note.textContent).toBe("When Yoke can't reply at once, messages that name no agent go to app first. Send them to the Concierge");
     call.mockClear();
     click(note.querySelector(".front-desk-clear"));
     await vi.waitFor(() => expect(agents.frontDesks).toEqual({}));

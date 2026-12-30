@@ -704,30 +704,18 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Whether the host turned on Instant replies for `project`.
-    pub(crate) fn instant_replies(&self, project: &str) -> bool {
-        let config = self.config.lock().unwrap();
-        config.instant_replies.iter().any(|p| p == project)
-    }
-
-    /// Whether the front line can have `project`'s messages: it is on, and the project's chat is
-    /// on this Mac. A server's readers can't be checked here.
-    pub(crate) fn instant_replies_work(&self, project: &str) -> bool {
-        self.instant_replies(project) && !crate::project_chat::synced(self.store.dir(), project)
-    }
-
-    pub(crate) fn set_instant_replies(&self, project: &str, on: bool) -> Result<()> {
-        let mut current = self.config.lock().unwrap();
-        let mut next = current.clone();
-        next.instant_replies.retain(|p| p != project);
-        if on {
-            next.instant_replies.push(project.into());
-        }
-        if next.instant_replies != current.instant_replies {
-            self.save_config(&next)?;
-            *current = next;
-        }
-        Ok(())
+    /// Whether the front line may have the messages of `p`, a project hosted here. It may in every
+    /// one with agents, unless AI is off, [`FRONT_LINE_OFF`] is there or can't be looked for, or
+    /// the project's chat is on a server, whose readers can't be checked here.
+    ///
+    /// [`FRONT_LINE_OFF`]: crate::chat::FRONT_LINE_OFF
+    pub(crate) fn front_line(&self, p: &Project) -> bool {
+        let dir = self.store.dir();
+        let off = dir.join(crate::chat::FRONT_LINE_OFF).try_exists();
+        !off.unwrap_or(true)
+            && !self.config().no_ai_enabled
+            && !p.without_agents()
+            && !crate::project_chat::synced(dir, &p.id)
     }
 
     /// Guest mode on or off: while on, every tool lookup and run is refused.

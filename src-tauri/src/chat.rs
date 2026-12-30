@@ -19,7 +19,7 @@ mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
-pub use instant_replies::{HostMessage, InstantReplies, Standing as InstantStanding};
+pub use instant_replies::{HostMessage, InstantReplies, FRONT_LINE_OFF};
 pub use live_line::{FrontText, HandoffLine};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;

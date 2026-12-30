@@ -392,7 +392,7 @@ Another agent was asked on 2026-12-22 to find what holds the lock. Start from it
 
 Part C runs beside steps 1 to 3.
 
-There is one setting per project: **Instant replies**, on or off. Off returns to today's path right away, and open handoffs still finish. Retire the old Front desk setting once step 4 is complete.
+There is no setting: the founder asked for instant replies to work for everyone, in every project (msg-01MB47WM7XYC0J5A7AXKDSWBW1), which replaces this section's first plan of one setting per project. So the host's own messages in channels that aren't private get them in every hosted project at once, ahead of the order in the table. Invited people's messages and private channels follow with their tests and the review in step 4. One internal off-switch, which nobody sees in the app, returns to today's path right away, and open handoffs still finish. Retire the old Front desk setting once step 4 is complete.
 
 **Also needed:** list this in `AGENTS.md` beside the other cases where Yoke uses a model, saying what is sent (recent chat, task titles, agent status), to whom (the person's own Claude accounts) and when.
 
@@ -452,7 +452,7 @@ File these under one epic, **"Instant concierge: a real reply within two seconds
 | 10 | Two spares, binding and replacement | 5, 7 | High | Binding tests pass |
 | 11 | Racing, the 1.8-second line and account switching | 8, 10 | Medium | Forced-slow and limit tests pass |
 | 12 | Handoff follow-up at 60 s, 5 min and 15 min | 8 | Medium | No duplicate work in tests |
-| 13 | Instant replies setting, and the `AGENTS.md` entry | 5, 8, 10 | Low | Off returns to today's path at once |
+| 13 | Instant replies on in every project, their internal off-switch, and the `AGENTS.md` entry | 5, 8, 10 | Low | Off returns to today's path at once |
 | 14 | Steer handoffs that wait over 60 s into the lead (section 16.5) | 8 | High | A handoff still waiting at 60 s is taken by 90 s 95% of the time, unless the lead is blocked |
 | 15 | One unread copy of each automated notice | – | Low | Never two unread from one source |
 | 16 | Fewer reports to the lead | – | Medium | Reports per hour at least halved |
@@ -498,7 +498,7 @@ These close gaps found when the design was checked against `AGENTS.md` and the c
 4. **The reply names the real target.** The model is told the target when Yoke has settled it. If the final target still differs from the one the model chose, Yoke shows a fixed line naming the real one in place of the model's reply. So text isn't shown until the decision line has been read and checked.
 5. **AI Enabled covers the front line.** With that setting off, every front-line session ends, no spare or warm-up starts, and messages take today's path.
 6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or the founder agrees to an exception that `AGENTS.md` records. Task 18 includes whichever it is.
-7. **`AGENTS.md` and the setting come first.** Task 13 lands before step 2 is turned on. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
+7. **`AGENTS.md` and the off-switch come first.** Task 13 lands with the front line's first use. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
 8. **At the limit of 8.** The limit includes the spares. A new conversation takes a spare even if it is the last, and the bound session idle longest is ended to make room for a new one. If there is neither a spare nor an idle session, the message goes at once to the target Yoke settled, else the lead, with a fixed line saying so.
 9. **The quality set is part of task 7.**
 

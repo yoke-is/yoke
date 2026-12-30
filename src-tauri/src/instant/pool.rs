@@ -401,7 +401,7 @@ pub trait Desk: Send + Sync {
 /// Why a message gets no session: it goes the way it went before there was a front line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoSession {
-    /// AI Enabled is off, everything is stopped, or no project has Instant replies on.
+    /// AI Enabled is off, everything is stopped, or no project here can have the front line.
     Off,
     /// This Mac's node can't be used, or starts no session now: why, in words for a person.
     Node(String),
@@ -436,7 +436,7 @@ struct State {
     /// When it last tried to reach one, unless its sessions were ended on purpose since.
     tried: Option<Instant>,
     rooms: Option<Vec<AccountId>>,
-    /// As last looked at: some project has Instant replies on, AI Enabled is on and nothing is
+    /// As last looked at: some project here can have the front line, AI Enabled is on and nothing is
     /// stopped.
     ai: bool,
     /// Between [`Halt::halt`] and [`Halt::resume`].
@@ -618,29 +618,6 @@ impl Pool {
         let ids = s.book.end_where(|h| h.session.session == session);
         self.0.end_each(&s, ids);
         self.0.tend(&mut s);
-    }
-
-    /// End every session of `project`, those answering too: its Instant replies went off.
-    pub fn leave(&self, project: &str) {
-        self.0.leave(project);
-    }
-
-    /// Why no message can have a session now, in words for a person. None while one can or may
-    /// soon, and while instant replies are off or everything is stopped.
-    pub fn trouble(&self) -> Option<String> {
-        let s = self.0.lock();
-        if !s.on() {
-            return None;
-        }
-        if s.node.is_none() {
-            return Some(s.unreachable.clone()).filter(|why| why != NOT_READY);
-        }
-        let rooms = s.rooms.as_deref()?;
-        if rooms.is_empty() {
-            return Some(NoSession::Accounts.to_string());
-        }
-        let none = s.book.held.is_empty() && !s.book.coming(rooms, Instant::now());
-        none.then(|| NOT_STARTED.into())
     }
 
     /// Someone's access in `project`, or a channel's readers or agents, changed, and the new
@@ -872,6 +849,7 @@ impl Inner {
         self.end_each(s, ids);
     }
 
+    /// End every session of `project`, those answering too.
     fn leave(self: &Arc<Self>, project: &str) {
         let mut s = self.lock();
         let of = |h: &Held| h.session.bound().is_some_and(|b| b.project == project);
@@ -1041,18 +1019,18 @@ impl Desk for Mac {
     }
 
     fn switches(&self) -> Switches {
-        let config = self.bridge.config();
-        let mut on = config.instant_replies.iter();
-        let works = on.any(|p| self.bridge.instant_replies_work(p));
+        // With no project to answer in, nothing is kept ready.
+        let hosted = self.bridge.store().load_projects().ok().flatten();
         Switches {
             stopped: self.stop.is_stopped(),
-            ai: !config.no_ai_enabled && works,
+            ai: (hosted.iter().flatten()).any(|p| self.bridge.front_line(p)),
         }
     }
 
     fn epochs(&self, project: &str) -> io::Result<Epochs> {
+        let hosted = self.bridge.store().get_project(project);
         // A message already under way is given to no other session, and no answer to it counts.
-        if !self.bridge.instant_replies_work(project) {
+        if !hosted.is_ok_and(|p| self.bridge.front_line(&p)) {
             return Err(io::Error::other(NoSession::Off.to_string()));
         }
         self.readers.epochs(self.bridge.store().dir(), project)

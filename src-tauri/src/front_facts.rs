@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -866,7 +866,7 @@ struct Worker {
 /// Runs `gh` with these arguments: what it printed, when it worked.
 type RunGh = dyn Fn(&[String]) -> Option<String> + Send + Sync;
 /// One loop's work on a project, given how to ask whether everything has been stopped.
-type Look = fn(&Facts, &Project, &dyn Fn() -> bool);
+type Look = fn(&Arc<Facts>, &Project, &dyn Fn() -> bool);
 
 /// The facts of every project being watched.
 pub struct Facts {
@@ -875,6 +875,8 @@ pub struct Facts {
     kept: Mutex<HashMap<String, Kept>>,
     /// What each agent's ticket starts with, by project.
     tickets: Mutex<HashMap<String, crate::room::TicketWords>>,
+    /// The swarms being asked, by project: one is until its thread lets go.
+    asking: Mutex<HashMap<String, Weak<()>>>,
     worker: Mutex<Worker>,
     loops: Mutex<Vec<JoinHandle<()>>>,
     gh: Box<RunGh>,
@@ -887,16 +889,24 @@ impl Facts {
             threads,
             kept: Mutex::default(),
             tickets: Mutex::default(),
+            asking: Mutex::default(),
             worker: Mutex::default(),
             loops: Mutex::default(),
             gh: Box::new(crate::pull_requests::gh),
         })
     }
 
-    /// Keep `project`'s facts current from now on. Nothing is read for a project nobody watches.
-    pub fn watch(self: &Arc<Self>, project: &str) {
-        lock(&self.kept).entry(project.into()).or_default();
+    /// Keep `project`'s facts current from now on, while the front line may have its messages.
+    /// Nothing is read for a project nobody watches. False when it was watched already.
+    pub fn watch(self: &Arc<Self>, project: &str) -> bool {
+        let mut kept = lock(&self.kept);
+        let new = !kept.contains_key(project);
+        if new {
+            kept.insert(project.into(), Kept::default());
+        }
+        drop(kept);
         self.start();
+        new
     }
 
     /// Stop reading `project` and forget its facts.
@@ -955,20 +965,37 @@ impl Facts {
         let ids: Vec<String> = lock(&self.kept).keys().cloned().collect();
         let all = self.bridge.store().load_projects().ok().flatten();
         (all.unwrap_or_default().into_iter())
-            .filter(|p| ids.contains(&p.id))
+            .filter(|p| ids.contains(&p.id) && self.bridge.front_line(p))
             .collect()
     }
 
-    /// Take in what this Mac already holds, then ask the swarm.
-    fn look(&self, project: &Project) {
+    /// Take in what this Mac already holds. Whether it is time to ask the swarm.
+    fn look(&self, project: &Project) -> bool {
         self.keep(&project.id, |k| k.name = project.name.clone());
         if let Err(e) = self.look_at_chat(project) {
             eprintln!("yoke: the front line's chat for {}: {e}", project.id);
         }
         self.look_at_tasks(project);
-        if self.due(project, STATUS_EVERY_MS, |k| &mut k.asked_swarm) {
-            self.look_at_agents(project);
+        self.due(project, STATUS_EVERY_MS, |k| &mut k.asked_swarm)
+    }
+
+    /// Ask `project`'s swarm, unless it still hasn't answered the last time. On a thread of its
+    /// own, so one that doesn't answer makes no other project wait.
+    fn ask_swarm(self: &Arc<Self>, project: &Project) {
+        let asking = Arc::new(());
+        let mut under_way = lock(&self.asking);
+        if (under_way.get(&project.id)).is_some_and(|a| a.strong_count() > 0) {
+            return;
         }
+        under_way.insert(project.id.clone(), Arc::downgrade(&asking));
+        drop(under_way);
+        let (facts, project) = (Arc::clone(self), project.clone());
+        // one-shot: one question to one swarm, which its own timeout ends
+        let ask = stop::spawn("front-facts-ask", move || {
+            let _asking = asking;
+            facts.look_at_agents(&project);
+        });
+        stop::keep(&self.loops, ask);
     }
 
     /// Whether `every` has passed since what `last` names was asked; if so it counts as asked now.
@@ -1104,8 +1131,15 @@ impl Facts {
         let cancel = Arc::new(AtomicBool::new(false));
         worker.cancel = Some(Arc::clone(&cancel));
         for (name, look) in [
-            ("front-facts", (|f, p, _| f.look(p)) as Look),
-            ("front-facts-read", Facts::read),
+            (
+                "front-facts",
+                (|f, p, _| {
+                    if f.look(p) {
+                        f.ask_swarm(p);
+                    }
+                }) as Look,
+            ),
+            ("front-facts-read", |f, p, stopped| f.read(p, stopped)),
         ] {
             let (facts, cancel) = (Arc::clone(self), Arc::clone(&cancel));
             let run = move || {
@@ -1277,6 +1311,13 @@ mod tests {
     }
 
     /// Facts over the data folder `dir`, whose `P` is watched without a thread reading it.
+    /// One turn of the loop, waiting for the swarm.
+    fn look(facts: &Facts, p: &Project) {
+        if facts.look(p) {
+            facts.look_at_agents(p);
+        }
+    }
+
     fn facts_in(dir: &Path) -> Arc<Facts> {
         crate::store::keep_test_project(dir, "P");
         let store = crate::store::Store::new(dir.to_path_buf());
@@ -1327,7 +1368,7 @@ mod tests {
         let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
         lock(&facts.kept).insert(p.id.clone(), Kept::default());
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        facts.look(&p);
+        look(&facts, &p);
 
         // From here every call to bd or the swarm hangs, and says that it was made.
         std::fs::write(
@@ -1717,17 +1758,17 @@ mod tests {
         let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
         lock(&facts.kept).insert(p.id.clone(), Kept::default());
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        facts.look(&p);
+        look(&facts, &p);
         let first = facts.kept(&p.id).unwrap();
         let calls = calls_to_swarm(d.path());
         assert!(calls > 0 && first.agents.is_none());
-        facts.look(&p);
+        look(&facts, &p);
         let again = facts.kept(&p.id).unwrap();
         assert_eq!(calls_to_swarm(d.path()), calls, "not asked again yet");
         let list = |k: &Kept| Arc::clone(&k.tasks.as_ref().unwrap().what);
         assert!(Arc::ptr_eq(&list(&first), &list(&again)));
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        facts.look(&p);
+        look(&facts, &p);
         let newer = facts.kept(&p.id).unwrap();
         assert!(!Arc::ptr_eq(&list(&first), &list(&newer)), "a new read is");
     }
@@ -1936,6 +1977,47 @@ mod tests {
         let text = whole(&facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap());
         assert!(text.contains(": use ") && !text.contains(&key), "{text}");
         assert!(!text.contains("oops"), "{text}");
+    }
+
+    #[test]
+    fn a_swarm_that_never_answers_holds_back_no_other_projects_agents() {
+        let rig = Rig::new();
+        let ids = ["one", "two"].map(|n| rig.project("box", n, "/").id);
+        let d = rig.dir.path().to_path_buf();
+        // Whichever is asked first never answers.
+        let hook = format!(
+            "if mkdir '{0}/hung' 2>/dev/null; then\nwhile [ ! -e '{0}/go' ]; do sleep 0.05; done\nexit 1\nfi\nexit 99\n",
+            d.display()
+        );
+        std::fs::write(d.join("kitchen-hook"), hook).unwrap();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: _keep, bridge } = rig;
+        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        let governed = Governed(Arc::clone(&facts));
+        assert!(ids.iter().all(|id| facts.watch(id)));
+        assert!(!facts.watch(&ids[0]), "watched already");
+        let until = Instant::now() + Duration::from_secs(20);
+        while ids.iter().all(|id| facts.status(id).is_none()) {
+            assert!(Instant::now() < until, "both wait for one");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(d.join("hung").exists());
+        std::fs::write(d.join("go"), "").unwrap();
+        governed.halt();
+        governed.settle();
+    }
+
+    #[test]
+    fn nothing_is_read_while_the_front_line_is_turned_off() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: _keep, bridge } = rig;
+        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        lock(&facts.kept).insert(p.id.clone(), Kept::default());
+        assert_eq!(facts.watched().len(), 1);
+        std::fs::write(dir.join(crate::chat::FRONT_LINE_OFF), "").unwrap();
+        assert_eq!(facts.watched().len(), 0);
     }
 
     #[test]

@@ -1,9 +1,10 @@
-//! Instant replies: in a project whose host turned them on, the host's message goes to a
-//! front-line session, which answers it or says who it handed it to (`crate::instant`).
+//! Instant replies: the host's message goes to a front-line session, which answers it or says who
+//! it handed it to (`crate::instant`), in every project they host.
 //!
-//! The setting is read as each message is sent. Off, or whenever the front line can't have the
-//! message, it goes the way it did before there was one. A handoff already open never asks: its
-//! record and the thread's poll see it through (`super::saved_handoff`).
+//! There is no setting. [`FRONT_LINE_OFF`] is looked for as each message is sent: while it is
+//! there, or whenever the front line can't have the message, it goes the way it did before there
+//! was one. A handoff already open never asks: its record and the thread's poll see it through
+//! (`super::saved_handoff`).
 
 use super::*;
 use crate::front_facts::{Asked, Facts};
@@ -21,9 +22,10 @@ const WITHIN: Duration = Duration::from_millis(500);
 /// How old the list of the agents may be. `Facts` reads it four times as often.
 const LISTED_MS: u64 = 60_000;
 
-const ON_SERVER: &str = "Instant replies don't work yet in a project on Yoke's server.";
-
-const NOT_LISTED: &str = "Yoke hasn't heard from this project's agents for over a minute.";
+/// While a file of this name is in Yoke's folder, no message goes to the front line and its
+/// sessions end. It is for turning the front line off by hand if it misbehaves: nothing in the app
+/// shows or writes it.
+pub const FRONT_LINE_OFF: &str = "instant-replies-off";
 
 /// The host's message, as the window sent it.
 pub struct HostMessage<'a> {
@@ -43,25 +45,15 @@ pub struct HostMessage<'a> {
     pub id: Option<String>,
 }
 
-/// How a project's switch stands, for Settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Standing {
-    pub on: bool,
-    /// Why messages take the usual path although it is on.
-    pub trouble: Option<String>,
-}
-
-/// The app's front line: which projects have it, and the way in for a message.
+/// The app's front line: what it keeps ready, and the way in for a message.
 pub struct InstantReplies {
     bridge: Arc<KitchenBridge>,
     threads: Arc<Threads>,
     facts: Arc<Facts>,
-    /// Made when the first project turns it on, since from then on it keeps sessions ready.
+    /// Made with the first project that can have it, since from then on it keeps sessions ready.
     pool: Mutex<Option<Arc<Pool>>>,
     open: Box<dyn Fn() -> Arc<Pool> + Send + Sync>,
     questions: Mutex<HashMap<String, Arc<Mutex<Questions>>>>,
-    /// When each project that has it on was readied.
-    readied: Mutex<HashMap<String, u64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -69,7 +61,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl InstantReplies {
-    /// Ready the projects that have it on.
+    /// Ready the projects that can have it now. Any other is readied at its first message.
     pub fn start(
         bridge: Arc<KitchenBridge>,
         threads: Arc<Threads>,
@@ -79,8 +71,11 @@ impl InstantReplies {
         let b = Arc::clone(&bridge);
         let open = Box::new(move || Pool::open(Arc::clone(&b), &stop));
         let all = Arc::new(Self::with(bridge, threads, facts, open));
-        for project in all.bridge.config().instant_replies {
-            all.ready(&project);
+        let hosted = all.bridge.store().load_projects().ok().flatten();
+        for p in hosted.unwrap_or_default() {
+            if all.bridge.front_line(&p) {
+                all.ready(&p.id);
+            }
         }
         all
     }
@@ -98,70 +93,14 @@ impl InstantReplies {
             pool: Mutex::default(),
             open,
             questions: Mutex::default(),
-            readied: Mutex::default(),
         }
     }
 
-    pub fn standing(&self, project: &str) -> Standing {
-        self.standing_at(project, now_ms())
-    }
-
-    pub(super) fn standing_at(&self, project: &str, now: u64) -> Standing {
-        let on = self.bridge.instant_replies(project);
-        let trouble = if !on {
-            None
-        } else if !self.bridge.instant_replies_work(project) {
-            Some(ON_SERVER.into())
-        } else if self.bridge.config().no_ai_enabled {
-            Some("AI is turned off in Settings.".into())
-        } else {
-            let pool = lock(&self.pool).clone();
-            pool.and_then(|p| p.trouble()).or_else(|| {
-                let running = crate::remote_recovery::running(&self.bridge).is_ok();
-                // Until the first list, it counts from when Yoke began to ask.
-                let listed = self.facts.status(project).map(|(at, _)| at);
-                let since = listed.or_else(|| lock(&self.readied).get(project).copied());
-                let old = since.is_some_and(|at| now.saturating_sub(at) >= LISTED_MS);
-                (running && old).then(|| NOT_LISTED.into())
-            })
-        };
-        Standing { on, trouble }
-    }
-
-    /// Turn it on or off for `project`. Off holds for the next message, and ends the project's
-    /// sessions, whose messages Yoke then hands on itself.
-    pub fn set(self: &Arc<Self>, project: &str, on: bool) -> Result<Standing> {
-        let p = self.bridge.store().get_project(project)?;
-        if on && p.without_agents() {
-            return Err(BridgeError::Refused(crate::bridge::NO_AGENTS_YET.into()));
+    /// Keep what a message in `project` needs at hand from now on.
+    pub(super) fn ready(self: &Arc<Self>, project: &str) {
+        if !self.facts.watch(project) {
+            return;
         }
-        if on && crate::project_chat::synced(self.bridge.store().dir(), project) {
-            return Err(BridgeError::Refused(ON_SERVER.into()));
-        }
-        self.bridge.set_instant_replies(project, on)?;
-        crate::applog::write(&format!(
-            "Instant replies turned {} for project {project}",
-            if on { "on" } else { "off" }
-        ));
-        if on {
-            self.ready(project);
-        } else {
-            self.forget(project);
-        }
-        Ok(self.standing(project))
-    }
-
-    fn forget(&self, project: &str) {
-        self.facts.unwatch(project);
-        lock(&self.questions).remove(project);
-        if let Some(pool) = lock(&self.pool).clone() {
-            pool.leave(project);
-        }
-    }
-
-    fn ready(self: &Arc<Self>, project: &str) {
-        lock(&self.readied).insert(project.into(), now_ms());
-        self.facts.watch(project);
         lock(&self.pool).get_or_insert_with(|| (self.open)());
         let (all, project) = (Arc::clone(self), project.to_string());
         // one-shot: reads the project's whole chat once, so the first message doesn't wait for it
@@ -194,10 +133,8 @@ impl InstantReplies {
     /// Whether `m` is one the front line may have at all, by what can be told without asking
     /// anyone.
     fn takes(&self, to: &Project, m: &HostMessage) -> Result<bool> {
-        if !self.bridge.instant_replies_work(&to.id)
-            || self.bridge.config().no_ai_enabled
+        if !self.bridge.front_line(to)
             || crate::remote_recovery::running(&self.bridge).is_err()
-            || to.without_agents()
             || m.text.trim().is_empty()
             || m.thread != to.id
             || m.several
@@ -233,6 +170,7 @@ impl InstantReplies {
         if !self.takes(to, &m)? {
             return Ok(None);
         }
+        self.ready(&to.id);
         let Some(pool) = lock(&self.pool).clone() else {
             return Ok(None);
         };

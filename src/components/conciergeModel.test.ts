@@ -4,8 +4,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 const state = { role: "host", projects: [{ id: "site", name: "Site" }] as object[], selected: "site" as string | null };
 vi.mock("../app", () => ({ call: vi.fn(), state }));
 const guest = vi.hoisted(() => ({ is: false }));
-// It has tests of its own, and asks the core for itself.
-vi.mock("./instantReplies", () => ({ instantReplies: () => null }));
 vi.mock("../role", () => ({ isGuestIn: () => guest.is }));
 
 const offer = (over = {}) => ({

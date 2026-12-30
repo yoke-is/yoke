@@ -411,7 +411,6 @@ const HOST_ONLY: &[&str] = &[
     "front_desks",
     "give_own_team",
     "host_name",
-    "instant_replies",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -479,7 +478,6 @@ const HOST_ONLY: &[&str] = &[
     "set_default_instructions",
     "set_front_desk",
     "set_improving",
-    "set_instant_replies",
     "set_plow_home",
     "set_tool_path",
     "setup_install",
@@ -2145,26 +2143,6 @@ async fn set_concierge_model(
         Ok(concierge_model::switch(b, &stop, &project, &pick)?)
     })
     .await
-}
-
-/// Whether project `id` has Instant replies on, and why they don't work now if they don't.
-#[tauri::command]
-fn instant_replies(
-    instant: State<'_, Arc<chat::InstantReplies>>,
-    id: String,
-) -> chat::InstantStanding {
-    instant.standing(&id)
-}
-
-#[tauri::command]
-async fn set_instant_replies(
-    b: State<'_, Bridge>,
-    instant: State<'_, Arc<chat::InstantReplies>>,
-    id: String,
-    on: bool,
-) -> R<chat::InstantStanding> {
-    let instant = Arc::clone(instant.inner());
-    blocking(&b, move |_| Ok(instant.set(&id, on)?)).await
 }
 
 #[tauri::command]
@@ -11741,8 +11719,6 @@ pub fn run() {
             concierge_model,
             set_concierge_model,
             set_improving,
-            instant_replies,
-            set_instant_replies,
             remove_project,
             list_kitchens,
             kitchen_status,

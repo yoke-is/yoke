@@ -96,7 +96,6 @@
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
-//   instant=trouble     Instant replies, once turned on, can't work now: no account has room
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite[=2]          the Join form starts with an invite link (2: to Lantern's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
@@ -922,12 +921,6 @@ const accountable = new Map<string, import("../src/arciPeople").ArciEntry>();
 const pickName = (e: import("../src/arciPeople").ArciEntry | undefined) => (e === undefined ? null : typeof e === "string" ? e : e.name);
 /** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
 const mockFrontDesks = new Map<string, string>();
-/** The projects with Instant replies on. `?instant=trouble` is a Mac where it can't work now. */
-const mockInstant = new Set<string>();
-const instantStanding = (id: string) => ({
-  on: mockInstant.has(id),
-  trouble: mockInstant.has(id) && params.get("instant") === "trouble" ? "No Claude account has room for an instant reply." : null,
-});
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
@@ -2265,12 +2258,6 @@ mockIPC(async (cmd, args) => {
       if (params.get("kitchen") === "old") throw { kind: "refused", message: "Kitchen, the swarm engine on this Mac, is too old to change the Concierge's model. Update it, then pick the model again." };
       mockConcierges.set(a.id, a.pick);
       return "done";
-    case "instant_replies":
-      return instantStanding(a.id);
-    case "set_instant_replies":
-      if (a.on) mockInstant.add(a.id);
-      else mockInstant.delete(a.id);
-      return instantStanding(a.id);
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":

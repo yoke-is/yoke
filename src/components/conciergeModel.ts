@@ -1,5 +1,4 @@
-// Settings' Concierge section: what the Concierge of the project open behind Settings runs on, and
-// whether it replies at once.
+// Settings' Concierge section: what the Concierge of the project open behind Settings runs on.
 
 import { state } from "../app";
 import { h } from "../dom";
@@ -7,7 +6,6 @@ import { isUnconfirmed, plainSentence } from "../logic";
 import { isGuestIn } from "../role";
 import type { Call } from "../settings";
 import { settingsHelp } from "../settingsDetails";
-import { instantReplies } from "./instantReplies";
 
 /** What the core's `concierge_model` answers (src-tauri/src/concierge_model.rs). */
 export interface ConciergeOffer {
@@ -94,6 +92,5 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     again,
     shared,
     settingsHelp(`The model ${p.name}'s Concierge runs on. Picking another restarts the Concierge right away. It keeps its conversation and the messages waiting for it, and carries on with what it was doing. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
-    instantReplies(p, call),
   );
 }

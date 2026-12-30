@@ -1,4 +1,4 @@
-//! The project's Instant replies setting, from the host's message to its answer.
+//! Instant replies, from the host's message to its answer.
 
 use super::*;
 use crate::chat::{HostMessage, InstantReplies};
@@ -32,7 +32,7 @@ fn alone<T>(mut shared: Arc<T>) -> T {
 }
 
 impl Desk {
-    /// A project whose sessions all do as `play` says. Its Instant replies are off.
+    /// A project whose sessions all do as `play` says. Nothing is ready for it yet.
     fn new(play: Play) -> Desk {
         let World {
             rig,
@@ -66,11 +66,19 @@ impl Desk {
         }
     }
 
-    fn set(&self, on: bool) {
-        assert_eq!(self.all.set(&self.project.id, on).unwrap().on, on);
+    fn ready(&self) {
+        self.all.ready(&self.project.id);
+        self.listed();
+    }
+
+    fn listed(&self) {
         wait_for("the agents", || {
-            self.facts.status(&self.project.id).is_some() == on
+            self.facts.status(&self.project.id).is_some()
         });
+    }
+
+    fn off_switch(&self) -> std::path::PathBuf {
+        self.bridge.store().dir().join(crate::chat::FRONT_LINE_OFF)
     }
 
     /// Send as the window's command does. The message's id, and whether it went the usual way.
@@ -145,11 +153,7 @@ impl Desk {
 #[test]
 fn turned_off_the_next_message_goes_the_usual_way_and_an_open_handoff_still_finishes() {
     let d = Desk::new(Play::Says(&["HANDOFF lead\n", "Dragon has it."]));
-    let (_, usual) = d.sends("Is anyone there?", None, None);
-    assert!(usual, "it starts off");
-    assert_eq!(d.node.given().len(), 0);
-
-    d.set(true);
+    d.ready();
     let (first, usual) = d.sends(WORDS, None, None);
     assert!(!usual);
     wait_for("the handoff", || {
@@ -157,19 +161,16 @@ fn turned_off_the_next_message_goes_the_usual_way_and_an_open_handoff_still_fini
     });
     assert_eq!(d.node.given().len(), 1);
 
-    d.set(false);
+    fs::write(d.off_switch(), "").unwrap();
     let (second, usual) = d.sends(NEXT, None, None);
     assert!(usual);
     assert_eq!(d.record(&second), None);
     assert_eq!(d.node.given().len(), 1, "no session saw it");
-    for account in ["a", "b"] {
-        wait_for("the sessions' end", || d.node.ended_on(account));
-    }
 
     let mut w = d.world(first);
     let tickets = w.tickets();
-    assert_eq!(tickets.len(), 3);
-    assert!(tickets[2].1.contains(NEXT), "its words are in its ticket");
+    assert_eq!(tickets.len(), 2);
+    assert!(tickets[1].1.contains(NEXT), "its words are in its ticket");
     assert_eq!(w.progress(), Some(Progress::Sent));
     w.finish();
     assert_eq!(w.progress(), Some(Progress::Answered));
@@ -191,7 +192,7 @@ fn a_session_answers_or_passes_on_what_it_may_have_and_the_rest_goes_the_usual_w
     let private = channel("Private", None, Some(&["m7"]));
     let few = channel("Few", Some(&["eng1"]), None);
     let open = channel("Launch", None, None);
-    d.set(true);
+    d.ready();
 
     let (id, usual) = d.sends(WORDS, None, Some(&open));
     assert!(!usual);
@@ -249,67 +250,39 @@ fn a_session_answers_or_passes_on_what_it_may_have_and_the_rest_goes_the_usual_w
         assert!(d.sends_as(m).1);
     }
     d.bridge.set_ai_enabled(false).unwrap();
-    let why = d.all.standing(&p).trouble;
-    assert_eq!(why.as_deref(), Some("AI is turned off in Settings."));
     assert!(d.sends("With AI off", None, None).1);
     assert_eq!(d.node.given().len(), given);
 }
 
 #[test]
-fn a_project_with_no_agents_can_t_turn_it_on() {
-    let d = Desk::new(Play::Says(&[]));
-    let none = crate::store::KitchenRef::no_swarm("q");
-    let p = d.bridge.store().add_project("Q", "/q", none).unwrap();
-    assert!(p.without_agents());
-    assert!(d.all.set(&p.id, true).is_err());
-    assert!(!d.bridge.instant_replies(&p.id));
-}
-
-#[test]
 fn a_message_never_waits_for_a_swarm_that_hasn_t_listed_its_agents() {
     let d = Desk::new(Play::Says(&["ANSWER\n", "zqxv"]));
-    d.bridge.set_instant_replies(&d.project.id, true).unwrap();
-    let asked = || {
-        let calls = fs::read_to_string(d.dir.path().join("kitchen.log"));
-        calls.unwrap_or_default().matches("status").count()
-    };
-    let before = asked();
+    let at = d.dir.path().display().to_string();
+    let hook = format!("while [ ! -e '{at}/go' ]; do sleep 0.05; done\nexit 99\n");
+    fs::write(d.dir.path().join("kitchen-hook"), hook).unwrap();
+    let began = std::time::Instant::now();
     assert!(d.leaves(WORDS));
-    assert_eq!(asked(), before, "it asked, with the message not yet saved");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(d.node.given().len(), 0);
+
+    // That one readied the project, so the next is answered.
+    fs::write(d.dir.path().join("go"), "").unwrap();
+    d.listed();
+    assert!(!d.sends(NEXT, None, None).1);
 }
 
 #[test]
-fn the_switch_says_once_the_agents_haven_t_been_listed_for_a_minute() {
-    for down in [true, false] {
-        let d = Desk::new(Play::Says(&[]));
-        let p = &d.project.id;
-        if down {
-            fs::write(d.dir.path().join("down"), "").unwrap();
-            assert_eq!(d.all.set(p, true).unwrap().trouble, None, "just begun");
-        } else {
-            d.set(true);
-        }
-        let said = |after: u64| d.all.standing_at(p, now_ms() + after).trouble;
-        assert_eq!(said(MINUTE / 2), None);
-        let not_listed = "Yoke hasn't heard from this project's agents for over a minute.";
-        assert_eq!(said(MINUTE).as_deref(), Some(not_listed));
-        // Nobody asks them while everything is stopped.
-        fs::write(d.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
-        assert_eq!(said(MINUTE), None);
-    }
-}
-
-#[test]
-fn a_project_moved_to_the_server_has_none_though_it_was_on() {
+fn every_hosted_project_has_it_but_one_with_no_agents_or_on_the_server() {
     let d = Desk::new(Play::Says(&["ANSWER\n", "zqxv"]));
-    d.set(true);
+    d.ready();
+    assert!(d.bridge.front_line(&d.project));
+    let none = crate::store::KitchenRef::no_swarm("q");
+    let p = d.bridge.store().add_project("Q", "/q", none).unwrap();
+    assert!(!d.bridge.front_line(&p));
+
     let file = crate::project_chat::path(d.bridge.store().dir(), &d.project.id);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "{}").unwrap();
+    assert!(!d.bridge.front_line(&d.project));
     assert!(d.leaves(WORDS));
-    assert!(!d.bridge.instant_replies_work(&d.project.id));
-    let why = d.all.standing(&d.project.id).trouble.unwrap();
-    assert!(why.contains("on Yoke's server"));
-    assert!(d.all.set(&d.project.id, true).is_err());
 }
