@@ -457,7 +457,6 @@ function start() {
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
-  if (!browserGuest) installDragToChat();
   openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
@@ -528,6 +527,8 @@ async function boot() {
     return;
   }
   registerSecretItemPublisher(itemSharePublisher);
+  // From the first run on: with no project open yet, a drag says why it takes no picture.
+  installDragToChat();
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();
