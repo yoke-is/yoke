@@ -148,7 +148,7 @@ export function guestChannels(
   return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
-const HOST_HERE = "host";
+export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
 export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {

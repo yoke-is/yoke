@@ -1,6 +1,8 @@
 // The channels an invited person can read, as guest.rs keeps them on a Mac: the host's app hands
 // each person their own list and the keys of their private channels in a sealed `dm` frame, and a
 // private channel's messages come as `channel` frames sealed with that channel's key.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { cleanTicketLink } from './helpTickets';
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
 import { encode, open, parseKey, seal, validId } from './seal';
@@ -120,6 +122,16 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
   if (!c.agents || (cook && cook !== 'sous' && c.agents.includes(cook))) return;
   return `Only ${c.agents.map(a => `@${a}`).join(', ')} can be asked in ${c.name}. Write to one of them, or send this in General.`;
 }
+
+/** What the host's app is told of a message in `channel`, when that is private by the last list it
+ *  gave: `to_people` in room.rs, with the newest of its keys when it is being `written` now. */
+export function toPeople(record: RoomRecord, channel?: string, written = false): string | undefined {
+  if (!channel || !record.shared?.channels.find(c => c.id === channel)?.people) return undefined;
+  const key = written ? record.channel_keys?.[channel]?.at(-1) : undefined;
+  return 'channel_people' + (key ? `:${bytesToHex(sha256(new TextEncoder().encode(key))).slice(0, 16)}` : '');
+}
+/** As long as any of those. */
+export const LONGEST_TO = `channel_people:${'0'.repeat(16)}`;
 
 /** Whether it is time to tell the host's app again that this one reads private channels: the relay
  *  keeps the word a day, so one said to a host away longer is lost. A clock set back counts too. */
