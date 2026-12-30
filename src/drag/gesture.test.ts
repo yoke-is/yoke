@@ -149,6 +149,13 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   expect(await drag(200)).toEqual([false, refused]);
   expect(await drag(300)).toEqual([false, refused]);
   expect(await drag(400)).toEqual([true, null]);
+  // A box over a pill that cites the message, wherever it is drawn.
+  const { messagePill } = await import("../components/messageReference");
+  const pill = messagePill("i1#0", () => {});
+  document.body.append(pill);
+  at(pill, 400);
+  expect(await drag(400)).toEqual([false, refused]);
+  pill.remove();
   // An open dialog doesn't take what is behind it out of the picture.
   const dialog = document.createElement("dialog");
   document.body.append(dialog);
@@ -249,8 +256,32 @@ it("offers no message made of words selected in a row only the host sees, alone 
   card.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
   expect(document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled).toBe(true);
   document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-  // The same words in a view that doesn't mark them.
+  // A task's words around a citation of the host's iMessage, which its pill shortens.
+  const { messageReferences } = await import("../components/messageReference");
+  const cited = document.createElement("p");
+  cited.className = "plain";
+  cited.append(...messageReferences("From msg-01M9R1DFEHMFYJGSZP7BT3DPGM, see there.", () => {}), " Why?");
+  document.body.append(cited);
+  const across = () => {
+    cited.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const all = document.createRange();
+    all.selectNodeContents(cited);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(all);
+    cited.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const refused = document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled;
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return refused;
+  };
   const { chat } = await import("../chat");
+  const sentAs = (text: string) => chat.threads.set("p", [{ type: "sent", id: "01M9R1DFEHMFYJGSZP7BT3DPGM", at: 1, to: "p", label: "AD", text }]);
+  sentAs("Go");
+  expect(across()).toBe(false);
+  // Known only now: the chat can be read after the task was drawn.
+  sentAs('<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nGo');
+  expect(across()).toBe(true);
+  cited.remove();
+  // The same words in a view that doesn't mark them.
   const copy = document.createElement("p");
   copy.className = "plain";
   open.textContent = copy.textContent = "Book the clinic on Baker Street";
@@ -370,6 +401,54 @@ it("offers Help while a Concierge can answer and Bug once something files it, ea
   }
 });
 
+it("in someone else's project, words in a paste opened from its pane can be asked about, and one opened from outside it can't", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const { sentPaste } = await import("../components/pastedPill");
+  const main = document.createElement("main");
+  main.dataset.askProject = "p";
+  const outside = document.createElement("div");
+  document.body.append(main, outside);
+  /** Opens a paste from `pane`, selects its words once `then` has run, and gives the button beside them. */
+  const askIn = (pane: HTMLElement, then = () => {}) => {
+    pane.replaceChildren(sentPaste("Notes from the call", 1, ""));
+    pane.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    then();
+    const body = document.querySelector<HTMLElement>(".paste-body")!;
+    body.classList.add("plain");
+    body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const words = document.createRange();
+    words.selectNodeContents(body);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(words);
+    body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    return document.querySelector<HTMLButtonElement>(".yk-copy-ask")!;
+  };
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(askIn(outside).disabled).toBe(true);
+    const button = askIn(main);
+    expect(button.disabled).toBe(false);
+    button.click();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[2]).toContain('"text":"Notes from the call"');
+    // Nor can one opened from a pane that shows another project.
+    main.dataset.askProject = "q";
+    expect(askIn(main).disabled).toBe(true);
+    // Nor one left open while the window goes to a project of this Mac's, from a joined one or another of its own.
+    app.state.joined = [{ room: "q" }];
+    for (const [from, pane] of [["q", main], ["own", outside]] as const) {
+      app.state.selected = from;
+      expect(askIn(pane, () => { app.state.selected = "p"; }).disabled, from).toBe(true);
+    }
+    expect(askIn(outside).disabled).toBe(false);
+  } finally {
+    app.state.joined = [];
+    app.state.selected = "p";
+    document.querySelector<HTMLButtonElement>(".paste-close")?.click();
+  }
+});
+
 it("Esc cancels a box drag at any point, from the press on: the box goes and nothing is asked or clicked", async () => {
   await installed();
   ask.mockClear();
@@ -470,7 +549,7 @@ it("with no project open, says to open one, once it is known that none is", asyn
   try {
     expect(said("host"), "the list is still loading").toBeUndefined();
     expect(said("fresh", 207), "a click").toBeUndefined();
-    expect(said("fresh")).toBe("Set up this Mac and open a project first. Then drag over any part of Yoke to take a picture of it.");
+    expect(said("fresh")).toBe("Start a project first. Then drag over any part of Yoke to take a picture of it.");
     Object.assign(app.state, { loaded: true });
     expect(said("host")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
   } finally {
@@ -520,6 +599,17 @@ it("in someone else's project, takes no picture of words that repeat what only t
   } finally {
     app.state.joined = [];
     chat.threads.delete("mine");
+  }
+});
+
+it("a drag in a paste left open from another project draws no box: its words are still that one's", async () => {
+  await installed();
+  const paste = document.createElement("div");
+  paste.className = "paste-dialog";
+  document.body.append(paste);
+  for (const [from, drew] of [["q", false], ["p", true]] as const) {
+    paste.dataset.askProject = from;
+    expect(dragOn(paste), from).toBe(drew);
   }
 });
 

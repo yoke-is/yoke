@@ -89,7 +89,7 @@ async function check(name, engine) {
     await page.locator('main.welcome').waitFor();
     from.splice(0, 2, 40, 800);
     await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
-    await page.locator('.toast', { hasText: 'Set up this Mac and open a project first.' }).waitFor();
+    await page.locator('.toast', { hasText: 'Start a project first.' }).waitFor();
     await page.screenshot({ path: `${out}/drag-first-run-${name}-${tag}.png` });
     // The host's iMessage has the words of a task the Inbox lists.
     await page.addInitScript((e) => localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([e])),

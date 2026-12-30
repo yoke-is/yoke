@@ -15,7 +15,7 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import { bugReport, conciergeUp } from "../help";
-import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
@@ -29,10 +29,17 @@ import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rect
 const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
 /** Why a drag draws no box with no project open: its picture's Chat, Help and support are a project's. */
-const noProject = () => `${state.role === "fresh" ? "Set up this Mac and open" : "Open"} a project first. Then drag over any part of Yoke to take a picture of it.`;
+const noProject = () => `${state.role === "fresh" ? "Start" : "Open"} a project first. Then drag over any part of Yoke to take a picture of it.`;
+
+/** A paste stays open when the window goes to another project: its words are still the first one's. */
+function othersPaste(el: Element | null, project: string | null): boolean {
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  return !!paste && paste.dataset.askProject !== project;
+}
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
+  if (othersPaste(el, project)) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
@@ -48,7 +55,7 @@ const CHAT_ROW = ".msg[data-msg]";
 function selectsHostOnly(origin: Element | null, text: string): boolean {
   if (origin?.closest(`[${HOST_ONLY}]`)) return true;
   const selection = window.getSelection();
-  if ([...(origin?.querySelectorAll(`[${HOST_ONLY}]`) ?? [])].some((el) => selection?.containsNode(el, true))) return true;
+  if (origin && hostOnlyParts(origin).some((el) => selection?.containsNode(el, true))) return true;
   return !origin?.closest(CHAT_ROW) && hostOnlyWords(text);
 }
 
@@ -97,10 +104,18 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
   return textUnder(runs, sel, max);
 }
 
+/** What in `root` only the host sees: what is marked so, and each pill that cites a message of theirs. Words
+ *  beside such a pill would go with its short label, not the id that keeps the message private. */
+function hostOnlyParts(root: ParentNode): Element[] {
+  const threads = [...chat.threads.values()].map(hostOnlyIds);
+  const cited = [...root.querySelectorAll<HTMLElement>("[data-cites]")].filter((pill) => threads.some((ids) => ids.has(pill.dataset.cites!)));
+  return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
+}
+
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
-  const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
+  const rows = hostOnlyParts(document).map(visibleRect);
   return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body, false));
 }
 
@@ -325,6 +340,7 @@ export function installDragToChat(): void {
         if (known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
         return;
       }
+      if (othersPaste(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
       if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
       if (!startsAsk(target, e.altKey)) return;
