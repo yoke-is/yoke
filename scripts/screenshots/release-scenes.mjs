@@ -104,6 +104,9 @@ const settings = async (page, section) => {
   return heading.locator('xpath=ancestor::section[1]');
 };
 
+/** The first card under Accounts in Settings. */
+const FIRST_ACCOUNT = 'section.accounts .account:not(.account ~ .account)';
+
 /** Drags over part of the chat, which opens the picture of it with its buttons. */
 const selectPart = async (page) => {
   await view(page, 'chat');
@@ -668,13 +671,14 @@ export const SCENES = {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
     steps: [
-      { text: 'The bar shows how much of the limit is used, and when it resets.', at: '[data-release-frame] .meter .bar' },
-      { text: 'Monthly spend shows how close the account is to its cap.', at: '[data-release-frame] .spend' },
+      { text: 'The bar shows how much of the limit is used, and when it resets.', at: `${FIRST_ACCOUNT} .meter .bar` },
+      { text: 'Monthly spend shows how close the account is to its cap.', at: `${FIRST_ACCOUNT} .spend` },
     ],
     run: async ({ page }) => {
-      const account = (await settings(page, 'Accounts')).locator('.account').first();
-      await bring(account);
-      return { selector: await frame(account) };
+      await settings(page, 'Accounts');
+      // Settings draws its cards again when each account's limits have been read.
+      await settled(page, FIRST_ACCOUNT);
+      return { selector: FIRST_ACCOUNT };
     },
   },
   'chat-search': {
