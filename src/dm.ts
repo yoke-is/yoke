@@ -2,7 +2,7 @@
 // one conversation open beside the project. The Rust side (dm.rs) keeps and counts them.
 import { call, render, state } from "./app";
 import { chat } from "./chat";
-import { sameList, type DmList, type DmThread } from "./dmLogic";
+import { picturesOf, sameList, sameThread, withPictures, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
@@ -84,12 +84,15 @@ async function readThread(): Promise<void> {
   if (!open) return;
   const at = { ...open };
   const key = keyOf(at);
+  // As held when asking: the conversation may be closed and reopened before the answer.
+  const had = picturesOf(thread?.key === key ? thread.got : null);
   try {
-    const got = await call<DmThread>("dm_conversation", { id: at.project, with: at.with });
+    const read = await call<DmThread>("dm_conversation", { id: at.project, with: at.with, have: [...had.keys()] });
     if (!open || keyOf(open) !== key) return;
-    const was = thread?.key === key ? JSON.stringify(thread.got) : null;
+    const got = withPictures(read, had);
+    const was = thread?.key === key ? thread.got : null;
     thread = { key, got, error: null };
-    if (was !== JSON.stringify(got)) render();
+    if (!was || !sameThread(was, got)) render();
   } catch (e) {
     if (!open || keyOf(open) !== key) return;
     thread = { key, got: thread?.key === key ? thread.got : null, error: plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." }) };
