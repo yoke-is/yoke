@@ -332,7 +332,8 @@ it("an invite waiting for another address of a member ends with their account to
   const ann = await onTeam("ann");
   addresses.set(ann.user, [{ id: "w", email_address: "ann@work.test", verification: { status: "verified" } }]);
   await p.join(ann, "viewer");
-  await sql(p, "UPDATE people SET checked = 0");
+  // As someone let in before the room learned a newcomer's addresses.
+  await sql(p, "UPDATE people SET checked = 0, addresses = '[]'");
   await stands(p, ann);
   expect(await sql(p, "SELECT addresses FROM people WHERE id = ?", ann.user)).toEqual([{ addresses: "[]" }]);
   expect((await p.invite("ann@work.test")).status).toBe(201);
