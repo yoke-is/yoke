@@ -774,6 +774,7 @@ impl Threads {
                         back();
                         continue;
                     }
+                    let mut may_have_gone = true;
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -784,7 +785,6 @@ impl Threads {
                         back();
                         continue;
                     }
-                    let mut may_have_gone = true;
                     let ticket = match bridge.resend_waiting(&project, e) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
