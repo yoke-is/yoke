@@ -1,0 +1,54 @@
+name: Worker cancellation ownership regression
+on:
+  push:
+    branches: [ph166/r94rn5-wip]
+    paths:
+      - 'src-tauri/**'
+      - '.github/workflows/native-recovery-probe.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-recovery-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  worker-ownership:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: default features
+          save-if: false
+      - uses: actions/cache/restore@v4
+        id: tmux
+        with:
+          path: src-tauri/binaries/tmux-*
+          key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
+      - if: steps.tmux.outputs.cache-hit != 'true'
+        run: scripts/build-tmux.sh
+      - name: Integrated regression is red without ownership fix
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          git restore --source=2f16585f3dea -- src/agents_start.rs src/worker.rs
+          set +e
+          cargo test --locked --lib --features dev-tools,update-e2e worker::tests::cancelling_worker_reconnect_keeps_an_independent_start_agents_running -- --exact --nocapture > red.log 2>&1
+          result=$?
+          set -e
+          cat red.log
+          test "$result" -ne 0
+          grep -F "worker cancellation must not suspend the independent successful start" red.log
+          git restore --source="$GITHUB_SHA" -- src/agents_start.rs src/worker.rs
+      - name: Worker and shared recovery regressions with fix
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features dev-tools,update-e2e -- --test-threads=4 --nocapture agents_start:: worker::tests::
+      - name: Native clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --lib --features dev-tools,update-e2e -- -D warnings

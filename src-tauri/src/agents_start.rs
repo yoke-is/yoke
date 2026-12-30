@@ -134,6 +134,58 @@ impl Drop for ComingBack {
     }
 }
 
+/// Independent starts keep their claim through the request and remember when it ended:
+/// worker setup may still be unwinding after the shared recovery result is gone.
+#[derive(Default)]
+struct StartClaim {
+    active: usize,
+    ended: Option<Instant>,
+}
+type Claim = Arc<Mutex<StartClaim>>;
+static START_CLAIMS: Mutex<Option<HashMap<Key, Claim>>> = Mutex::new(None);
+
+fn start_claim(b: &KitchenBridge, k: &KitchenRef) -> Claim {
+    Arc::clone(
+        START_CLAIMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .entry(key(b, k))
+            .or_default(),
+    )
+}
+
+struct IndependentStart(Claim);
+impl IndependentStart {
+    fn begin(b: &KitchenBridge, k: &KitchenRef) -> Self {
+        let claim = start_claim(b, k);
+        claim.lock().unwrap_or_else(|e| e.into_inner()).active += 1;
+        Self(claim)
+    }
+}
+impl Drop for IndependentStart {
+    fn drop(&mut self) {
+        let mut claim = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        claim.active -= 1;
+        claim.ended = Some(Instant::now());
+    }
+}
+
+/// Cleanup and an independent start take the same lock: either cleanup finishes first,
+/// or that start takes ownership and worker cancellation leaves its supervisor alone.
+pub(crate) fn cleanup_unclaimed(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    since: Instant,
+    cleanup: impl FnOnce(),
+) {
+    let claim = start_claim(b, k);
+    let claim = claim.lock().unwrap_or_else(|e| e.into_inner());
+    if claim.active == 0 && claim.ended.is_none_or(|ended| ended < since) {
+        cleanup();
+    }
+}
+
 /// When the answer of a kitchen's last attempt was lost.
 static LOST: Mutex<Option<HashMap<Key, Instant>>> = Mutex::new(None);
 
@@ -157,6 +209,7 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
         }
     };
     let k = &project.kitchen;
+    let _claim = IndependentStart::begin(b, k);
     loop {
         let started = joined(b, k, |key| {
             run(b, stop, k, key, || find(b, &project), &|| false)
@@ -182,6 +235,7 @@ pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bo
 /// outside Stop's kitchen turn: a start takes up to a minute, and a Stop pressed meanwhile must not
 /// wait for it.
 pub fn bring_back(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: Option<&str>) -> Started {
+    let _claim = IndependentStart::begin(b, k);
     bring_back_within(b, stop, k, id, START_TIMEOUT, &|| false)
 }
 

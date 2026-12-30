@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Deserialize)]
 pub struct Target {
@@ -1063,9 +1063,19 @@ struct NewEngine<'a> {
     canonical: String,
     before: Vec<String>,
     attempt: Option<String>,
+    recovery: Option<(KitchenRef, Instant)>,
 }
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
+        if let Some((k, since)) = &self.recovery {
+            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, || self.cleanup());
+        } else {
+            self.cleanup();
+        }
+    }
+}
+impl NewEngine<'_> {
+    fn cleanup(&self) {
         if self.armed {
             if let (None, Some(attempt)) = (&self.id, &self.attempt) {
                 // A receipt that names no engine settles nothing: the folder's engines decide.
@@ -1697,6 +1707,7 @@ pub fn act(
                 settle_attempts(&b, &target)?;
                 step.set("listing the swarms on that Mac");
                 // Distinguish an absent engine from a failed remote read; never open on an error.
+                let recovering_since = Instant::now();
                 let mut kitchens = b.list_kitchens(&target.host)?;
                 step.set("reading Yoke's worker records");
                 let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
@@ -1731,6 +1742,15 @@ pub fn act(
                     canonical: check.folder.clone(),
                     before,
                     attempt: None,
+                    recovery: matching.filter(|_| resumed).map(|k| {
+                        (
+                            KitchenRef {
+                                host: target.host.clone(),
+                                name: k.name.clone(),
+                            },
+                            recovering_since,
+                        )
+                    }),
                 };
                 if let Some(engine) = matching.filter(|k| !k.running) {
                     if !check.supervisor_signed_in {
@@ -1758,7 +1778,7 @@ pub fn act(
                         crate::agents_start::Started::Up { .. } => true,
                         crate::agents_start::Started::Stopped => { new_engine.armed = false; return Err(failed("Worker setup stopped.")); }
                         crate::agents_start::Started::Unsupported => { new_engine.armed = false; return Err(failed("Update Yoke on that Mac, then retry connecting this worker. Its saved conversation was kept.")); }
-                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "closed" | "nothing_saved") => { new_engine.armed = false; new_engine.id = None; false }
+                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "closed" | "nothing_saved") => { new_engine.armed = false; new_engine.id = None; new_engine.recovery = None; false }
                         crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(BridgeError::Refused("The saved supervisor needs attention before a worker can connect. Its conversation was kept. Setup is being stopped; check cleanup, then add its folder as a project and use Start agents to resolve its prompt or pause.".into())),
                         crate::agents_start::Started::Refused { code, .. } if code != "lead_not_ready" => { new_engine.armed = false; return Err(BridgeError::Refused("The saved supervisor could not resume safely. Its conversation was kept. Add its folder as a project and file a ticket from Help there to check its saved account or unfinished change.".into())); }
                         _ => return Err(failed("The saved supervisor hasn't confirmed it can take work. Its conversation was kept. Check the Mac's agent sign-in, then retry.")),
