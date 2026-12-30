@@ -1939,7 +1939,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const prompt = page.locator('.update-prompt');
       if (await prompt.count()) await prompt.locator('button').first().click();
-      await page.locator('aside.panel .remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15_000 });
+      await page.locator('aside.panel .remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15_000 });
       await page.locator('aside.panel .mac-head .agent-counts').first().waitFor();
       await settled(page, 'aside.panel .owner-head .agent-counts');
       return { selector: 'aside.panel', pad: 0 };
