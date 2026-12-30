@@ -253,25 +253,27 @@ export interface MacNames {
 
 /** The names that say a claim on a board several Macs share is `agent`'s on `mac`: its own after the
  *  Mac's, as in "imac-ph-1" (the host, or the last word of the host or the Mac's name), and its own
- *  alone when it already starts that way. */
+ *  alone when it already starts that way. All in lower case: a claim's name matches in any case. */
 export function claimNames(agent: string, mac: MacNames): string[] {
-  const host = mac.host.replace(/^.*@/, "").split(".")[0];
-  const lastWord = (s: string) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).at(-1)?.toLowerCase();
+  const own = agent.toLowerCase();
+  const host = mac.host.replace(/^.*@/, "").split(".")[0].toLowerCase();
+  const lastWord = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).at(-1);
   const prefixes = [...new Set([host, lastWord(host), lastWord(mac.name)])].filter((x): x is string => !!x).map((x) => `${x}-`);
-  return [...prefixes.map((x) => x + agent), ...(prefixes.some((x) => agent.startsWith(x)) ? [agent] : [])];
+  return [...prefixes.map((x) => x + own), ...(prefixes.some((x) => own.startsWith(x)) ? [own] : [])];
 }
 
 /** The other agents in a panel by Mac: `mac` null for one whose agents sign only their bare name,
  *  `agents` null for one whose agents can't be read. */
 export type OtherAgents = readonly { mac: MacNames | null; agents: readonly string[] | null }[];
 
-/** Whether another agent may have signed a claim `name`: one in `others`, by its bare name or after its
- *  Mac's; a Mac that can't be read may have one called `agent` too. */
+/** Whether another agent may have signed a claim `name` (in lower case): one in `others`, by its bare
+ *  name or after its Mac's; a Mac that can't be read may have one called `agent` too. */
 function othersSign(name: string, agent: string, others: OtherAgents): boolean {
-  return others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
+  return others.some((o) => (o.agents ?? [agent]).some((x) => x.toLowerCase() === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
 }
 
-/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed, the
+ *  first in `claims` (`claimsOf`'s, so the one touched last) when it signed under several;
  *  `unsure` when its only claims are under names another agent may have signed too, its bare name
  *  among them. `others` includes the agents beside it on its own Mac. */
 export function macClaim(
@@ -280,9 +282,11 @@ export function macClaim(
   claims: ReadonlyMap<string, string> | undefined,
   others: OtherAgents,
 ): { bead: string | null; unsure: boolean } {
-  const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
-  const name = signed.find((n) => !othersSign(n, agent, others));
-  return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
+  const names = claimNames(agent, mac);
+  const own = agent.toLowerCase();
+  const signed = [...(claims ?? [])].map(([who, bead]) => ({ name: who.toLowerCase(), bead })).filter((c) => c.name === own || names.includes(c.name));
+  const sure = signed.find((c) => names.includes(c.name) && !othersSign(c.name, agent, others));
+  return { bead: sure?.bead ?? null, unsure: !sure && signed.length > 0 };
 }
 
 /** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
@@ -302,7 +306,7 @@ export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | u
   return title?.trim() || "Working";
 }
 
-/** Assignee → the in-progress bead they touched last. */
+/** Assignee → the in-progress bead they touched last, the assignee whose bead was touched last first. */
 export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updated_at">[]): Map<string, string> {
   const last = new Map<string, { id: string; at: number }>();
   for (const b of beads) {
@@ -314,7 +318,15 @@ export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updat
     // a missing or unreadable time counts as oldest.
     if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
   }
-  return new Map([...last].map(([who, b]) => [who, b.id]));
+  const newestFirst = [...last].sort(([, a], [, b]) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at > b.at ? -1 : 1));
+  return new Map(newestFirst.map(([who, b]) => [who, b.id]));
+}
+
+/** Changes when one agent's claims under several forms of its Mac's name (`macClaim`) change order: the
+ *  claimants, newest first among those whose names end alike, as every form of one agent's does. */
+export function claimOrder(claims: ReadonlyMap<string, string>): string {
+  const end = (who: string) => who.slice(who.lastIndexOf("-") + 1).toLowerCase();
+  return [...claims.keys()].sort((a, b) => (end(a) < end(b) ? -1 : end(a) > end(b) ? 1 : 0)).join("\n");
 }
 
 /** Busy agents' ticket ids that have no summary yet. */
