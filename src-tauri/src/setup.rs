@@ -107,6 +107,16 @@ fn run(
     tools: &[String],
     timeout: Duration,
 ) -> Result<crate::exec::Output, String> {
+    try_run(program, args, cwd, tools, timeout).map_err(|e| format!("{}: {e}", program.display()))
+}
+
+fn try_run(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    tools: &[String],
+    timeout: Duration,
+) -> Result<crate::exec::Output, crate::exec::ExecError> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let path = crate::exec::path_for(&tools.iter().map(String::as_str).collect::<Vec<_>>());
     let program = program.display().to_string();
@@ -118,7 +128,6 @@ fn run(
         stdin: None,
         timeout,
     })
-    .map_err(|e| format!("{program}: {e}"))
 }
 
 /// Every tool a kitchen's agents use, wherever each was found: its supervisor keeps this PATH.
@@ -433,7 +442,8 @@ fn open_in(
             } else {
                 "Check its folder and setup, then retry."
             };
-            return Err(crate::bridge::BridgeError::Failed(format!(
+            // `Refused`: the window hides a failed command's words that name a tool, as "SSH" does.
+            return Err(crate::bridge::BridgeError::Refused(format!(
                 "Could not prepare this project's swarm. {next}"
             )));
         }
@@ -707,7 +717,11 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         let argv: Vec<String> = (["kitchen"].iter().chain(args))
             .map(|a| a.to_string())
             .collect();
-        b.run(host, Some(canonical), &argv, Duration::from_secs(120))
+        b.run(host, Some(canonical), &argv, open_wait())
+            .map_err(|e| match e {
+                crate::bridge::BridgeError::Timeout(_) => slow_start(),
+                e => e,
+            })
     })?;
     if !out.success() {
         let could_not = "Could not start this project's swarm on its Mac";
@@ -718,10 +732,7 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             } else if no_desktop.iter().any(|said| out.stderr.contains(said)) {
                 format!("{could_not}. {LOG_IN_THERE}")
             } else if out.stderr.contains(crate::bridge::MAY_STILL_FINISH) {
-                format!(
-                    "This project's swarm took too long to confirm and {}. Check its status before retrying.",
-                    crate::bridge::MAY_STILL_FINISH
-                )
+                return Err(slow_start());
             } else {
                 format!("{could_not}.")
             },
@@ -739,6 +750,24 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
 
 /// What to do when a Mac takes no job for its desktop session.
 const LOG_IN_THERE: &str = "Log in to the selected Mac's desktop as its SSH account, then retry.";
+
+/// A start that wasn't confirmed in time, without what it had printed: the project's `on-open.sh`
+/// prints there too.
+fn slow_start() -> crate::bridge::BridgeError {
+    crate::bridge::BridgeError::Refused(format!(
+        "This project's swarm took too long to confirm and {}. Check its status before retrying.",
+        crate::bridge::MAY_STILL_FINISH
+    ))
+}
+
+/// How long a start may take to confirm.
+fn open_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = tests::OPEN_WAIT.get() {
+        return wait;
+    }
+    Duration::from_secs(120)
+}
 
 /// Kitchen's own reason in what a failed `kitchen open` printed. The project's `on-open.sh` prints
 /// there too, and that can hold anything, so none of the rest is shown or logged.
@@ -812,13 +841,20 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
 
 /// Start the swarm of `folder` on this Mac.
 fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
-    let failed = crate::bridge::BridgeError::Failed;
-    let wait = Duration::from_secs(120);
-    let out =
-        open_swarm(|args| run(kitchen, args, Path::new(folder), tools, wait).map_err(failed))?;
+    let out = open_swarm(|args| {
+        try_run(kitchen, args, Path::new(folder), tools, open_wait()).map_err(|e| match e {
+            crate::exec::ExecError::Timeout { .. } => slow_start(),
+            e => crate::bridge::BridgeError::Failed(format!("{}: {e}", kitchen.display())),
+        })
+    })?;
     if !out.success() {
-        let why = open_refusal(&out.stderr).unwrap_or("it failed");
-        return Err(failed(format!("kitchen open: {why}")));
+        let could_not = "Could not start this project's swarm";
+        return Err(crate::bridge::BridgeError::Refused(
+            match open_refusal(&out.stderr) {
+                Some(why) => format!("{could_not}: {why}"),
+                None => format!("{could_not}."),
+            },
+        ));
     }
     Ok(())
 }
@@ -1897,9 +1933,9 @@ mod tests {
         let lost = "printf 'TOKEN=x\\nERR_KITCHEN its transcript file is missing\\n' >&2; exit 1";
         refusing(&rig, REFUSALS[0], lost, &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
-        assert!(
-            e.ends_with("kitchen open: its transcript file is missing"),
-            "{e}"
+        assert_eq!(
+            e,
+            "Could not start this project's swarm: its transcript file is missing"
         );
         assert_eq!(opens(&rig).len(), 2);
         // On another Mac too, in kitchen's words without its code.
@@ -1917,12 +1953,15 @@ mod tests {
             "Could not start this project's swarm on its Mac."
         );
         assert_eq!(opens(&rig).len(), 6);
+        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        assert_eq!(e, "Could not start this project's swarm.");
+        assert_eq!(opens(&rig).len(), 8);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
         refusing(&rig, rex, ":", &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("outside Rex"), "{e}");
-        assert_eq!(opens(&rig).len(), 7);
+        assert_eq!(opens(&rig).len(), 9);
 
         // A start that wasn't confirmed in time isn't said to have failed.
         let late =
@@ -1935,6 +1974,23 @@ mod tests {
         let refused = crate::bridge::BridgeError::Refused(says.into());
         assert_eq!(add.unwrap_err(), refused);
         assert_eq!(start.unwrap_err(), refused);
+
+        // Nor is one Yoke itself stopped waiting for, on this Mac or another, and what the
+        // project's script had printed by then isn't in it.
+        rig.kitchen_cases(
+            "  open) echo TOKEN=x >&2; exec sleep 30 ;;\n  ls) echo '{\"kitchens\":[]}' ;;",
+        );
+        OPEN_WAIT.set(Some(Duration::from_secs(3)));
+        let here = open_here(&kitchen, &folder, &[]);
+        let there = ensure_kitchen_on(&rig.bridge, "box", &folder).map(|_| ());
+        OPEN_WAIT.set(None);
+        assert_eq!(here.unwrap_err(), refused);
+        assert_eq!(there.unwrap_err(), refused);
+    }
+
+    thread_local! {
+        /// A shorter wait for a start, for this test's thread alone.
+        pub(super) static OPEN_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     }
 
     #[test]
@@ -1954,6 +2010,8 @@ mod tests {
             // As for a project given its own swarm.
             let start = ensure_kitchen_on(&rig.bridge, "box", &folder).map(|_| ());
             for e in [add.unwrap_err(), start.unwrap_err()] {
+                // The kind the window shows as it is: as a failed command, "SSH" would hide it.
+                assert!(matches!(e, crate::bridge::BridgeError::Refused(_)), "{e:?}");
                 let e = e.to_string();
                 assert!(
                     e.ends_with(&format!("swarm. {LOG_IN_THERE}"))
