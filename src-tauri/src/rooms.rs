@@ -275,6 +275,9 @@ pub struct RoomView {
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
+    /// How each member with no name came in, by id.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub came: std::collections::BTreeMap<String, room::Came>,
     /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
@@ -422,7 +425,7 @@ impl Rooms {
             let (dir, relay) = (self.dir.clone(), self.relay.clone());
             // one-shot: finishes closing a removed project's room
             std::thread::spawn(move || {
-                if let Err(e) = shut_saved(&dir, &relay, h) {
+                if let Err(e) = shut_saved(&relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
                 crate::node_server::follow_later(dir);
@@ -437,6 +440,7 @@ impl Rooms {
             let p = project.clone();
             h.set_canvas_notify(Arc::new(move || n(&p)));
         }
+        let waiting = h.waits_for_window();
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let token = relay::clerk_token();
@@ -450,6 +454,7 @@ impl Rooms {
             token.clone(),
             Arc::clone(&links_seen),
         );
+        h.keep_private();
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
@@ -503,8 +508,14 @@ impl Rooms {
         if !halted {
             crate::stop::keep(&self.loops, crate::stop::spawn("room", run));
         }
-        if let Some(old) = all.insert(key, live) {
+        if let Some(old) = all.insert(key.clone(), live) {
             old.stop.store(true, Ordering::Relaxed);
+        }
+        drop(all);
+        // A guest's Send to agents from before a restart: the window comes for it now the room is
+        // there. Not while stopped, when it could only refuse it: Resume starts the room again.
+        if let Some(n) = self.canvas_notify.get().filter(|_| waiting && !halted) {
+            n(&key);
         }
     }
 
@@ -577,7 +588,7 @@ impl Rooms {
         crate::server_move::keep_room(&self.dir, project)?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
-        let (old, me) = {
+        let me = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project isn't shared".into());
@@ -585,21 +596,20 @@ impl Rooms {
             if !movable(&h.room, &self.relay) {
                 return Err(NOT_MOVABLE.into());
             }
-            let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
-            (h.room.clone(), me)
+            h.me().ok_or(MOVE_OFFLINE)?.to_string()
         };
         let picked = signed_in_org()?;
         let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
-        let retired = {
+        let (moved, retired) = {
             let mut live = self.live.lock().unwrap();
             let l = live.remove(project);
             if let Some(l) = &l {
                 l.stop.store(true, Ordering::Relaxed);
-                l.room.lock().unwrap_or_else(|e| e.into_inner()).retire();
             }
-            l
+            let mut old = room.lock().unwrap_or_else(|e| e.into_inner());
+            let at = crate::chat::now_ms();
+            (old.retire_into(&self.relay, &id, &org, &me, at), l)
         };
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,
@@ -1060,10 +1070,9 @@ impl Rooms {
         }
         if stopped.is_empty() {
             if let Some(p) = &project {
-                if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
+                if let Ok(Some(mut h)) = HostRoom::load(&self.dir, p) {
                     if h.room.room == room {
-                        room::forget_members(&self.dir, p);
-                        if let Err(e) = room::remove_file(&self.dir, p) {
+                        if let Err(e) = h.close() {
                             eprintln!("yoke: forgetting a deleted room: {e}");
                         }
                     }
@@ -1148,24 +1157,6 @@ impl Rooms {
             .map(|p| p.id)
     }
 
-    pub(crate) fn registry_status(&self, project: &str) -> (Option<String>, bool, bool) {
-        if let Some((room, _, online)) = self.live(project) {
-            let h = room.lock().unwrap_or_else(|e| e.into_inner());
-            if !h.is_closed() {
-                return (
-                    Some(h.room.room.clone()),
-                    online.load(Ordering::Relaxed),
-                    h.registry_supported,
-                );
-            }
-        }
-        (
-            crate::registry::saved_room(&self.dir, project),
-            false,
-            false,
-        )
-    }
-
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
@@ -1179,6 +1170,7 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
+            came: h.room.came.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
             added: h.added_hires(),
@@ -1748,7 +1740,7 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
+                            Ok(Some(h)) => shut_saved(&self.relay, h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved sharing details couldn't be read: {e}"))
@@ -2052,15 +2044,11 @@ fn close_item_room(
 
 /// Close a saved room that isn't running. One on a relay this app no longer
 /// trusts is only forgotten here: telling that relay would send it a sign-in.
-fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
+fn shut_saved(relay: &str, mut h: HostRoom) -> Result<(), String> {
     if relay::trusted(&h.room.relay, relay) {
         h.shut(&Api::new(&h.room), true)
     } else {
-        room::forget_members(dir, &h.room.project);
-        match room::remove_file(dir, &h.room.project) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+        h.close().map_err(|e| e.to_string())
     }
 }
 
@@ -2105,20 +2093,20 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     let api = Api::with_token(&here, token.clone());
     let new = api.list()?;
     let now = crate::chat::now_ms();
-    let (people, frames) = {
+    let (people, frames, links) = {
         let mut h = lock();
         if h.is_closed() {
             return Ok(0);
         }
         let people = h.to_forward(&old, &new, now);
         let frames = h.moved_notices(&people, &api)?;
-        (people, frames)
+        (people, frames, h.room.links.clone())
     };
     if frames.is_empty() {
         return Ok(0);
     }
     relay::post_frames(&from.relay, &from.room, token, &frames)?;
-    lock().told(&people, now);
+    lock().told(&people, &links, now);
     Ok(frames.len())
 }
 
@@ -2238,6 +2226,7 @@ mod tests {
             photo: None,
             org: org.map(String::from),
             org_name: None,
+            username: None,
         }
     }
 
@@ -2471,6 +2460,87 @@ mod tests {
         );
         assert!(!promoted.room.item_shares_only);
         assert_eq!(promoted.shown(), 1, "pre-share chat stays on the host");
+    }
+
+    /// Leaves project `p`'s saved room with Sam's Send to agents waiting for the window, or none.
+    fn save_room_asking(dir: &Path, waiting: bool) {
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        HostRoom::new(dir, room).unwrap();
+        if waiting {
+            let file = room::path(dir, "p");
+            let mut saved: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            saved["asking"] = serde_json::json!([
+                {"member": "m1", "id": "a1", "text": "", "canvas": {"bead": "b-1", "canvas": "c1"}}
+            ]);
+            std::fs::write(&file, saved.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_still_waiting_at_launch_wakes_the_window_and_is_offered_without_a_resend() {
+        for waiting in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let r = Arc::new(rooms(d.path()));
+            r.bridge.store().save_projects(&[project("p")]).unwrap();
+            save_room_asking(d.path(), waiting);
+            let (tell, woken) = mpsc::channel();
+            let at = Arc::downgrade(&r);
+            r.start_saved(
+                Arc::new(|_| {}),
+                Arc::new(move |p| {
+                    // The window comes for it at once, so the room has to be there by now.
+                    let r = at.upgrade().unwrap();
+                    let there = r.live.try_lock().is_ok_and(|l| l.contains_key(p));
+                    tell.send((p.to_string(), there)).unwrap();
+                }),
+            );
+            let woke: Vec<_> = woken.try_iter().collect();
+            let offered = r.with("p", |h, _, _| (Ok(h.take_canvas()), Vec::new()));
+            let offered: Vec<_> = offered.unwrap().asks.into_iter().map(|a| a.id).collect();
+            crate::stop::Halt::halt(&*r);
+            if waiting {
+                assert_eq!(woke, [("p".to_string(), true)]);
+                assert_eq!(offered, ["a1"]);
+            } else {
+                assert!(woke.is_empty() && offered.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_waiting_while_everything_is_stopped_wakes_the_window_at_resume() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        save_room_asking(d.path(), true);
+        crate::stop::Halt::halt(&r);
+        let (tell, woken) = mpsc::channel();
+        r.start_saved(
+            Arc::new(|_| {}),
+            Arc::new(move |p| drop(tell.send(p.to_string()))),
+        );
+        // Taken now, it would be refused: nothing may be sent to agents.
+        assert_eq!(woken.try_iter().count(), 0);
+        crate::stop::Halt::resume(&r);
+        assert_eq!(woken.try_iter().collect::<Vec<_>>(), ["p"]);
+        let offered = || {
+            let taken = r.with("p", |h, _, _| (Ok(h.take_canvas()), Vec::new()));
+            taken.unwrap().asks.len()
+        };
+        assert_eq!((offered(), offered()), (1, 0));
+        // Stopped before the window could send it: the next Resume offers it again at once.
+        crate::stop::Halt::halt(&r);
+        crate::stop::Halt::resume(&r);
+        assert_eq!(woken.try_iter().count(), 1);
+        assert_eq!(offered(), 1);
+        crate::stop::Halt::halt(&r);
     }
 
     #[test]
@@ -4762,6 +4832,51 @@ mod tests {
     }
 
     #[test]
+    fn what_an_older_yoke_held_in_private_is_known_for_good_once_its_room_starts() {
+        use crate::stop::Halt;
+        // Started at launch, or opened later, as when the project list couldn't be read then.
+        for at_launch in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let r = rooms(d.path());
+            r.bridge.store().save_projects(&[project("P")]).unwrap();
+            let people = Some(vec!["m1".to_string()]);
+            let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, people, "Dan").unwrap();
+            // As a Yoke that noted nothing of what was private left both files.
+            let file = d.path().join("channels/P.json");
+            let read = std::fs::read(&file).unwrap();
+            let mut channels: serde_json::Value = serde_json::from_slice(&read).unwrap();
+            channels.as_object_mut().unwrap().remove("private");
+            std::fs::write(&file, channels.to_string()).unwrap();
+            let mut room = room::new_room("P", NOWHERE, ROOM, "org_1", 0);
+            let held = serde_json::json!({"member": "m1", "id": "a", "text": "x", "channel": c.id});
+            room.held.push(serde_json::from_value(held).unwrap());
+            std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+            let file = room::path(d.path(), "P");
+            std::fs::write(&file, serde_json::to_string(&room).unwrap()).unwrap();
+
+            if at_launch {
+                r.connect_saved();
+            } else {
+                r.create("P").unwrap();
+            }
+            assert!(r.running("P"));
+            // Opened, and the app quits before anything else of the room is saved.
+            crate::channels::set_people(d.path(), "P", &c.id, None, "Dan").unwrap();
+            let again = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            assert!(again.room.held[0].in_private, "at launch {at_launch}");
+            assert_eq!(again.room.held[0].spell, Some(0));
+
+            // The file of a room that runs is its own to write.
+            let mut own = std::fs::read(&file).unwrap();
+            own.push(b'\n');
+            std::fs::write(&file, &own).unwrap();
+            r.connect_saved();
+            assert_eq!(std::fs::read(&file).unwrap(), own);
+            r.halt();
+        }
+    }
+
+    #[test]
     fn a_saved_room_on_a_relay_this_app_no_longer_uses_is_never_reconnected() {
         let d = tempfile::tempdir().unwrap();
         let (old, l) = old_relay();
@@ -4814,7 +4929,7 @@ mod tests {
         // Forgotten meanwhile (the host's forget raced the launch close): still fine.
         let h = HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         std::fs::remove_file(room::path(d.path(), "GONE")).unwrap();
-        shut_saved(d.path(), NOWHERE, h).unwrap();
+        shut_saved(NOWHERE, h).unwrap();
     }
 
     #[test]

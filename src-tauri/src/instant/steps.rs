@@ -646,6 +646,7 @@ impl Record {
             slot: to.researcher.then(crate::store::new_id),
             to,
             ticket: None,
+            reminded: None,
             steered: false,
             taken_at: None,
             next: None,

@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { used } from "./called";
 import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
@@ -109,6 +110,7 @@ import { discussionSignature, withComments, type DiscussionLine } from "./epicDi
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
+import { taskAlone } from "./components/taskAlone";
 import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -229,6 +231,9 @@ export interface DetailPresentation {
   showLabel(label: string): void;
 }
 
+const NO_BEADS: Bead[] = [];
+const knownIn = new WeakMap<Bead[], { byId: Map<string, Bead>; ids: ReadonlySet<string> }>();
+
 const NOBODY_RESPONSIBLE = "Pick who is Responsible to start it.";
 
 class Board {
@@ -290,14 +295,12 @@ class Board {
   private lastComments = new Map<string, string>();
   /** In-progress tasks whose comments were read at least once; one found to have none counts. */
   private agesRead = new Set<string>();
-  /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
-  private ageUnknown = new Set<string>();
   /** On a guest's board, task id → the newest comment time the host last sent for it, null for none. */
   private sentComments = new Map<string, string | null>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
-  /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
+  /** The latest comment-time read got no task's comments; the next poll asks again. Shown while a card has no age for it (`agesFailed`). */
   private commentsFailed = false;
   private commentsOwed = false;
   /** Blocked task id → its comments, read again only when bd counts a new one (host only), so a
@@ -714,6 +717,7 @@ class Board {
     this.render();
     const { by, unsure } = await this.attempt(b.id, { kind: "assignee", assignee: to });
     const ok = by !== null;
+    if (ok) used("task_changed");
     this.assigning.delete(b.id);
     if (!ok && !unsure) set(before);
     this.render();
@@ -1041,6 +1045,7 @@ class Board {
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
@@ -1079,6 +1084,7 @@ class Board {
     if (!title.trim() || title.trim() === b.title || this.renaming) return;
     this.renaming = true;
     const ok = (await this.write(b.id, { kind: "title", title })) !== null;
+    if (ok) used("task_changed");
     this.renaming = false;
     if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
     // A panel drawn from the list's copy shows the new title too.
@@ -1955,7 +1961,7 @@ class Board {
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
     if (this.room) return this.sentComments.has(b.id) ? lastMoved(b, this.sentComments.get(b.id)) : null;
-    return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
+    return this.ageUnread(b) ? null : lastMoved(b, this.lastComments.get(b.id));
   }
 
   /** Take the comment times the host sent with the tasks. One it couldn't read keeps the time it had. */
@@ -1999,6 +2005,16 @@ class Board {
   /** No comment times have been read yet for this board, so no age can be told. */
   private readingAges(): boolean {
     return !this.room && this.lastCommentsVersion === undefined;
+  }
+
+  /** An in-progress task whose comments were never read: `updated_at` alone could be too old. */
+  private ageUnread(b: Bead): boolean {
+    return b.status === "in_progress" && !isEpic(b) && !this.agesRead.has(b.id);
+  }
+
+  /** The last read got no task's comments, and some card has no age for want of them. */
+  private agesFailed(): boolean {
+    return this.commentsFailed && (this.readingAges() || (this.beads ?? []).some((b) => this.ageUnread(b)));
   }
 
   /** The list changed since its comment times were read; a list without a version always has. */
@@ -2087,13 +2103,13 @@ class Board {
     this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
     const unread = got ? ids.filter((id) => got[id] === null) : [];
-    const failed = !got || (unread.length > 0 && unread.length === ids.length);
-    if (failed !== this.commentsFailed) {
-      this.commentsFailed = failed;
-      // A read that answers renders below; only a failed first read needs drawing here.
-      if (failed && this.readingAges()) this.render();
-    }
-    if (got && !(failed && this.readingAges())) {
+    const said = this.agesFailed();
+    // A task with no comments, or none with a time, isn't in the answer, so it doesn't count.
+    this.commentsFailed = !got || (unread.length > 0 && Object.values(got).every((at) => at === null));
+    // Until something is known of some task, every age stays unread: one that appears meanwhile too.
+    if (!got || (this.readingAges() && unread.length > 0 && unread.length === ids.length)) {
+      if (said !== this.agesFailed()) this.render();
+    } else {
       const first = this.readingAges();
       this.lastCommentsVersion = unread.length ? null : version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -2101,12 +2117,11 @@ class Board {
         const had = this.lastComments.get(id);
         if (had) next.set(id, had);
       }
-      const unknown = new Set(unread.filter((id) => !this.agesRead.has(id)));
-      this.agesRead = new Set(ids.filter((id) => !unknown.has(id)));
-      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && unknown.size === this.ageUnknown.size && [...unknown].every((id) => this.ageUnknown.has(id));
+      const read = new Set(ids.filter((id) => got[id] !== null || this.agesRead.has(id)));
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && [...read].every((id) => this.agesRead.has(id));
       this.lastComments = next;
-      this.ageUnknown = unknown;
-      if (!same || first) this.render();
+      this.agesRead = read;
+      if (!same || first || said !== this.agesFailed()) this.render();
     }
     if (owed && got && !unread.length && this.commentsStale()) void this.readLastComments();
   }
@@ -2249,7 +2264,7 @@ class Board {
       });
       nodes.push(clear);
     }
-    if (this.readingAges()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
+    if (this.readingAges() || this.agesFailed()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.agesFailed() ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
     return nodes;
   }
 
@@ -2399,6 +2414,7 @@ class Board {
     if (!writes.length) return this.render();
     const title = this.beads?.find((b) => b.id === id)?.title || id;
     if (!(await this.writeRanks(writes))) return;
+    used("task_moved");
     this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.undoRerank(writes, before));
   }
 
@@ -2413,7 +2429,10 @@ class Board {
     } while (seen !== this.rankQueue);
     if (!byId) return this.toast("Couldn't read the board, so the epics' order was left as it is.");
     const back = writes.filter((w) => byId.get(w.id)?.rank === w.rank);
-    if (back.length && !(await this.writeRanks(undoRankWrites(back, before)))) return;
+    if (back.length) {
+      if (!(await this.writeRanks(undoRankWrites(back, before)))) return;
+      used("task_moved");
+    }
     const left = writes.length - back.length;
     if (!left) return;
     const put = back.length ? `Put back the rank of ${back.length} ${back.length === 1 ? "epic" : "epics"}.` : "Put back no ranks.";
@@ -2463,11 +2482,22 @@ class Board {
     return result;
   }
 
+  /** The tasks by id, made once per list (`beads` is replaced, never changed in place): every run
+   *  of text drawn looks them up, and `beadReferences` keeps its aliases per set of ids. */
+  private known(): { byId: Map<string, Bead>; ids: ReadonlySet<string> } {
+    const beads = this.beads ?? NO_BEADS;
+    let known = knownIn.get(beads);
+    if (!known) {
+      const byId = new Map(beads.map((b) => [b.id, b]));
+      knownIn.set(beads, (known = { byId, ids: new Set(byId.keys()) }));
+    }
+    return known;
+  }
+
   /** Reference controls stop at their own action, even inside a clickable card. */
   private references(text: string): (HTMLElement | string)[] {
-    const beads = this.beads ?? [];
-    const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    const { byId, ids } = this.known();
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, ids).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       if (run.kind === "pr") {
@@ -2572,6 +2602,7 @@ class Board {
     // Its own status records the start; the lane still follows its tasks (epicColumn).
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress }, UNTOLD);
     if (actor === null) return;
+    used("task_moved");
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
     const undo = () => void this.withdrawStart(epic.id);
@@ -2589,6 +2620,7 @@ class Board {
     }
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog }, UNTOLD);
     if (actor === null) return;
+    used("task_moved");
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
     const told = await this.tell(epicWithdrawTicket(epic));
     this.toast(`Moved ${this.label(epic)} back to Backlog.${told ? "" : " Couldn't tell the Concierge."}`);
@@ -2643,6 +2675,7 @@ class Board {
       if (unsure) this.toast(`Stopped nothing on ${this.label(epic)} for certain.${missing}${doubt}`);
       return void (await this.reread());
     }
+    used("task_moved");
     const wasStarted = epic.status === "in_progress";
     if (wasStarted) await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
@@ -2668,6 +2701,7 @@ class Board {
       await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
     }
     if (back.length && wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    if (back.length) used("task_moved");
     const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
     const left = stopped.length - back.length - unsure;
     const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
@@ -3096,7 +3130,10 @@ class Board {
   }
 
   private async hold(b: Bead, to: string) {
-    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${spelled(to)} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) {
+      used("task_changed");
+      this.toast(to ? `${spelled(to)} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    }
     this.reread();
     if (this.detail?.id === b.id) await this.reload(b.id);
   }
@@ -3374,7 +3411,7 @@ class Board {
     const blocks = parseMarkdown(text);
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
-      if (x.kind === "code") return [codeChip(x.text)];
+      if (x.kind === "code") return [taskAlone(x.text, (t) => this.references(t)) ?? codeChip(x.text)];
       if (x.kind === "link") {
         const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
         const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${plainWords(this.call, err, { from: "your browser", failed: "your browser didn't open it." })}`));

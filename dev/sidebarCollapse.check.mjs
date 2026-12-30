@@ -53,7 +53,7 @@ try {
   assert.equal(await page.locator('nav.side .proj .mono').count(), rows, 'every project row has its initial');
   // Each folded row keeps its words as its tooltip.
   for (const name of ['People', 'Library']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
-  assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (⌘K)');
+  assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (F or ⌘K)');
   await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
   // The open project alone has a border, which stands out from its icon in every status colour, and an outer line
   // that stands out from the sidebar.

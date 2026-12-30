@@ -3056,25 +3056,62 @@ fn post(ws: &mut ServerSide, v: Value) {
 
 /// Accept the node's connection within a few seconds.
 fn accept(l: &std::net::TcpListener) -> ServerSide {
-    l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => panic!("the node didn't connect: {e}"),
-        }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(HANG)).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
+    let (path, ws) = accept_ws(l);
     assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    ws.get_ref().set_read_timeout(Some(HANG)).unwrap();
     ws
+}
+
+#[test]
+fn stand_in_accepts_skip_a_connection_dropped_before_the_handshake() {
+    for any_path in [false, true] {
+        let (l, url) = stand_in_server();
+        let stale = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        drop(stale);
+        // one-shot: read the live connection's frame, then end.
+        let client = std::thread::spawn(move || {
+            let url = format!(
+                "{}/api/nodes/connect?user=user_abc",
+                url.replacen("http", "ws", 1)
+            );
+            let (mut ws, _) = tungstenite::connect(url).unwrap();
+            assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+        });
+        let mut ws = if any_path {
+            accept_ws(&l).1
+        } else {
+            accept(&l)
+        };
+        ws.send(tungstenite::Message::text("live")).unwrap();
+        client.join().unwrap();
+    }
+}
+
+#[test]
+fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
+    let (l, url) = stand_in_server();
+    let url = format!(
+        "{}/api/nodes/connect?user=user_abc",
+        url.replacen("http", "ws", 1)
+    );
+    let tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let live_addr = l.local_addr().unwrap();
+    let (dropped, closed) = std::sync::mpsc::channel();
+    // one-shot: time out once, reconnect and read the frame, then end.
+    let client = std::thread::spawn(move || {
+        assert!(tungstenite::client(url.as_str(), tcp).is_err());
+        dropped.send(()).unwrap();
+        let tcp = std::net::TcpStream::connect(live_addr).unwrap();
+        tcp.set_read_timeout(Some(HANG)).unwrap();
+        let (mut ws, _) = tungstenite::client(url.as_str(), tcp).unwrap();
+        assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+    });
+    std::thread::sleep(Duration::from_millis(10_500));
+    closed.recv_timeout(HANG).unwrap();
+    let mut ws = accept(&l);
+    ws.send(tungstenite::Message::text("live")).unwrap();
+    client.join().unwrap();
 }
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
@@ -4186,22 +4223,66 @@ fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+    loop {
+        let tcp = match l.accept() {
+            Ok((tcp, _)) => tcp,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             Err(e) => panic!("the node didn't connect: {e}"),
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the node didn't complete its handshake");
+        let timeout = left.min(Duration::from_secs(5));
+        tcp.set_nonblocking(false).unwrap();
+        tcp.set_read_timeout(Some(timeout)).unwrap();
+        tcp.set_write_timeout(Some(timeout)).unwrap();
+        let mut path = String::new();
+        match tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+            path = r.uri().to_string();
+            Ok(a)
+        }) {
+            Ok(ws) => {
+                // The upgrade write can succeed even after the peer timed out and closed.
+                ws.get_ref().set_nonblocking(true).unwrap();
+                let peek = ws.get_ref().peek(&mut [0]);
+                ws.get_ref().set_nonblocking(false).unwrap();
+                match peek {
+                    Ok(0) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        continue
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("the node's upgraded connection failed: {e}"),
+                }
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                ws.get_ref().set_write_timeout(None).unwrap();
+                return (path, ws);
+            }
+            // A slow setup can leave the node's timed-out connection ahead of its next try.
+            Err(tungstenite::HandshakeError::Failure(ref e))
+                if Instant::now() < until
+                    && matches!(e,
+                    tungstenite::Error::Io(e) if matches!(e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)) => {}
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::HandshakeIncomplete,
+            ))) if Instant::now() < until => {}
+            Err(e) => panic!("the node didn't complete its handshake: {e}"),
         }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
-    (path, ws)
+    }
 }
 
 /// Check the node's signature over `message` with `key`.

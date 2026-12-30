@@ -423,6 +423,13 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
   return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
 }
 
+/** `noAnswerYet` once Yoke has stopped asking and 10 minutes have passed since its last ask: no more
+ *  tries come, so the person has to act. Else null. */
+export function retriesRanOut(t: Turn, now: number): ReturnType<typeof noAnswerYet> {
+  const none = waitState(t, now) === "slow" ? noAnswerYet(t, now) : null;
+  return none?.stopped ? none : null;
+}
+
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
@@ -439,11 +446,15 @@ export function waitingSince(t: Turn): number {
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
 export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
+/** Whether a person's message still waits for an agent's answer. Steers, a front desk's handoff, Yoke's
+ *  notices and what never went to an agent don't. */
+export const awaitsAgent = (t: Turn): boolean => !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent;
+
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && awaitsAgent(t) && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -1032,7 +1043,7 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the Concierge's and bots' questions before it, unless they deleted it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
@@ -1122,6 +1133,8 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
       continue;
     }
     if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      // One they deleted answers nothing any more.
+      if (gone(e)) continue;
       wrote = true;
       if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
