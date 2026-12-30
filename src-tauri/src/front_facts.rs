@@ -1310,7 +1310,6 @@ mod tests {
         format!("{}{}", s.stable, s.changing)
     }
 
-    /// Facts over the data folder `dir`, whose `P` is watched without a thread reading it.
     /// One turn of the loop, waiting for the swarm.
     fn look(facts: &Facts, p: &Project) {
         if facts.look(p) {
@@ -1318,6 +1317,7 @@ mod tests {
         }
     }
 
+    /// Facts over the data folder `dir`, whose `P` is watched without a thread reading it.
     fn facts_in(dir: &Path) -> Arc<Facts> {
         crate::store::keep_test_project(dir, "P");
         let store = crate::store::Store::new(dir.to_path_buf());

@@ -1017,13 +1017,12 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
     let (pool, set, node) = open();
     let general = scope("general", Writer::Host);
     let taken = pool.take(&general, HANG).unwrap();
+    let _parked = park(&set);
     let file = set.dir.path().join("front-line-epochs/p1.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "zqxv").unwrap();
     let e = taken.send("Hello?", |_| {}).unwrap_err();
-    // The pool looks by itself too, and may have ended the session first.
-    let unchecked = "Who can read this channel can't be checked now.";
-    assert!([unchecked, "That session has ended."].contains(&e.why.as_str()));
+    assert_eq!(e.why, "Who can read this channel can't be checked now.");
     assert_eq!(node.said.lock().unwrap().len(), 0);
     let got = pool.take(&general, HANG).err();
     assert_eq!(got, Some(NoSession::Unchecked));
@@ -1032,12 +1031,17 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
 #[test]
 fn a_session_ends_by_itself_once_who_can_read_its_channel_can_t_be_checked() {
     let (pool, set, node) = open();
-    let taken = pool.take(&scope("general", Writer::Host), HANG).unwrap();
+    let ours = scope("general", Writer::Host);
+    let mut other = ours.clone();
+    other.project = "p2".into();
+    let taken = pool.take(&ours, HANG).unwrap();
+    let theirs = pool.take(&other, HANG).unwrap();
     let session = taken.session().session.clone();
     let file = set.dir.path().join("front-line-epochs/p1.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "zqxv").unwrap();
     wait_for("its end", || !node.runs(&session));
+    assert!(node.runs(&theirs.session().session), "another project's");
 }
 
 #[test]
