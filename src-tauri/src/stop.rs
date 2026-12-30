@@ -1786,6 +1786,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",

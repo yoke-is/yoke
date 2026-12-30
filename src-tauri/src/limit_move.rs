@@ -6103,7 +6103,8 @@ mod tests {
         assert!(!qa_moves());
         answer(Some(true));
         assert!(qa_moves());
-        // The same for one recorded while nobody was signed in.
+        // The same for one recorded while nobody was signed in, on a Mac someone else uses too.
+        crate::owners::tests::someone_else_signed_in(store);
         let nobody = Who {
             name: "DROdio".into(),
             user_id: None,

@@ -17,6 +17,8 @@ import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, 
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
+import { agentName } from "./agentLogic";
+import { assumedOwners } from "./assumedOwners";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
@@ -597,6 +599,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
+  const assumed = assumedOwners(call, (id, cook) => {
+    const p = ownProjects().find((p) => p.id === id);
+    return p ? `${agentName(p, { name: cook, role: cook === "sous" ? "sous" : undefined }, agents.aliases[id])} (${p.name})` : cook;
+  });
   const instructionUpdates = instructionUpdatesSection(call, () => {
     if (left()) return reload?.();
     void call<SettingsData>("get_settings")
@@ -903,6 +909,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           void save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents.");
         }))),
         instructionUpdates,
+        assumed,
       ),
       h(
         "section",
