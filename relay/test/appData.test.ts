@@ -109,6 +109,9 @@ describe("a private hosted app's own data", () => {
     expect(await nobody()).toEqual([403, "sign_in_required"]);
     await runInDurableObject(meter(), (_, state) => state.storage.delete("access_links"));
     for (const method of ["GET", "PUT", "DELETE"]) expect(await said(await other(method, "words", { body: method === "PUT" ? "2" : undefined }))).toEqual([403, "sign_in_required"]);
+    await runInDurableObject(meter(), (_, state) => state.storage.put("access", "admins"));
+    expect((await mac("PUT", "words", { body: "1" })).status).toBe(200);
+    expect(await said(await other("GET", "words"))).toEqual([403, "sign_in_required"]);
     await runInDurableObject(meter(), (_, state) => state.storage.put("access", "public"));
     expect(await said(await mac("GET", "words"))).toEqual([403, "private_only"]);
     expect(await nobody()).toEqual([403, "private_only"]);

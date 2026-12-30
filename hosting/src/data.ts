@@ -31,8 +31,8 @@ function expected(request: Request): string | null | undefined {
   return version && version !== "none" && matchable(version) ? version : null;
 }
 
-/** `relay` is null when this environment is set up wrongly. */
-export async function handleData(request: Request, relay: string | null, name: string, token: string, secret: string, transport: typeof fetch): Promise<Response> {
+/** `relay` is null when this environment is set up wrongly. `paused` hears when the app is. */
+export async function handleData(request: Request, relay: string | null, name: string, token: string, secret: string, transport: typeof fetch, paused?: () => void): Promise<Response> {
   if (!relay) return failed("unavailable", 503);
   const url = new URL(request.url);
   if (!["GET", "PUT", "DELETE"].includes(request.method)) return failed("method_not_allowed", 405, { allow: "GET, PUT, DELETE" });
@@ -56,7 +56,7 @@ export async function handleData(request: Request, relay: string | null, name: s
     if (kept.ok) return answer(await kept.json(), 200, tag);
     const said = (await kept.json<{ error?: unknown }>().catch(() => null))?.error;
     // The relay's 402 is about the app's own bill, which its visitors can't pay.
-    if (kept.status === 402) return failed("paused", 503);
+    if (kept.status === 402) { paused?.(); return failed("paused", 503); }
     if (typeof said === "string" && [400, 403, 404, 409, 412, 429].includes(kept.status)) return failed(said, kept.status, tag);
   } catch { /* Answered below, as any other failure to reach the relay. */ }
   return failed("unavailable", 503);

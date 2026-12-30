@@ -24,7 +24,7 @@ Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /p
 
 ## Production configuration
 
-User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+User content uses the founder's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
 
 | Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
 | --- | --- | --- | --- | --- |
@@ -80,6 +80,10 @@ The app's page calls these with `fetch`, on its own address:
 **Neighbouring apps.** All hosted apps share one domain, and browsers send the session cookie with a request another hosted app's page makes. So the dispatcher refuses a request whose `Sec-Fetch-Site` is anything but `same-origin`, or whose `Origin` isn't the app's own, and a `PUT` or `DELETE` with no `Origin`. An older browser that sends neither header with a `GET` is answered; the browser itself keeps another page from reading that answer. It sends no CORS headers. The screenshot Yoke takes for a card can't read data, since other people may see the picture.
 
 **When it goes.** Data stays through a new deploy, Roll back, a pause and a switch to Public and back. Someone who loses access can't reach theirs, and finds it again if they are let back in. After Take down it is kept 30 days, in case the app is deployed again, then deleted. Deleting a Yoke account deletes that person's data in every app at once. Cloudflare's own backups of the storage last longer.
+
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. Nor is what a page asks of its app's own data (above), unless the app is paused (a refusal) or the call fails with 500 and up (an error). It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
 
 ## Isolation, versions and cleanup
 

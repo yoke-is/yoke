@@ -35,7 +35,8 @@ release's draft); a tag alone starts no run. Its secrets, listed at the top of t
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
-the ones that use what you changed and leaves the rest to CI.
+the ones that use what you changed and leaves the rest to CI. After a fix, `npm run test:affected -- --rust`
+(or `--ui`, or `--scripts`) reruns one part of them alone.
 For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
 run `nvm install` once and `nvm use` from the checkout before running `npm test`.
 
@@ -90,6 +91,11 @@ home, and runs them for a ticket and its reply, an agent request and its answer,
 connected session and its answer. It exits non-zero naming the step that failed; `--keep` leaves the
 folder for a look.
 
+`target/debug/yoke-questions --project NAME [--days N]` counts, for a shared project you own, the questions
+agents asked in its chat (the last 30 days by default), whom each would go to if it went to one person, and
+how long each waited. It changes nothing, sends nothing to anyone and prints counts only. It refuses a project
+that runs on another Mac, or whose tasks aren't in bd's embedded store in the project's own folder.
+
 ## Changelog
 
 [yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.
@@ -107,7 +113,7 @@ folder for a look.
 
 Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
 Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
-The first time you use it, Yoke downloads the published model files (about 480 MB) into
+The first time you use it, Yoke downloads the published model files (about 660 MB) from Hugging Face into
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
 Settings > Your voice records a short sample so Speak holds speech in other voices: it downloads a
 30 MB speaker model (CAM++ from [3D-Speaker](https://github.com/modelscope/3D-Speaker), Apache-2.0)
@@ -156,6 +162,12 @@ by renaming it, checks live ownership again, then removes that exact artifact; a
 restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
 share blocks), and, after `--apply`, the free disk before and after.
 
+The app runs the same script by itself once a day ([docs/build-cleanup.md](build-cleanup.md)), with
+`--project FOLDER` in place of `--root`: it looks in every checkout the project's agents work in, and
+a worktree belongs to every task the commits it adds to its base branch cite, whatever its name. All
+of them must be closed, and each must be in the project's tracker or one in a folder beside it. With
+`--apply`, `--project` also needs `--only WORKTREE`.
+
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
 command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
@@ -169,6 +181,6 @@ else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
 
 ### Exploring project memory
 
-Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+**Timeline | Graph**, beside the page's name, shows one view at a time. Timeline is first: every saved and found memory, newest first. Graph puts Rules, Decisions, Preferences, People and Memories around the project's name; wording-based grouping helps browsing and does not change the original record. Either way, selecting a memory shows its full text and attribution in a panel beside the view, and closing the panel returns to where you were. **Everyone** narrows both views to who created a memory, and **All kinds** to one kind. Tasks, and finds that ask for work, are the Board's and don't show here.
 
-Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.
+Coming back to Memory shows what it had and refreshes behind it. In Graph, use **+N more** to explore a group's remaining titles; larger neighborhoods have Previous/Next title pages. Motion respects the system's reduced-motion setting.

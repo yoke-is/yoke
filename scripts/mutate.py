@@ -46,6 +46,9 @@ VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
 # Python unittest: "FAIL: test_name (module.Class)" and "ERROR: ..."; a module that fails to
 # import shows as a test of unittest.loader._FailedTest, which is no test of the code.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
+# `claude plugin test`: "(fail) suite > name [1.23ms]", always two decimals, which tells it from a line a test logged.
+# A file that fails to load is "(fail) the file did not load", with no time, so it isn't matched.
+PLUGIN_FAILED = re.compile(r"^\(fail\) (\S.*) \[\d+\.\d\dms\]$", re.M)
 
 # scripts/tests/*.test.sh: "FAIL <what>", one space, often with what it got somewhere in the line. "FAIL can't read ..."
 # is a test that couldn't find what it checks, so it is left out like a build error.
@@ -75,6 +78,8 @@ def red_tests(output):
             continue
         name = f"{m.group(2)}.{m.group(1)}"
         red.setdefault(name, name)
+    for m in PLUGIN_FAILED.finditer(output):
+        red.setdefault(m.group(1), m.group(1))
     if not red:
         for m in SHELL_FAILED.finditer(output):
             red.setdefault(m.group(0).rstrip(), m.group(1))

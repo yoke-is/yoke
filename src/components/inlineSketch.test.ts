@@ -3,6 +3,7 @@ import { stopped } from "../stopSignal";
 import { afterEach, expect, it, vi } from "vitest";
 import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchHistory, type SketchHistoryItem, type SketchIO } from "./inlineSketch";
 import type { CanvasScene } from "../canvas/adapter";
+import type { DmGroup } from "../sketchDm";
 const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
 const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function rig(saved:SketchDraft|null=null){
@@ -378,7 +379,7 @@ it("opening another sketch right after the bin doesn't put the removed one back"
 it("a Remove during an attach leaves its message",async()=>{
  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
  let done:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{done=resolve;}));
- press(root,"Attach sketch");await flush();bin(root,"Header").click();await flush();
+ press(root,"Send to chat");await flush();bin(root,"Header").click();await flush();
  expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");expect(ids(root)).toEqual(["a2","d1"]);
  done();await flush();const again=await r.open();expect(ids(again)).toEqual(["new-1","a2","d1"]);
 });
@@ -582,4 +583,76 @@ it("a discard's question says any copy in the sketch history stays, whether or n
  const unread=rig({scene:scene("saved"),note:"Move the heading"});withHistory(unread,[]).list=vi.fn(async()=>{throw Error("disk busy");});const other=await unread.open();
  discardX(other).click();
  expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.");
+});
+
+const ada={id:"m1",name:"Ada"},bo={id:"m2",name:"Bo"};
+/** A drawn-on sketch with its people picker open; `tick` picks them, `sendDm` presses Send DM. */
+async function dmRig(){
+ const r=rig();let answer:(error?:string)=>void=()=>{};
+ const send=vi.fn((_draft:SketchDraft,_png:Blob,_to:{id:string}[])=>new Promise<void>((yes,no)=>{answer=error=>error?no(new Error(error)):yes();}));
+ const dm={people:vi.fn(()=>[ada,bo]),groups:vi.fn(():DmGroup[]=>[]),send,sent:vi.fn()};r.io.dm=dm;r.io.attached=vi.fn();
+ const root=await r.openFull();r.edit("first");press(root,"or Send as a DM");
+ return{...r,dm,root,answer:async(error?:string)=>{answer(error);await flush();},tick:(id:string)=>root.querySelector<HTMLInputElement>(`[data-person="${id}"]`)!.click(),
+  sendDm:async()=>{press(root,"Send DM");await flush();},status:()=>root.querySelector('[role="status"]')!.textContent};
+}
+it("sends a sketch as a DM to several people at once, then clears it and closes",async()=>{
+ const r=await dmRig();const go=[...r.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Send DM")!;
+ expect(go.disabled).toBe(true);r.tick("m1");r.tick("m2");expect(go.disabled).toBe(false);await r.sendDm();
+ expect(r.dm.send).toHaveBeenCalledWith({scene:scene("first"),note:""},expect.any(Blob),[ada,bo]);
+ // Neither way to send works while it is on its way.
+ expect(go.disabled).toBe(true);r.tick("m2");expect(go.disabled).toBe(true);expect(r.root.querySelector<HTMLButtonElement>(".sketch-actions .primary")!.disabled).toBe(true);
+ await r.answer();
+ expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);expect(r.io.attach).not.toHaveBeenCalled();expect(r.io.attached).not.toHaveBeenCalled();
+ expect(r.io.save).toHaveBeenLastCalledWith(null);expect(inlineSketch("p1")).toBeNull();
+});
+it("a group ticks its people, each written to once, also when ticked by name; one of them unticked is left out",async()=>{
+ const r=await dmRig();const cy={id:"m3",name:"Cy"};r.dm.people.mockReturnValue([ada,bo,cy]);
+ r.dm.groups.mockReturnValue([{id:"g1",name:"Engineering",people:["m1","m2"],size:3},{id:"g2",name:"Design",people:["m2","m3"],size:2}]);r.tick("m1");inlineSketch("p1");
+ const group=(id:string)=>r.root.querySelector<HTMLInputElement>(`[data-group="${id}"]`)!;
+ const state=()=>["g1","g2"].map(id=>group(id).indeterminate?"some":group(id).checked?"all":"none");
+ const ticked=()=>[...r.root.querySelectorAll<HTMLInputElement>("[data-person]:checked")].map(b=>b.dataset.person);
+ expect([...r.root.querySelectorAll(".sketch-dm-group")].map(l=>l.textContent)).toEqual(["Engineering2 of 3 people","Design2 people"]);
+ expect(state()).toEqual(["some","none"]);
+ group("g1").click();expect(ticked()).toEqual(["m1","m2"]);expect(state()).toEqual(["all","some"]);
+ group("g2").click();expect(ticked()).toEqual(["m1","m2","m3"]);
+ group("g2").click();expect(ticked()).toEqual(["m1"]);expect(state()).toEqual(["some","none"]);
+ group("g1").click();group("g2").click();r.tick("m3");expect(state()).toEqual(["all","some"]);
+ await r.sendDm();expect(r.dm.send.mock.calls[0][2]).toEqual([ada,bo]);
+});
+it("keeps strokes drawn while a DM is on its way, whether it went or not",async()=>{
+ for(const error of [undefined,"Couldn't send to Ada: offline"]){
+  const r=await dmRig();r.tick("m1");await r.sendDm();r.edit("later");await r.answer(error);
+  expect(inlineSketch("p1")).toBe(r.root);expect(r.status()).toBe(error??"The revision you chose is on its way. Your later edits remain a draft.");
+  expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);expect(r.dm.sent).not.toHaveBeenCalled();
+  dropSketches(new Set());
+ }
+});
+it("says who a DM didn't reach and stays open with the same people picked, to press again",async()=>{
+ const r=await dmRig();r.tick("m1");r.tick("m2");await r.sendDm();await r.answer("On its way to Ada. Couldn't send to Bo: offline");
+ expect(r.status()).toBe("On its way to Ada. Couldn't send to Bo: offline");expect(inlineSketch("p1")).toBe(r.root);
+ await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);
+});
+it("Stop before the picture is made sends no DM; one that went first isn't sent again after Resume",async()=>{
+ const r=await dmRig();let running=false;r.io.running=()=>running;r.tick("m1");await r.sendDm();
+ expect(r.dm.send).not.toHaveBeenCalled();expect(r.status()).toContain("Stopped");
+ running=true;await r.sendDm();running=false;stopped();await r.answer();
+ expect(r.status()).toBe("Stopped. Sketch on its way. Its saved draft remains here; Resume to finish.");
+ running=true;await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(1);expect(inlineSketch("p1")).toBeNull();
+});
+it("a sketch that went to one place still goes to another: only the same people are skipped",async()=>{
+ const r=await dmRig();let fail=true;r.io.save=vi.fn(async draft=>{if(draft===null&&fail)throw Error("disk busy");});
+ r.tick("m1");await r.sendDm();await r.answer();expect(r.status()).toContain("Sketch on its way. Couldn't clear its saved draft");
+ r.tick("m2");await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();
+ fail=false;press(r.root,"Send to chat");await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);expect(r.io.attached).toHaveBeenCalled();
+});
+it("the picker takes in people as they are read, keeping who is picked, and says when there is no one",async()=>{
+ const r=await dmRig();r.tick("m1");r.dm.people.mockReturnValue([ada,bo,{id:"m3",name:"Cy"}]);inlineSketch("p1");
+ expect([...r.root.querySelectorAll<HTMLInputElement>("[data-person]")].map(b=>[b.dataset.person,b.checked])).toEqual([["m1",true],["m2",false],["m3",false]]);
+ r.dm.people.mockReturnValue([]);inlineSketch("p1");
+ expect(r.root.querySelector(".sketch-dm-people")!.textContent).toBe("There's no one to send it to yet. Invite people to this project from Share.");
+ expect([...r.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Send DM")!.disabled).toBe(true);
+});
+it("Send DM while everything is stopped says so in a sender's words",async()=>{
+ const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
+ expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
 });
