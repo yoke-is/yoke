@@ -32,6 +32,7 @@ import { dropThread, heldAt, openThread, parked, placeOf, places } from "../thre
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
+import { eventCame, noting } from "../messageReads";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
@@ -512,6 +513,9 @@ function insertAtCaret(b: Built, words: string) {
   b.text.setSelectionRange(from + words.length, from + words.length);
 }
 
+/** The quote above the box, with a copy of it as first built. */
+let shownQuote: ReturnType<typeof noting<HTMLElement>> & { first: Node } | null = null;
+
 /** The pill for the task the message is about, over the words of the project it writes to. */
 function showRef(b: Built) {
   const p = current;
@@ -534,18 +538,17 @@ function showRef(b: Built) {
   const reply = replyFor(p.id);
   const events = chat.threads.get(p.id) ?? [];
   const anchor = () => reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
-  const quote = reply && focusKept(replyQuote(reply, anchor() ? () => {
-    const at = anchor();
-    if (at) showInChat(p.id, at);
-  } : null, () => {
+  const quote = reply ? noting(false, () => focusKept(replyQuote(reply, anchor() ? () => { const at = anchor(); if (at) showInChat(p.id, at); } : null, () => {
     clearReply(p.id);
     showRef(b);
     b.text.focus();
-  }, sourceImage(events, reply), p.id, sourceWords(events, reply)), `quote:${reply.source}:${reply.image ?? ""}`);
-  const was = b.ref.firstElementChild;
+  }, sourceImage(events, reply), p.id, sourceWords(events, reply)), `quote:${reply.source}:${reply.image ?? ""}`)) : null;
+  // One built the same stays on the page: a button replaced while Space is down never gets its click. It is
+  // compared as first built, since a pull request's pill fills in later; `eventCame` reads that again.
+  if (!quote || !shownQuote || shownQuote.value !== b.ref.firstElementChild || !shownQuote.first.isEqualNode(quote.value) || !eventCame(shownQuote.made))
+    shownQuote = quote && { ...quote, first: quote.value.cloneNode(true) };
   mount(b.ref, [
-    // One that says the same stays on the page: a button replaced while Space is down never gets its click.
-    quote && was?.isEqualNode(quote) ? was : quote,
+    shownQuote?.value,
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   ]);

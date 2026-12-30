@@ -115,10 +115,27 @@ describe("reply drafts in the composer", () => {
     }
     draw("");
     expect([at(".msg-pill").disabled, document.activeElement === at(".reply-cancel")]).toEqual([true, true]);
-    chooseReply("p", { ...ref, id: "m2", source: "message|m2" });
+    for (const other of [{ image: 1 }, { id: "m2", source: "message|m2" }]) {
+      chooseReply("p", { ...ref, ...other });
+      draw();
+      expect(document.activeElement).toBe(document.body);
+      at(".reply-cancel").focus();
+    }
+    // A pull request's pill fills in after it is drawn: the quote stays all the same, and the pill is read again.
+    (await import("../stopSignal")).observeStop(false);
+    let state = "open";
+    call.mockImplementation(async (cmd) => (cmd === "pull_request" ? { repo: "team/app", url: "", state } : null));
+    chooseReply("p", ref);
+    draw("See https://github.com/team/app/pull/7");
+    const [cancel, pill] = [at(".reply-cancel"), at(".pr-pill")];
+    await vi.waitFor(() => expect(pill.dataset.state).toBe("open"));
+    state = "merged";
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
     draw();
-    expect(document.activeElement).toBe(document.body);
-    at(".reply-cancel").click();
+    expect(at(".reply-cancel")).toBe(cancel);
+    await vi.waitFor(() => expect(pill.dataset.state).toBe("merged"));
+    vi.restoreAllMocks();
+    cancel.click();
     expect(at(".reply-quote")).toBeNull();
   });
 });
