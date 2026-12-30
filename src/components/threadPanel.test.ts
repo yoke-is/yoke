@@ -519,6 +519,11 @@ describe("the thread panel", () => {
       press("Enter");
       await flush();
       expect(mac.threads).toEqual({ a: "New logo" });
+      const open = vi.fn();
+      (await import("./secretLinkButton")).registerSecretItemPublisher({ canShare: () => true, open });
+      draw();
+      document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']")!.click();
+      expect(open.mock.calls[0][0].named, "the host's name, not the answer's").toBe("a");
       expect([heading(), input()]).toEqual(["New logo", null]);
       chat.threads.set("p", [...events, named, { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" }] as never);
       draw();

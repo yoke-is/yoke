@@ -2399,9 +2399,16 @@ mod tests {
         name("Launch slips");
         turn(None);
         say("M3", 3);
-        assert_eq!(lines(), ["M2@2", "M1"]);
+        say("M2", 4);
+        assert_eq!(lines(), ["M2@2", "M2@4", "M1"]);
         name("Launch day");
-        assert_eq!(lines(), ["M2@2"]);
+        assert_eq!(lines(), ["M2@2", "M2@4"]);
+        turn(Some(vec![]));
+        let mut saved = load(d.path(), "P").unwrap();
+        saved.channels[0].people = None;
+        write_json(&file(d.path(), "P").unwrap(), &saved).unwrap();
+        lines();
+        assert_eq!(load(d.path(), "P").unwrap(), saved, "saves nothing");
         let thread = d.path().join("threads/P.jsonl");
         std::fs::remove_file(&thread).unwrap();
         std::fs::create_dir(&thread).unwrap();

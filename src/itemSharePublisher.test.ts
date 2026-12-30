@@ -203,6 +203,7 @@ it.each([
   call.mockImplementation(async (cmd) => cmd === "item_share_get" ? made : lines ?? Promise.reject(new Error("unread")));
   const copied = itemSharePublisher.open({ ...selected, id: "thread-r", lines: ["r@1", "r@2"], named: "r" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(call).toHaveBeenCalledWith("item_share_private", { id: "project", root: "r" });
   const [[item, , how]] = showDialog.mock.calls;
   expect(item.private).toEqual(held);
   if ("create" in opening) return expect(how).toMatchObject(opening);
