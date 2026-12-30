@@ -15,5 +15,8 @@
   "supervisor_older",
   "survivor_unknown",
   "start_timed_out",
-  "still_exiting"
+  "still_exiting",
+  "lead_blocked",
+  "lead_paused",
+  "lead_not_ready"
 ]

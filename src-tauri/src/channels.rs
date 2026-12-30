@@ -60,7 +60,7 @@ const MAX_THREAD_NAME: usize = 60;
 const MAX_SHARED_THREADS: usize = 200;
 
 /// The time a message was written in private, when which one isn't known: nobody's but the host's.
-const UNKNOWN: usize = usize::MAX;
+pub const UNKNOWN: usize = usize::MAX;
 
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -196,6 +196,15 @@ impl Saved {
             .filter(|c| (self.private.get(&c.id)).is_some_and(|p| p.since.is_some()))
             .map(|c| c.id.clone())
             .collect()
+    }
+}
+
+impl Ended {
+    /// No time that is known of: `save` puts it first for a channel that was open, in case a Yoke
+    /// that kept no record had it private.
+    fn allowed_for(&self) -> bool {
+        let nobody = self.people.as_ref().is_some_and(Vec::is_empty);
+        nobody && (self.from, self.to) == (0, 0) && self.coming.is_empty()
     }
 }
 
@@ -530,6 +539,20 @@ impl Written {
             channel: c,
             nth,
             people,
+        })
+    }
+
+    /// The `nth` time channel `c` was private, or when that isn't known its only one; `UNKNOWN`
+    /// when there was more than one. None when it never was.
+    pub fn held<'a>(&'a self, c: &'a Channel, nth: Option<usize>) -> Option<Spell<'a>> {
+        let Some(p) = self.0.get(&c.id) else {
+            return self.now(c);
+        };
+        let nth = nth.or(p.only()).unwrap_or(UNKNOWN);
+        Some(Spell {
+            channel: c,
+            nth,
+            people: p.people(nth),
         })
     }
 }
@@ -1568,7 +1591,8 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
 /// private then, the `nth` time, so it stays its people's though the channel is open, or for
-/// others, by now. When that isn't known, and there was more than one, it is nobody's.
+/// others, by now. When that isn't known, and there was more than one, it is nobody's; one never
+/// private is everyone's.
 pub fn place_held(
     dir: &Path,
     project: &str,
@@ -1580,22 +1604,36 @@ pub fn place_held(
     if let (Some(message), Some(channel), true) = (&message, channel, private) {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
-        let p = saved.private.entry(channel.into()).or_default();
-        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
-        save(dir, project, &saved)?;
+        if let Some(p) = saved.private.get_mut(channel) {
+            p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
+            save(dir, project, &saved)?;
+        }
     }
     Ok(message)
 }
 
-/// The one time `channel` was private, if there was only one and that can be read.
-pub fn only_spell(dir: &Path, project: &str, channel: &str) -> Option<usize> {
+/// The one time `channel` was private, if there was only one and that can be read. `keyed` when it
+/// had keys the first time, so that wasn't only allowed for by `save`.
+pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Option<usize> {
     let saved = load(dir, project).ok()?;
     match saved.private.get(channel) {
-        Some(p) => p.only(),
+        Some(p) => {
+            (p.only()).or((!keyed && p.last() == 1 && p.ended[0].allowed_for()).then_some(1))
+        }
         None => (saved.channels.iter())
             .any(|c| c.id == channel && c.people.is_some())
             .then_some(0),
     }
+}
+
+/// Whether `channel` is private and was never known to be open, so whatever waits in it counts as
+/// written in private, though the Yoke that held it noted nothing of that. So when it can't be read.
+pub fn always_private(dir: &Path, project: &str, channel: &str) -> bool {
+    load(dir, project).map_or(true, |saved| {
+        let from_the_start = |p: &Private| p.since == Some(0) && p.ended.is_empty();
+        saved.private.get(channel).is_none_or(from_the_start)
+            && (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some())
+    })
 }
 
 /// Forget the project's channels, and their log, with the project.
