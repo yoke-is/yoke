@@ -37,7 +37,10 @@ vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function
 
 const card = () => document.querySelector<HTMLElement>(".person-card");
 const send = (el: Element, type: string, init: PointerEventInit = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", ...init }));
-const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", init);
+let x = 0;
+const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", { clientX: ++x, ...init });
+/** `el` comes under a pointer that lies still. */
+const under = (el: Element) => send(el, "pointerover", { clientX: x });
 const key = (el: Element, k: string, init: KeyboardEventInit = {}) => {
   const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
   el.dispatchEvent(e);
@@ -129,6 +132,24 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
     over(words);
     over(pill, { buttons: 1 });
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("waits for the pointer to move when the name came under it, unless it was only drawn again", () => {
+    const { pill, words } = line(sam);
+    over(words);
+    under(pill);
+    rest();
+    expect(card()).toBeNull();
+    send(pill, "pointermove", { clientX: ++x });
+    const again = line(sam).pill;
+    under(again);
+    rest();
+    under(again);
+    rest();
+    expect(card()).not.toBeNull();
+    under(line(ana, 300).pill);
     rest();
     expect(card()).toBeNull();
   });

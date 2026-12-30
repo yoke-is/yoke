@@ -9,6 +9,7 @@ import { h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { overlaps, placeCard, type Box } from "../personCardLogic";
 import { memberAvatar, photoAt } from "../photos";
+import { pointer } from "../pointerMoved";
 import { ownPhoto } from "../profile";
 import { factsIn, isViewer, messageButton, named } from "./personPanel";
 import { messageTarget, personOf } from "./personPill";
@@ -53,6 +54,8 @@ let shown: Shown | null = null;
 let growing: ResizeObserver | null = null;
 let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
 let leaving: ReturnType<typeof setTimeout> | null = null;
+/** A name has come under a still pointer: its card waits for the pointer to move. */
+let cameUnder = false;
 /** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
 let quiet: string | null = null;
 /** What last took the focus. It names an element a redraw has since taken off the page, which the page no
@@ -208,6 +211,7 @@ function leave() {
 }
 
 function pointerOver(e: PointerEvent) {
+  cameUnder = false;
   if (e.pointerType === "touch" || e.buttons) return;
   const onCard = !!shown && e.target instanceof Node && shown.el.contains(e.target);
   if (shown) shown.el.dataset.over = String(onCard);
@@ -218,8 +222,10 @@ function pointerOver(e: PointerEvent) {
   const name = nameAt(e.target);
   if (name) {
     elsewhere(name.pill);
-    if (shown && name.pill !== shown.pill) leave();
-    want(name.pill, name.beside, false);
+    // Already rested on, it may only have been drawn again.
+    cameUnder = !pointer.moved && name.pill !== shown?.pill && (!opening || keyOf(opening.pill) !== keyOf(name.pill));
+    if (cameUnder || (shown && name.pill !== shown.pill)) leave();
+    if (!cameUnder) want(name.pill, name.beside, false);
   } else {
     leave();
     quiet = null;
@@ -299,6 +305,7 @@ function typed() {
 
 export function installPersonCard(): void {
   document.addEventListener("pointerover", pointerOver);
+  document.addEventListener("pointermove", (e) => { if (cameUnder) pointerOver(e); });
   document.documentElement.addEventListener("pointerleave", leave);
   document.addEventListener("pointerdown", press, true);
   document.addEventListener("focusin", focusIn);

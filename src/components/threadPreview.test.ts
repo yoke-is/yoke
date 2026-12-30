@@ -47,7 +47,7 @@ const key = (k: string, on: EventTarget = document.body) => {
   return e;
 };
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
+const rest = async (root = "a") => { pointer("pointerover", bar(root), { clientY: 1 }); pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
 const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
 
 /** Lay the replies out, which happy-dom doesn't: each `tall(text)` high, in a list `room` high. */
@@ -108,6 +108,14 @@ describe("the preview of a thread", () => {
     await wait(600);
     expect(card()).toBeNull();
     pointer("pointerenter", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("doesn't open on a line that came under a still pointer", async () => {
+    await start();
+    pointer("pointerover", bar());
+    pointer("pointerenter", bar());
     await wait(600);
     expect(card()).toBeNull();
   });

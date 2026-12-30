@@ -2,6 +2,7 @@
 // they don't all fit. It lies over the window, outside the chat, so the chat doesn't move for it, and
 // looking at it doesn't mark the thread read.
 import { h, type Child } from "../dom";
+import { pointer } from "../pointerMoved";
 import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
 import "./threadPreview.css";
@@ -49,10 +50,7 @@ document.addEventListener("pointerdown", () => {
   tabbing = false;
   clearTimeout(resting);
 }, true);
-/** Where the pointer was last seen. */
-let pointer = { x: 0, y: 0 };
 for (const type of ["pointermove", "pointerover"] as const) document.addEventListener(type, (e) => {
-  pointer = { x: e.clientX, y: e.clientY };
   // Not by the line's own pointerleave: one that a redraw put under the pointer may not get it.
   const on = e.target instanceof Element ? e.target.closest<HTMLElement>(".thread-bar") : null;
   if (dismissed?.by === "pointer" && on?.dataset.focusKey !== dismissed.key) dismissed = null;
@@ -90,7 +88,7 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
       if (now && restsOn(now, by) && inView(now) && !source.shown() && !covered(now)) show(now, source, by);
     }, REST_MS);
   };
-  const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons) rest("pointer"); };
+  const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons && pointer.moved) rest("pointer"); };
   line.addEventListener("pointerenter", pointed);
   line.addEventListener("pointermove", pointed);
   line.addEventListener("pointerleave", () => {
