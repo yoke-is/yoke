@@ -27,7 +27,7 @@ function notice(message: string, role = "alert") {
 function browserFile(args: Record<string, unknown>) {
   return typeof args.png === "string"
     ? saveFile(String(args.name), Uint8Array.from(atob(args.png), c => c.charCodeAt(0)), "image/png")
-    : saveFile(String(args.name), String(args.scene ?? ""), "application/json");
+    : saveFile(String(args.name), String(args.scene ?? ""), String(args.type ?? "application/json"));
 }
 
 function saveFile(name: string, body: BlobPart, type: string) {
@@ -134,6 +134,7 @@ async function bootWeb() {
       }
       case "canvas_export": return browserFile(args) as T;
       case "picture_download": return pictureFiles(args.pictures as { name: string; data: string }[]).map(f => saveFile(f.name, f.bytes, f.type)) as T;
+      case "calendar_open": return browserFile({ name: "event.ics", scene: args.text, type: "text/calendar" }) as T;
       case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         showCount(args.count);
