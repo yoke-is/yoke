@@ -6,7 +6,18 @@ export interface BrowserSharedItem {
   id: string;
 }
 
-export const SHARED_ITEM_AFTER_SIGN_IN = "yoke.web.pendingSharedItem";
+const SHARED_ITEM_AFTER_SIGN_IN = "yoke.web.pendingSharedItem";
+
+export function keepSharedItem(session: Pick<Storage, "setItem">, item: BrowserSharedItem) {
+  session.setItem(SHARED_ITEM_AFTER_SIGN_IN, sharedItemFragment(item));
+}
+
+/** The shared item someone opened before signing in, taken from the tab. */
+export function takeKeptSharedItem(session: Pick<Storage, "getItem" | "removeItem">): BrowserSharedItem | null {
+  const kept = session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
+  session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
+  return parseSharedItem(kept);
+}
 
 export function parseSharedItem(fragment: string | null): BrowserSharedItem | null {
   if (!fragment || fragment.length > 256) return null;

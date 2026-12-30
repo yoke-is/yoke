@@ -36,8 +36,17 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(45);
 
 /// After `node.replace` answers `replacing: true`, the node takes no `agent.start` for this long,
 /// so the app can install a newer node in its place. If it hasn't by then, starts are taken again.
-/// `replacing: false` means something still runs on the node, which goes on as before.
+/// `replacing: false` means something still runs on the node, which goes on as before. The app asks
+/// again just before it takes the old node down, so the time runs through that step however long
+/// the install took, and `node.replace` with `cancel: true` takes starts again at once when the
+/// install stops short.
 pub const REPLACING_FOR: Duration = Duration::from_secs(30);
+
+/// What a node answers a method it doesn't know. Every node since the first says it in these
+/// words, so the app can tell a node too old for a method from one that refuses it.
+pub fn not_taken(method: &str) -> String {
+    format!("This Mac's Yoke node doesn't take {method:?}.")
+}
 
 /// The longest line the node reads: a longer one gets an error and ends the connection. It
 /// doesn't apply to what the node writes; an event carries a whole reply, so a client reads
@@ -120,9 +129,13 @@ pub struct Machine {
 /// The default of [`Machine::stop_grace_secs`].
 pub const STOP_GRACE_SECS: u64 = 5;
 
-/// Why `agent.stop` fails: some of the agent's processes outlived the stop. The app shows it after
-/// "NAME didn't stop: ", so it reads as the rest of that sentence.
-pub const STILL_RUNNING: &str = "some of its processes are still running.";
+/// Why `agent.stop` fails: some of the agent's processes outlived the stop, or this Mac's couldn't
+/// be listed to tell. The app shows it after "NAME didn't stop: ", so it reads as the rest of that
+/// sentence.
+pub const STILL_RUNNING: &str = "some of its processes may still be running.";
+
+/// [`STILL_RUNNING`] as a node from an older Yoke says it.
+pub const STILL_RUNNING_BEFORE: &str = "some of its processes are still running.";
 
 impl Machine {
     /// `Ok(None)` when there is no `machine.json`.

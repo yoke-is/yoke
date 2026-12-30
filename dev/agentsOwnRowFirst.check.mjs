@@ -22,7 +22,7 @@ try {
   const heads = await panel.locator('ul.agents > .owner-head .owner-name').allTextContents();
   console.log({ heads });
   assert.equal(heads[0], 'You', "the guest's own row comes first");
-  assert.ok(heads.includes('DROdio'), "the host's agents keep their own row");
+  assert.ok(heads.includes('DROdio'), "the owner's agents keep their own row");
   assert.deepEqual(errors, []);
   console.log('agentsOwnRowFirst: ok');
 } finally {

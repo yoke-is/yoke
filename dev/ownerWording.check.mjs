@@ -1,5 +1,5 @@
-// Headless look at an invited person's window: the person who runs the project is named the
-// project owner, and an Owner, invited or not, is who may steer. For each invited role it reads the
+// Headless look at an invited person's window: the person who runs the project is called by
+// name, and an Owner, invited or not, is who may steer. For each invited role it reads the
 // app bar, the Library note and the steer refusal; then the task drawer and an Owner's people list.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/ownerWording.check.mjs OUT_DIR
 // check-ui sets SHOT_TAG (after, then before); the before run only takes pictures.
@@ -18,11 +18,11 @@ const open = async (query) => {
   await page.locator('html[data-mock-ready]').waitFor();
   return { page, errors };
 };
-const role = { owner: 'Owner', collaborator: 'Collaborator', viewer: 'Viewer' };
+const role = { owner: 'Admin', collaborator: 'Collaborator', viewer: 'Viewer' };
 const kept = {
-  owner: "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items.",
-  collaborator: "Kept on the project owner's Mac. What you add is saved there under your name.",
-  viewer: "Kept on the project owner's Mac.",
+  owner: "Kept on DROdio's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items.",
+  collaborator: "Kept on DROdio's Mac. What you add is saved there under your name.",
+  viewer: "Kept on DROdio's Mac.",
 };
 try {
   for (const access of ['owner', 'collaborator', 'viewer']) {
@@ -30,7 +30,7 @@ try {
     const bar = page.locator('.app-bar .meta');
     await bar.waitFor();
     await page.locator('.app-bar').screenshot({ path: `${out}/bar-${access}-${tag}.png` });
-    if (check) assert.equal(await bar.textContent(), `The project owner's AD · you're Sam, ${role[access]}`);
+    if (check) assert.equal(await bar.textContent(), `You're Sam, ${role[access]}`);
     if (access === 'collaborator') {
       const box = page.locator('.composer-wrap .vc-text');
       await box.click();
@@ -39,7 +39,7 @@ try {
       await box.press('Alt+Enter');
       await page.waitForTimeout(500);
       await page.locator('.composer-wrap').screenshot({ path: `${out}/steer-${access}-${tag}.png` });
-      if (check) assert.match(await page.locator('body').textContent(), /Only an Owner can steer an agent\./);
+      if (check) assert.match(await page.locator('body').textContent(), /Only an Admin can steer an agent\./);
     }
     await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
     const note = page.locator('main.library .lib-guest');
@@ -62,9 +62,9 @@ try {
     await page.locator('.drawer').screenshot({ path: `${out}/drawer-${tag}.png` });
     if (check) {
       const text = await page.locator('.drawer').textContent();
-      assert.match(text, /Only the project owner can start this task\./);
-      assert.match(text, /Comments stay on the project owner's Mac\./);
-      assert.doesNotMatch(text, /\bthe host\b/);
+      assert.match(text, /Only DROdio can start this task\./);
+      assert.match(text, /Comments stay on DROdio's Mac\./);
+      assert.doesNotMatch(text, /\bthe (?:host|(?:project )?owner)\b/);
       assert.deepEqual(errors, []);
     }
     await page.close();

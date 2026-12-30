@@ -3,11 +3,13 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import { closeX } from "./closeX";
+import { browserGuest } from "../platform";
 
 type Preview = { version: string; os: string; diagnostics: string };
 type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; url: string | null; error: string };
 
 export const EMAIL_KEY = "yoke.report.email";
+export const SUPPORT_URL = "https://yoke.is/support/";
 const ERRORS: Record<string, string> = {
   invalid_email: "That doesn't look like a complete email address.",
   subject_and_message_required: "Add a subject and say what happened.",
@@ -22,7 +24,11 @@ export const errorText = (e: unknown) => {
 
 let state: State | null = null;
 
+// The web app can't collect diagnostics or send a report, so there it opens the support form on
+// yoke.is in a new tab. It opens straight from the click (not through the bridge's open_url, which
+// awaits first) so the browser counts it as the person's own and doesn't block it.
 export function openReport() {
+  if (browserGuest) return void window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
   if (state) return;
   const s: State = { el: build(), preview: null, sending: false, url: null, error: "" };
   state = s;

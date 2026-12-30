@@ -9,6 +9,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown) => {
   return null;
 });
 vi.mock("../app", () => ({ call, render: vi.fn() }));
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), clear: () => store.clear() });
 
@@ -116,5 +118,20 @@ describe("report a problem", () => {
     expect(mod.escapeReport()).toBe(true);
     expect(mod.reportModal()).toBeNull();
     expect(mod.escapeReport()).toBe(false);
+  });
+
+  it("in the web app, opens yoke.is/support in a new tab instead of a form it couldn't send", async () => {
+    const opened = vi.spyOn(window, "open").mockReturnValue(null);
+    platform.browserGuest = true;
+    try {
+      const mod = await import("./reportProblem");
+      mod.openReport();
+      expect(opened.mock.calls).toEqual([["https://yoke.is/support/", "_blank", "noopener,noreferrer"]]);
+      expect(mod.reportModal()).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      platform.browserGuest = false;
+      opened.mockRestore();
+    }
   });
 });

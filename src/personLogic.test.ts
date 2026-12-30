@@ -12,7 +12,7 @@ describe("personFacts", () => {
 
   it("gives an invited person's role and photo from the room's members", () => {
     expect(personFacts({ id: "m1", name: "Sam B", role: "guest" }, [sam], null))
-      .toEqual({ name: "Sam", role: "Owner, invited", photo: "https://img.clerk.com/sam", note: null });
+      .toEqual({ name: "Sam", role: "Admin, invited", photo: "https://img.clerk.com/sam", note: null });
     expect(personFacts({ id: "m1", name: "Sam", role: "guest" }, [{ ...sam, role: "viewer", admitted: false }], null))
       .toMatchObject({ role: "Viewer, invited", note: "Waiting to be let in." });
   });

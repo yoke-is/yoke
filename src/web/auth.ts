@@ -10,6 +10,9 @@ import type { UiError } from "../logic";
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
 const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
+/** The relay's refusals that left the account as it was; any other server error may have come part-way. */
+const NOT_BEGUN: unknown[] = ["account_deletion_unavailable", "projects_unavailable", "memory_purge_failed"];
+const UNFINISHED = "Yoke started deleting your account but couldn't finish, and some of it may already be gone. Try again to finish.";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
@@ -199,7 +202,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       /* unreadable: no sign-in started here */
     }
     const p = url.searchParams;
-    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Log in again.");
+    if (!pending || p.get("state") !== pending.state) throw { ...fail("auth", "This sign-in didn't start in this tab. Log in again."), stray: true };
     const code = p.get("code");
     if (!code) throw fail("auth", "Sign-in didn't finish. Log in again.");
     forget();
@@ -276,9 +279,25 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     await mustBe(expected);
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ erases }) });
     if (r.status === 409) throw fail("account", PROJECTS_CHANGED);
-    if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
+    if (!r.ok) {
+      const refused = (await r.json().catch(() => null)) as { error?: unknown } | null;
+      throw fail("account", r.status >= 500 && !NOT_BEGUN.includes(refused?.error) ? UNFINISHED : "Your account couldn't be deleted. Try again.");
+    }
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
     await ended();
+  }
+
+  /** Keep `name` on the account through the relay, which has Clerk change it, as the desktop app's
+   *  Edit profile does; the person this tab shows then carries it. */
+  async function setName(expected: string, name: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "PATCH", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw fail("account", r.status === 429 ? "Too many changes just now. Try again in a minute." : "Your name couldn't be changed. Try another.");
+    const kept = (await r.json().catch(() => null)) as { name?: unknown } | null;
+    const who = await whoIs();
+    if (!who || who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
+    if (typeof kept?.name === "string" && kept.name.trim()) person = { ...who, name: kept.name };
+    return person ?? who;
   }
 
   /** The `auth_*` commands, as the desktop app answers them. */
@@ -291,6 +310,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
       case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);
+      case "auth_set_name": return setName(String(args.expectedUser), args.name);
       case "auth_projects": return ((await read(String(args.expectedUser), "/api/account/projects")) as { projects: unknown }).projects;
       case "auth_project_read": {
         const { project, part } = args as { project: string; part: string };

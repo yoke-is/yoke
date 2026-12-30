@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -8,7 +9,7 @@ const chore = { sha: "c".repeat(40), subject: "CI: cache cargo", files: [".githu
 const bump = { sha: "d".repeat(40), subject: "Release 0.1.7 (#102)", files: ["package.json"] };
 const page = (...shas) => shas.map((s) => `<li class="cl-entry" id="${s.slice(0, 7)}-a-title">`).join("");
 const base = {
-  since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.7", commits: [feat, fix, chore], docsCommits: ["1234567 Docs: board"], featuresExists: true,
+  siteLive: "1".repeat(40), siteMain: "1".repeat(40), since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.7", commits: [feat, fix, chore], docsCommits: ["1234567 Docs: board"], featuresExists: true,
   featuresCommits: ["7654321 Features: board demo"], changelogHtml: page(feat.sha, fix.sha), changelogStrict: true,
 };
 const keys = (r, state) => r.gaps.filter((g) => !state || g.state === state).map((g) => g.key);
@@ -33,7 +34,7 @@ describe("evaluate", () => {
     const r = evaluate(base);
     expect([r.blocked, r.gaps]).toEqual([false, []]);
     expect(r.report).toMatch(/User-visible commits \(2\):\n {2}aaaaaaa Board: drag cards \(#42\)\n {2}bbbbbbb Voice: hold filler/);
-    expect(r.report).toMatch(/Docs changes on yoke-is\/yoke-site \(1\):\n {2}1234567 Docs: board/);
+    expect(r.report).toMatch(/Docs changes live on yoke\.is \(1\):\n {2}1234567 Docs: board/);
     expect(r.report).toMatch(/Release gate passed\./);
   });
 
@@ -41,7 +42,7 @@ describe("evaluate", () => {
     const r = evaluate({ ...base, docsCommits: [], featuresCommits: [] });
     expect(r.blocked).toBe(true);
     expect(keys(r, "blocking")).toEqual(["docs", "features"]);
-    expect(r.report).toMatch(/BLOCKING docs: no docs change on yoke-is\/yoke-site since v0\.1\.6\. Fix it, or rerun with --waive docs="/);
+    expect(r.report).toMatch(/BLOCKING docs: no docs change live on yoke\.is since v0\.1\.6\. Fix it, or rerun with --waive docs="/);
     expect(r.report).toMatch(/RELEASE BLOCKED/);
   });
 
@@ -54,6 +55,18 @@ describe("evaluate", () => {
     expect(keys(none, "blocking")).toEqual(["docs-release"]);
     expect(none.report).toMatch(/BLOCKING docs-release: yoke\.is\/docs no longer says which release it covers/);
     expect(evaluate({ ...base, docsRelease: "0.1.3", waivers: parseWaivers(["docs-release=a hotfix; the docs describe it already"]) }).blocked).toBe(false);
+  });
+
+  it("says which commit yoke.is serves, and that a gap may only need the deploy when main is ahead of it", () => {
+    expect(evaluate(base).report).toContain("yoke.is serves yoke-is/yoke-website at 1111111, its main\n");
+    const r = evaluate({ ...base, siteMain: "2".repeat(40), docsRelease: "0.1.6", docsCommits: [], featuresCommits: [] });
+    expect(r.report).toContain("yoke.is serves yoke-is/yoke-website at 1111111. Its main is at 2222222, which isn't deployed: what is only there doesn't count below\n");
+    expect(keys(r, "blocking")).toEqual(["docs", "docs-release", "features"]);
+    for (const key of ["docs", "docs-release", "features"]) {
+      expect(r.report).toMatch(new RegExp(`BLOCKING ${key}: .*\\. If the fix is already merged to yoke-is/yoke-website, deploy it to yoke\\.is\\. Otherwise fix it, or rerun with --waive ${key}=`));
+    }
+    // Being behind is no gap by itself.
+    expect(evaluate({ ...base, siteMain: "2".repeat(40) }).gaps).toEqual([]);
   });
 
   it("lists a missing changelog entry per commit, and blocks on it while changelog-sync is green", () => {
@@ -96,7 +109,7 @@ describe("evaluate", () => {
   it("skips the Features check until the page exists", () => {
     const r = evaluate({ ...base, featuresExists: false, featuresCommits: [] });
     expect(r.blocked).toBe(false);
-    expect(r.report).toMatch(/Features page: NOT CHECKED/);
+    expect(r.report).toMatch(/Features page: NOT CHECKED: yoke\.is doesn't have public\/features\.html yet/);
   });
 
   it("has nothing to ask of a release with only chores and the version bump", () => {
@@ -264,6 +277,18 @@ describe("relay routes", () => {
     expect(await missingRelayRoutes(["/api/account", "/api/account/projects", "/s/*", "/preview/*"], get)).toEqual(["/api/account/projects", "/preview/*"]);
   });
 
+  // The relay gives a message link without two real ids a bare 404, as the site does for any path.
+  it("knows a live message link route from one production lacks", async () => {
+    const relay = async (path) => {
+      if (!path.startsWith("/m/")) return get(path);
+      const page = messageLinkPage(path.slice(3), null);
+      return { status: page.status, body: await page.text() };
+    };
+    expect(await relay("/m/release-gate")).toEqual(site("/m/release-gate"));
+    expect(await missingRelayRoutes(["/m/*", "/s/*"], relay)).toEqual([]);
+    expect(await missingRelayRoutes(["/m/*", "/s/*"], get)).toEqual(["/m/*"]);
+  });
+
   it("refuses an answer that settles nothing", async () => {
     await expect(missingRelayRoutes(["/api/account"], async (p) => p === "/api/account" ? { status: 503, body: "" } : site(p))).rejects.toThrow("/api/account: HTTP 503");
     await expect(missingRelayRoutes(["/api/account"], async () => ({ status: 200, body: "hi" }))).rejects.toThrow(/expected the site's 404, got HTTP 200/);
@@ -275,5 +300,51 @@ describe("relay routes", () => {
     expect([r.blocked, keys(r, "blocking")]).toEqual([true, ["relay-routes"]]);
     expect(r.report).toMatch(/BLOCKING relay-routes: the relay live on yoke\.is lacks \/api\/account\/projects\. Deploy the relay to production first/);
     expect(evaluate({ ...base, missingRoutes: ["/x"], waivers: parseWaivers(["relay-routes=the app doesn't call it yet"]) }).blocked).toBe(false);
+  });
+});
+
+describe("readDeployed", () => {
+  const answer = (status, body) => async (path) => { expect(path).toBe("/deployed-sha.txt"); return { status, body }; };
+  it("reads the one full sha yoke.is names, and refuses anything else", async () => {
+    expect(await readDeployed(answer(200, "eaace7bff50292ba823606e8fc21776985fcd490\n"))).toBe("eaace7bff50292ba823606e8fc21776985fcd490");
+    await expect(readDeployed(answer(404, ""))).rejects.toThrow("https://yoke.is/deployed-sha.txt: HTTP 404");
+    for (const body of ["", "eaace7b\n", "main", "<html></html>"]) await expect(readDeployed(answer(200, body))).rejects.toThrow(/deployed-sha\.txt: not a full commit sha/);
+  });
+});
+
+describe("readSiteMain", () => {
+  const live = "1".repeat(40), main = "2".repeat(40);
+  const gh = (compare, at = main) => ([, path]) => {
+    if (path === "repos/yoke-is/yoke-website/commits/main") return `${at}\n`;
+    expect(path).toBe("repos/yoke-is/yoke-website/compare/1111111111111111111111111111111111111111...2222222222222222222222222222222222222222");
+    return compare();
+  };
+  it("gives main's commit when yoke.is serves it, or when main is ahead of what yoke.is serves", () => {
+    expect(readSiteMain(gh(() => { throw new Error("nothing to compare"); }, live), live)).toBe("1111111111111111111111111111111111111111");
+    expect(readSiteMain(gh(() => "ahead\n"), live)).toBe("2222222222222222222222222222222222222222");
+  });
+  it("refuses, naming both commits, when main isn't ahead or the two can't be compared", () => {
+    const both = "yoke.is serves yoke-is/yoke-website at 1111111111111111111111111111111111111111, and its main is at 2222222222222222222222222222222222222222: ";
+    for (const status of ["diverged", "behind", "", "null"]) expect(() => readSiteMain(gh(() => `${status}\n`), live)).toThrow(`${both}main must be ahead of what is deployed, but GitHub says it is "${status}"`);
+    expect(() => readSiteMain(gh(() => { throw Object.assign(new Error("failed"), { stderr: "gh: Not Found (HTTP 404)\n" }); }), live)).toThrow(`${both}could not compare them: gh: Not Found (HTTP 404)`);
+  });
+});
+
+describe("readSiteCommits", () => {
+  it("reads yoke-website at the commit it is given, and skips the commit that copied the site in", () => {
+    const asked = [];
+    const gh = (args) => {
+      asked.push(args.find((a) => a.startsWith("repos/")));
+      // gh's --jq output: sha7, how many parents, committer date, subject.
+      return args.some((a) => a.includes("path=public%2Fdocs"))
+        ? "24893411 1 2026-12-22T01:00:56Z Docs and Features page for v0.1.30 (#10)\nc7212f7 0 2026-12-21T16:29:33Z yoke.is website, public copy\n"
+        : "c7212f7 0 2026-12-21T16:29:33Z yoke.is website, public copy\n";
+    };
+    expect(readSiteCommits(gh, "e".repeat(40), "2026-12-21T00:00:00Z", ["public/docs"])).toEqual(["24893411 Docs and Features page for v0.1.30 (#10)"]);
+    expect(readSiteCommits(gh, "e".repeat(40), "2026-12-21T00:00:00Z", ["public/features.html"])).toEqual([]);
+    expect(asked).toEqual([
+      "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Fdocs&per_page=100",
+      "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Ffeatures.html&per_page=100",
+    ]);
   });
 });

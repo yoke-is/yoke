@@ -122,6 +122,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         confirm: Arc::new(yoked::confirm::Owner),
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
+        talks: Mutex::default(),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
@@ -145,6 +146,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let s = shared.clone();
     // process-lifetime: the node's one outbound connection to the project server.
     std::thread::spawn(move || yoked::uplink::uplink_loop(&s, &QUIT));
+    let s = shared.clone();
+    // process-lifetime: ends the agents of tasks stopped or lost, whether or not that connection is up.
+    std::thread::spawn(move || yoked::work::work_loop(&s, &QUIT));
     let s = shared.clone();
     // process-lifetime: the node's data connection, for agent output, apart from the control one.
     std::thread::spawn(move || yoked::data::data_loop(&s, &QUIT));

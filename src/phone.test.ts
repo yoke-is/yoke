@@ -64,13 +64,13 @@ describe("Your phone", () => {
     // Unpaired, then the new code fails: nothing is shown as paired.
     state.failUnpair = false;
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
+      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach Yoke's server" };
       if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
       return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
     });
     pairButton(el).click();
     await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
+    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach Yoke's server"]);
   });
 
   it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
@@ -105,6 +105,8 @@ describe("Your phone", () => {
     expect(decodeURIComponent(img.src)).toBe(`data:image/svg+xml;charset=utf-8,${SVG}`);
     expect(el.querySelector("svg, script")).toBeNull();
     expect(el.innerHTML).not.toContain("secret-room-key");
+    // The iPhone's Camera app reads the code too, but only Yoke's own scanner pairs with it.
+    expect(el.querySelector(".phone-pair")!.textContent).toMatch(/tap Scan the code.*the Camera app can't pair/);
   });
 
   it("makes one code however often Pair is clicked while it's being made", async () => {
@@ -179,12 +181,12 @@ describe("Your phone", () => {
     const el = mount(call);
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(unpairAll(el)).toBeDefined();
-    state.listError = "couldn't reach the relay";
+    expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
+    state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach Yoke's server");
     expect(unpairAll(el)).toBeDefined();
   });
 

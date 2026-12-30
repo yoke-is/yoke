@@ -10,6 +10,7 @@ fn want() -> Want<'static> {
         effort: None,
         resume: None,
         access: Access::Edit,
+        tools: &[],
     }
 }
 
@@ -126,6 +127,74 @@ fn codex_is_refused_what_only_a_person_may_allow() {
     let step = s.read(r#"{"id":7,"method":"item/tool/requestUserInput","params":{}}"#);
     let answer: Value = serde_json::from_str(&step.write[0]).unwrap();
     assert!(answer["error"].is_object() && answer["id"] == 7);
+}
+
+#[test]
+fn codex_asks_the_callers_tools_as_client_declared_ones() {
+    let tools = [Tool {
+        name: "report",
+        description: "Tell them.",
+        input: r#"{"type":"object","required":["text"]}"#,
+    }];
+    let want = Want {
+        tools: &tools,
+        ..want()
+    };
+    let (mut s, open) = opened(&want, json!({}));
+    assert_eq!(
+        open["params"]["dynamicTools"],
+        json!([{"type": "function", "name": "report", "description": "Tell them.",
+                "inputSchema": {"type": "object", "required": ["text"]}}])
+    );
+    s.read(THREAD);
+    let ask = |id: Value, tool: &str| {
+        json!({"id": id, "method": "item/tool/call", "params": {"threadId": "t1", "turnId": "u1",
+               "callId": "c", "namespace": null, "tool": tool, "arguments": {"text": "hi"}}})
+        .to_string()
+    };
+    let parsed = |lines: &[String]| -> Vec<Value> {
+        let v = lines.iter().map(|l| serde_json::from_str(l).unwrap());
+        v.collect()
+    };
+    // JSON-RPC ids may be numbers or text, and each answer carries its call's as it came.
+    for id in [json!(7), json!("7")] {
+        let step = s.read(&ask(id.clone(), "report"));
+        assert!(step.write.is_empty(), "the caller answers: {step:?}");
+        let [Event::Call {
+            id: call,
+            tool,
+            args,
+        }] = &step.events[..]
+        else {
+            panic!("no call: {step:?}");
+        };
+        assert_eq!((call.as_str(), tool.as_str()), ("7", "report"));
+        assert_eq!(args["text"], "hi");
+        assert_eq!(
+            parsed(&s.answer(call, Ok("told".into()))),
+            [json!({"id": id, "result": {"success": true,
+                    "contentItems": [{"type": "inputText", "text": "told"}]}})]
+        );
+        assert!(s.answer(call, Ok("again".into())).is_empty());
+    }
+    // A failed call says why.
+    let step = s.read(&ask(json!(8), "report"));
+    let [Event::Call { id: call, .. }] = &step.events[..] else {
+        panic!("no call: {step:?}");
+    };
+    assert_eq!(
+        parsed(&s.answer(call, Err("full".into()))),
+        [json!({"id": 8, "result": {"success": false,
+                "contentItems": [{"type": "inputText", "text": "full"}]}})]
+    );
+    // A tool it wasn't offered is refused here, without the caller.
+    let step = s.read(&ask(json!(9), "rm"));
+    assert!(step.events.is_empty(), "{step:?}");
+    assert_eq!(
+        parsed(&step.write),
+        [json!({"id": 9, "result": {"success": false,
+                "contentItems": [{"type": "inputText", "text": "\"rm\" isn't a tool here."}]}})]
+    );
 }
 
 #[test]

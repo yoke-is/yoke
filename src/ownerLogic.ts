@@ -6,6 +6,28 @@ export interface AgentOwner {
   user_id?: string | null;
   /** The name is this Mac's account, not a Yoke sign-in. */
   this_mac: boolean;
+  /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
+   *  in src-tauri/src/owners.rs says what proves it). */
+  same_as?: string | null;
+  /** The signed-in person's id, when only a matching name links this account to them and they
+   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  ask?: string | null;
+}
+
+/** The signed-in person. */
+export interface Viewer {
+  user_id: string;
+  /** Their name; empty for an account without one, which goes by its email. */
+  name: string;
+  email?: string;
+}
+
+/** Whether a signed-in owner is the viewer: the same account, or one the core says is an earlier
+ *  account of theirs. A shown name or an email never decides it here. In someone else's project only
+ *  the account says. */
+export function isViewer(o: Pick<AgentOwner, "user_id" | "same_as">, viewer: Viewer | null, guest = false): boolean {
+  if (!o.user_id || !viewer) return false;
+  return o.user_id === viewer.user_id || (!guest && o.same_as === viewer.user_id);
 }
 
 /** "DROdio's agent", marked "this Mac" when nobody was signed in; null when unknown. */
@@ -18,20 +40,20 @@ export function ownerLine(o: AgentOwner | null | undefined): string | null {
 /** The owner line's tooltip: where the name came from. */
 export function ownerTitle(o: AgentOwner, guest = false): string {
   return o.this_mac
-    ? `Owner: ${o.name.trim()}, named from ${guest ? "the host's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
-    : `Owner: ${o.name.trim()}, signed in to Yoke`;
+    ? `${o.name.trim()}'s agent, named from ${guest ? "the owner's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
+    : `${o.name.trim()}'s agent, named from their Yoke sign-in`;
 }
 
 /** Machine location comes from the project, independently of the owner's name source. */
-const place = (host: string, guest: boolean) => host === "local" ? guest ? "the host's Mac" : "this Mac" : host;
+const place = (host: string, guest: boolean) => host === "local" ? guest ? "the owner's Mac" : "this Mac" : host;
 
 /** A local agent's own owner is redundant on a host row, but never on a remote or guest row.
- *  Compare account ids, not display names: two people can share a name. */
-export function rowOwnerLine(o: AgentOwner | null | undefined, host: string, viewer: string | null, guest = false): string | null {
+ *  Compare accounts (`isViewer`), not display names alone: two people can share a name. */
+export function rowOwnerLine(o: AgentOwner | null | undefined, host: string, viewer: Viewer | null, guest = false): string | null {
   const name = o?.name.trim();
   if (!o || !name) return null;
   // A Mac-account name alone does not identify the person who later signs in.
-  const own = o.user_id ? o.user_id === viewer : o.this_mac && !viewer;
+  const own = o.user_id ? isViewer(o, viewer, guest) : o.this_mac && !viewer;
   if (host === "local" && !guest && own) return null;
   return `${name}'s agent · ${place(host, guest)}`;
 }
@@ -68,11 +90,11 @@ export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
 
-/** Whether the viewer owns agents of `o`: by sign-in id, or on the viewer's own Mac an owner named
- *  from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
+/** Whether the viewer owns agents of `o`: by account (`isViewer`), or on the viewer's own Mac an owner
+ *  named from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
  *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
-function own(o: AgentOwner, viewer: string | null, guest: boolean): boolean {
-  return o.user_id ? o.user_id === viewer : o.this_mac && !guest;
+function own(o: AgentOwner, viewer: Viewer | null, guest: boolean): boolean {
+  return o.user_id ? isViewer(o, viewer, guest) : o.this_mac && !guest;
 }
 
 /** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */
@@ -100,7 +122,7 @@ function ownerKey(o: AgentOwner | null | undefined): string {
  *  are one group however their owner was recorded, and come first; then the lead's owner's, then
  *  the rest by name, and agents with no known owner last. A panel that has a single group shows no
  *  header. */
-export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null, guest = false): OwnerGroup<A>[] {
+export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: Viewer | null, guest = false): OwnerGroup<A>[] {
   const keyOf = (o: AgentOwner | null | undefined) => (o && ownerKey(o) && own(o, viewer, guest) ? YOU : ownerKey(o));
   const groups = new Map<string, OwnerGroup<A>>();
   for (const a of agents) {

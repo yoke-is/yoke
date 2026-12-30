@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -503,5 +503,16 @@ describe("rowTask", () => {
     expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
+  });
+});
+
+describe("waitingOnYouLine", () => {
+  const at = (d: number, h: number, min = 0) => new Date(2026, 11, d, h, min).getTime();
+  it("says how many questions wait and since when: the day, or the time for one asked today", () => {
+    const now = at(20, 18);
+    expect(waitingOnYouLine([], now)).toBe("");
+    expect(waitingOnYouLine([{ at: at(18, 9) }, { at: at(19, 9) }, { at: at(20, 9) }], now)).toBe(`Waiting on your answer · 3 questions since ${new Date(at(18, 9)).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+    const today = at(20, 15, 4);
+    expect(waitingOnYouLine([{ at: today }], now)).toBe(`Waiting on your answer · 1 question since ${new Date(today).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
   });
 });

@@ -28,7 +28,7 @@ try {
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-leave.png` });
   // The --base run shows main's words for the before shot, so only the after run checks them.
   if ((process.env.SHOT_TAG ?? 'after') === 'after') {
-    assert.match(text, /To come back, you'd need a secret link the host hasn't revoked, or a new invite\./);
+    assert.match(text, /To come back, you'd need a secret link DROdio hasn't revoked, or a new invite\./);
   }
   assert.deepEqual(errors, []);
   console.log('guestLeaveCopy: ok');

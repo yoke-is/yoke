@@ -30,14 +30,14 @@ export const run = (command, args, env = {}, options = {}) => {
   children.add(child);
   return child;
 };
-const freePort = async () => {
+export const freePort = async () => {
   const probe = createServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
   const { port } = probe.address();
   await new Promise((r) => probe.close(r));
   return port;
 };
-async function until(what, check) {
+export async function until(what, check) {
   for (let i = 0; i < 100; i++) {
     const got = await check().catch(() => undefined);
     if (got) return got;
@@ -135,8 +135,9 @@ export async function endAfter(work) {
   process.exit();
 }
 
-async function check() {
-  const { base, host, guest, start, call } = await localServer();
+/** Two people on different teams share one project through `base`; `start` starts the server, which
+ *  this stops halfway with SIGTERM: what one of them missed meanwhile must reach them on attach-since-N. */
+export async function twoPeopleAcrossRestart({ base, host, guest, start, call }) {
   const attach = async (who, room, since) => {
     const ws = new WebSocket(`${base.replace("http", "ws")}/api/projects/${room}/ws`);
     const got = [];
@@ -180,6 +181,10 @@ async function check() {
   const { members } = await call(guest, "GET", `/api/projects/${room}/members`);
   assert.deepEqual(members.map((m) => [m.name, m.role]), [["Hana Host", "owner"], ["Vera Visitor", "collaborator"]]);
   after.ws.close();
+}
+
+async function check() {
+  await twoPeopleAcrossRestart(await localServer());
   console.log("PASS workerd: two people share one project's tasks, chat and mailbox, and one who was away across a server restart is sent exactly what they missed.");
 }
 

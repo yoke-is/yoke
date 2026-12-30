@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const jobs = {
   jobs: {
@@ -32,7 +32,6 @@ const openProjectTask = vi.hoisted(() => vi.fn());
 vi.mock("./chatTaskPanel", async () => ({ ...(await vi.importActual<typeof import("./chatTaskPanel")>("./chatTaskPanel")), openProjectTask }));
 // The first test imports the whole panel, which a loaded machine can take seconds over.
 vi.setConfig({ testTimeout: 30_000 });
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const names = (el: HTMLElement) => [...el.querySelectorAll(".agent .name")].map((n) => n.textContent);

@@ -1,6 +1,6 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
-import { realPrompts } from "../agentPrompts";
+import { listsPrompts, realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
@@ -10,6 +10,7 @@ import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
+import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
@@ -34,6 +35,12 @@ export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
   return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+}
+
+/** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
+export function handledTaskIds(project: string): Set<string> {
+  const waiting = new Set(pending().map(i => i.source));
+  return new Set([...handsTaskIds(project)].filter(id => !waiting.has(`task/${project}/${id}`)));
 }
 
 /** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
@@ -91,6 +98,7 @@ async function setDone(item: HandsItem) {
 
 /** Leaves the Inbox for a project, as opening anything from it does. */
 function goTo(project: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   select(project);
 }
@@ -116,7 +124,7 @@ export function handsIn(project: string, priority: (task: string | null) => Prio
   void refreshHands();
   const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
   const p = state.projects.find(x => x.id === project);
-  const live = p && realPrompts(p.id).length ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
+  const live = p && listsPrompts(p.id) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
   return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
 }
 
@@ -134,7 +142,7 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
   });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => handsRow(item, priority(item.project, taskOf(item))));
-  const live = state.projects.flatMap(p => realPrompts(p.id).length && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const live = state.projects.flatMap(p => listsPrompts(p.id) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !error) return null;
   // The count is what the filter shows.
