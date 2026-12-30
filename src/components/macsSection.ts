@@ -1,4 +1,4 @@
-// Settings' Macs: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
+// Settings → Macs, the other Macs that run agents: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
 // with Yoke's node, Add a Mac and Forget this Mac. Read when Settings opens and every few seconds
 // while it stays open.
 import { button, h } from "../dom";
@@ -6,6 +6,9 @@ import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { busy, machineLine, type Action, type Machine, type MachineRows } from "../machinesLogic";
 import { workerSetup, workerSetupShown, type AddOnMac } from "./workerSetup";
+
+/** This part's heading, which Add agents opens Settings at. */
+export const OTHER_MACS = "Other Macs that run agents";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -207,7 +210,7 @@ export function macsSection(call: Call, records?: MacRecords, addOnMac?: AddOnMa
   void read();
   const timer = setInterval(() => void read(), EVERY_MS);
   return {
-    element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
+    element: h("section", { class: "macs-section" }, h("h3", {}, OTHER_MACS), list, add, steps),
     stop: () => {
       stopped = true;
       if (expandSetup === expand) expandSetup = null;

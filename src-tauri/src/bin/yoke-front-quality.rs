@@ -1,7 +1,7 @@
 //! Runs the front line's instructions over a set of messages with known right decisions, on one
 //! model, to choose the model and to check a change to the instructions. The set is real chat, so
 //! it is never in this repository: name its file. Each message goes to the model on this Mac's own
-//! Claude Code sign-in and spends its usage.
+//! Claude Code sign-in and spends its usage, even from a shell set up for another account.
 //! Run: yoke-front-quality CASES.jsonl MODEL OUT.jsonl [AT_ONCE]
 //!
 //! It prints how many decisions were right, every approval or work request marked ANSWER, and how
@@ -26,6 +26,7 @@ use yoke_lib::instant::said::{
     hear, shown, turn, Heard, Roster, Said, Who, EFFORT, INSTRUCTIONS, VERSION,
 };
 use yoke_lib::instant::scope::Writer;
+use yoke_lib::instant::session::this_macs_own;
 use yoke_lib::instant::settle::{settle, Addressed, Incoming, Settled};
 use yoke_lib::instant::steps::Line;
 
@@ -270,6 +271,7 @@ fn shows(heard: &Heard) -> bool {
 fn run(adapter: &dyn Adapter, model: &str, id: &str, message: &str) -> Result<Ran, String> {
     let dir = tempfile::tempdir().map_err(text)?;
     let folder = dir.path().canonicalize().map_err(text)?;
+    let login = this_macs_own();
     let want = Want {
         id,
         name: id,
@@ -283,7 +285,7 @@ fn run(adapter: &dyn Adapter, model: &str, id: &str, message: &str) -> Result<Ra
         system: Some(INSTRUCTIONS),
         partial: true,
         unsaved: true,
-        login: None,
+        login: Some(&login),
     };
     let launch = adapter.launch(&folder, &want)?;
     let session = Session::new(adapter.protocol(&want));

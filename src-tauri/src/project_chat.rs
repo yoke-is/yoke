@@ -1316,6 +1316,18 @@ fn corrected_post(text: &str) -> Option<&str> {
     Some(of)
 }
 
+/// For a reviewer's edit, how a delete's line names it, and how one names what it corrects.
+pub(crate) fn edit_lines(e: &Event) -> Option<(String, String)> {
+    match e {
+        Event::Reply { id, file, text, .. } => {
+            let of = corrected_reply(text)?;
+            Some((answer_line(id, file), answer_line(id, of)))
+        }
+        Event::Posted { id, text, .. } => Some((id.clone(), corrected_post(text)?.to_string())),
+        _ => None,
+    }
+}
+
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
