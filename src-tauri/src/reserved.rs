@@ -29,7 +29,9 @@ impl Reserved {
     }
 
     pub(crate) fn read_within(b: &KitchenBridge, host: &str, timeout: Duration) -> Result<Self> {
-        let out = b.run_script_within(host, LIST, timeout)?;
+        let out = b
+            .run_script_until(host, LIST, timeout, &|| false)?
+            .expect("never cancelled");
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "Which agents are reserved for one person can't be read: {}",

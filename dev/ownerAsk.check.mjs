@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  for (const [colorScheme, width, mac] of [['light', 1280], ['dark', 1280], ['light', 760], ['light', 760, 'mac']]) {
+  for (const [colorScheme, width, mac] of [['light', 1280], ['dark', 1280], ['light', 760], ['light', 760, 'mac'], ['light', 1280, 'mac']]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, deviceScaleFactor: 2, colorScheme });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -30,8 +30,23 @@ try {
     await shot('yes');
     await press('Undo');
     await says(asked);
+    // The person each agent is listed under: the last header above its row.
+    const under = (name) => page.locator('ul.agents > .owner-head, ul.agents > .agent').evaluateAll((els, name) => {
+      let head = -1;
+      for (const el of els) {
+        if (el.classList.contains('owner-head')) head++;
+        else if (el.querySelector('.name')?.textContent.trim() === name) return head;
+      }
+      return null;
+    }, name);
+    if (mac && width === 1280) assert.equal(await under('hazel'), 0, "until an answer they are listed with the person's own");
     await press('No');
     await says("Yoke won't ask about them again.");
+    if (mac && width === 1280) {
+      await page.waitForFunction(() => [...document.querySelectorAll('ul.agents > .agent .name')].some((el) => el.textContent.trim() === 'hazel'));
+      assert.ok(await under('hazel') > 0, "after a no they are listed apart from the person's own");
+    }
+    await shot('no');
     await press('OK');
     await bar.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
