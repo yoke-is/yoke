@@ -463,7 +463,8 @@ export class CanvasRoom {
       for (const [doc, d] of [...this.dropped]) {
         if (this.checker === undefined) return;
         if (Date.now() < d.at || !this.dropped.has(doc)) continue;
-        const e: unknown = await this.open(doc).then(() => null, (x: unknown) => x);
+        // Stop refuses the stamp but not the reads `open` makes, so with everything stopped nothing is read.
+        const e: unknown = await this.stamp!(doc).then(() => this.open(doc)).then(() => null, (x: unknown) => x);
         if (e instanceof NotOnTask) {
           this.dropped.delete(doc);
           this.lost.delete(doc);
