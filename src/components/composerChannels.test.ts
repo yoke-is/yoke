@@ -315,6 +315,61 @@ describe("spoken words, when their channel goes", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(went()).toEqual([]);
   });
+  describe("after ⌥↩", () => {
+    const steer = () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    const how = () => sends.map((s) => [s.text, (s as { steer?: boolean }).steer ? "steered" : "sent"]);
+    const took = async (a: Send) => ({ type: "sent", id: "m1", at: Date.now(), text: a.text, to: "p", label: "Builder", cook: "codex-1" });
+    beforeEach(async () => {
+      app.state.role = "host";
+      app.state.joined = [];
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "codex-1", role: "eng", state: "busy", active: "t9" }] }]]);
+      panel.channelsOf("p");
+      await vi.advanceTimersByTimeAsync(10);
+      panel.choose("p", "general");
+      answer = took;
+    });
+    afterEach(() => void (app.state.status = new Map()));
+
+    /** One message on its way, and a steer pressed behind it. */
+    const steerBehindOne = async () => {
+      let end!: { ok: () => void; fail: () => void };
+      answer = (a) => new Promise((ok, no) => (end = { ok: () => ok(took(a)), fail: () => no({ kind: "failed", message: "The disk is busy." }) }));
+      type("@codex-1 first");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      type("@codex-1 use the v2 API");
+      steer();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([["@codex-1 first", "sent"]]);
+      answer = took;
+      return end;
+    };
+    it("still steers once the message ahead of it has gone", async () => {
+      (await steerBehindOne()).ok();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([["@codex-1 first", "sent"], ["use the v2 API", "steered"]]);
+    });
+    it("Auto-send queues the words when the message ahead of it failed", async () => {
+      (await steerBehindOne()).fail();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(box().value).toBe("@codex-1 first @codex-1 use the v2 API");
+      say(words);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(how().slice(1)).toEqual([[`@codex-1 first @codex-1 use the v2 API ${words}`, "sent"]]);
+    });
+    it("Auto-send queues the words when ⌥↩ was held until a channel was chosen", async () => {
+      panel.choose("p", "c1");
+      type("@codex-1 use the v2 API");
+      panel.showChannel("p", "general");
+      steer();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(how()).toEqual([]);
+      pick("general");
+      say(words);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(how()).toEqual([[`@codex-1 use the v2 API ${words}`, "sent"]]);
+    });
+  });
   it("said just before a jump and heard after it, they are for where they were said", async () => {
     hear!({ type: "speaking", speaking: true } as VoiceEvent);
     hear!({ type: "speaking", speaking: false } as VoiceEvent);
@@ -1150,15 +1205,49 @@ describe("content written in more than one channel, or after the chat moved", ()
       mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
       preview: async () => new Blob(["picture"]),
     }));
+    const started = (await import("./channelsPanel")).currentChannel("p");
     document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
     await flush();
     change({ text: scene, empty: false });
     jump("m9");
+    expect((await import("./channelsPanel")).currentChannel("p")).not.toBe(started);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
-    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
-    expect(asks()).toContain("for secret");
-    await enter();
-    expect(went()).toEqual([]);
+    // It goes in the channel it was started in.
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), started]]));
+    await vi.waitFor(() => expect(document.querySelector(".inline-sketch")).toBeNull());
+    const { currentChannel } = await import("./channelsPanel");
+    expect(currentChannel("p")).toBe(started);
+    expect(asks()).toBe("");
+  });
+
+  it("a sketch whose channel goes while it is open names no channel, and Attach moves the chat nowhere", async () => {
+    const { useCanvasAdapter } = await import("./attachments");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({
+      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
+      preview: async () => new Blob(["picture"]),
+    }));
+    const started = (await import("./channelsPanel")).currentChannel("p");
+    document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
+    await flush();
+    change({ text: scene, empty: false });
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
+    jump("m9");
+    app.state.joined = [view([general])];
+    draw();
+    const { currentChannel } = await import("./channelsPanel");
+    const shown = currentChannel("p");
+    expect(shown).not.toBe(started);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".inline-sketch")).toBeNull());
+    expect(currentChannel("p")).toBe(shown);
+    expect(asks()).toContain("secret is gone");
+    expect(document.activeElement).toBe(box());
   });
 
   it("⌥Enter steers nobody once the channel is gone", async () => {
@@ -1282,6 +1371,11 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
     await flush();
   };
+  /** Press Send to chat where there is nothing to ask: it goes at once. */
+  const sendNow = async () => {
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toHaveLength(1));
+  };
   const attach = async () => {
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
@@ -1293,7 +1387,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
   });
 
-  it("drawn in a private channel and kept, waits for a choice when the chat opens on General", async () => {
+  it("drawn in a private channel and kept, goes there when sent from General", async () => {
     panel.choose("p", "c1");
     await canvas();
     change({ text: scene, empty: false });
@@ -1302,13 +1396,13 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     expect(panel.currentChannel("p")).toBe("general");
     await canvas();
-    await attach();
-    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
-    await enter();
-    expect(went()).toEqual([]);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), "c1"]]));
+    expect(panel.currentChannel("p")).toBe("c1");
   });
 
-  it("an invited person's, drawn in a private channel and kept, waits for a choice when the chat opens on General", async () => {
+  it("an invited person's, drawn in a private channel and kept, goes there when sent from General", async () => {
     app.state.role = "guest";
     app.state.joined = [view([general, secret, other])];
     await launch();
@@ -1320,10 +1414,10 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     expect(panel.currentChannel("p")).toBe("general");
     await canvas();
-    await attach();
-    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
-    await enter();
-    expect(went()).toEqual([]);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), "c1"]]));
+    expect(panel.currentChannel("p")).toBe("c1");
   });
 
   it("a past sketch asks where it goes, whatever was open before it and wherever the chat is", async () => {
@@ -1339,7 +1433,9 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await flush();
       expect(keptSketch, `${before}, ${on}`).toMatchObject({ note: "Secret plan" });
       expect(keptSketch, `${before}, ${on}`).not.toHaveProperty("channel");
+      expect(document.querySelector(".sketch-place")!.textContent, `${before}, ${on}`).toBe("");
       await attach();
+      expect(panel.currentChannel("p"), `${before}, ${on}`).toBe(on);
       expect(asks(), `${before}, ${on}`).toBe(unknown);
       await enter();
       expect(went(), `${before}, ${on}`).toEqual([]);
@@ -1466,6 +1562,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await launch();
       await canvas();
       expect(await kept()).toEqual({ drawn: { channel: "general" }, message: "m1" });
+      // Words already there keep the sketch in the box, still to be edited.
+      type("Before the map, ");
       await attach();
       const again = await import("./attachments");
       await again.editSketch(p as never, id, "Map");
@@ -1483,6 +1581,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     try {
       panel.choose("p", "c1");
       draw();
+      type("Before the map, ");
       await canvas();
       change({ text: scene, empty: false });
       await attach();
@@ -1546,6 +1645,19 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asks()).toBe("");
   });
 
+  it("a sketch in a thread's box names that thread's channel, not where it was drawn, and attaching it doesn't leave the thread", async () => {
+    keptSketch = { scene, note: "Move the logo", channel: "c1" };
+    await launch();
+    app.render.mockImplementation(() => document.body.replaceChildren(composer.composer(p as never, "t1")));
+    app.render();
+    await flush();
+    await canvas();
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for a thread in #General");
+    await attach();
+    expect(panel.currentChannel("p")).toBe("general");
+    expect(asks()).toContain("for secret");
+  });
+
   it("a past sketch asks nothing in a project that only ever had one channel", async () => {
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
@@ -1558,9 +1670,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Logo"));
     await flush();
-    await attach();
+    await sendNow();
     expect(asks()).toBe("");
-    await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
 
@@ -1570,9 +1681,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     keptSketch = { scene, note: "Move the logo" };
     await launch(true);
     await canvas();
-    await attach();
+    await sendNow();
     expect(asks()).toBe("");
-    await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
 
@@ -1632,6 +1742,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       keptSketch = { scene, note: "Move the logo" };
       await launch(true);
       await canvas();
+      // Beside a message being written, it waits for Send.
+      type("Look at this");
       await attach();
       expect(asks()).toBe("");
       app.state.joined = [];
@@ -1785,5 +1897,35 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asks()).toBe("");
     await enter();
     expect(went()).toEqual([["Our secret", "c1"]]);
+  });
+});
+
+describe("a channel's row", () => {
+  const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+  const both = () => document.body.replaceChildren(panel.channelsPanel(p as never, [], new Set()), composer.composer(p as never));
+
+  it("opens the channel with the caret in the message box, which names it", async () => {
+    app.render.mockImplementation(both);
+    both();
+    expect(box().placeholder).toContain("in #secret");
+    row("general").click();
+    expect([document.activeElement === box(), box().placeholder.split(" — ")[0]]).toEqual([true, "Message AD in #General"]);
+    type("Hello all");
+    await enter();
+    expect(went()).toEqual([["Hello all", "general"]]);
+  });
+
+  it("leaves the caret alone on a touch screen, where it would bring up the keyboard", () => {
+    app.render.mockImplementation(both);
+    both();
+    const real = window.matchMedia;
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)" }));
+    try {
+      row("general").click();
+      expect(document.activeElement === box()).toBe(false);
+      expect(box().placeholder).toContain("in #General");
+    } finally {
+      vi.stubGlobal("matchMedia", real);
+    }
   });
 });

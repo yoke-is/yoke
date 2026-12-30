@@ -124,23 +124,26 @@ try {
   await snapshot.click();
   await page.getByText("Couldn't keep Secret plan.png in the Library: This sketch may be from a private channel, and everyone in the project sees the Library.").waitFor();
   await page.screenshot({ path: `${out}/4-private-sketch-refused.png` });
-  await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
+  await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
   await sketch.waitFor({ state: 'detached' });
-  await page.locator('.vc-text').first().fill('See this');
-  await page.locator('.vc-text').first().press('Enter');
   const plan = page.locator('.msg.me').last();
   await plan.locator('.attach-strip.sent').waitFor();
-  // Nor of one whose panel was opened in a channel for everyone, once it is drawn on here.
+  // Nor of one started in a channel for everyone, once it is drawn on here.
   await page.locator('.channel-row[data-channel="general"]').click();
   await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
   await sketch.locator('.excalidraw').waitFor();
+  await stroke();
+  await sketch.getByRole('button', { name: 'Keep draft', exact: true }).click();
+  await sketch.waitFor({ state: 'detached' });
   await page.locator('.channel-row[data-channel="c-design"]').click();
+  await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
+  await sketch.locator('.excalidraw').waitFor();
   await sketch.getByLabel('Sketch note', { exact: true }).fill('Started elsewhere');
   await stroke();
   await snapshot.click();
   await page.getByText("Couldn't keep Started elsewhere.png in the Library: This sketch may be from a private channel").waitFor();
   await sketch.getByRole('button', { name: 'Discard sketch', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Discard sketch', exact: true }).click();
+  await page.locator('.confirm-dialog-yes').click();
   await sketch.waitFor({ state: 'detached' });
   // Open to everyone from here on: only what was written before stays out.
   await page.locator('.channel-settings').click();
@@ -153,7 +156,7 @@ try {
   await sketch.locator('.excalidraw').waitFor();
   await snapshot.click();
   await refused.filter({ hasText: 'Secret plan.png' }).waitFor();
-  await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
+  await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
   await sketch.waitFor({ state: 'detached' });
   // The same for a picture from an answer there, opened with its Sketch button.
   await page.locator('.thread').getByText('1 reply').first().click();

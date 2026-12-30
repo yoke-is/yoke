@@ -106,6 +106,12 @@ mod mac {
     }
 
     pub fn run() {
+        // As libtest's own runner takes it. macOS's speech engine says nothing in a sandbox.
+        let args: Vec<String> = std::env::args().collect();
+        if args.windows(2).any(|a| a == ["--skip", "speech_render"]) {
+            println!("speech_render skipped");
+            return;
+        }
         let synth = AvSynth::new();
         let mut ok = true;
 

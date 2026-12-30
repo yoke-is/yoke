@@ -115,5 +115,14 @@ case "$got" in *"jq not found"*"exit 0") echo "ok   allow: no jq, with a warning
 got="$(printf 'not json' | bash scripts/no-app-window.sh 2>/dev/null; echo $?)"
 if [ "$got" = 0 ]; then echo "ok   allow: unreadable input"; else echo "FAIL unreadable input: exit $got"; failures=$((failures + 1)); fi
 
+# A command of many lines is checked with a few greps, not several per line, which took over a minute on a busy Mac.
+count="$(mktemp -d)"; trap 'rm -rf "$nojq" "$count"' EXIT
+printf '#!/bin/bash\necho >>"%s/starts"\nexec "%s" "$@"\n' "$count" "$(command -v grep)" >"$count/grep"; chmod +x "$count/grep"
+long="$(printf 'cat > notes <<EOF\n'; for i in {1..60}; do echo "line $i"; done; echo EOF)"
+expect allow "$long" PATH="$count:$PATH"
+expect block "$long"$'\ncargo run' PATH="$count:$PATH"
+starts=$(($(wc -l <"$count/starts")))
+if [ "$starts" -gt 0 ] && [ "$starts" -le 20 ]; then echo "ok   few greps for a long command ($starts)"; else echo "FAIL a long command started grep $starts times"; failures=$((failures + 1)); fi
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"
