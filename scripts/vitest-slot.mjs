@@ -12,7 +12,7 @@ const slotScript = fileURLToPath(new URL("./slot.sh", import.meta.url));
 export function loadNote(loads, cores) {
   const peak = Math.max(...loads);
   if (peak <= cores) return null;
-  return `Machine load reached ${Math.round(peak)} on ${cores} cores during this run: a timing test that failed may only be slow. Rerun the failing files alone before trusting the failure.`;
+  return `Machine load reached ${Math.round(peak)} on ${cores} cores during this run: a timing test that failed may only be slow. Rerun the failing files alone before trusting the failure. If your branch changes code such a test uses, passing alone doesn't clear it: compare with main in one command, so that both runs share a slot and the same load: scripts/slot.sh -- bash -c 'npx vitest run FILE >LOGS/here 2>&1 & (cd MAIN_CHECKOUT && npx vitest run FILE) >LOGS/main 2>&1; wait $!' (it exits as this branch's run did)`;
 }
 
 /** vitest's own per-test default, and the most a loaded Mac stretches it to. */

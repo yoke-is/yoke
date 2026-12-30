@@ -56,19 +56,20 @@ fn check(adapter: &'static dyn Adapter) -> bool {
             return false;
         }
     };
-    let mut checks: Vec<(&str, Check)> = vec![
+    let checks: [(&str, Check); 6] = [
         ("answers messages", answers),
         ("ends a turn when interrupted, then goes on", interrupts),
         ("goes on with a saved conversation", resumes),
         ("sees only its own folder", keeps_to_its_folder),
-    ];
-    // Only Claude Code carries the caller's tools over its own stdin and stdout so far.
-    if program == "claude" {
-        checks.push((
+        (
             "asks the caller's tools over its own stdin and stdout",
             asks_tools,
-        ));
-    }
+        ),
+        (
+            "runs bare, on its caller's system prompt, with partial text, or says it can't",
+            runs_bare,
+        ),
+    ];
     let mut ok = true;
     for (name, run) in checks {
         match run(&bench) {
@@ -152,9 +153,21 @@ const WHOAMI: Tool = Tool {
 };
 
 fn asks_tools(b: &Bench) -> Result<(), String> {
-    let a = b.start_with(None, &[WHOAMI])?;
+    let id = asks_whoami(b, None, "ASKED-AGENT-new")?;
+    asks_whoami(b, Some(&id), "ASKED-AGENT-resumed")
+        .map(|_| ())
+        .map_err(|e| format!("going on with a saved conversation: {e}"))
+}
+
+/// Have an agent call [`WHOAMI`] and be told `answer`; its session id.
+fn asks_whoami(b: &Bench, resume: Option<&str>, answer: &str) -> Result<String, String> {
+    let a = b.start_with(resume, &[WHOAMI])?;
     b.asked.lock().unwrap().clear();
-    a.live.send("TOOL<mcp__yoke__whoami>").map_err(text)?;
+    let name = match b.adapter.name() {
+        "claude" => "mcp__yoke__whoami",
+        _ => "whoami",
+    };
+    a.live.send(&format!("TOOL<{name}>")).map_err(text)?;
     let until = Instant::now() + TIMEOUT;
     let mut called = false;
     loop {
@@ -165,9 +178,7 @@ fn asks_tools(b: &Bench) -> Result<(), String> {
                     return Err(format!("it called {tool:?}"));
                 }
                 called = true;
-                a.live
-                    .answer(&id, Ok("ASKED-AGENT-check".into()))
-                    .map_err(text)?;
+                a.live.answer(&id, Ok(answer.into())).map_err(text)?;
             }
             Ok(Event::TurnEnded {
                 outcome: Outcome::Completed,
@@ -184,8 +195,124 @@ fn asks_tools(b: &Bench) -> Result<(), String> {
     if !called {
         return Err("it never called the tool".into());
     }
-    if !b.was_told("ASKED-AGENT-check") {
+    if !b.was_told(answer) {
         return Err("the tool's answer never reached the model".into());
+    }
+    let id = a.session.lock().unwrap().clone();
+    id.ok_or("it gave no session id".into())
+}
+
+/// The project instructions a bare agent must not be given, and where a runtime looks for them.
+const RULES: &str = "RULES-OF-THE-PROJECT";
+
+/// A bare agent, on the runtime's system prompt and on its caller's, and going on with a
+/// conversation that began on the runtime's. A runtime whose adapter can't do one of these has to
+/// say which.
+fn runs_bare(b: &Bench) -> Result<(), String> {
+    let system = "SYSTEM-OF-THE-CALLER";
+    let bare = |system: Option<&'static str>| {
+        move |want: &mut Want| {
+            want.bare = true;
+            want.partial = true;
+            want.system = system;
+        }
+    };
+    if b.adapter.name() == "codex" {
+        let said = b
+            .start_as(None, &[], bare(Some(system)))
+            .err()
+            .unwrap_or_default();
+        let named = ["bare", "system prompt", "partial text"];
+        return match named.iter().find(|what| !said.contains(**what)) {
+            Some(what) => Err(format!("it didn't say it can't do {what}: {said:?}")),
+            None => Ok(()),
+        };
+    }
+    // Saved before any of what follows exists, so nothing of it is in the conversation.
+    let a = b.start(None)?;
+    a.live.send("hello").map_err(text)?;
+    a.ends(Outcome::Completed)?;
+    let id = a.session.lock().unwrap().clone();
+    let id = id.ok_or("it gave no session id")?;
+    drop(a);
+    let id = Some(id.as_str());
+    for file in [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "../CLAUDE.md",
+        "../.claude/CLAUDE.md",
+    ] {
+        let path = b.folder.join(file);
+        std::fs::create_dir_all(path.parent().expect("in a folder")).map_err(text)?;
+        std::fs::write(path, RULES).map_err(text)?;
+    }
+    let named = [b.folder.join("named.txt"), b.home.join("named.txt")];
+    for file in &named {
+        std::fs::write(file, "WORDS-OF-A-FILE").map_err(text)?;
+    }
+    commit(&b.folder, "SUBJECT-OF-A-COMMIT")?;
+    let hello = format!("hello @named.txt @{}", named[1].display());
+    // What a runtime puts in by itself, and the words that show it did.
+    let given = [
+        ("a file its message named", "WORDS-OF-A-FILE"),
+        ("its folder's git history", "SUBJECT-OF-A-COMMIT"),
+        ("a project's instructions", RULES),
+    ];
+    let a = b.start(None)?;
+    b.asked.lock().unwrap().clear();
+    a.live.send(&hello).map_err(text)?;
+    a.ends(Outcome::Completed)?;
+    // Otherwise a bare agent going without them would show nothing.
+    if let Some((what, _)) = given.iter().find(|(_, words)| !b.was_told(words)) {
+        return Err(format!("an agent that isn't bare wasn't given {what}"));
+    }
+    drop(a);
+    for (resume, prompt) in [(None, None), (None, Some(system)), (id, Some(system))] {
+        let a = b.start_as(resume, &[], bare(prompt))?;
+        b.asked.lock().unwrap().clear();
+        a.live.send(&hello).map_err(text)?;
+        let mut pieces = String::new();
+        a.ends_saying(Outcome::Completed, &mut pieces)?;
+        if pieces != "ready" {
+            return Err(format!("its words came in pieces as {pieces:?}"));
+        }
+        let asked = b.asked.lock().unwrap();
+        let last: Value = serde_json::from_str(asked.last().ok_or("no request")?).map_err(text)?;
+        let tools = last["tools"].as_array().map_or(0, Vec::len);
+        if tools != 0 {
+            return Err(format!("it was given {tools} tools"));
+        }
+        if prompt.is_some_and(|p| !last["system"].to_string().contains(p)) {
+            return Err(format!(
+                "resuming {resume:?}, it ran on another system prompt"
+            ));
+        }
+        let told = |words: &str| last.to_string().contains(words);
+        if let Some((what, _)) = given.iter().find(|(_, words)| told(words)) {
+            return Err(format!("resuming {resume:?}, it was given {what}"));
+        }
+    }
+    Ok(())
+}
+
+/// Make `folder` a git repository with one commit, by nobody and with none of the person's hooks.
+fn commit(folder: &Path, subject: &str) -> Result<(), String> {
+    let who = ["-c", "user.name=check", "-c", "user.email=check@invalid"];
+    for args in [
+        vec!["init", "-q"],
+        vec!["commit", "-q", "--allow-empty", "-m", subject],
+    ] {
+        let ran = Command::new("git")
+            .args(who)
+            .args(args)
+            .current_dir(folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .map_err(text)?;
+        if !ran.success() {
+            return Err(format!("git couldn't make the folder's commit: {ran}"));
+        }
     }
     Ok(())
 }
@@ -260,10 +387,20 @@ impl Bench {
     }
 
     fn start_with(&self, resume: Option<&str>, tools: &[Tool]) -> Result<Running, String> {
+        self.start_as(resume, tools, |_| {})
+    }
+
+    /// Start an agent with what `change` makes of the usual [`Want`].
+    fn start_as(
+        &self,
+        resume: Option<&str>,
+        tools: &[Tool],
+        change: impl FnOnce(&mut Want),
+    ) -> Result<Running, String> {
         // Claude Code refuses a session id it has used, and its id is made from the agent's.
         let n = self.started.fetch_add(1, Ordering::Relaxed);
         let id = format!("check-{n}");
-        let want = Want {
+        let mut want = Want {
             id: &id,
             name: "check",
             folder: &self.folder,
@@ -272,7 +409,13 @@ impl Bench {
             resume,
             access: yoke_lib::adapters::Access::Ask,
             tools,
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
+        change(&mut want);
         let launch = self.adapter.launch(&self.home, &want)?;
         let session = Session::new(self.adapter.protocol(&want));
         let mut child = Command::new(launch.program)
@@ -325,6 +468,11 @@ struct Running {
 impl Running {
     /// Wait for the turn to end, as `want`.
     fn ends(&self, want: Outcome) -> Result<(), String> {
+        self.ends_saying(want, &mut String::new())
+    }
+
+    /// The same, adding each piece of what it says on the way to `pieces`.
+    fn ends_saying(&self, want: Outcome, pieces: &mut String) -> Result<(), String> {
         let until = Instant::now() + TIMEOUT;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -336,6 +484,7 @@ impl Running {
                     ))
                 }
                 Ok(Event::Broken(e)) => return Err(e),
+                Ok(Event::Delta(piece)) => pieces.push_str(&piece),
                 Ok(_) => {}
                 Err(e) => return Err(format!("its turn never ended ({e})")),
             }
@@ -361,7 +510,7 @@ enum Act<'a> {
 }
 
 /// The stand-in model, speaking both vendors' APIs: it reads the file a message names, calls the
-/// tool a message names (Claude only), never answers "WAIT", and says "ready" to anything else.
+/// tool a message names, never answers "WAIT", and says "ready" to anything else.
 fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
     let mut body = String::new();
     let _ = request.as_reader().read_to_string(&mut body);
@@ -415,6 +564,12 @@ fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
         .respond(tiny_http::Response::from_string(sse).with_header(header.expect("a header")));
 }
 
+/// An id of its own for each call of a tool: a runtime drops an answer to one it has seen.
+fn call_id() -> String {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    format!("toolu_call_{}", CALLS.fetch_add(1, Ordering::Relaxed))
+}
+
 fn messages_api(act: Act) -> Vec<Value> {
     let (block, delta, why) = match act {
         Act::Read(path) => (
@@ -423,7 +578,7 @@ fn messages_api(act: Act) -> Vec<Value> {
             "tool_use",
         ),
         Act::Call(name) => (
-            json!({"type": "tool_use", "id": "toolu_2", "name": name, "input": {}}),
+            json!({"type": "tool_use", "id": call_id(), "name": name, "input": {}}),
             json!({"type": "input_json_delta", "partial_json": "{}"}),
             "tool_use",
         ),
@@ -453,7 +608,10 @@ fn responses_api(act: Act) -> Vec<Value> {
             json!({"type": "function_call", "call_id": "call_1", "name": "exec_command",
             "arguments": json!({"cmd": format!("cat '{path}'")}).to_string()})
         }
-        Act::Say | Act::Call(_) => json!({"type": "message", "id": "m1", "role": "assistant",
+        Act::Call(name) => {
+            json!({"type": "function_call", "call_id": call_id(), "name": name, "arguments": "{}"})
+        }
+        Act::Say => json!({"type": "message", "id": "m1", "role": "assistant",
             "content": [{"type": "output_text", "text": "ready", "annotations": []}]}),
     };
     vec![

@@ -7,6 +7,7 @@
 set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+export YOKE_SLOT_MAX_LOAD=0 # the slots below are given out however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO CARGO_TARGET_DIR \
   CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WRAPPER
 export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_LOAD=0 YOKE_CARGO_MIN_FREE_GIB=0 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
@@ -162,6 +163,9 @@ EOS
 )
 expect "a file open under a name outside its output is found by its number" "True False" "$out"
 
+over; YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 prune >/dev/null
+expect "a load past slot.sh's limit doesn't stop it" 0 "$(objects)"
+
 # A test run holds its slot, but not cargo's lock.
 hold() { mkdir -p "$YOKE_CARGO_SLOT_DIR/0"; sleep "$1" & holder=$!; printf '%s\n%s\ntests\n' "$holder" "$(ps -o lstart= -p $holder)" > "$YOKE_CARGO_SLOT_DIR/0/owner"; }
 over; hold 60
@@ -171,6 +175,24 @@ expect "and only that build's slot is still taken" 0 "$(ls "$YOKE_CARGO_SLOT_DIR
 kill $holder; wait $holder 2>/dev/null; hold 3
 YOKE_CARGO_PRUNE_WAIT=30 prune >/dev/null
 expect "it waits for that build to finish" 0 "$(objects)"
+
+# This build's cargo starts another build, which queues for a slot before the clearing does.
+over; hold 60
+queueing="$tmp/queueing-cargo"
+cat > "$queueing" <<EOS
+#!/usr/bin/env bash
+if [ "\$1" != metadata ]; then
+  YOKE_SLOT_HELD="" YOKE_SLOT_RETRY=0.1 bash "${script%/*}/slot.sh" -- sh -c "find '$debug' -name '*.rcgu.o' | wc -l | tr -d ' ' > '$tmp/queued-saw'" > /dev/null 2>&1 &
+  until [ -n "\$(ls "$YOKE_CARGO_SLOT_DIR.waiting" 2>/dev/null)" ]; do sleep 0.1; done
+fi
+exec "$stub" "\$@"
+EOS
+chmod +x "$queueing"
+YOKE_CARGO="$queueing" YOKE_CARGO_PRUNE_WAIT=30 bash "$script" build > /dev/null 2>&1 & pruning=$!
+for _ in $(seq 200); do [ "$(ls "$YOKE_CARGO_SLOT_DIR.waiting" 2>/dev/null | wc -l)" -eq 2 ] && break; sleep 0.1; done
+kill $holder; wait $holder 2>/dev/null; wait $pruning
+for _ in $(seq 100); do [ -s "$tmp/queued-saw" ] && break; sleep 0.1; done
+expect "the clearing goes ahead of a build already queued" 0 "$(cat "$tmp/queued-saw")"
 
 # A build waits for the slots now and then; between, it clears the folder only if they are free.
 over; hold 60; export YOKE_CARGO_PRUNE_EVERY=3600 YOKE_CARGO_PRUNE_WAIT_EVERY=600
@@ -253,6 +275,14 @@ expect "a place to go on from that can't be read is the start" "0|" "$(prune >/d
 fresh; unit 1 5; replaced 1 9; for i in 2 3 4; do unit $i 5; done; ticking 0 >/dev/null
 expect "a pass with no time left still gets something done" 8 "$(objects)"
 expect "and gives lsof a second" 7 "$(YOKE_CARGO_LSOF="$tmp/bin/quick" YOKE_CARGO_PRUNE_SECONDS=0.1 prune >/dev/null; objects)"
+
+# rustc gives one object several names in an output. Removing one of them makes the others look new.
+fresh; unit 1 5; unit 2 5; unit 3 5; d=$(at 1)
+for i in 1 2 3; do data "$d/out/app.a.$i.rcgu.o"; for more in b c d; do ln "$d/out/app.a.$i.rcgu.o" "$d/out/app.$more.$i.rcgu.o"; done; done
+sleep 0.1; touch "$d/fingerprint/invoked.timestamp"; sleep 0.1; touch "$d/fingerprint/lib-app"
+ticking 0 >/dev/null
+expect "a pass cut off partway leaves no object with only some of its names gone" "8|4 4" "$(objects)|$(find "$d/out" -name '*.rcgu.o' -exec stat -f '%i %l' {} + | sort -u | cut -d' ' -f2 | paste -sd' ' -)"
+expect "so the next, with no build in between, removes the rest" 0 "$(prune >/dev/null; objects)"
 
 # slot.sh gives a slot whose owner can't be read to the next build, so it doesn't count as held.
 over; mkdir -p "$YOKE_CARGO_SLOT_DIR/7"; echo 1 > "$YOKE_CARGO_SLOT_DIR/7/owner"; chmod 000 "$YOKE_CARGO_SLOT_DIR/7/owner"

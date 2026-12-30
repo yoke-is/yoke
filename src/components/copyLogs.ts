@@ -7,6 +7,7 @@
 // deleted.
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
+import { provideHelpOffer } from "../help";
 import { awaitsSignIn, dropSignIn, signedIn, signInAgain } from "../signin";
 import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
@@ -74,6 +75,8 @@ export function openCopyLogs() {
   const box = h("div", { class: "whats-new copy-logs", "aria-label": "Copy logs" });
   const scrim = h("div", { class: "whats-new-scrim" }, box);
   scrim.addEventListener("click", (e) => e.target === scrim && close());
+  // A held Enter presses once: its repeats would land on whatever has focus by then.
+  box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
   const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state = {
     cleaning: false,
@@ -93,6 +96,11 @@ export function openCopyLogs() {
   };
   loadLinks(state);
   clean();
+}
+
+/** Help's greeting offers Copy Logs, which opens this dialog. */
+export function offerCopyLogs() {
+  provideHelpOffer("logs", () => openCopyLogs());
 }
 
 function close() {
@@ -223,6 +231,13 @@ export function deleteLink(url: string) {
   render();
 }
 
+/** A button that keeps focus while it can't be pressed: disabled, it would hand focus to the X, and
+ *  the next Enter would close the dialog. Its action refuses the press itself. */
+function resting(b: HTMLButtonElement, off: boolean): HTMLButtonElement {
+  if (off) b.setAttribute("aria-disabled", "true");
+  return b;
+}
+
 const day = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -236,7 +251,7 @@ function linkRow(s: State, link: LogLink): HTMLElement {
     link.pending ? h("span", {}, "Upload not confirmed. Delete any stored copy.") : h("code", {}, link.url),
     h("span", { class: "muted" }, deleting ? "Deleting…" : link.pending ? "" : `Expires ${day(link.expires_at)}`),
     link.pending ? null : button("Copy link", () => copyLink(link.url), "btn copy-logs-link-copy"),
-    Object.assign(button("Delete link", () => deleteLink(link.url), "btn copy-logs-link-delete"), { disabled: deleting }),
+    resting(button("Delete link", () => deleteLink(link.url), "btn copy-logs-link-delete"), deleting),
   );
 }
 
@@ -253,7 +268,8 @@ function refocus(box: HTMLElement, was: string | null) {
   const [sel, url] = was.split("|");
   const scope = url ? [...box.querySelectorAll<HTMLElement>("[data-url]")].find((r) => r.dataset.url === url) : box;
   const el = scope?.querySelector<HTMLElement>(sel.toLowerCase().replace(/\.$/, ""));
-  const target = el && !(el as HTMLButtonElement).disabled ? el : box.querySelector<HTMLElement>("button:not(:disabled)");
+  // The control is gone or can't be pressed: the heading takes focus, since on the X Enter would close the dialog.
+  const target = el && !(el as HTMLButtonElement).disabled ? el : box.querySelector<HTMLElement>("h2");
   target?.focus();
 }
 
@@ -279,7 +295,7 @@ export function copyLogsModal(): HTMLElement | null {
   const was = focused(s.box);
   const parts: (HTMLElement | null)[] = [
     focusKeyed(closeX(close), "copy-logs:x"),
-    h("h2", {}, "Copy logs"),
+    h("h2", { tabindex: "-1" }, "Copy logs"),
     h(
       "p",
       { class: "help" },
@@ -297,7 +313,7 @@ export function copyLogsModal(): HTMLElement | null {
       "div",
       { class: "actions" },
       focusKeyed(button("Close", close, "btn copy-logs-close"), "copy-logs:close"),
-      s.copied ? focusKeyed(Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making || awaitsSignIn(MAKE) }), "copy-logs:make", "copy-logs:close") : null,
+      s.copied ? focusKeyed(resting(button("Make a secret link", makeLink, "btn copy-logs-make-link"), s.making || awaitsSignIn(MAKE)), "copy-logs:make", "copy-logs:close") : null,
       s.text === null && !s.cleaning
         ? Object.assign(button("Try again", clean, "btn primary copy-logs-clean"), { disabled: s.making })
         : Object.assign(button(s.copied ? "Copy again" : "Copy logs", copyLogs, "btn primary copy-logs-copy"), { disabled: s.cleaning }),

@@ -35,7 +35,7 @@ vi.mock("./components/dialogs", () => dialogs);
 /** Where the backend's save panel says to export; null is Cancel. */
 const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
-import { boardView, landOn, openBead, stopBoard } from "./board";
+import { boardView, landOn, openBead, stopBoard, type ChatLinks } from "./board";
 import { hostProject as proj } from "./boardTestFixtures";
 
 const bead = (id: string, issue_type: string) => ({
@@ -51,6 +51,8 @@ let comments: Record<string, { author: string; text: string; created_at: null }[
 let gate: Promise<void> = Promise.resolve();
 /** Every save fails with this, when set. */
 let failSave = "";
+/** The kind of error `failSave` is. */
+let failKind = "failed";
 /** This project has a room open on the host's Mac. */
 let hosting = false;
 /** On a guest's Mac: answers the guest's canvas parts as the host would. */
@@ -70,7 +72,7 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
   }
   if (cmd === "canvas_save") {
     await gate;
-    if (failSave) throw { kind: "failed", message: failSave };
+    if (failSave) throw { kind: failKind, message: failSave };
     scenes[key] = a.scene as string;
     if (a.linked) return "updated";
     (comments[a.bead as string] ??= []).push({ author: "Pat", text: `Canvas: .yoke/canvas/${key}.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: null });
@@ -101,6 +103,7 @@ beforeEach(() => {
   comments = {};
   gate = Promise.resolve();
   failSave = "";
+  failKind = "failed";
   hosting = false;
   hostAnswers = null;
   beads = [bead("t-1", "task"), bead("e-1", "epic"), bead("b-1", "bug")];
@@ -114,8 +117,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openCard(id: string, room = false) {
-  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell);
+async function openCard(id: string, room = false, links?: ChatLinks) {
+  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell, undefined, links);
   await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
   await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer h2, .drawer .title-edit")).not.toBeNull());
@@ -183,6 +186,118 @@ describe("a card's Canvas button", () => {
     expect(saves()).toEqual([]);
   });
 
+  it("says it was saved when nobody can tell whether the task links to it, and Add finishes it", async () => {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: Yoke couldn't read the project server's answer.";
+    addButton(el).click();
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    await vi.waitFor(() => expect(status()).toBe("It was saved, but Yoke can't tell whether the task links to it yet. Press Add to task again to finish."));
+    expect(addButton(el).hidden).toBe(false);
+    expect(addButton(el).disabled).toBe(false);
+    failSave = "";
+    addButton(el).click();
+    await vi.waitFor(() => expect(addButton(el).hidden).toBe(true));
+    expect(status()).toBe("Saved in the project folder.");
+    // Still unlinked as far as the panel knows, so the link is looked for and finished.
+    expect(saves().map((s) => s.linked)).toEqual([false, false]);
+  });
+
+  it.each([
+    { more: "", says: "It was saved, but the task may not link to it. Press Add to task to finish, or close it.", leave: "Close" },
+    { more: "drawn more", says: "What you drew since it was saved isn't kept yet. Press Add to task to keep it, or close without it.", leave: "Close without saving" },
+  ])("doesn't say a canvas that was saved isn't kept when it is closed with its link in doubt (drawn since: $more)", async ({ more, says, leave }) => {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: unread";
+    addButton(el).click();
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    await vi.waitFor(() => expect(status()).toContain("It was saved, but"));
+    if (more) editor.mounts[0].onChange({ text: more, empty: false });
+    canvasToggle(el, true).click();
+    await vi.waitFor(() => expect(status()).toBe(says));
+    const discard = [...el.querySelectorAll<HTMLButtonElement>(".canvas-panel button")].find((b) => b.textContent === leave)!;
+    await vi.waitFor(() => expect(discard.hidden).toBe(false));
+    discard.click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")).toBeNull());
+  });
+
+  /** A canvas drawn on t-1 whose Add gets no readable answer, with what the panel says and offers. */
+  async function inDoubt() {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    const draw = (text: string) => editor.mounts[0].onChange({ text, empty: !text });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: unread";
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    const leave = () => [...el.querySelectorAll<HTMLButtonElement>(".canvas-panel button")].find((b) => b.textContent!.startsWith("Close") && !b.hidden)?.textContent;
+    const add = async () => {
+      addButton(el).click();
+      await vi.waitFor(() => expect(addButton(el).disabled).toBe(false));
+    };
+    return { el, draw, status, leave, add, close: () => canvasToggle(el, true).click() };
+  }
+
+  it("doesn't offer to close as saved once more is drawn after a try to close", async () => {
+    const { draw, status, leave, add, close } = await inDoubt();
+    draw("drawn");
+    await add();
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close"));
+    draw("drawn more");
+    expect(leave()).toBeUndefined();
+    expect(status()).toContain("What you drew since it was saved isn't kept yet.");
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without saving"));
+    draw("");
+    expect(leave()).toBeUndefined();
+    expect(status()).toBe("It was saved before you erased it, and the task may link to it.");
+  });
+
+  it("doesn't keep offering to close without adding after an Add that may have worked", async () => {
+    const { draw, status, leave, add, close } = await inDoubt();
+    draw("drawn");
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without adding"));
+    await add();
+    expect(status()).toContain("It was saved, but Yoke can't tell");
+    expect(leave()).toBeUndefined();
+    // Nor when the try to close came while it was being added.
+    draw("drawn again");
+    let land!: () => void;
+    gate = new Promise((r) => { land = r; });
+    const adding = add();
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without saving"));
+    land();
+    await adding;
+    await vi.waitFor(() => expect(status()).toContain("It was saved, but Yoke can't tell"));
+    expect(leave()).toBeUndefined();
+  });
+
+  it("doesn't say it was all saved when more was drawn before or after the answer", async () => {
+    const { el, draw, status, add } = await inDoubt();
+    draw("drawn");
+    let land!: () => void;
+    gate = new Promise((r) => { land = r; });
+    addButton(el).click();
+    draw("drawn during");
+    expect(status()).toBe("Adding…");
+    land();
+    await vi.waitFor(() => expect(status()).toContain("What you drew since it was saved isn't kept yet."));
+    await add();
+    expect(status()).toContain("It was saved, but Yoke can't tell");
+    draw("drawn after");
+    expect(status()).toContain("What you drew since it was saved isn't kept yet.");
+  });
+
   it("says Add to epic on an epic", async () => {
     const el = await openCard("e-1");
     canvasToggle(el).click();
@@ -241,7 +356,7 @@ describe("a card's Canvas button", () => {
 });
 
 describe("a card's added canvases", () => {
-  it("show as pictures under its discussion, one per canvas, and none on a card without any", async () => {
+  it("show as pictures above its chat, one per canvas, and none on a card without any", async () => {
     added("t-1", "c1", "scene one");
     added("t-1", "c2", "scene two");
     const el = await openCard("t-1");
@@ -251,7 +366,7 @@ describe("a card's added canvases", () => {
     const canvases = el.querySelector(".drawer .canvases")!;
     const discussion = el.querySelector('.drawer [data-task-section="discussion"]')!;
     expect(discussion).not.toBeNull();
-    expect(discussion.compareDocumentPosition(canvases) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(canvases.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     stopBoard();
     const plain = await openCard("e-1");
     expect(plain.querySelector(".drawer .canvases")).toBeNull();
@@ -532,6 +647,26 @@ describe("Send to agents", () => {
     );
   });
 
+  it("isn't offered in a project without agents, even one found to have none only after the canvas opened", async () => {
+    added("t-1", "c1", drawing);
+    let none = true;
+    const links = { mentions: () => [], noAgents: () => none } as unknown as ChatLinks;
+    let el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(true);
+    stopBoard();
+    none = false;
+    el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(false);
+    none = true;
+    sendButton(el).click();
+    expect(sendButton(el).hidden).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sends()).toHaveLength(0);
+    expect(el.querySelector(".canvas-status")?.textContent).not.toContain("Concierge");
+  });
+
   it("sends a drawing opened and not changed, and says when the Concierge wasn't told", async () => {
     added("t-1", "c1", drawing);
     const el = await openCard("t-1");
@@ -778,6 +913,20 @@ describe("Share and Export on a canvas", () => {
     // Escape with nothing focused in the panel.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu().hidden).toBe(true);
+  });
+
+  it("the Export menu takes focus as it opens, and Escape gives it back to the button", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    if (!el.isConnected) document.body.append(el);
+    const opens = el.querySelector<HTMLButtonElement>(".export-canvas")!;
+    opens.click();
+    expect(opens.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement?.textContent).toBe("Picture (.png)");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(opens);
+    expect(opens.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("a guest invited from a card's second canvas lands on that canvas; one the host doesn't list opens the first", async () => {

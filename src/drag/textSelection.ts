@@ -1,6 +1,7 @@
 // Native selections stay highlighted. Copying is local; asking is a separate, explicit action.
 import { Check, Reply } from "lucide";
 import { icon } from "../components/icons";
+import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import { holdWhileSelecting } from "../pressHold";
 import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
@@ -37,10 +38,11 @@ function keepPoint(node: Node, offset: number): () => { node: Node; offset: numb
   };
 }
 
-/** Capture the ask action when the selection is made, not after a project change or clipboard await. */
+/** Capture the ask action when the selection is made, not after a project change or clipboard await.
+ *  `makeAsk` gives the action, or the words that say why these can't be asked about. */
 /** `makeReply`, when it gives an action, puts a reply icon at the selection's right end. */
 export function installTextSelection(
-  makeAsk: (text: string, rect: Rect, origin: Element | null) => (() => void) | null,
+  makeAsk: (text: string, rect: Rect, origin: Element | null) => (() => void) | string,
   makeReply: (text: string, origin: Element | null) => (() => void) | null = () => null,
 ): () => void {
   let press: { at: Point; origin: Element; read?: () => string } | null = null;
@@ -72,7 +74,7 @@ export function installTextSelection(
     const selection = window.getSelection();
     const lines = selection?.rangeCount && selection.toString() === mine.text ? selection.getRangeAt(0).getClientRects() : null;
     const end = lines?.length ? lines[lines.length - 1]! : null;
-    const thread = mine.origin.isConnected ? mine.origin.closest(".thread")?.getBoundingClientRect() : null;
+    const thread = mine.origin.isConnected ? mine.origin.closest(".thread, .thread-list")?.getBoundingClientRect() : null;
     // 8px in from the thread's edges, clear of its scrollbar, and from the window's.
     const clip = {
       left: Math.max(0, thread?.left ?? 0) + 8, right: Math.min(window.innerWidth, thread?.right ?? window.innerWidth) - 8,
@@ -100,7 +102,7 @@ export function installTextSelection(
     const reply = h("button", { type: "button", class: "yk-quote-reply", "aria-label": "Reply quoting this", title: "Reply quoting this" }, icon(Reply, 14));
     reply.addEventListener("mousedown", (event) => event.preventDefault());
     reply.addEventListener("click", () => { if (shown !== mine) return; dismiss(); answer(); });
-    document.body.append(reply);
+    topLayer().append(reply);
     mine.reply = reply;
     placeReply(mine);
   }
@@ -166,7 +168,7 @@ export function installTextSelection(
     if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
     const source = target.closest("[data-text-selection]");
     const read = source ? sources.get(source) : undefined;
-    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
+    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY, e.altKey))) return;
     press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
     // A redraw would take the text out from under the selection being dragged.
     if (!read) holdWhileSelecting();
@@ -187,12 +189,14 @@ export function installTextSelection(
     const status = h("span", { class: "yk-copy-status", role: "status", "aria-live": "polite" }, "Copying…");
     const retry = h("button", { type: "button", class: "yk-copy-retry", hidden: "" }, "Copy");
     const button = h("button", { type: "button", class: "yk-copy-ask" }, "Ask about this");
-    button.disabled = !ask;
-    const el = h("div", { class: "yk-copy", role: "group", "aria-label": "Selected text" }, status, retry, button);
+    const refused = typeof ask === "string" ? h("p", { class: "yk-copy-why", id: "yk-copy-why" }, ask) : null;
+    button.disabled = !!refused;
+    if (refused) button.setAttribute("aria-describedby", refused.id);
+    const el = h("div", { class: "yk-copy", role: "group", "aria-label": "Selected text" }, status, retry, button, refused);
     // Clicking the action must not collapse the highlight before the person sees what it applies to.
     el.addEventListener("mousedown", (event) => event.preventDefault());
-    button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); ask?.(); });
-    document.body.append(el);
+    button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); if (typeof ask !== "string") ask(); });
+    topLayer().append(el);
     const mine: Shown = { el, reply: null, origin: started.origin, text, native: Boolean(started.read) };
     shown = mine;
     if (answer) addReply(mine, answer);

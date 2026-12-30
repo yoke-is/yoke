@@ -5,11 +5,15 @@
 
 import type { Person } from "../signin";
 import type { UiError } from "../logic";
+import { usableName } from "../joinNameLogic";
 
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
 const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
+/** The relay's refusals that left the account as it was; any other server error may have come part-way. */
+const NOT_BEGUN: unknown[] = ["account_deletion_unavailable", "projects_unavailable", "memory_purge_failed"];
+const UNFINISHED = "Yoke started deleting your account but couldn't finish, and some of it may already be gone. Try again to finish.";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
@@ -160,18 +164,20 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       if ((e as UiError).message === SIGNED_OUT) return null;
       throw e;
     }
-    type Info = { name?: string; given_name?: string; family_name?: string; email?: string };
+    type Info = { name?: string; preferred_username?: string; given_name?: string; family_name?: string; email?: string };
     let i: Info = {};
     try {
       const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
       if (r.ok) {
         const value = await r.json();
-        if (value && typeof value === "object") for (const field of ["name", "given_name", "family_name", "email"] as const) {
+        if (value && typeof value === "object") for (const field of ["name", "preferred_username", "given_name", "family_name", "email"] as const) {
           if (typeof value[field] === "string") i[field] = value[field];
         }
       }
     } catch { /* The token identifies the person even if the display name is unavailable. */ }
-    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.email || "another person";
+    const names = [i.name, [i.given_name, i.family_name].filter(Boolean).join(" "), i.preferred_username].map((n) => n?.trim() ?? "");
+    // The first that others are shown; with none, the first there is.
+    const name = names.find(usableName) || names.find(Boolean) || i.email || "another person";
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
     if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");
@@ -276,7 +282,10 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     await mustBe(expected);
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ erases }) });
     if (r.status === 409) throw fail("account", PROJECTS_CHANGED);
-    if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
+    if (!r.ok) {
+      const refused = (await r.json().catch(() => null)) as { error?: unknown } | null;
+      throw fail("account", r.status >= 500 && !NOT_BEGUN.includes(refused?.error) ? UNFINISHED : "Your account couldn't be deleted. Try again.");
+    }
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
     await ended();
   }

@@ -70,7 +70,7 @@ describe("agent instructions from the ⋯ menu", () => {
     more(rowOf(m.panel(), "app"))!.click();
     const open = m.panel();
     expect(more(rowOf(open, "app"))!.getAttribute("aria-expanded")).toBe("true");
-    expect([...open.querySelectorAll("[role=menuitem]")].map((b) => b.textContent)).toEqual(["Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect([...open.querySelectorAll("[role=menuitem]")].map((b) => b.textContent)).toEqual(["Open live view", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     itemOf(open, "Instructions").click();
     // The menu closes when an item is chosen.
     expect(m.panel().querySelector(".agent-menu")).toBeNull();

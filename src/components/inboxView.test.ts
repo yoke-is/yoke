@@ -5,10 +5,12 @@ import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
   call: vi.fn(async () => "DROdio"),
+  refreshProject: vi.fn(async () => {}),
   render: vi.fn(),
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  showNotice: vi.fn(),
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
@@ -24,7 +26,7 @@ vi.mock("../chat", () => ({
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -41,13 +43,14 @@ vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 const room = vi.hoisted(() => ({
-  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
+  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string; hire?: unknown; approved?: unknown; held_at?: number }; who: string; admitted: boolean }[],
+  added: [] as { project: { id: string; name: string }; who: string; added: { member: string; id: string; name: string; at: number } }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
+vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, addedHires: () => room.added, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -59,6 +62,7 @@ beforeEach(async () => {
   // The filter is kept in the module across draws, so each test starts with none.
   (await import("./inboxView")).clearInboxFilter();
   room.held = [];
+  room.added = [];
   room.answerHeld.mockReset();
   room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
@@ -106,7 +110,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(inboxView().textContent).not.toContain("Yoke knows your name");
 });
 
-it("a question opens its card, whose Discuss opens it in the chat", async () => {
+it("a question opens its card, whose Show in the chat opens it there", async () => {
   const { inboxView } = await import("./inboxView");
   inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();
@@ -115,6 +119,51 @@ it("a question opens its card, whose Discuss opens it in the chat", async () => 
   source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ key: "q1" }));
+});
+
+it("each kind of item that opens another project names that project over it, and Back to Inbox brings back the search", async () => {
+  const { inboxView, noteInboxSeen } = await import("./inboxView");
+  const { arrivalBar } = await import("./inboxArrival");
+  const { dmLists } = await import("../dm");
+  const q = { id: "q", name: "Atlas", chief: "AQ", kitchen: { host: "local" } };
+  app.state.projects.push(q);
+  chat.threads = new Map([["q", events]]);
+  chat.beadMarks.set("q", new Map([["t-1", { epic: false }]]));
+  needs.q = ["t-1"];
+  lights.set("q", { color: "red", why: "1 agent is blocked" });
+  dmLists.set("q", { conversations: [{ with: "user_sam", unread: 1, last: { text: "Hello", when: 50 } }] } as never);
+  app.setMode.mockImplementation((mode: { kind: string }) => { app.state.mode = mode; });
+  app.select.mockImplementation((id: string) => { app.state.selected = id; });
+  const named: Record<string, string | undefined> = {};
+  try {
+    for (const title of ["Needs you", "New in your threads", "Tasks that need you", "Direct messages", "Projects that need you"]) {
+      app.state.mode = { kind: "inbox" };
+      app.state.selected = "p";
+      // Opening a project's chat reads it, so each round starts with its reply unread.
+      localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { q: { k: "sent|s1", n: 1 } } }));
+      card.openInboxCard.mockReset();
+      const el = inboxView();
+      const search = el.querySelector<HTMLInputElement>(".inbox-search")!;
+      search.value = "Atlas";
+      search.dispatchEvent(new Event("input"));
+      inboxView().querySelector<HTMLButtonElement>(`section[aria-label='${title}'] .inbox-item`)!.click();
+      card.openInboxCard.mock.calls[0]?.[0].discuss();
+      noteInboxSeen();
+      expect(search.value).toBe("");
+      const bar = arrivalBar(q as never);
+      named[title] = bar?.querySelector("strong")?.textContent ?? undefined;
+      [...(bar?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Back to Inbox")?.click();
+      expect([title, app.state.mode.kind, app.state.selected, search.value]).toEqual([title, "inbox", "p", "Atlas"]);
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+    }
+  } finally {
+    dmLists.delete("q");
+    app.state.selected = "p";
+    app.setMode.mockReset();
+    app.select.mockReset();
+  }
+  expect(named).toEqual({ "Needs you": "Atlas", "New in your threads": "Atlas", "Tasks that need you": "Atlas", "Direct messages": "Atlas", "Projects that need you": "Atlas" });
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
@@ -355,23 +404,16 @@ it("Mark all read clears task news too", async () => {
   expect(inboxBadge()).toBe(1);
 });
 
-it("an agent's message waiting on you carries its review pill, and one without a notice has none", async () => {
+it("no line waiting on you says whether it was reviewed, a line an earlier version labelled included", async () => {
   chat.threads = new Map([["p", [
     ...events,
     { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
+    { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` },
   ]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
-  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
-    .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
-});
-
-it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
-  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
-  const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
-  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
-    .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
+  const section = inboxView().querySelector("section[aria-label='Needs you']")!;
+  expect([...section.querySelectorAll(".inbox-item .inbox-text")].map((t) => t.textContent).sort()).toEqual(["Deploy now?", "Merge it?", "Which port?"]);
+  expect(section.textContent).not.toMatch(/review/i);
 });
 
 it("lists a mention of you blue until it is opened there or from the rail, even one from before the cursor", async () => {
@@ -700,8 +742,8 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
-  app.state.joined = { room: "p" };
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
   } finally {
@@ -740,6 +782,19 @@ it("a message from someone you invited waits under Requests to your agents, coun
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
 });
 
+it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {
+  const { inboxView } = await import("./inboxView");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `The totals overlap\n\n![Totals.png](${picture})\n\nCan you fix it?` }, who: "Sam", admitted: true }];
+  const words = () => inboxView().querySelector<HTMLElement>(".inbox-request-text")!;
+  const drawn = words();
+  expect([...drawn.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+  expect(drawn.textContent).toBe("The totals overlapTotals.pngCan you fix it?");
+  const key = drawn.querySelector<HTMLElement>(".message-image")!.dataset.focusKey;
+  expect(key).toBeTruthy();
+  expect(words().querySelector<HTMLElement>(".message-image")!.dataset.focusKey).toBe(key);
+});
+
 it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
   const { inboxView } = await import("./inboxView");
   const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
@@ -754,6 +809,32 @@ it("an Owner's new agent waits under Requests to your agents as the agent to add
   expect(room.answerHeld.mock.calls).toEqual([[mark, true]]);
 });
 
+it("an approved agent says it is queued, starting, failed or added, and only one that needs the host is counted", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const show = (more: { approved?: unknown; start?: unknown }) => {
+    const hire = { name: "eng2", backend: "codex", ...(more.start ? { start: more.start } : {}) };
+    room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Nadia", admitted: true }];
+    const el = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents']")!;
+    return {
+      note: el.querySelector(".inbox-hire-note")?.textContent ?? null,
+      buttons: [...el.querySelectorAll("button")].map((b) => b.textContent),
+      count: el.querySelector(".inbox-count")?.textContent ?? null,
+      counted: [inboxBadge() - before[0], inboxUnreadCount() - before[1]],
+    };
+  };
+  expect(show({})).toEqual({ note: null, buttons: ["Approve", "Deny"], count: "1", counted: [1, 1] });
+  expect(show({ approved: { state: "approved_by", name: "Omar" } })).toEqual({
+    note: "Queued. New agents start one at a time, and this one starts by itself when it's its turn.", buttons: ["Deny"], count: null, counted: [0, 0],
+  });
+  expect(show({ start: { state: "starting" } })).toEqual({ note: "Starting eng2…", buttons: [], count: null, counted: [0, 0] });
+  expect(show({ start: { state: "failed", error: "This Mac has no room." } })).toEqual({ note: "Failed: This Mac has no room.", buttons: ["Retry", "Deny"], count: "1", counted: [1, 1] });
+  room.held = [];
+  room.added = [{ project: { id: "p", name: "Yoke" }, who: "Nadia", added: { member: "m1", id: "a1", name: "eng2", at: Date.now() } }];
+  const done = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
+  expect([done.querySelector(".inbox-hire-added")!.textContent, done.querySelector(".inbox-count"), inboxBadge() - before[0]]).toEqual(["Added eng2.", null, 0]);
+});
+
 it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const unread = inboxUnreadCount();
@@ -762,11 +843,40 @@ it("counts and lists a held request beside what only you can do and the tasks th
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
   // No unread direct message, so that section isn't shown.
-  expect(order).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents"]);
+  expect(order).toEqual(["Requests to your agents", "Needs you", "Only you can do", "Tasks that need you"]);
   // The question waiting on an answer, two Hands items, one task and one held request.
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
   expect(inboxUnreadCount()).toBe(unread + 1);
+});
+
+it("counts and lists a message to this person's own agent in a project they joined, with Approve and Deny", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const state = app.state as unknown as Record<string, unknown>;
+  const mine = app.state.projects;
+  state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
+  const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
+  state.joined = [{ room: "s", agent_asks: [] }, { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
+  try {
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
+    const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
+    expect(section.querySelector(".inbox-count")!.textContent).toBe("1");
+    expect([...section.querySelectorAll("li")].map((li) => [".inbox-project", ".inbox-who", ".inbox-request-text"].map((c) => li.querySelector(c)!.textContent))).toEqual([["Garden", "Kim → @finch", "@finch check the page"]]);
+    expect([...section.querySelectorAll("li button")].map((b) => b.textContent)).toEqual(["Approve", "Deny"]);
+    // The filter can't name a joined project, so picking one of this person's own hides none.
+    const pickProject = (value: string) => {
+      const pick = [...inboxView().querySelectorAll("select")].find((x) => [...x.options].some((o) => o.value === "p"))!;
+      pick.value = value;
+      pick.dispatchEvent(new Event("change"));
+    };
+    pickProject("p");
+    expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-who")!.textContent).toBe("Kim → @finch");
+    pickProject("");
+  } finally {
+    state.projects = mine;
+    state.joined = undefined;
+  }
 });
 
 it("leaves Requests to your agents out when nobody you invited is waiting on your Approve", async () => {
@@ -868,4 +978,91 @@ it("a priority filter never hides a request waiting on your Approve; the project
   expect(requests()).toBe(0);
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
   room.held = [];
+});
+
+it("marks a row about the host's iMessage as only theirs, and no other", async () => {
+  const { inboxView } = await import("./inboxView");
+  chat.threads.set("p", [
+    ...events,
+    { type: "sent", id: "i1", at: 10, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it', to: "p", label: "AD" },
+    { type: "reply", id: "i1", at: 20, file: "f", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTuesday?` },
+  ]);
+  const only = inboxView().querySelectorAll("li[data-host-only]");
+  expect([...only].map((li) => li.querySelector(".inbox-text")!.textContent)).toEqual(["Tuesday?"]);
+});
+
+it("lists support tickets with news, opens one's page in the browser and lets it go only once it opened", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const s = await import("../supportTickets");
+  const at = new Date().toISOString();
+  s.setTicketAccount(() => "user_ada");
+  const calls = app.call as unknown as ReturnType<typeof vi.fn>;
+  const before = [inboxBadge(), inboxUnreadCount()];
+  let browser = false;
+  calls.mockImplementation(async (cmd: string) => {
+    if (cmd === "open_url" && !browser) throw { kind: "failed", message: "no browser" };
+    return cmd === "support_ticket_updates" ? { member: true, more: true, tickets: [
+      { number: 143, kind: "new", subject: "Board is empty", message: 9, body: "It worked yesterday.", created_at: at, url: "https://yoke.is/admin#t143" },
+      { number: 131, kind: "reply", subject: "Invite", message: 4, body: "Make a new one.", created_at: at, url: "https://yoke.is/support/t/#x" },
+    ] } : "DROdio";
+  });
+  try {
+    await s.refreshTickets();
+    expect(sections(inboxView())["Support tickets"]).toEqual([
+      expect.stringMatching(/^#143 · NewBoard is empty: It worked yesterday\./),
+      expect.stringMatching(/^#131 · AnswerInvite: Make a new one\./),
+    ]);
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before.map((n) => n + 2));
+    const state = app.state as unknown as Record<string, unknown>;
+    const mine = app.state.projects;
+    state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
+    state.joined = [{ room: "r", agent_asks: [{ id: "a1", agent: "finch", text: "Check the page", name: "Kim", at: Date.now(), waiting: true }] }];
+    try {
+      expect([inboxBadge(), inboxUnreadCount()]).toEqual(before.map((n) => n + 3));
+      expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-count")?.textContent).toBe("1");
+      expect(inboxView().querySelectorAll("section[aria-label='Support tickets'] .inbox-item")).toHaveLength(2);
+    } finally {
+      state.projects = mine;
+      state.joined = undefined;
+    }
+    const view = inboxView();
+    expect([...view.querySelectorAll(".inbox-sum-part")].map((p) => p.textContent)).toContain("Support tickets 2");
+    expect(view.querySelector(".inbox-sum")?.firstElementChild?.textContent).toBe(`${before[0] + 2} waiting:`);
+    const press = async () => {
+      inboxView().querySelector<HTMLButtonElement>("section[aria-label='Support tickets'] .inbox-item")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await press();
+    expect(app.showNotice).toHaveBeenCalledWith("Couldn't open ticket #143 in your browser. Try again.");
+    expect(s.unreadTickets()).toHaveLength(2);
+    browser = true;
+    await press();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin#t143" });
+    expect(s.unreadTickets().map((t) => t.number)).toEqual([131]);
+    [...inboxView().querySelectorAll("button")].find((b) => b.textContent === "Mark all read")!.click();
+    // The site has more than it listed: the section stays to say where they are.
+    expect(sections(inboxView())["Support tickets"]).toEqual([]);
+    expect(inboxView().querySelector("section[aria-label='Support tickets']")!.textContent).toBe("Support ticketsOlder tickets aren't listed here. See them all on yoke.is");
+    inboxView().querySelector<HTMLButtonElement>(".ticket-more button")!.click();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin" });
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before);
+  } finally {
+    s.setTicketAccount(() => null);
+    calls.mockImplementation(async () => "DROdio");
+  }
+});
+
+it("says how long a task labelled needs-you has been blocked, on its row", async () => {
+  const { noteBlockStarts } = await import("../blockedFor");
+  needs.ids = ["t-1"];
+  const row = async () => {
+    const section = (await import("./inboxView")).inboxView().querySelector("[aria-label='Tasks that need you']");
+    return section?.querySelector(".inbox-ago")?.textContent;
+  };
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": Date.now() - 17.5 * 3_600_000 } });
+  expect(await row()).toBe("Blocked for 17 h");
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": null } });
+  expect(await row()).toBe("Blocked, start time not known");
+  noteBlockStarts("p", null);
+  needs.ids = [];
 });

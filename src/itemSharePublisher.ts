@@ -4,9 +4,11 @@ import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { stillShown } from "./dom";
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
+import { threadLinked } from "./threadLogic";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
@@ -65,15 +67,18 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
-    const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
+    // The chat can redraw while the link is read, which replaces a message's button.
+    const openingIsCurrent = () => selectionIsCurrent() && stillShown(opener);
     const item = { id: project, target: { kind, id } };
     // Signing in first takes too long for the click to still count, so that path opens without copying
     // or making a link.
-    const clip = signedInPerson() ? copyWhenMade() : null;
+    // Made again from the notice, the new link isn't copied: the press wasn't on this item.
+    const signedInAtPress = signedInPerson() !== null;
+    const clip = signedInAtPress && !again ? copyWhenMade() : null;
 
     // The click's own attempt may sign in again once; the attempt after that comes too late for the
     // click's clipboard write, which has ended by then.
@@ -105,24 +110,25 @@ export const itemSharePublisher = {
           // The notice of links made before Hide sensitive data reads what the Mac holds after it.
           return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
         // What the Mac seals the item from: a message's own words and sender, and the names the project
         // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
         const words = () => {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
+          addressLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
           // A message's link may be made again from its words, sealed for its new audience.
           setVisibility: (_link, visibility, hide, signal) =>
             change<SecretShareLink>("item_share_visibility", signal, { ...words(), visibility, hide }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-        // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
-        // the person may have moved on, so the dialog waits for them to press Create link.
-        }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
+        // Only the click's own attempt makes a link, or makes one again. After a sign-in the person may
+        // have moved on, so the dialog waits for them to press Create link or Make link again.
+        }, !fromClick || !signedInAtPress ? {} : clip ? { create: true, made: clip.give, copied: clip.copied } : { again });
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

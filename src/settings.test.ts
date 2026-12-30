@@ -1,13 +1,66 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search" }, { id: "p2", name: "Mail" }] } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }], status: new Map() } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
+  /** Settings with `get_settings` held until `answer`; `grow` is a section changing size. */
+  const held = async () => {
+    let grow = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { grow = run; } observe() {} disconnect() {} });
+    let answer = () => {};
+    const settings = new Promise((done) => { answer = () => done({ bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" }); });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? settings : cmd === "accounts_list" ? [] : null)) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    await flush();
+    const section = (name: string) => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].find((s) => s.querySelector("h2")?.textContent === name)!;
+    const shown: Element[] = [];
+    const scrolls = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { shown.push(this); });
+    return {
+      el, section, answer: async () => { answer(); await flush(); },
+      /** What a change in size scrolls to. */
+      grow: () => { shown.length = 0; grow(); return [...shown]; },
+      done: () => { scrolls.mockRestore(); el.remove(); closeSettings(); vi.stubGlobal("ResizeObserver", undefined); },
+    };
+  };
+
+  it("keeps a section picked before the settings load in place once they redraw it", async () => {
+    const s = await held();
+    try {
+      const before = s.section("Risk levels");
+      [...s.el.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent === "Risk levels")!.click();
+      expect(s.grow()).toEqual([before]);
+      await s.answer();
+      const after = s.section("Risk levels");
+      expect(after).not.toBe(before);
+      expect(s.grow()).toEqual([after]);
+    } finally { s.done(); }
+  });
+
+  it("keeps a section chosen in search in place, but not a single setting", async () => {
+    const s = await held();
+    try {
+      await s.answer();
+      const input = s.el.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const choose = (query: string, heading: boolean) => {
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        [...s.el.querySelectorAll<HTMLButtonElement>(".settings-search-results button")].find((b) => !b.querySelector("small") === heading)!.click();
+      };
+      choose("Risk levels", true);
+      expect(s.grow()).toEqual([s.section("Risk levels")]);
+      choose("Yoke", false);
+      expect(s.grow()).toEqual([]);
+    } finally { s.done(); }
+  });
+
   it("opens on Keep improving for the project behind it, above Autonomy", async () => {
     const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
     state.selected = "p2";
@@ -32,6 +85,39 @@ describe("Settings section navigation", () => {
       el.remove();
       closeSettings();
       state.selected = null;
+    }
+  });
+
+  it("keeps a sign-in on another Mac open through a save", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "remote_logins") return [{ host: "mini", logins: 1, added: [] }];
+      if (cmd === "remote_signin_start" || cmd === "remote_signin_poll") return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const reads = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+    try {
+      await flush();
+      el.querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
+      await flush();
+      const code = el.querySelector<HTMLInputElement>('.mac-logins input[name="signin-code"]')!;
+      code.value = "half-typed";
+      const before = reads("get_settings");
+      const guidelines = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
+      [...guidelines.closest("section")!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await vi.waitFor(() => expect(reads("get_settings")).toBeGreaterThan(before));
+      await flush();
+      expect(code.isConnected).toBe(true);
+      expect(code.value).toBe("half-typed");
+      expect(reads("remote_logins"), "a redraw asks no Mac again").toBe(1);
+    } finally {
+      el.remove();
+      closeSettings();
     }
   });
 
@@ -70,6 +156,7 @@ describe("Settings section navigation", () => {
       expect(buttons().length).toBeGreaterThan(10);
       expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
       expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
+      expect(new Set(buttons().map((b) => b.textContent)).size, "no two sections share a name").toBe(buttons().length);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -90,6 +177,31 @@ describe("Settings section navigation", () => {
     } finally {
       closeSettings();
       main.remove();
+    }
+  });
+});
+
+describe("Settings paired Macs", () => {
+  it("stops reading them once Settings closes", async () => {
+    vi.useFakeTimers();
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list" || cmd === "node_macs") return [];
+      return null;
+    });
+    const reads = () => call.mock.calls.filter(([cmd]) => cmd === "node_macs").length;
+    const { closeSettings, settingsView } = await import("./settings");
+    try {
+      closeSettings();
+      settingsView(call as never);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads()).toBe(2);
+      closeSettings();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(reads()).toBe(2);
+    } finally {
+      closeSettings();
+      vi.useRealTimers();
     }
   });
 });
@@ -255,7 +367,10 @@ describe("Settings: Integrations", () => {
       expect(box.checked).toBe(false);
       expect(box.disabled).toBe(false);
       expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
-      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
+      // Shown beside the switch, not only in the closed More.
+      const shown = [...section.querySelectorAll<HTMLElement>("p.help")].filter((p) => !p.closest("details")).map((p) => p.textContent);
+      expect(shown).toContain("Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com. Its first report covers your last 180 days of token use, and each after it the last 7.");
+      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days (180 days in its first report) the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
       expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.");
       expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
 
@@ -410,7 +525,7 @@ describe("Settings: Memory", () => {
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
       expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
-      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
+      expect(el.textContent).toContain("Passwords, API keys and invite links are hidden before any of it is kept or sent, though Yoke can miss one.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
@@ -586,6 +701,101 @@ describe("Settings switch threshold", () => {
   });
 });
 
+describe("Settings lead audit", () => {
+  it("is off until saved on, in Autonomy, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: false, lead_audit: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_lead_audit") {
+        if (args?.on === false) throw { kind: "stopped", message: "Everything is stopped" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="lead_audit"]')!;
+    try {
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Autonomy");
+      expect(box().closest("label")?.textContent).toBe("Audit the Concierge's answers to me every hour");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
+describe("Settings commit matching", () => {
+  it("is off until turned on, says when Kitchen is too old, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    let old = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, commit_sessions: saved, commit_sessions_old_kitchen: old, guidelines: "", instructions: "" };
+      if (cmd === "set_commit_sessions") {
+        if (args?.on === false) throw { kind: "io", message: "The disk is full" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    const open = async () => {
+      closeSettings();
+      const el = settingsView(call as never);
+      document.body.append(el);
+      await flush();
+      return el;
+    };
+    let el = await open();
+    const box = () => el.querySelector<HTMLInputElement>('input[name="commit_sessions"]')!;
+    const section = () => box().closest("section")!;
+    try {
+      expect(section().querySelector("h2")?.textContent).toBe("Pull requests");
+      expect(box().closest("label")?.textContent).toBe("Match commits to agent sessions on this Mac");
+      expect(section().textContent).toContain("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept.");
+      expect(box().checked).toBe(false);
+      old = true;
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Yoke couldn't save that.");
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')?.textContent).toBe("The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.");
+      saved = false;
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')).toBeNull();
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
 describe("Settings backlog sweep", () => {
   it("saves the opt-in and restores the saved choice if a change is refused", async () => {
     let saved = false;
@@ -625,6 +835,32 @@ describe("Settings backlog sweep", () => {
     } finally {
       closeSettings();
       el.remove();
+    }
+  });
+});
+
+describe("Settings: Idle agents", () => {
+  it("retires in this Mac's projects at first, and in another Mac's only once it is ticked", async () => {
+    vi.resetModules();
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" } : cmd === "accounts_list" ? [] : null));
+    const { closeSettings, settingsView } = await import("./settings");
+    const { loadAutoRetire } = await import("./autoRetire");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    try {
+      await flush();
+      const boxes = () => [...el.querySelectorAll<HTMLInputElement>(".retire-in input")];
+      expect(boxes().map((b) => [b.closest("label")!.textContent, b.checked])).toEqual([["Search", true], ["Mail, on imac", false]]);
+      boxes()[1].click();
+      boxes()[0].click();
+      expect([...loadAutoRetire().projects!]).toEqual(["p2"]);
+    } finally {
+      closeSettings();
+      el.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -1,16 +1,20 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { ClerkUnavailable, profile, verifyPreviewSession, verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, profileWithGithub, verifyPreviewSession, verifyToken, type ClerkEnv } from "./clerk";
 
 /** Who a sign-in belongs to. `user` is the Clerk user id and is unique only within `issuer`. */
 export interface Signed {
   issuer: string;
   user: string;
-  /** Only when asked for: the addresses Clerk has verified as theirs, lowercased. */
+  /** Only when asked for: the addresses Clerk verified as theirs by a mailbox proof, lowercased, as `profile` gives them (none from an instance that doesn't count, `countsForDomains`). */
   emails?: string[];
   /** Only when asked for: the primary address, when it is one of `emails`; otherwise "". */
   email?: string;
   /** Only when asked for: the name on the account ("" when they set none). */
   name?: string;
+  /** Only when asked for, and only when they have one: GitHub's numeric id for the GitHub account linked
+   *  to theirs (`linkedGithub`), never its login, which can pass to someone else. Like `emails`, none
+   *  from an instance that doesn't count. */
+  github?: string;
 }
 
 export type Answer = { ok: true; signed: Signed } | { ok: false; error: "signed_out" | "unavailable" };
@@ -19,7 +23,7 @@ export interface WhoamiOptions {
   /** The origin of the page a browser session token came from. Only then is one accepted, and only
    *  when Clerk pinned that token to this origin. An app's OAuth token needs no origin. */
   origin?: string;
-  /** Also read the account's verified addresses and name from Clerk (one Backend API call). */
+  /** Also read the account's verified addresses, name and linked GitHub account from Clerk (one Backend API call). */
   profile?: boolean;
 }
 
@@ -36,17 +40,18 @@ export async function whoami(env: ClerkEnv, token: unknown, options: WhoamiOptio
   if (!verified) return { ok: false, error: "signed_out" };
   const signed: Signed = { issuer: verified.issuer, user: verified.user };
   if (!options.profile) return { ok: true, signed };
-  let person;
+  let found;
   try {
-    person = await profile(env, verified.user, verified.issuer);
+    found = await profileWithGithub(env, verified.user, verified.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return { ok: false, error: "unavailable" };
     throw e;
   }
-  if (!person) return { ok: false, error: "signed_out" };
+  if (!found) return { ok: false, error: "signed_out" };
+  const { person, github } = found;
   const emails = person.verified ?? [];
   const primary = person.email.trim().toLowerCase();
-  return { ok: true, signed: { ...signed, emails, email: emails.includes(primary) ? primary : "", name: person.name } };
+  return { ok: true, signed: { ...signed, emails, email: emails.includes(primary) ? primary : "", name: person.name, ...(github && { github }) } };
 }
 
 /**

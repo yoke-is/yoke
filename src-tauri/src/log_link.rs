@@ -3,8 +3,8 @@
 //! and it uploads exactly the cleaned text the last copy produced; with no such text (no copy yet,
 //! or the last cleaning failed) nothing is sent. yoke.is keeps the text encrypted under a key made
 //! from the link, serves it as plain text marked noindex, and drops it after 7 days; Delete link
-//! removes it sooner. Making one takes the person’s Yoke sign-in. The link and the token that
-//! deletes it stay on this Mac in `log-links.json`
+//! removes it sooner. Making one takes the person's Yoke sign-in, and yoke.is keeps which account
+//! made it. The link and the token that deletes it stay on this Mac in `log-links.json`
 //! (0600); each link made or deleted is a line in `log-links.jsonl`, never with the link or token.
 
 use crate::auth::{AuthError, SIGNED_OUT};
@@ -177,13 +177,13 @@ impl LogLinks {
             .collect())
     }
 
-    /// Upload exactly the text the last copy produced, as the person `sign_in` gives a token for,
-    /// and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
+    /// Upload exactly the text the last copy produced, as the person `sign_in` gives the site's
+    /// token for, and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
     /// is `auth::SIGNED_OUT`, which the window answers with the Sign in step. Renewing the sign-in
     /// can take seconds, so `may_send` is asked after it: a Stop pressed meanwhile sends nothing.
     pub fn make(
         &self,
-        sign_in: impl FnOnce() -> Result<String, AuthError>,
+        sign_in: impl FnOnce(&str) -> Result<String, AuthError>,
         may_send: impl Fn() -> bool,
     ) -> Result<LinkView, String> {
         let text = self
@@ -194,9 +194,10 @@ impl LogLinks {
             .clone()
             .ok_or_else(|| NOTHING_COPIED.to_string())?;
         self.load().map_err(|_| UNREADABLE.to_string())?;
-        let token = sign_in().map_err(|e| match e {
+        let token = sign_in(&self.site).map_err(|e| match e {
             AuthError::SignedOut => SIGNED_OUT.to_string(),
             AuthError::NotConfigured(_) => NO_SIGN_IN.to_string(),
+            AuthError::NotCovered(_) => e.to_string(),
             _ => UNCHECKED.to_string(),
         })?;
         if !may_send() {
@@ -336,30 +337,29 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
 
-    fn ann() -> Result<String, AuthError> {
+    fn ann(_: &str) -> Result<String, AuthError> {
         Ok("ann-token".into())
     }
 
     /// A stand-in for yoke.is: answers each request in turn with the next (status, body), and
     /// hands back what it was sent.
     fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        site_at("http://127.0.0.1:0", answers)
+        site_at(TcpListener::bind("127.0.0.1:0").unwrap(), answers)
     }
 
-    /// As `site`, at `base` (a port picked earlier, so answers can name the site's own links).
+    /// As `site`, on `listener` (bound earlier, so answers can name the site's own links).
     fn site_at(
-        base: &str,
+        listener: TcpListener,
         answers: Vec<(u16, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        site_hook(base, answers, |_| {})
+        site_hook(listener, answers, |_| {})
     }
 
     fn site_hook(
-        base: &str,
+        listener: TcpListener,
         answers: Vec<(u16, String)>,
         mut before_answer: impl FnMut(&str) + Send + 'static,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind(base.trim_start_matches("http://")).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         // one-shot: the test's stand-in site, ended once it answered its requests
         let handle = std::thread::spawn(move || {
@@ -426,8 +426,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let (base, server) = site_at(&base, vec![(200, made(&base)), (200, "Deleted.\n".into())]);
+        let (base, server) = site_at(
+            listener,
+            vec![(200, made(&base)), (200, "Deleted.\n".into())],
+        );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
         links.copy(|| Ok(copy.into())).unwrap();
@@ -459,15 +461,21 @@ mod tests {
         let sent: serde_json::Value =
             serde_json::from_str(seen[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert!(seen[0].starts_with("POST /api/log-uploads "), "{}", seen[0]);
-        assert!(seen[0]
-            .to_ascii_lowercase()
-            .contains("authorization: bearer ann-token\r\n"));
-        assert!(!seen[1].contains("ann-token"));
-        assert!(!saved.contains("ann-token") && !log.contains("ann-token"));
         assert_eq!(
             sent,
             serde_json::json!({ "text": copy, "delete_hash": format!("{:x}", Sha256::digest(format!("yoke-logs-delete:{token}"))) }),
             "exactly the copy and the hash, never the delete token"
+        );
+        let head = |i: usize| seen[i].to_ascii_lowercase();
+        assert!(
+            head(0).contains("authorization: bearer ann-token\r\n"),
+            "{}",
+            seen[0]
+        );
+        assert!(!head(1).contains("ann-token"), "{}", seen[1]);
+        assert!(
+            !saved.contains("ann-token") && !log.contains("ann-token"),
+            "the sign-in is kept nowhere"
         );
         assert!(
             seen[1].starts_with(&format!("DELETE /logs/{} ", "a".repeat(48))),
@@ -495,9 +503,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
         let (base, server) = site_at(
-            &base,
+            listener,
             vec![
                 (200, made(&base)),
                 (404, "No logs here.\n".into()),
@@ -512,6 +519,74 @@ mod tests {
         assert!(links.make(ann, || true).is_err());
         assert!(links.list().unwrap()[0].pending);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_link_that_cannot_save_its_delete_capability_sends_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let links = LogLinks::at(d.path().to_path_buf(), &base);
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = links.make(ann, || true);
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            result.unwrap_err(),
+            "Couldn't save the delete token on this Mac, so nothing was uploaded."
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(links.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_link_whose_answer_cannot_be_saved_keeps_its_pending_delete_capability() {
+        use std::os::unix::fs::PermissionsExt;
+        for answer in [200, 404, 500] {
+            let d = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let dir = d.path().to_path_buf();
+            let (base, server) = site_hook(
+                listener,
+                vec![(200, made(&base)), (answer, "An answer.\n".into())],
+                move |request| {
+                    if request.starts_with("POST ") {
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))
+                            .unwrap();
+                    }
+                },
+            );
+            let links = LogLinks::at(d.path().to_path_buf(), &base);
+            links.copy(|| Ok("Yoke 1".into())).unwrap();
+            let result = links.make(ann, || true);
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(result.unwrap_err(), LOCAL);
+            let pending = links.list().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert!(pending[0].pending);
+            let result = links.delete(&pending[0].url);
+            if answer == 500 {
+                assert!(result.is_err());
+                assert_eq!(links.list().unwrap(), pending);
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    if answer == 404 {
+                        Deleted::AlreadyGone
+                    } else {
+                        Deleted::Deleted
+                    }
+                );
+                assert!(links.list().unwrap().is_empty());
+            }
+            assert!(server.join().unwrap()[1].starts_with("DELETE /api/log-uploads?pending="));
+        }
     }
 
     #[test]
@@ -539,44 +614,6 @@ mod tests {
         }
         assert!(links.list().unwrap().is_empty() && !d.path().join(LOG).exists());
         server.join().unwrap();
-    }
-
-    #[test]
-    fn without_a_sign_in_nothing_is_sent() {
-        let d = tempfile::tempdir().unwrap();
-        // Nothing listens here: a request would fail as unreachable.
-        let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
-        // With nothing copied, the sign-in isn't even asked for.
-        assert_eq!(
-            links.make(|| panic!("asked"), || true).unwrap_err(),
-            NOTHING_COPIED
-        );
-        links.copy(|| Ok("Yoke 1".into())).unwrap();
-        for (why, says) in [
-            (AuthError::SignedOut, SIGNED_OUT),
-            (AuthError::NotConfigured("no client id".into()), NO_SIGN_IN),
-            (AuthError::Failed("offline".into()), UNCHECKED),
-        ] {
-            assert_eq!(links.make(|| Err(why), || true).unwrap_err(), says);
-        }
-        // A Stop pressed while the sign-in is renewed.
-        let running = std::cell::Cell::new(true);
-        let renewed = || {
-            running.set(false);
-            ann()
-        };
-        assert_eq!(links.make(renewed, || running.get()).unwrap_err(), STOPPED);
-        let polls = std::cell::Cell::new(0);
-        assert_eq!(
-            links
-                .make(ann, || {
-                    polls.set(polls.get() + 1);
-                    polls.get() == 1
-                })
-                .unwrap_err(),
-            STOPPED
-        );
-        assert!(links.list().unwrap().is_empty());
     }
 
     #[test]
@@ -622,10 +659,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let port = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", port.local_addr().unwrap());
-        drop(port);
         let (posted, saw_post) = mpsc::channel();
         let (resume, continued) = mpsc::channel();
-        let (base, server) = site_hook(&base, vec![(200, made(&base))], move |_| {
+        let (base, server) = site_hook(port, vec![(200, made(&base))], move |_| {
             posted.send(()).unwrap();
             continued.recv().unwrap();
         });
@@ -652,6 +688,52 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert!(pending[0].pending);
         assert!(result.unwrap_err().contains("was deleted"));
+        assert!(links.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn without_a_sign_in_nothing_is_sent() {
+        let d = tempfile::tempdir().unwrap();
+        // Nothing listens here: a request would fail as unreachable.
+        let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
+        // With nothing copied, the sign-in isn't even asked for.
+        assert_eq!(
+            links.make(|_| panic!("asked"), || true).unwrap_err(),
+            NOTHING_COPIED
+        );
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
+        for (why, says) in [
+            (AuthError::SignedOut, SIGNED_OUT),
+            (AuthError::NotConfigured("no client id".into()), NO_SIGN_IN),
+            (AuthError::Failed("offline".into()), UNCHECKED),
+        ] {
+            assert_eq!(links.make(|_| Err(why), || true).unwrap_err(), says);
+        }
+        // The token asked for is the site's own, and a sign-in that isn't for it says so.
+        let refused = links.make(|site| Err(AuthError::NotCovered(site.into())), || true);
+        let said = refused.unwrap_err();
+        assert!(
+            said.starts_with("This Mac's sign-in isn't for http://127.0.0.1:9, "),
+            "{said}"
+        );
+        // A Stop pressed while the sign-in is renewed.
+        let running = std::cell::Cell::new(true);
+        let renewed = |site: &str| {
+            running.set(false);
+            ann(site)
+        };
+        assert_eq!(links.make(renewed, || running.get()).unwrap_err(), STOPPED);
+        // A Stop after the delete capability is saved still precedes the POST.
+        let polls = std::cell::Cell::new(0);
+        assert_eq!(
+            links
+                .make(ann, || {
+                    polls.set(polls.get() + 1);
+                    polls.get() == 1
+                })
+                .unwrap_err(),
+            STOPPED
+        );
         assert!(links.list().unwrap().is_empty());
     }
 

@@ -35,7 +35,8 @@ release's draft); a tag alone starts no run. Its secrets, listed at the top of t
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
-the ones that use what you changed and leaves the rest to CI.
+the ones that use what you changed and leaves the rest to CI. After a fix, `npm run test:affected -- --rust`
+(or `--ui`, or `--scripts`) reruns one part of them alone.
 For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
 run `nvm install` once and `nvm use` from the checkout before running `npm test`.
 
@@ -56,7 +57,9 @@ interrupt is ended after 2 seconds), keeps a copy of the original
 in a temp folder until the restore is confirmed, and ends by naming the tests that went
 red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
 the mutation survived, or that the command failed without naming a test, as a build error
-does. It exits with the command's status. Apply one mutation per run.
+does. Before it says CAUGHT it runs the command once more on the restored file: a test that
+is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
+4 when nothing was proven. Apply one mutation per run.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
@@ -88,19 +91,29 @@ home, and runs them for a ticket and its reply, an agent request and its answer,
 connected session and its answer. It exits non-zero naming the step that failed; `--keep` leaves the
 folder for a look.
 
+`target/debug/yoke-questions --project NAME [--days N]` counts, for a shared project you own, the questions
+agents asked in its chat (the last 30 days by default), whom each would go to if it went to one person, and
+how long each waited. It changes nothing, sends nothing to anyone and prints counts only. It refuses a project
+that runs on another Mac, or whose tasks aren't in bd's embedded store in the project's own folder.
+
 ## Changelog
 
 [yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.
 
 - **Secrets:** `CLAUDE_CODE_OAUTH_TOKEN` (run `claude setup-token` while signed in to the Claude subscription, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R yoke-is/yoke` and paste it) and `CHANGELOG_TOKEN` (the same value as yoke.is's Worker secret). Without either, both workflows print a notice and stop, green. The token expires; when it does, sync runs fail and Changelog health goes red, and a fresh `claude setup-token` fixes it.
 - **Backfill:** run `Changelog sync` by hand with `backfill` checked and a higher `limit`; backfilled entries are never emailed. Locally, `CHANGELOG_TOKEN=… node scripts/changelog/build-changelog.mjs --backfill --limit 400` uses the logged-in `claude` CLI.
+- **Contributors:** after the entries, `scripts/changelog/credits.mjs` tells yoke.is who shipped each one, and [yoke.is/changelog/contributors.json](https://yoke.is/changelog/contributors.json) lists it. A person is credited with a change they wrote or asked for, when their account is in the script's `PEOPLE` list. They wrote it when GitHub ties one of the PR's own commits (or a commit pushed without a PR) to their own account, as author or co-author. They asked for it when one of those commits has the line `Asked-by: ` and their account's name, or the script's `ASKED` list has its PR (for work from before commits said so); they count beside whoever wrote it, agents included. Their public id is `gh-` and their GitHub account number, never an email address. The `drodio` account's changes are credited to DROdio, including work other people's agents did from it, plus anyone else the commits name. A person and the agents they bring count as one: an agent that commits from its person's account is that person already, and a commit by an agent's own account (`AGENTS` in the script) counts for the people it names as co-authors, or else for whoever opened the PR (a co-author GitHub ties to no account doesn't count as named). A change says `unknown` when every commit is from an account on no list or tied to none, or from an agent that names no person's account, pushed without a PR or in one no person's account opened; one that such an account wrote part of names only the people who are known. Only a PR's first 100 commits are read. Commits a PR only carries from a PR that landed on `main` before it don't count for it, unless one person wrote every commit and nobody else is named: then the PR isn't read that closely. Whoever merged a PR, opened one that others wrote, or updated its branch is never credited for that. To credit someone new, add their account to `PEOPLE`: the next run goes back over every past entry.
 - **Tests:** `npx vitest run scripts/changelog`.
+
+## Comparing models and prompts
+
+`scripts/agent-bench.mjs` replays five merged pull requests with an agent and a reviewer, and reports cost and review rounds for each one that lands: [agent-benchmark.md](agent-benchmark.md).
 
 ## Voice (on-device, optional)
 
 Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
 Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
-The first time you use it, Yoke downloads the published model files (about 480 MB) into
+The first time you use it, Yoke downloads the published model files (about 660 MB) from Hugging Face into
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
 Settings > Your voice records a short sample so Speak holds speech in other voices: it downloads a
 30 MB speaker model (CAM++ from [3D-Speaker](https://github.com/modelscope/3D-Speaker), Apache-2.0)
@@ -124,8 +137,9 @@ swarm runtime under the same license, and their notice is beside Sparkle's.
 ## Worktree hygiene
 
 `python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
-`--apply` to remove only generated artifacts that still satisfy the guards immediately before
-removal. Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
+`--apply --manifest FILE` to remove only generated artifacts that still satisfy the guards immediately
+before removal. FILE gets a line before and after each removal, and nothing is removed when it can't
+be written. One run removes at most 20 artifacts (`--most N`). Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
 `gh`, `ps` and `lsof` must all work. Unknown metadata or incomplete process visibility refuses
 cleanup. No process is stopped by this tool.
 
@@ -137,14 +151,22 @@ for that exact legacy checkout. The bound task must exist and remain closed at e
 A bare path is refused, and the binding never overrides an active path-derived claim or any
 other guard.
 
-Only `src-tauri/target` and `node_modules` can be removed. Rust output becomes disposable with
+Only `src-tauri/target` and `node_modules` can be removed, and each only when it holds the file its
+tool leaves there (`CACHEDIR.TAG`, `.package-lock.json`): being ignored by git doesn't show that a
+directory can be rebuilt. Rust output becomes disposable with
 its retired task; dependencies additionally require two days without changes to the checkout
 or dependency tree. This does **not** assume `target` is unused merely because Cargo has an
 external build directory: final binaries and bundles can still land there. Source files and
 worktrees are retained, and symlink destinations are never traversed. Removal claims a directory
 by renaming it, checks live ownership again, then removes that exact artifact; a failed check
-restores it. JSON reports logical bytes removed, not physical disk savings (APFS clones may share
-blocks).
+restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
+share blocks), and, after `--apply`, the free disk before and after.
+
+The app runs the same script by itself once a day ([docs/build-cleanup.md](build-cleanup.md)), with
+`--project FOLDER` in place of `--root`: it looks in every checkout the project's agents work in, and
+a worktree belongs to every task the commits it adds to its base branch cite, whatever its name. All
+of them must be closed, and each must be in the project's tracker or one in a folder beside it. With
+`--apply`, `--project` also needs `--only WORKTREE`.
 
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
@@ -159,6 +181,6 @@ else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
 
 ### Exploring project memory
 
-Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+**Timeline | Graph**, beside the page's name, shows one view at a time. Timeline is first: every saved and found memory, newest first. Graph puts Rules, Decisions, Preferences, People and Memories around the project's name; wording-based grouping helps browsing and does not change the original record. Either way, selecting a memory shows its full text and attribution in a panel beside the view, and closing the panel returns to where you were. **Everyone** narrows both views to who created a memory, and **All kinds** to one kind. Tasks, and finds that ask for work, are the Board's and don't show here.
 
-Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.
+Coming back to Memory shows what it had and refreshes behind it. In Graph, use **+N more** to explore a group's remaining titles; larger neighborhoods have Previous/Next title pages. Motion respects the system's reduced-motion setting.

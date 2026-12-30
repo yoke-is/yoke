@@ -24,17 +24,33 @@ Yoke can't do it in-app.
   the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
+  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
+  Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
+  the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
+  safe recovery of saved swarms on Resume and after a confirmed Mac restart, only through the swarm engine's advertised `resume-only` and `start-delivery`, respecting Stop and verifying a live, ready lead before reporting success (`src-tauri/src/agents_start.rs`, `src-tauri/src/kitchen_revive.rs`; DROdio's 2026-12-24 Plow DM, Owner fast-lane ticket 73f95a62),
+  the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
+  a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
+- Code that restarts, starts or messages an agent, before its first commit: list every way it can end
+  (answered, taken but slow, answer lost, down, at a prompt, stopped meanwhile) and what Yoke knows in each;
+  check Stop in the same step as the action (`Stop::unless_stopped_in_turn` in `src-tauri/src/stop.rs` does,
+  for a restart); write the Audit log entry; and add it to the exceptions above, and to `AGENTS.md` where that
+  says the same. Each message that says something worked or is under way names the observed field that proves
+  it (a running process, not a setting or an accepted command), and is tested with that field saying down and
+  with it unreadable.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
+
+- An Unblock correction is a proposal for its author to verify and post only if supported. Its proposed checklist does not replace the source task while that verification is outstanding.
 
 ## Spec and design PRs
 
@@ -103,8 +119,16 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls. The one exception, which the host asked for, is in `AGENTS.md` ("Honesty in
-   the UI"): how Needs you and Only you can do collapse, and what stays shown.
+   it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
+   the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
+   the agents panel away, and what its Open button keeps showing; and a message Yoke couldn't
+   confirm reached its agent, which says so only on hover; after 10 minutes with no answer
+   the chat says that.
+   The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
+   panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
+   keeps the red count.
+   And that Threads' **Unread** drops a thread once it is read, though it still needs the
+   person: a red line above the list says how many do, and opens **All**, which marks them.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -192,10 +216,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    clears, not a neighbour that is usually there with it, with a test holding data in its
    oldest shape. A check for one table, before an erase that drops every log table, misses
    a log that holds the others, and that log goes without being listed.
-18. **A redaction is tested against everything it hides.** Any cleanup that can join two
-   spans (stripping control, format or private-use characters) runs before the pattern
-   match, not after: a key split by U+0001 passes the redactor and is joined back on the
-   card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
+18. **A redaction is tested against everything it hides.** Where a cleanup drops
+   characters (control, format or private-use ones), the pattern match reads the text both
+   as written and cleaned, and what either finds is hidden. Read only as written, a key split
+   by one can pass and the cleanup joins it back; read only cleaned, a key just after one is
+   joined to the word before it and passes too (`plain` in
+   `src-tauri/src/item_share_preview.rs`). Test with such characters inside the value and
+   beside it at once, some that the cleanup drops and some it keeps. The
    test starts from the data's own fields, not the ones the fix traced: put the hidden value
    in every field that can hold it (every task field the board writes, every event kind) and
    assert the whole output is free of it. Before proposing or taking a redaction, name what
@@ -207,6 +234,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    open its mirror: the previous state lingers and stays pressable while the operation runs.
    Check what appears too early and what stays too long; hiding the control while the
    operation is in flight closes both.
+20. **What an agent may press, approve or skip is a list of what is allowed.** The code names
+   those cases and refuses everything else, so a wording nobody has seen yet is refused. A list
+   of what to refuse is never complete. #2754 lets a project's lead answer another agent's
+   permission prompt, but only that one prompt. It first refused known lasting options ("don't
+   ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
+   (for this session)", "No, and block this host in the future". Naming the few answers that
+   settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
 
 ## Checks
 
@@ -238,5 +272,8 @@ merge main in and rerun the affected checks on the merged head, `cargo fmt --che
 for Rust changes: main may have added a formatting gate since the branch was created.
 Confirm CI passes on that head, and have it reviewed, before it is queued.
 
-A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+A hand review posts its verdict on the PR as a comment whose first line is exactly `Review by NAME of OWNER/REPO#N at FULL-SHA: PASS`, or the same ending `: FAIL`: every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
+Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
+When a finding from an earlier review still stands, say `Not addressed` and give its `file:line` as it is now; when it is fixed, say `Addressed` on the line that names it. `scripts/review_loop.py` reads both to tell when a PR is going round in circles and has to go to the lead.

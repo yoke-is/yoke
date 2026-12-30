@@ -5,8 +5,10 @@
 //! `agent.stop` (the agent's whole process tree, [`tree`]) and `agent.list`, and global `stop`
 //! ends every agent it runs. Claude Code and Codex are both driven through one interface
 //! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
-//! is closed, so the runtime ends. Its kitchen and file-watch handlers are interim: they do what the
-//! app's SSH scripts do today, for agents still run by kitchen.
+//! is closed, so the runtime ends. `agent.message` starts one that ended again, for one more turn of
+//! the same conversation. Its kitchen and file-watch handlers are interim: they do what the
+//! app's SSH scripts do today, for agents still run by kitchen. Beside its agents it runs the
+//! sessions that only talk, for a person's first reply ([`front`]), which global `stop` ends too.
 
 pub mod agents;
 pub mod budget;
@@ -15,6 +17,7 @@ pub mod confirm;
 pub mod contract;
 pub mod data;
 pub mod done;
+pub mod front;
 pub mod key;
 pub mod kitchen;
 pub mod log;
@@ -25,6 +28,7 @@ pub mod tree;
 pub mod uplink;
 pub mod watch;
 pub mod wip;
+pub mod work;
 
 use crate::adapters::{self, Event, Live, Session};
 use crate::risk::Autonomy;
@@ -67,6 +71,10 @@ pub struct Shared {
     /// it runs with now (its launch's, until a lower): how a lower reaches it. Its own lock, so a
     /// write to an agent never waits on the server's.
     pub talks: Mutex<std::collections::HashMap<String, Talking>>,
+    /// The front-line sessions. Its own lock, taken after the server's when both are held.
+    pub front: Mutex<front::Front>,
+    /// The app's data folder, where the accounts a front-line session can run on are kept.
+    pub accounts: crate::store::Store,
 }
 
 /// A running agent's conversation, and the access it runs with now.
@@ -166,7 +174,14 @@ pub fn run(
     params: &Map<String, Value>,
 ) -> (State, String) {
     match method {
-        "agent.start" => start_agent(shared, id, params),
+        "agent.start" => match serde_json::from_value(Value::Object(params.clone())) {
+            Ok(start) => start_agent(shared, id, start, None),
+            Err(_) => (
+                State::Failed,
+                "agent.start sends name, project, folder and prompt".into(),
+            ),
+        },
+        "agent.message" => wake_agent(shared, id, params),
         "node.pair" | "node.paired" | "node.unpaired" => {
             match node_pairing(shared, method, params) {
                 Ok(text) => (State::Done, text),
@@ -192,29 +207,35 @@ pub fn run(
                     Err(why) => (Vec::new(), Vec::new(), Some(why)),
                 }
             };
+            // Before the kitchens, which can take a while.
+            if let Some(why) = unlisted {
+                shared.lock().work.keep_ending_stopped(why);
+            }
+            type Ended<'a> = Vec<(&'a Agent, Option<String>)>;
             // one-shot: one scoped thread per agent, all joined before the scope ends.
-            let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
+            let (ended, front): (Ended, bool) = std::thread::scope(|scope| {
+                let front = scope.spawn(|| front::stop(shared));
                 let ending: Vec<_> = running
                     .iter()
                     .chain(&unsure)
                     .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id))))
                     .collect();
-                ending
+                let ended = ending
                     .into_iter()
                     .map(|(a, h)| match h.join() {
                         Ok((State::Done, outcome)) => (a, Some(outcome)),
                         _ => (a, None),
                     })
-                    .collect()
+                    .collect();
+                (ended, front.join().unwrap_or(false))
             });
-            let left = |life: Life| -> Vec<&str> {
-                ended
-                    .iter()
-                    .filter(|(a, outcome)| a.life == life && outcome.is_none())
-                    .map(|(a, _)| a.name.as_str())
-                    .collect()
-            };
-            let (still, may) = (left(Life::Running), left(Life::Unconfirmed));
+            // Seen running still, or not known to have ended.
+            let left: Vec<&str> = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.is_none())
+                .map(|(a, _)| a.name.as_str())
+                .chain((!front).then_some("an instant-reply session"))
+                .collect();
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
                 (State::Done, String::new())
@@ -232,12 +253,16 @@ pub fn run(
                 .iter()
                 .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
                 .count();
-            let (all, text) = stopped_text(text, stopped, &still, &may);
+            let (all, text) = stopped_text(text, stopped, &left);
             (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
     }
 }
+
+/// Held while the node saves or forgets a pairing, so an unpair's check of whose pairing it is
+/// and its change can't have another account's pairing saved in between.
+static PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `node.pair`, `node.paired` and `node.unpaired`, with the server unlocked while the person
 /// answers the confirm.
@@ -246,6 +271,7 @@ fn node_pairing(
     method: &str,
     params: &Map<String, Value>,
 ) -> Result<String, String> {
+    let _one = (method != "node.pair").then(|| PAIRING.lock().unwrap_or_else(|e| e.into_inner()));
     let (key, dir) = {
         let s = shared.lock();
         (s.signer(), s.dir().to_path_buf())
@@ -273,6 +299,23 @@ fn node_pairing(
             Ok(p.node)
         }
         _ => {
+            // Only the account the app unpaired: one that paired this node since keeps it. The
+            // pairing read is the one this key signed, which the node alone can write.
+            let mine = |p: &pairing::Paired| {
+                params
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .is_none_or(|u| u == p.user)
+            };
+            if let Some(saved) = key
+                .as_ref()
+                .ok()
+                .and_then(|k| pairing::Paired::read(&dir, k))
+            {
+                if !mine(&saved) {
+                    return Err(pairing::PAIRED_TO_ANOTHER.into());
+                }
+            }
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. It is made first, outside the lock, as the Keychain can be slow: if that
             // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
@@ -463,9 +506,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         found
     };
     let found = found.map(|a| confirmed(shared, a));
-    let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
+    let listed = shared.lock().agents.listing();
+    let (outcome, ended) = match agents::stop_listing(found.as_ref(), shared.grace, listed) {
         Ok(stopped) => stopped,
-        Err(why) => return (State::Failed, why.into()),
+        Err(why) => return not_ended(shared, id, why),
     };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -475,8 +519,14 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (State::Failed, contract::STILL_RUNNING.into())
+        not_ended(shared, id, contract::STILL_RUNNING)
     }
+}
+
+/// A Stop of agent `id` that couldn't end it, for `why`: a task it has goes on being ended.
+fn not_ended(shared: &Shared, id: &str, why: &str) -> (State, String) {
+    shared.lock().work.keep_ending(id, why);
+    (State::Failed, why.into())
 }
 
 /// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
@@ -541,17 +591,14 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
 }
 
 /// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
-/// stopped, or, failing, which still run or may.
-fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+/// stopped, or, failing, which in `left` may still run.
+fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
     let mut text = text;
-    let all = still.is_empty() && may.is_empty();
+    let all = left.is_empty();
     if all {
         text.push_str(&format!(" Stopped {stopped} agents."));
-    }
-    for (what, names) in [("Still running", still), ("May still be running", may)] {
-        if !names.is_empty() {
-            text.push_str(&format!(" {what}: {}.", names.join(", ")));
-        }
+    } else {
+        text.push_str(&format!(" May still be running: {}.", left.join(", ")));
     }
     (all, text.trim_start().to_string())
 }
@@ -562,17 +609,32 @@ const CANCELLED: &str = "It was stopped while it was starting.";
 const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
+/// Clear the quarantine mark of `adapter`'s program when it is its publisher's own, or say why it
+/// can't run. Before anything runs the program, which would wait on Gatekeeper while it is marked.
+fn approve_runtime(shared: &Shared, adapter: &dyn adapters::Adapter) -> Result<(), String> {
+    if let quarantine::Approved::Cleared(file) = quarantine::approve(adapter.name(), &shared.path)?
+    {
+        let _ = shared.lock().record(
+            json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
+        );
+    }
+    Ok(())
+}
+
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
-/// thread of its own and its exit recorded when it comes.
-fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
-    let start: Start = match serde_json::from_value(Value::Object(params.clone())) {
-        Ok(s) => s,
-        Err(_) => {
-            return (
-                State::Failed,
-                "agent.start sends name, project, folder and prompt".into(),
-            )
-        }
+/// thread of its own and its exit recorded when it comes. With `from`, an agent that ended, it is
+/// that agent started again, going on with its conversation.
+fn start_agent(
+    shared: &Arc<Shared>,
+    id: &str,
+    start: Start,
+    from: Option<Agent>,
+) -> (State, String) {
+    // A Stop of one agent also ends the message that was waking it.
+    let all_stopped = if from.is_some() {
+        CANCELLED
+    } else {
+        ALL_STOPPED
     };
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
@@ -580,15 +642,8 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             format!("no adapter runs {:?}", start.runtime),
         );
     };
-    // The runtime's own check runs its program, which would wait on Gatekeeper if quarantined.
-    match quarantine::approve(adapter.name(), &shared.path) {
-        Ok(quarantine::Approved::Cleared(file)) => {
-            let _ = shared.lock().record(
-                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
-            );
-        }
-        Ok(quarantine::Approved::Clean) => {}
-        Err(e) => return (State::Failed, e),
+    if let Err(e) = approve_runtime(shared, adapter) {
+        return (State::Failed, e);
     }
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
@@ -597,15 +652,20 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let mut s = shared.lock();
         // The sign-in check can take long enough for a Stop and a Resume.
         if s.start_stopped(id) {
-            return (State::Failed, ALL_STOPPED.into());
+            return (State::Failed, all_stopped.into());
         }
-        let tag = match s.agents.begin(id, &start) {
+        let begun = match &from {
+            Some(from) => s.agents.wake(id, &start, from),
+            None => s.agents.begin(id, &start),
+        };
+        let tag = match begun {
             Ok(tag) => tag,
             Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
         };
         (s.agents.output(id), tag)
     };
-    let want = start.want(id);
+    let resume = from.as_ref().and_then(|from| from.session.as_deref());
+    let want = start.want(id, resume);
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {
@@ -645,12 +705,16 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     drop(s);
     if late || cancelled {
         let (ended, left) = stop_agent(shared, id);
-        // No thread waits for this one: reaped here, so it isn't left a zombie.
-        let _ = sp.child.kill();
-        let _ = sp.child.wait();
+        if ended == State::Failed {
+            stop_again(shared, id.to_string(), sp);
+        } else {
+            // No thread waits for this one: reaped here, so it isn't left a zombie.
+            let _ = sp.child.kill();
+            let _ = sp.child.wait();
+        }
         let why = match ended {
             State::Failed => return (State::Failed, left),
-            _ if late => ALL_STOPPED,
+            _ if late => all_stopped,
             _ => CANCELLED,
         };
         return (State::Failed, why.into());
@@ -707,6 +771,48 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     (State::Done, id.to_string())
 }
 
+/// How long [`stop_again`] waits between Stops.
+const STOP_AGAIN: Duration = Duration::from_secs(1);
+
+/// Go on stopping agent `id`, which was stopped while it started, after a Stop that failed, until
+/// one ends all of it. Its own process may be all that leads to something else it started, so it
+/// isn't killed alone. It was sent nothing to do, and `sp` keeps its pipes open, so it doesn't end by
+/// itself for want of them and leave that behind.
+fn stop_again(shared: &Arc<Shared>, id: String, sp: agents::Spawned) {
+    let shared = shared.clone();
+    shared.lock().ending.insert(id.clone());
+    // one-shot: ends one agent, and with it.
+    std::thread::spawn(move || {
+        // All of it: a closure takes only the fields it names, and the pipes would close.
+        let mut sp = sp;
+        loop {
+            std::thread::sleep(STOP_AGAIN);
+            // One can find nothing, as when a listing leaves the agent out, while it still runs. Its
+            // own process is reaped only after a Stop that didn't fail: until then no other can be
+            // given its pid.
+            if stop_agent(&shared, &id).0 != State::Failed
+                && !matches!(sp.child.try_wait(), Ok(None))
+            {
+                break;
+            }
+        }
+        shared.lock().ending.remove(&id);
+    });
+}
+
+/// `agent.message`: start an agent that ended again, as request `id`, with the message as its next
+/// turn. It runs as any agent does: one turn, then it ends.
+fn wake_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
+    let gone = || (State::Failed, "That agent is gone.".to_string());
+    let Ok(wake) = serde_json::from_value::<agents::Wake>(Value::Object(params.clone())) else {
+        return gone();
+    };
+    let Some(from) = shared.lock().agents.get(&wake.agent).cloned() else {
+        return gone();
+    };
+    start_agent(shared, id, wake.start(&from), Some(from))
+}
+
 /// Record what an agent's runtime said, for every attached client, with any secret it quotes
 /// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
 /// ended, or it can't take one, its stdin closes and the runtime ends.
@@ -729,10 +835,16 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Session(session) => {
+            if let Err(e) = shared.lock().agents.set_session(&a.id, &session) {
+                eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+            }
+            return;
+        }
         // A tool call is answered where it is read, not logged.
-        Event::Session(_)
-        | Event::Ready
+        Event::Ready
         | Event::TurnStarted
+        | Event::Delta(_)
         | Event::Text(_)
         | Event::Call { .. } => return,
     };
@@ -759,6 +871,14 @@ impl agents::Tools for NodeTools {
 
     fn autonomy(&self, id: &str) -> Option<Autonomy> {
         self.0.lock().agents.get(id).and_then(|a| a.autonomy)
+    }
+
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::take(&self.0, by, task)
+    }
+
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::finish(&self.0, by, task)
     }
 
     fn used(&self, by: &Agent, id: &str) -> Option<bool> {

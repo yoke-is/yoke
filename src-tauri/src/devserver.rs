@@ -68,14 +68,11 @@ mod tests {
 
     #[test]
     fn a_dev_server_that_isnt_running_stops_the_launch_with_how_to_start_it() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let why = missing(&url(port), WAIT, Path::new("/x"))
-            .expect("no server on the port, so no window");
-        assert!(why.contains(&format!("localhost:{port}")), "{why}");
+        // No port a test is given is as low as 9, so nothing answers there.
+        let why =
+            missing(&url(9), WAIT, Path::new("/x")).expect("no server on the port, so no window");
+        assert!(why.contains("nothing is serving"), "{why}");
+        assert!(why.contains("localhost:9,"), "{why}");
         assert!(why.contains("npx tauri dev"), "{why}");
     }
 

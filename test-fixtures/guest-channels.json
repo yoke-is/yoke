@@ -101,7 +101,10 @@
         {
          "id": "c-launch",
          "name": "Launch",
-         "at": 5
+         "at": 5,
+         "joined": [
+          "m1"
+         ]
         },
         {
          "id": "c-plans",
@@ -122,6 +125,10 @@
        },
        "placed": {
         "s0": "c-launch"
+       },
+       "threads": {
+        "s0": "Launch date",
+        "s2": "First plan"
        }
       }
      }
@@ -170,7 +177,10 @@
      {
       "id": "c-launch",
       "name": "Launch",
-      "at": 5
+      "at": 5,
+      "joined": [
+       "m1"
+      ]
      },
      {
       "id": "c-plans",
@@ -194,6 +204,10 @@
     "names": {
      "m1": "Sam",
      "m2": "Bo"
+    },
+    "threads": {
+     "s0": "Launch date",
+     "s2": "First plan"
     }
    },
    "thread": [
@@ -220,7 +234,10 @@
         {
          "id": "c-launch",
          "name": "Launch",
-         "at": 5
+         "at": 5,
+         "joined": [
+          "m1"
+         ]
         }
        ],
        "names": {
@@ -229,6 +246,9 @@
        },
        "placed": {
         "s0": "c-launch"
+       },
+       "threads": {
+        "s0": "Launch date"
        }
       }
      }
@@ -261,7 +281,10 @@
      {
       "id": "c-launch",
       "name": "Launch",
-      "at": 5
+      "at": 5,
+      "joined": [
+       "m1"
+      ]
      }
     ],
     "placed": {
@@ -273,6 +296,9 @@
     "names": {
      "m1": "Sam",
      "m2": "Bo"
+    },
+    "threads": {
+     "s0": "Launch date"
     }
    },
    "thread": [

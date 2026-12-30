@@ -2,11 +2,15 @@
 // one conversation open beside the project. The Rust side (dm.rs) keeps and counts them.
 import { call, render, state } from "./app";
 import { chat } from "./chat";
-import { sameList, type DmList, type DmThread } from "./dmLogic";
+import { picturesOf, sameList, sameThread, withPictures, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
+import { NO_NAME } from "./peopleMentionLogic";
 import { SOON } from "./renderSoon";
-import { isGuestIn } from "./role";
+import { isGuestIn, joinedIn } from "./role";
 import { roomMembers } from "./room";
+import { hidePanels, putSettingsBehind } from "./settingsFront";
+import { spelled } from "./spelledName";
+import { closeSupport } from "./supportDm";
 
 const POLL_MS = 5000;
 
@@ -38,9 +42,23 @@ export function dmDeleted(project: string, other: string): boolean {
 }
 
 export function openDm(project: string, other: string): void {
+  // One conversation beside the view at a time: a Yoke team one would otherwise stay in front.
+  closeSupport();
   open = { project, with: other };
+  putSettingsBehind(project);
+  hidePanels(project, "log", "person");
   void readThread();
   render();
+}
+
+/** Project `from` goes by `to` from now on: its open conversation goes on there. */
+export function moveDms(from: string, to: string): void {
+  for (const key of [...deleted]) if (key.startsWith(`${from}|`) && deleted.delete(key)) deleted.add(to + key.slice(from.length));
+  if (open?.project !== from) return;
+  const was = thread?.key === keyOf(open) ? thread : null;
+  open = { ...open, project: to };
+  thread = was && { ...was, key: keyOf(open) };
+  void readThread();
 }
 
 export function closeDm(): void {
@@ -67,12 +85,15 @@ async function readThread(): Promise<void> {
   if (!open) return;
   const at = { ...open };
   const key = keyOf(at);
+  // As held when asking: the conversation may be closed and reopened before the answer.
+  const had = picturesOf(thread?.key === key ? thread.got : null);
   try {
-    const got = await call<DmThread>("dm_conversation", { id: at.project, with: at.with });
+    const read = await call<DmThread>("dm_conversation", { id: at.project, with: at.with, have: [...had.keys()] });
     if (!open || keyOf(open) !== key) return;
-    const was = thread?.key === key ? JSON.stringify(thread.got) : null;
+    const got = withPictures(read, had);
+    const was = thread?.key === key ? thread.got : null;
     thread = { key, got, error: null };
-    if (was !== JSON.stringify(got)) render();
+    if (!was || !sameThread(was, got)) render();
   } catch (e) {
     if (!open || keyOf(open) !== key) return;
     thread = { key, got: thread?.key === key ? thread.got : null, error: plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." }) };
@@ -109,12 +130,28 @@ export function startDmPolling(): void {
 export async function sendDm(text: string): Promise<string | null> {
   if (!open) return null;
   const { project, with: to } = open;
+  return sendDmTo(project, to, text);
+}
+
+/** Send `text` to `to` in `project`, open or not. Resolves with an error sentence, or null. */
+export async function sendDmTo(project: string, to: string, text: string): Promise<string | null> {
   try {
     await call("dm_send", { id: project, to, text });
   } catch (e) {
     return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." });
   }
   await Promise.all([readThread(), readList(project)]);
+  return null;
+}
+
+/** Send `picture` with `text` to `to`, whichever conversation is open. An error sentence, or null. */
+export async function sendPictureDm(project: string, to: string, text: string, picture: string): Promise<string | null> {
+  try {
+    await call("dm_send", { id: project, to, text, picture });
+  } catch (e) {
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." });
+  }
+  void Promise.all([readThread(), readList(project)]);
   return null;
 }
 
@@ -184,19 +221,24 @@ export async function markDmRead(at: number): Promise<boolean> {
   return true;
 }
 
+export const UNNAMED = "Someone in this project";
+
 /** Who a member id is in project `p`, as this Mac knows them. */
 export function dmName(p: string, member: string): string {
   const project = state.projects.find((x) => x.id === p);
   if (project && !isGuestIn(p)) {
     const m = roomMembers(project)?.find((x) => x.id === member);
-    if (m?.name.trim()) return m.name.trim();
+    if (m?.name.trim()) return spelled(m.name.trim());
   }
-  if (isGuestIn(p) && state.joined?.host_id === member) return state.joined.host?.name.trim() || "The host";
+  if (isGuestIn(p) && joinedIn(p)?.host_id === member) return spelled(joinedIn(p)?.host?.name.trim() ?? "") || "The owner";
+  // The host sends the names of the people in a person's groups; an id or NO_NAME is no name.
+  const now = isGuestIn(p) ? joinedIn(p)?.channels?.names?.[member]?.trim() : undefined;
+  if (now && now !== member && now !== NO_NAME) return spelled(now);
   // An invited person knows the others by the names on their messages.
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
-    if (a?.id === member && a.name?.trim()) return a.name.trim();
+    if (a?.id === member && a.name?.trim()) return spelled(a.name.trim());
   }
-  return "Someone in this project";
+  return UNNAMED;
 }
