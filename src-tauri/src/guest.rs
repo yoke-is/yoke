@@ -13835,6 +13835,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn own_agents_stay_with_a_followed_move_and_end_before_leaving() {
+        for beside in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let g = if beside {
+                moving_beside(d.path(), None)
+            } else {
+                let (_, mut moving, notices) = moved_pair(d.path());
+                for f in notices {
+                    moving.on_frame(f, Instant::now());
+                }
+                let g = opened(&d.path().join("guest"));
+                g.put(moving);
+                g
+            };
+            let home = tempfile::tempdir().unwrap();
+            let agents = serde_json::json!([
+                {"id": "old-agent", "name": "builder", "life": "running", "project": ROOM},
+                {"id": "unrelated", "name": "other", "life": "running", "project": SECOND}
+            ]);
+            crate::node_local::stand_in_listing(home.path(), agents.clone());
+            assert_eq!(
+                crate::node_local::running_in(home.path(), ROOM)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            follow_first(&g, &MoveRelay::default());
+            assert_eq!(rooms_of(&g), [NEW_ROOM], "the move actually completed");
+            // The saved project must remember its agents after Yoke restarts too.
+            let again = opened(&g.dir);
+            again.connect_saved();
+            let ended = std::cell::RefCell::new(Vec::new());
+            crate::node_local::stand_in_listing(home.path(), agents);
+            again
+                .end_own_agents(NEW_ROOM, home.path(), &|id| {
+                    ended.borrow_mut().push(id.to_string());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(*ended.borrow(), ["old-agent"], "beside={beside}");
+        }
+    }
+
+    #[test]
     fn a_room_a_project_moves_to_opens_in_place_of_an_older_copy_of_it() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut moving, notices) = moved_pair(d.path());

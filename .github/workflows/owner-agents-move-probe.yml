@@ -1,0 +1,23 @@
+name: Owner agent move probe
+on:
+  push:
+    branches: [researcher/owner-agents-move-e9hkd]
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: default features
+          save-if: false
+      - name: Followed move regression
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features dev-tools,update-e2e guest::tests::own_agents_stay_with_a_followed_move_and_end_before_leaving -- --exact
