@@ -54,6 +54,17 @@ describe("what only the host sees", () => {
   });
 });
 
+it("shows an agent's answer without the STATUS: DONE line it ends with", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [p];
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "Show the total", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "The total shows.\n\nSTATUS: DONE" },
+  ]);
+  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body')!.textContent).toBe("The total shows.");
+});
+
 describe("a message to an Owner's own agent", () => {
   it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
     const { chat } = await import("../chat");
@@ -1077,6 +1088,22 @@ it("keeps project facts as the click left them when a redraw comes before the br
 });
 
 describe("a project with an empty chat", () => {
+  it("shows no examples to ask where there is no Concierge to ask", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { resetClosedBanners } = await import("./bannerClose");
+    resetClosedBanners();
+    const alone = { ...p, id: "alone", kitchen: { host: "local", name: "no-swarm:alone" } };
+    app.state.projects = [alone];
+    app.state.role = "host";
+    chat.threads.set(alone.id, []);
+    const start = () => chatView(alone as never).querySelector(".chat-start")!;
+    expect([start().querySelector("h2")!.textContent, start().querySelector(".chat-guide")]).toEqual(["Say something to the people here", null]);
+    // With agents of its own it has them.
+    alone.kitchen.name = "alone";
+    expect(start().querySelector(".chat-guide")).not.toBeNull();
+  });
+
   it("starts with what the Concierge does and examples that fill the message box, until hidden for good", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

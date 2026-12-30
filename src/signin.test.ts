@@ -71,8 +71,8 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Set up this Mac");
+  it("never asks while hosting: Start a project and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Start a project");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();

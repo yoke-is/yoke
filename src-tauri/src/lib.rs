@@ -10,6 +10,7 @@ pub mod adapters;
 mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
+mod agent_restart;
 pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
@@ -168,6 +169,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+mod standing;
 pub mod starter_ci;
 pub mod stop;
 mod storage;
@@ -186,6 +188,7 @@ mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
+pub mod urgent;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
@@ -258,7 +261,6 @@ const HOST_ONLY: &[&str] = &[
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
-    "own_agents_here",
     "page_preview_share",
     "presence_configure",
     "presence_destinations",
@@ -365,6 +367,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_peek",
     "agent_press",
     "agent_prompts",
+    "agent_restart",
     "agent_retire",
     "agent_retire_finished",
     "agent_type",
@@ -548,11 +551,20 @@ const HOST_ONLY: &[&str] = &[
     "env_restore",
     "env_undo_backup",
     "env_undo_restore",
+    "urgent_keep",
+    "urgent_look",
+    "urgent_lower",
+    "urgent_undo",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // An Owner's own agents, on this Mac's node and their own login: `work_in` checks their role.
+    "guest_own_agent_start",
+    "guest_own_agent_stop",
+    "guest_own_agents",
+    "own_agents_here",
     // Whether this Mac's own node keeps a pairing, read from its file, for Sign out to say so.
     "node_paired",
     // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
@@ -774,6 +786,9 @@ const SIGN_IN_AGAIN: [&str; 4] = [
 fn sharing_error_kind(message: &str) -> &'static str {
     if message == relay::SHARING_THROTTLED {
         "sharing_throttled"
+    } else if message == guest::NAME_NEEDED {
+        // The window asks for a name and tries the link again.
+        "name_needed"
     } else if SIGN_IN_AGAIN.contains(&message) {
         "auth"
     } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
@@ -1738,7 +1753,44 @@ fn guest_view(g: GuestState<'_>, id: String) -> Option<guest::GuestView> {
 #[tauri::command]
 async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.leave(&id))).await
+    blocking(&b, move |b| {
+        let _held = g.own_agents();
+        if let Ok(me) = g.with(&id, own_actor) {
+            from_room(
+                g.end_own_agents(&id, &store::home(), &|agent| match stop_on_node(
+                    b,
+                    &id,
+                    agent,
+                    me.clone(),
+                ) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(why_failed(&e)),
+                }),
+            )?;
+        }
+        from_room(g.leave(&id))
+    })
+    .await
+}
+
+/// What went wrong in `e`, to put in a sentence of one's own.
+fn why_failed(e: &UiError) -> String {
+    let said = e.message.as_str();
+    said.strip_prefix("command failed: ").unwrap_or(said).into()
+}
+
+/// This person in the project they joined, as the audit log names them.
+fn own_actor(r: &mut guest::GuestRoom) -> audit::Actor {
+    audit::Actor {
+        name: r.j.name.clone(),
+        kind: "person".into(),
+        id: Some(r.j.member.clone()),
+    }
+}
+
+/// The person whose Mac this is, as the audit log names them in their own projects.
+fn host_actor(b: &KitchenBridge) -> audit::Actor {
+    audit::Actor::host(b.store().dir())
 }
 
 /// Canvas parts from the host since the last call, and whether to sync again.
@@ -1978,8 +2030,10 @@ async fn add_project(
     host: String,
     kitchen: String,
     storage: Option<storage::Setup>,
+    without_agents: Option<bool>,
 ) -> R<Project> {
     blocking(&b, move |b| {
+        let without_agents = without_agents == Some(true);
         let host = if host.trim().is_empty() {
             store::LOCAL.to_string()
         } else {
@@ -1999,6 +2053,7 @@ async fn add_project(
             &folder,
             &name,
             storage.unwrap_or_default(),
+            without_agents,
         )?)
     })
     .await
@@ -2113,6 +2168,9 @@ async fn remove_project(
         preview_cleanup::start(bridge, stop);
         if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
+        if let Err(e) = urgent::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's Urgent list: {e}");
         }
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
@@ -5162,6 +5220,74 @@ async fn reading_retry(
     .await
 }
 
+/// Project `id`'s Urgent tasks that nothing has happened on lately, when too many are Urgent
+/// (`urgent::look`). `beads`: the Urgent tasks the Board holds for no other reason. None for a
+/// project that gets no list.
+#[tauri::command]
+async fn urgent_look(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, false, move |dir, project, t| {
+        urgent::look(dir, project, &beads, t)
+    })
+    .await
+}
+
+/// Lower the listed tasks named in `beads` to High, as the host.
+#[tauri::command]
+async fn urgent_lower(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        urgent::lower(dir, project, &beads, t)
+    })
+    .await
+}
+
+/// Keep the listed tasks named in `beads` Urgent, as the host.
+#[tauri::command]
+async fn urgent_keep(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        urgent::keep(dir, project, &beads, t)
+    })
+    .await
+}
+
+/// Take back one answer given with `urgent_lower` or `urgent_keep`.
+#[tauri::command]
+async fn urgent_undo(b: State<'_, Bridge>, id: String, answer: u64) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        urgent::undo(dir, project, answer, t)
+    })
+    .await
+}
+
+/// `urgent::at` for project `id`, off the main thread.
+async fn at_urgent(
+    b: State<'_, Bridge>,
+    id: String,
+    fresh: bool,
+    f: impl FnOnce(&std::path::Path, &str, &urgent::Tracker) -> bridge::Result<urgent::View>
+        + Send
+        + 'static,
+) -> R<Option<urgent::View>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(urgent::at(b, &project, fresh, |dir, t| {
+            f(dir, &project.id, t)
+        })?)
+    })
+    .await
+}
+
 /// Move an unreadable jobs file aside so jobs can be set again; the old file is kept.
 #[tauri::command]
 async fn jobs_start_over(b: State<'_, Bridge>) -> R<()> {
@@ -7704,18 +7830,22 @@ async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R
     })
 }
 
-/// This person's direct messages with `with` in project `id`, oldest first.
+/// This person's direct messages with `with` in project `id`, oldest first. Those in `have` come
+/// without their pictures, which the window already holds.
 #[tauri::command]
 async fn dm_conversation(
     g: GuestState<'_>,
     r: RoomsState<'_>,
     id: String,
     with: String,
+    have: Vec<String>,
 ) -> R<DmThread> {
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, me| {
             let messages = match me {
-                Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+                Some(me) => store
+                    .conversation_beyond(me, &with, &have)
+                    .map_err(|e| e.to_string())?,
                 None => Vec::new(),
             };
             Ok(DmThread {
@@ -7882,6 +8012,7 @@ async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
 async fn room_canvas_send_for(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     member: String,
     ask: String,
@@ -7889,6 +8020,17 @@ async fn room_canvas_send_for(
     png: Option<String>,
     brief: String,
 ) -> R<()> {
+    // First, as the ticket is tried only once: at launch and at Resume the window can come before
+    // the project's kitchen is up again.
+    let (bridge, stop, project) = (Arc::clone(b.inner()), Arc::clone(s.inner()), id.clone());
+    let up = blocking(&b, move |b| {
+        let project = b.store().get_project(&project)?;
+        Ok(kitchen_revive::wait_until_up(&bridge, &stop, &project))
+    })
+    .await?;
+    if let Some(refused) = stopped_refusal(!up, "room_canvas_send_for") {
+        return Err(refused);
+    }
     let rooms = Arc::clone(r.inner());
     let asked = from_room(rooms.with(&id, |h, _, _| (h.asked(&member, &ask), Vec::new())))?;
     let project = id.clone();
@@ -9139,6 +9281,23 @@ async fn agent_type(
     .await
 }
 
+/// Restart an agent that kitchen holds for a turn it never saw end, keeping its conversation.
+/// Answers once it is back, or after a minute.
+#[tauri::command]
+async fn agent_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+) -> R<agent_restart::End> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(agent_restart::restart(b, &stop, &project, &cook)?)
+    })
+    .await
+}
+
 /// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
 /// loses. The sous is never retired.
 #[tauri::command]
@@ -9281,10 +9440,11 @@ async fn agent_owner_claim(
 async fn agent_move_back(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
     project: String,
     cook: String,
 ) -> R<limit_move::Outcome> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
@@ -9292,7 +9452,7 @@ async fn agent_move_back(
         let live = limit_move::Live {
             b,
             stop: &s,
-            threads: None,
+            threads: Some(&t),
         };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
@@ -9345,6 +9505,48 @@ async fn agent_hire(
     .await
 }
 
+/// Start `name` through this Mac's node for project `id`, in `folder`, with the default
+/// instructions, and log it: the agent's id.
+fn start_on_node(
+    b: &KitchenBridge,
+    id: &str,
+    name: &str,
+    folder: &str,
+    (model, effort): (Option<&str>, Option<&str>),
+    by: audit::Actor,
+    unstopped: &dyn Fn() -> bool,
+) -> R<String> {
+    let prompt = instructions::default_text(b.store())?;
+    // What the agent may do without asking follows its level here, never its runtime's
+    // own settings; risk levels that can't be read start nothing.
+    let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+    let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
+    let started = node_local::start_agent(
+        &store::home(),
+        id,
+        name,
+        folder,
+        &prompt,
+        model,
+        effort,
+        level,
+        unstopped,
+    )
+    .map_err(BridgeError::Failed)?;
+    let mut fact = audit::Fact::now(
+        "start",
+        format!("Started {name} on this Mac's node; Stop it ends it"),
+        by,
+    );
+    fact.agent = Some(name.to_string());
+    fact.workspace = Some(folder.to_string());
+    fact.link = Some(format!("node-agent:{started}"));
+    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+        applog::write(&format!("audit log for {id} not written: {e}"));
+    }
+    Ok(started)
+}
+
 /// Which saved Codex accounts Add agent can offer in a project.
 #[tauri::command]
 async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAccounts> {
@@ -9381,35 +9583,15 @@ async fn node_agent_start(
         ) {
             return invalid("Choose the project's folder or a folder inside it.");
         }
-        let prompt = instructions::default_text(b.store())?;
-        // What the agent may do without asking follows its level here, never its runtime's
-        // own settings; risk levels that can't be read start nothing.
-        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
-        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
-        let started = node_local::start_agent(
-            &store::home(),
+        start_on_node(
+            b,
             &id,
             &name,
             folder,
-            &prompt,
-            model.as_deref(),
-            effort.as_deref(),
-            level,
+            (model.as_deref(), effort.as_deref()),
+            host_actor(b),
             &unstopped,
         )
-        .map_err(BridgeError::Failed)?;
-        let mut fact = audit::Fact::by_host(
-            b.store().dir(),
-            "start",
-            format!("Started {name} on this Mac's node; Stop it ends it"),
-        );
-        fact.agent = Some(name.clone());
-        fact.workspace = Some(folder.to_string());
-        fact.link = Some(format!("node-agent:{started}"));
-        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
-            applog::write(&format!("audit log for {id} not written: {e}"));
-        }
-        Ok(started)
     })
     .await
 }
@@ -9598,25 +9780,92 @@ async fn bd_mirror_seen(b: State<'_, Bridge>, id: String, ids: Vec<String>) -> R
     .await
 }
 
+/// Where [`guest_own_agent_start`] started an agent.
+#[derive(Serialize)]
+struct OwnStarted {
+    agent: String,
+    folder: String,
+}
+
+/// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
+/// own Claude login, in the `folder` they picked or a new one named after the project. The project
+/// hears of it only once they offer it.
+#[tauri::command]
+async fn guest_own_agent_start(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    name: String,
+    folder: String,
+) -> R<OwnStarted> {
+    let unstopped = s.unstopped_since();
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let me = from_room(g.with(&id, own_actor))?;
+        let _held = g.own_agents();
+        let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
+        let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
+        from_room(g.with(&id, |r| r.worked_in()))?;
+        Ok(OwnStarted { agent, folder })
+    })
+    .await
+}
+
+/// This person's own agents on this Mac's node for joined project `id`, as [`node_agents`] lists a
+/// project's.
+#[tauri::command]
+async fn guest_own_agents(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<serde_json::Value>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.with(&id, |_| ()))?;
+        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
+/// Undo of [`guest_own_agent_start`]: end `agent`, one [`guest_own_agents`] lists, as
+/// [`node_agent_stop`] does.
+#[tauri::command]
+async fn guest_own_agent_stop(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    agent: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let me = from_room(g.with(&id, own_actor))?;
+        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        stop_on_node(b, &id, &agent, me)
+    })
+    .await
+}
+
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
 async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
-    blocking(&b, move |b| {
-        let outcome =
-            node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
-        let mut fact = audit::Fact::by_host(
-            b.store().dir(),
-            "stop",
-            format!("Stopped an agent on this Mac's node ({outcome})"),
-        );
-        fact.link = Some(format!("node-agent:{agent}"));
-        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
-            applog::write(&format!("audit log for {id} not written: {e}"));
-        }
-        Ok(outcome)
-    })
-    .await
+    blocking(&b, move |b| stop_on_node(b, &id, &agent, host_actor(b))).await
+}
+
+/// End `agent`'s whole process tree on this Mac's node, and log it in project `id`: the outcome.
+fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str, by: audit::Actor) -> R<String> {
+    let outcome = node_local::stop_agent(&store::home(), agent).map_err(BridgeError::Failed)?;
+    let mut fact = audit::Fact::now(
+        "stop",
+        format!("Stopped an agent on this Mac's node ({outcome})"),
+        by,
+    );
+    fact.link = Some(format!("node-agent:{agent}"));
+    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+        applog::write(&format!("audit log for {id} not written: {e}"));
+    }
+    Ok(outcome)
 }
 
 /// The models and efforts Add agent offers for `backend`, and the project's last choice.
@@ -11450,6 +11699,10 @@ pub fn run() {
             readings_list,
             reading_answer,
             reading_undo,
+            urgent_look,
+            urgent_lower,
+            urgent_keep,
+            urgent_undo,
             reading_retry,
             channels_list,
             message_timing_read,
@@ -11621,6 +11874,7 @@ pub fn run() {
             agent_press,
             agent_prompts,
             agent_answer,
+            agent_restart,
             agent_retire,
             agent_retire_finished,
             agent_hire,
@@ -11709,6 +11963,9 @@ pub fn run() {
             guest_hire,
             guest_answer_agent_ask,
             guest_offer_agent,
+            guest_own_agent_start,
+            guest_own_agent_stop,
+            guest_own_agents,
             owner_agent_ask,
             guest_withdraw_agent,
             own_agents_here,
@@ -13653,6 +13910,15 @@ mod tests {
     }
 
     #[test]
+    fn a_join_refused_for_want_of_a_name_reaches_the_window_as_its_own_kind() {
+        let e = super::from_room::<()>(Err(crate::guest::NAME_NEEDED.into())).unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            ("name_needed", crate::guest::NAME_NEEDED)
+        );
+    }
+
+    #[test]
     fn a_session_that_stopped_working_reaches_the_window_as_auth() {
         for message in [
             crate::auth::AuthError::SignedOut.to_string(),
@@ -15413,6 +15679,15 @@ mod tests {
             }
         }
         assert!(projects > 50, "only {projects} commands were read");
+    }
+
+    #[test]
+    fn a_failure_put_in_a_sentence_says_only_why() {
+        use crate::bridge::BridgeError;
+        let why = |e: BridgeError| super::why_failed(&e.into());
+        let left = "some of its processes may still be running.";
+        assert_eq!(why(BridgeError::Failed(left.into())), left);
+        assert_eq!(why(BridgeError::Invalid("no".into())), "no");
     }
 
     #[test]

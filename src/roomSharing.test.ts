@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Project } from "./logic";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true, projects: [] } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), state: { relayUp: true, projects: [] } }));
 vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
@@ -20,7 +20,7 @@ vi.mock("./signin", () => ({
   awaitsSignIn: () => false,
   signedInPerson: () => null,
 }));
-const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
+const { roomFacts, prepareInvite, shareAs, watchRooms, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
@@ -170,6 +170,31 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   expect(find("Retry")).toBeUndefined();
   // The line names the link copied, not the role picked since.
   expect([picked(), document.querySelector(".share-next")?.textContent?.split(".")[0]]).toEqual(["owner", "Viewer link copied"]);
+});
+
+it("opens on the role a button asks for, for the link and the email alike, and on the usual one after that", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_link" ? link(a.role) : cmd === "room_links" ? [] : cmd === "room_invite_email" ? "i1" : null));
+  const p = project("sharing-opened-as");
+  shareAs(p.id, "owner");
+  mount(p);
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
+  expect(picked()).toBe("owner");
+  find("Copy secret link")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_link", { id: p.id, role: "owner", name: p.name, lasts: null }));
+  const to = document.querySelector<HTMLInputElement>('.share input[type="email"]')!;
+  to.value = "sam@example.com";
+  to.dispatchEvent(new Event("input"));
+  sendButton().click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", expect.objectContaining({ role: "owner" })));
+  shareAs(p.id, null);
+  app.render();
+  expect(picked()).toBe("collaborator");
+  // A role the person picked is theirs: opening Share the usual way keeps it.
+  pickRole("viewer");
+  shareAs(p.id, null);
+  app.render();
+  expect(picked()).toBe("viewer");
 });
 
 it("leads with who to invite as, each role with what it can do, and one main action", async () => {

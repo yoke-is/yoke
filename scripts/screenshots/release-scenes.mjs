@@ -2058,15 +2058,17 @@ export const SCENES = {
     },
   },
   'paired-macs': {
-    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    alt: 'The Macs paired with your account, in Settings, with this Mac first and two others',
     query: 'signedin=1&nodemacs=paired&silent=1&update=none',
     steps: [
       { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
       { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
     ],
     run: async ({ page }) => {
-      await settings(page, 'Paired Macs');
-      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      await settings(page, 'Macs');
+      const paired = page.locator('.your-macs-section');
+      await paired.locator('.your-macs li').nth(2).waitFor();
+      await paired.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       return { selector: '.your-macs-section', pad: 24 };
     },
   },
