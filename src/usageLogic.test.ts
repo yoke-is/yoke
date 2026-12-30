@@ -69,13 +69,12 @@ describe("what a command counts as", () => {
 describe("a section of Settings", () => {
   it("counts by its heading, and each heading has a word the Mac takes", () => {
     expect([settingsFeature("1Password"), settingsFeature("Tool paths on this Mac")]).toEqual(["settings_1password", "settings_tool_paths_on_this_mac"]);
-    // Every heading a file that draws Settings writes. A new one needs a word in usage.rs, and first on yoke.is's list.
-    const files = ["settings", "accounts", "aiSettings", "autoscale", "blogSettings", "buildCleanup", "knightwatchSettings", "onePassword", "orphanPreviews", "phone", "readAloudSettings", "roomList", "sendKey", "talkKeySettings", "usage", "voiceprint", "components/conciergeModel", "components/keepImproving"];
-    const headings = files.flatMap((f) => {
-      const found = [...readFileSync(`src/${f}.ts`, "utf8").matchAll(/h\("h2", \{\}, "([^"]+)"|title\.textContent = "([^"]+)"/g)].map((m) => m[1] ?? m[2]);
-      expect(found, f).not.toEqual([]);
-      return found;
-    });
+    // Every heading in Settings' own file and those it draws sections from. A new one needs a word in usage.rs,
+    // and first on yoke.is's list.
+    const settings = readFileSync("src/settings.ts", "utf8");
+    const from = [...new Set([...settings.matchAll(/from "\.\/([^"]+)"/g)].map((m) => m[1]))].filter((f) => !f.endsWith(".css") && f !== "components/reportProblem");
+    const headings = [settings, ...from.map((f) => readFileSync(`src/${f}.ts`, "utf8"))]
+      .flatMap((text) => [...text.matchAll(/h\("h2", \{\}, "([^"]+)"|createElement\("h2"\);\s*title\.textContent = "([^"]+)"/g)].map((m) => m[1] ?? m[2]));
     const words = featureNames(readFileSync("src-tauri/src/usage.rs", "utf8")).filter((n) => n.startsWith("settings_"));
     expect(headings.map(settingsFeature).sort()).toEqual(words.sort());
   });

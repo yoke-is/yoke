@@ -98,6 +98,7 @@ pub enum Feature {
     InboxItemAnswered,
     StopUsed,
     SettingsAccounts,
+    SettingsAccountsOnYourOtherMacs,
     SettingsAgents,
     SettingsAnonymousUsage,
     SettingsAppearance,
