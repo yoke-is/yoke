@@ -1,5 +1,5 @@
 import { ringChoice } from "../../src/ringChoice";
-import { photoOf, ringOf, secretFor, verifyToken, type Verified } from "./clerk";
+import { photoOf, ringOf, secretFor, verifyPreviewSession, verifyToken, type Verified } from "./clerk";
 import type { Env } from "./index";
 import { personName } from "./text";
 
@@ -49,11 +49,16 @@ async function bodyWithin(max: number, request: Request): Promise<Uint8Array | n
  */
 export async function ownProfile(request: Request, env: Env): Promise<Response> {
   const { method } = request;
-  const photo = new URL(request.url).pathname === "/api/account/photo";
+  const url = new URL(request.url);
+  const photo = url.pathname === "/api/account/photo";
   if (!(photo ? ["PUT", "DELETE"] : ["GET", "PATCH"]).includes(method)) return refuse("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   // The subject is always the verified token's, never an id the app supplies.
-  const person = await verifyToken(bearer, env);
+  // The shared item page adds a missing name with the reader's browser session, pinned to this
+  // relay's sign-in origin as on its other requests. Nothing else here takes one.
+  const origin = env.DEPLOY_LOGIN_ORIGIN;
+  const session = method === "PATCH" && origin && url.origin === origin ? await verifyPreviewSession(bearer, env, origin) : null;
+  const person = session ?? await verifyToken(bearer, env);
   if (!person) return refuse("unauthorized", 401);
   const key = `${method === "GET" ? "profile" : "edit-profile"}:${person.user}`;
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key })).success) return refuse("rate_limited", 429);
@@ -63,6 +68,8 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
     const body = await bodyWithin(NAME_MAX_BYTES, request);
     const sent = body && (await new Response(body).json<{ name?: unknown; ring?: unknown } | null>().catch(() => null));
     if (sent && typeof sent === "object" && "ring" in sent) {
+      // The shared item page asks for a name alone.
+      if (session) return refuse("unauthorized", 401);
       // Null goes back to the colour they started with.
       const ring = ringChoice(sent.ring);
       if ("name" in sent || (sent.ring !== null && !ring)) return refuse("bad_ring", 400);

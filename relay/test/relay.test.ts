@@ -640,7 +640,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -1268,6 +1268,28 @@ describe("a link's full copy for members", () => {
     expect((await read(r, admitted.token)).status).toBe(403);
   });
 
+  it("isn't given to someone removed, or gone from the team, while Clerk is asked about them", async () => {
+    for (const how of ["removed", "gone"]) {
+      const r = await createRoom();
+      const admitted = await guest(r);
+      expect((await publish(r)).status).toBe(201);
+      expect((await put(r)).status).toBe(204);
+      expect((await read(r, admitted.token)).status).toBe(200);
+      await ageCache(r.room, admitted.member);
+      const release = holdClerk(admitted.member);
+      const checking = lookupOf(admitted.member);
+      const reading = read(r, admitted.token);
+      try {
+        await checking;
+        if (how === "gone") clerk.orgs.get(r.org)!.delete(admitted.member);
+        else expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+      } finally {
+        release();
+      }
+      expect((await reading).status, how).toBe(403);
+    }
+  });
+
   it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
     const r = await createRoom();
     const admitted = await guest(r);
@@ -1748,6 +1770,23 @@ describe("sockets", () => {
     expect(await c.closed).toBe(4001);
   });
 
+  it("takes a sign-in of up to 16 KB, and closes on a longer one", async () => {
+    const { room, hostToken } = await createRoom();
+    const auth = (length: number) => {
+      const m = { type: "auth", token: hostToken, pad: "" };
+      return { ...m, pad: "x".repeat(length - JSON.stringify(m).length) };
+    };
+    const fits = await connect(room);
+    fits.send(auth(16_384));
+    expect((await fits.next()).type).toBe("hello");
+    const long = await connect(room);
+    long.send(auth(16_385));
+    expect(await long.closed).toBe(1009);
+    // Signed in, a frame may be longer.
+    fits.send({ type: "event", body: "x".repeat(20_000) });
+    await stored(room, 1);
+  });
+
   it("a frame before auth closes the socket", async () => {
     const { room } = await createRoom();
     const c = await connect(room);
@@ -1813,6 +1852,12 @@ describe("sockets", () => {
     expect(await host.next()).toMatchObject({ type: "yjs", from: v.member, body: "sync1" });
     vc.send({ type: "presence", body: "here" });
     expect(await host.next()).toMatchObject({ type: "presence", from: v.member });
+    expect(await cc.next()).toMatchObject({ type: "yjs", from: v.member });
+    expect(await cc.next()).toMatchObject({ type: "presence", from: v.member, body: "here" });
+    // How they ask the host's app for the Library, or to join a channel: it alone gets the ask.
+    vc.send({ type: "presence", body: "lib-request-0.sealed" });
+    expect(await host.next()).toMatchObject({ type: "presence", from: v.member, body: "lib-request-0.sealed" });
+    await cc.quiet();
     cc.send({ type: "send", body: "hi" });
     expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
     await host.quiet();
@@ -3656,7 +3701,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });

@@ -21,7 +21,7 @@ export function fleetSection(call: Call): HTMLElement {
     const read = button(reading ? "Reading…" : found ? "Read again" : "Read your Macs", () => void run(), "fleet-read");
     read.disabled = reading;
     box.replaceChildren(
-      h("h2", {}, "Your Macs"),
+      h("h3", {}, "Agents and room on your Macs"),
       h("p", { class: "help" }, "Each Mac's agents, room for more, queue and claimed tasks."),
       settingsHelp("Read asks each Mac Yoke reaches, over the connection it already uses for it, how many agents are working, idle or blocked, how much room its memory and CPU leave for more, how many tickets wait, and which tasks its agents hold. It starts and changes nothing. A Mac that doesn't answer within a minute shows as unknown, with why."),
       h("div", { class: "row" }, read),
@@ -32,7 +32,7 @@ export function fleetSection(call: Call): HTMLElement {
   const mac = (m: FleetMac) => {
     const v = macView(m);
     return h("li", { class: "fleet-mac" },
-      h("h3", {}, v.name),
+      h("h4", {}, v.name),
       ...v.lines.map((l) => h("p", { class: "help" }, l)),
       ...(v.claims.length ? [h("ul", { class: "fleet-claims" }, ...v.claims.map((c) => h("li", {}, c)))] : []),
     );

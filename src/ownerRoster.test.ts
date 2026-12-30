@@ -19,7 +19,7 @@ const kim = { id: "kim", name: "Kim Lee", role: "guest" as const };
 const zoe = { id: "zoe", name: "Zoe", role: "guest" as const };
 const PHOTO = "https://img.clerk.com/kim";
 const list = [{ id: "me", name: "Sam", admitted: true, role: "owner" }, { id: "kim", name: "Kim Lee", admitted: false, role: "viewer", photo: PHOTO }];
-const joined = (over: object = {}) => ({ room: "r", member: "me", name: "Sam", connected: true, host_online: true, admitted: true, access: "owner", removed: false, host: { name: "DROdio" }, ...over });
+const joined = (over: object = {}) => ({ room: "r", member: "me", name: "Sam", connected: true, host_online: true, admitted: true, access: "owner", removed: false, host: { name: "Marlow" }, ...over });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const asks = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_members").length;
 
@@ -33,6 +33,12 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("gives an invited person their own role in their window, which isn't told anyone else's", () => {
+  app.state.joined = [joined({ access: "viewer" })];
+  expect(factsIn(p, { id: "me", name: "Sam", role: "guest" }).role).toBe("Viewer");
+  expect(factsIn(p, kim).role).toBeNull();
+});
+
 describe("another invited person's photo", () => {
   it("shows in an invited Owner's window once the host's app has answered, asked for once", async () => {
     expect(factsIn(p, kim).photo).toBeNull();
@@ -40,7 +46,7 @@ describe("another invited person's photo", () => {
     await settle();
     expect(app.render).toHaveBeenCalled();
     // The list may be old by now, so it says nothing of their role or whether they are let in.
-    expect(factsIn(p, kim)).toEqual({ name: "Kim Lee", role: "Invited", photo: PHOTO, note: null });
+    expect(factsIn(p, kim)).toEqual({ name: "Kim Lee", role: null, photo: PHOTO, note: null });
     expect(app.call.mock.calls).toEqual([["guest_members", { id: "r", act: "list" }]]);
   });
 
@@ -78,7 +84,7 @@ describe("another invited person's photo", () => {
     factsIn(p, kim);
     await settle();
     for (let i = 0; i < 3; i++) {
-      expect(factsIn(p, zoe)).toEqual({ name: "Zoe", role: "Invited", photo: null, note: null });
+      expect(factsIn(p, zoe)).toEqual({ name: "Zoe", role: null, photo: null, note: null });
       await settle();
     }
     expect(asks()).toBe(2);

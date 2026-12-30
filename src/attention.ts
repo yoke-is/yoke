@@ -12,7 +12,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -86,7 +86,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", asks) || readPart(t.replies[0], names, namesMe)))))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)), ...(t.replies[0] && !readPart(t.replies[0], names, namesMe) && readPart(t.replies[0], forAgent, asksAgent) ? { forAgent: true as const } : {}) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
-    if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(eventAsks(e, e.text) ? { message: e.id } : {}) });
+    if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(asksPerson(e) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
     // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
@@ -104,6 +104,11 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   }
   return out;
 }
+
+/** Whether an agent's message is more than a routine answer: it needs the person, asks a question
+ *  its agent didn't mark, or @-mentions them (`mentionsThem`, asked only when it could). */
+export const speaksToPerson = (text: string, mentionsThem: () => boolean) =>
+  needsPerson(text) || (!isQuiet(text) && (asksUnmarked(text) || (text.includes("@") && mentionsThem())));
 
 /** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
 export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
@@ -245,9 +250,9 @@ export interface Channels {
   /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
    *  beside it. Null where a channel is shown. */
   listed?(project: string): ((id: string) => boolean) | null;
-  /** Tells whether message `id` of the channel on screen, or with `answer` what answers it, is in a
-   *  thread that isn't open, so only the thread's line shows. */
-  folded?(project: string): (id: string, answer: boolean) => boolean;
+  /** Tells whether message `id` of the channel on screen, or with `answer` the reply to it with that
+   *  event key, is in a thread that isn't open, so only the thread's line shows. */
+  folded?(project: string): (id: string, answer: string | null) => boolean;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -271,7 +276,7 @@ const onScreen = (thread: string): OnScreen => {
   let folded: ReturnType<NonNullable<Channels["folded"]>> | undefined;
   return (i) => {
     const shown = channels?.shown(thread) ?? null;
-    const drawn = () => !(folded ??= channels?.folded?.(thread))?.(idOf(i), !i.key.startsWith("sent|"));
+    const drawn = () => !(folded ??= channels?.folded?.(thread))?.(idOf(i), i.key.startsWith("sent|") ? null : i.key);
     if (shown === null) return drawn();
     const place = placeOf(thread, i);
     if (place === undefined) return undefined;

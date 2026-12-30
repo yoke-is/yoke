@@ -141,7 +141,8 @@ export class ClerkUnavailable extends Error {}
 export class NotItsWord extends ClerkUnavailable {}
 
 /** Preview grants and shared-item reads can use a primary Clerk browser session with its
- * authorized party pinned to the relay. Mutations use desktop OAuth credentials. */
+ * authorized party pinned to the relay. So can what the shared item page sends for its reader: a
+ * reply, a request to join, and a name for an account that has none. Other mutations use OAuth credentials. */
 export async function verifyPreviewSession(token: unknown, env: ClerkEnv, origin: string): Promise<Verified | null> {
   if (typeof token !== "string" || !env.CLERK_ISSUER) return null;
   try {
@@ -258,11 +259,13 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
+  // Asked first: whether they are in the team matters more than the colour.
+  const listed = fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
   // No profile (a locked account, say) isn't a word on the colour.
   const own = known ? known.ring : profile(settings, user, issuer).then((p) => p?.ring, () => undefined);
   let res: Response;
   try {
-    res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
+    res = await listed;
   } catch {
     throw new ClerkUnavailable("unreachable");
   }
@@ -288,7 +291,29 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
  *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
  *  other verified ones. */
 export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
+  return personFrom(settings, await clerkUser(settings, user, issuer), issuer, uncounted);
+}
+
+/** `profile`, with the GitHub account linked to it (`linkedGithub`), in one read. Apart from `profile`,
+ *  so that no room can keep it. */
+export async function profileWithGithub(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<{ person: Person; github: string } | null> {
   const data = await clerkUser(settings, user, issuer);
+  const github = data && countsForDomains(settings, issuer) ? linkedGithub(data.external_accounts) : "";
+  const person = personFrom(settings, data, issuer);
+  return person && { person, github };
+}
+
+/** GitHub's own id for the account linked to a person, or "" when they linked none, or more than one,
+ *  since nothing then says which is meant. Only a link made by signing in at GitHub from Clerk's own
+ *  page counts (`oauth_github`), and only while Clerk calls it verified. */
+export function linkedGithub(accounts: ClerkUser["external_accounts"]): string {
+  const ids = new Set((accounts ?? []).flatMap((a) =>
+    a.provider === "oauth_github" && a.verification?.status === "verified" && a.verification.strategy === "oauth_github" ? [a.provider_user_id] : []));
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" && /^[1-9][0-9]{0,19}$/.test(id) ? id : "";
+}
+
+function personFrom(settings: ClerkEnv, data: ClerkUser | null, issuer: string | undefined, uncounted?: string[]): Person | null {
   if (!data || data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const claimed = data.email_addresses ?? [];
@@ -311,10 +336,18 @@ export async function verifiedAddresses(settings: ClerkEnv, user: string, issuer
   return (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && e.email_address) || []);
 }
 
+/** The addresses Clerk verified for `user`, banned or locked ones' too, written as invites write them, or
+ *  null when Clerk doesn't know them. Throws ClerkUnavailable as `profile` does. */
+export async function knownAddresses(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<string[] | null> {
+  const data = await clerkUser(settings, user, issuer);
+  return data && (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+}
+
 type ClerkUser = {
   id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
   banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
   email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string; public_metadata?: unknown;
+  external_accounts?: { provider?: string; provider_user_id?: string; verification?: { status?: string; strategy?: string } | null }[];
 };
 
 /** Clerk's record of `user`, or null when Clerk doesn't know them. */

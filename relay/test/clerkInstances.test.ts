@@ -68,7 +68,7 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(await profile(settings, "user_next4", verified!.issuer)).toMatchObject({ name: "Sam", email: "sam@example.com" });
     expect(await membership(settings, "org_next", "user_next4", verified!.issuer)).toBeNull();
     const own = `GET /v1/users/user_next4 ${ALT.CLERK_ALT_SECRET_KEY}`;
-    expect(asked).toEqual([own, own, `GET /v1/organizations/org_next/memberships ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    expect(asked).toEqual([own, `GET /v1/organizations/org_next/memberships ${ALT.CLERK_ALT_SECRET_KEY}`, own]);
     // A socket from before issuers were kept names none: the first instance, as always.
     asked.length = 0;
     expect(await profile(settings, "user_next4", undefined)).toBeNull();
