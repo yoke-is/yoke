@@ -6112,6 +6112,8 @@ mod tests {
             log_move_detail(store, m, HANDOFF_PENDING, NOW, Some("Check it.")).unwrap();
         }
         assert_eq!(held(), names(&["eng", "qa"]));
+        let leaving = |project| being_replaced(store, project, "qa", NOW as u64 * 1000);
+        assert!(leaving("p") && !leaving("another"));
         // Eng's handover finished. Qa's didn't, but the old qa was retired.
         let renamed = Move {
             renamed: Some("eng-moved".into()),

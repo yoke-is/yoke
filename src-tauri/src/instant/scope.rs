@@ -241,7 +241,7 @@ pub fn authorize(ask: &Ask, desk: &mut Desk) -> Verdict {
     }
 }
 
-const AGENT_GONE: &str = "That agent isn't in this project any more.";
+pub(crate) const AGENT_GONE: &str = "That agent isn't in this project any more.";
 
 /// One project's epochs, saved before any session bound to an older one is ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

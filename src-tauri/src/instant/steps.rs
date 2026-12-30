@@ -647,6 +647,7 @@ impl Record {
             to,
             ticket: None,
             reminded: None,
+            reminded_at: None,
             steered: false,
             taken_at: None,
             next: None,

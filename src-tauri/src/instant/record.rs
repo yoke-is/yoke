@@ -167,6 +167,9 @@ pub struct Handoff {
     /// than `to`, and the reminder's ticket, which `ticket` then is, has no route to say so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminded: Option<String>,
+    /// When that reminder went, in epoch ms: only a move since then takes it on from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_at: Option<u64>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

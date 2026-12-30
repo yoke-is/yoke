@@ -83,8 +83,8 @@ fn sent_at(id: &str) -> u64 {
 /// went to, or whoever took over from that one since.
 fn agent_with(bridge: &KitchenBridge, project: &str, id: &str, a: &Handoff) -> String {
     let had = a.reminded.as_ref().unwrap_or(&a.to.name);
-    let (ticket, since) = (a.ticket.as_deref(), a.at.unwrap_or_else(|| sent_at(id)));
-    crate::limit_move::replacement(bridge.store(), project, had, ticket, since)
+    let since = (a.reminded_at.or(a.at)).unwrap_or_else(|| sent_at(id));
+    crate::limit_move::replacement(bridge.store(), project, had, a.ticket.as_deref(), since)
         .unwrap_or_else(|| had.clone())
 }
 
@@ -526,6 +526,8 @@ impl Threads {
             ));
         };
         let project = bridge.store().get_project(to)?;
+        // Before the agent is looked up, so a move that ends while the reminder goes counts.
+        let reminded_at = now_ms();
         let agent = agent_with(bridge, to, id, a);
         let ticket = match &a.slot {
             Some(slot) => {
@@ -548,6 +550,7 @@ impl Threads {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
                 now.ticket.clone_from(&ticket);
                 now.reminded = Some(agent);
+                now.reminded_at = Some(reminded_at);
                 locked.save(&r)?;
             }
         }
@@ -938,7 +941,17 @@ impl Hands for Reach<'_> {
             approval: record.approval.as_ref(),
             counted: record.counted.as_ref(),
         };
-        self.ask(|desk| scope::authorize(&ask, desk))
+        let verdict = self.ask(|desk| scope::authorize(&ask, desk));
+        // One that left as it is replaced, or was since this look began: the next look says who has
+        // its work, or that nobody took over.
+        let gone = matches!(&verdict, Verdict::Refused { words, .. } if words == scope::AGENT_GONE);
+        let (store, project) = (self.bridge.store(), &self.project.id);
+        let replaced =
+            || crate::limit_move::replacement(store, project, target, None, self.now).is_some();
+        match gone && (self.being_replaced(target) || replaced()) {
+            true => Verdict::Paused,
+            false => verdict,
+        }
     }
 
     fn standing(&mut self, record: &Record, target: &str) -> std::result::Result<(), Verdict> {
@@ -1914,6 +1927,31 @@ mod tests {
     }
 
     #[test]
+    fn one_reminded_of_it_keeps_it_whoever_had_its_name_before_and_while_it_is_replaced() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.word(|r, h| {
+            r.handoff.as_mut().unwrap().at = Some(now_ms() - 2 * MINUTE);
+            h.save(r)
+        });
+        let at = crate::limit_move::now_secs() - 60;
+        let line = |cook: &str, how: &str, to: Option<&str>| {
+            serde_json::json!({"at": at, "project": w.project.id, "cook": cook, "how": how, "renamed": to}).to_string() + "\n"
+        };
+        let log = line("eng1-moved", "auto", Some("eng1-moved2"))
+            + &line("eng1", "auto", Some("eng1-moved"))
+            + &line("eng1-moved", "handoff_pending", None);
+        fs::write(w.rig.bridge.store().dir().join("limit-moves.jsonl"), log).unwrap();
+        w.ask_again().unwrap();
+        w.says(&["sous", "eng1-moved2"], &[]);
+        w.later(2 * MINUTE);
+        let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["eng1", "eng1-moved"], "it waits for who takes over");
+    }
+
+    #[test]
     fn unasked_a_message_goes_once_to_the_agent_that_replaced_one_whose_ticket_had_ended() {
         let now = crate::limit_move::now_secs();
         for (at, here, next) in [
@@ -1980,37 +2018,52 @@ mod tests {
 
     #[test]
     fn a_look_while_its_agent_is_being_replaced_waits_and_the_message_goes_on_once() {
-        let now = crate::limit_move::now_secs();
-        for case in 0..6 {
-            let (taken, ends) = (case % 2 == 1, ["moved", "failed", "never"][case / 2]);
+        // Read each time: a slow Mac takes seconds over these.
+        let now = crate::limit_move::now_secs;
+        for case in 0..9 {
+            let at = ["queued", "taken", "refused"][case % 3];
+            let (taken, ends) = (at == "taken", ["moved", "failed", "never"][case / 3]);
             let mut w = World::on(LOCAL);
+            if at == "refused" {
+                let gone = "ERR_KITCHEN unknown cook eng1; available: sous";
+                fs::write(w.rig.dir.path().join("no-eng1"), gone).unwrap();
+            }
             w.hand_to("eng1");
             if taken {
                 w.agents_run();
                 w.later(LOOK_MS);
             }
-            w.move_is("handoff_pending", now);
+            w.move_is("handoff_pending", now());
             w.says(&["sous", "eng1-moved"], &[]);
+            let sent = w.tickets().len();
             w.later(2 * MINUTE);
             let n = w.record().unwrap().handoff.unwrap().n;
-            assert_eq!((n, w.tickets().len()), (1, 1), "it waits: {taken} {ends}");
+            assert_eq!((n, w.tickets().len()), (1, sent), "it waits: {at} {ends}");
             let mut next = "sous";
             match ends {
                 "moved" => {
-                    w.logs_move(&w.project.id, now + 1);
+                    w.logs_move(&w.project.id, now() + 1);
                     next = "eng1-moved";
                 }
-                "failed" => w.move_is(ends, now + 1),
+                "failed" => w.move_is(ends, now()),
                 _ => w.ahead += 2 * MINUTE,
             }
             for _ in 0..2 {
                 w.later(MINUTE);
                 w.agents_run();
             }
-            let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
-            assert_eq!(to, ["eng1", next], "{taken} {ends}");
+            let mut to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+            to.drain(..sent);
+            assert_eq!(to, [next], "{at} {ends}");
             assert_eq!(w.read.len(), 1 + usize::from(taken), "only {next} reads it");
         }
+        // First decided on as its agent has just left, its replacement logged since that look began.
+        let mut w = World::on(LOCAL);
+        w.says(&["sous", "eng1-moved"], &[]);
+        w.logs_move(&w.project.id, now() + 60);
+        w.message("eng1", false);
+        w.later(MINUTE);
+        assert_eq!(w.tickets()[0].0, "eng1-moved");
     }
 
     #[test]
