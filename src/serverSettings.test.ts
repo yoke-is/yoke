@@ -130,7 +130,7 @@ describe("Settings → Server", () => {
     el.querySelector<HTMLInputElement>('[aria-label="Server address"]')!.value = other.address;
     press(el, "Use this server");
     await flush();
-    const warning = "Anything shared on https://my.server stops working until you choose it again. Nothing is deleted.";
+    const warning = "Anything shared on https://my.server stops working until you choose it again and reopen Yoke. Nothing is deleted.";
     expect(document.querySelector("dialog")!.textContent).toContain(warning);
     press(document.querySelector("dialog")!, "Cancel");
     await flush();

@@ -23,7 +23,7 @@ const host = (url: string) => {
 
 export function serverSection(call: Call): HTMLElement {
   const el = h("section", { class: "server", "aria-label": "Server" });
-  const address = h("input", { name: "server_address", type: "url", "aria-label": "Server address", placeholder: "https://your.server", spellcheck: "false" });
+  const address = h("input", { name: "server_address", type: "url", "aria-label": "Server address", placeholder: "https://example.com", spellcheck: "false" });
   const shown = h("p", { role: "status" });
   const notice = h("div", {});
   // What the latest check of the chosen server found, apart from the notice and its Undo.
@@ -105,7 +105,7 @@ export function serverSection(call: Call): HTMLElement {
     checked.replaceChildren();
     const c = view?.chosen ?? null;
     current = c?.address ?? null;
-    leaving = c && !view?.overridden_by ? ` Anything shared on ${c.address} stops working until you choose it again. Nothing is deleted.` : "";
+    leaving = c && !view?.overridden_by ? ` Anything shared on ${c.address} stops working until you choose it again and reopen Yoke. Nothing is deleted.` : "";
     if (view?.problem) checked.replaceChildren(h("p", { class: "notice" }, view.problem));
     shown.textContent = c ? `Using ${c.address}, signing in at ${host(c.issuer)}.` : "Using yoke.is.";
     if (view?.overridden_by) shown.textContent += ` YOKE_RELAY sets ${view.overridden_by} instead while it's set.`;

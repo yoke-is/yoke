@@ -164,8 +164,11 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
  * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
  * the error itself stays in the Worker's log. */
 async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  // Its own id, which a room made by an early relay never kept.
+  const named = new Request(request);
+  named.headers.set("x-yoke-room", id);
   try {
-    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(named);
   } catch (e) {
     console.error("room failed:", e);
     // The code in a header too: a websocket client reads the headers, and may stop before the body.
@@ -266,9 +269,7 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      const inner = new Request(url, request);
-      inner.headers.set("x-yoke-room", project[1]);
-      return toRoom(env, project[1], inner);
+      return toRoom(env, project[1], new Request(url, request));
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
@@ -281,7 +282,7 @@ const handler = {
       }
       // Each new video link can bring hundreds of writes to the bucket.
       if (env.ROOMS_RL && request.method === "POST" && /^\/videos\/[0-9a-f]{32}$/.test(m[2])) {
-        const key = `video:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `video:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each one asks Clerk, so each address gets a budget of them too.

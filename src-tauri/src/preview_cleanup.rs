@@ -54,8 +54,9 @@ pub fn start(bridge: Bridge, stop: Arc<stop::Stop>) {
                 let account = site_deploy::DeployAccount::default();
                 let token = account.token();
                 let user = auth::sub_claim(&token(relay).ok()?)?;
-                let active =
-                    || !stopped() && auth::local_user() == auth::LocalUser::Known(user.clone());
+                let active = || {
+                    !stopped() && auth::local_user_of(relay) == auth::LocalUser::Known(user.clone())
+                };
                 if !active() {
                     return None;
                 }
