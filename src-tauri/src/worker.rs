@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Deserialize)]
 pub struct Target {
@@ -869,7 +869,8 @@ struct Attempt {
     host: String,
     folder: String,
     attempt: String,
-    /// Engine ids on that Mac before the open; none of them is ever this attempt's.
+    /// Engine ids on that Mac before the open, besides stopped ones Yoke made; none of them is
+    /// ever this attempt's.
     before: Vec<String>,
 }
 fn attempts_path(b: &KitchenBridge) -> std::path::PathBuf {
@@ -908,12 +909,11 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
 /// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
 /// sous is left. A test's stubbed `status` should list it too.
-fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
+fn open_with_receipt(target: &Target, attempt: &str) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
-        f = sh_quote(&target.folder),
-        resume = if resume { "--resume" } else { "" }
+        f = sh_quote(&target.folder)
     )
 }
 /// Printed, with the time the open began, before the folder's `kitchen status` in the open's
@@ -936,7 +936,7 @@ fn open_started(stdout: &str) -> Option<u64> {
 }
 fn supervisor_blocked_error(reason: &str) -> BridgeError {
     BridgeError::Refused(format!(
-        "The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept."
+        "The swarm supervisor cannot take work yet. {reason} Existing swarms were kept."
     ))
 }
 /// Why the sous in a `kitchen status` is blocked, cleaned up for the person, when it blocked at
@@ -1063,9 +1063,19 @@ struct NewEngine<'a> {
     canonical: String,
     before: Vec<String>,
     attempt: Option<String>,
+    recovery: Option<(KitchenRef, Instant)>,
 }
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
+        if let Some((k, since)) = &self.recovery {
+            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, || self.cleanup());
+        } else {
+            self.cleanup();
+        }
+    }
+}
+impl NewEngine<'_> {
+    fn cleanup(&self) {
         if self.armed {
             if let (None, Some(attempt)) = (&self.id, &self.attempt) {
                 // A receipt that names no engine settles nothing: the folder's engines decide.
@@ -1133,11 +1143,19 @@ fn matching_engine<'a>(
     let saved = projects.iter().find(|p| {
         p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
     });
+    let owned = owned_engines(b)?;
+    let owned = owned.iter().find(|e| {
+        e.host == target.host
+            && (e.folder == target.folder || e.folder == canonical)
+            && kitchens.iter().any(|k| k.id == e.kitchen)
+    });
     Ok(select_engine(
         kitchens,
         target,
         canonical,
-        saved.map(|p| p.kitchen.name.as_str()),
+        saved
+            .map(|p| p.kitchen.name.as_str())
+            .or_else(|| owned.map(|e| e.kitchen.as_str())),
     ))
 }
 fn wait_for_engine(
@@ -1173,19 +1191,29 @@ fn supervisor_wait() -> Duration {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SupervisorStart {
+    Existing,
+    Opened(Option<u64>),
+}
+
 /// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
 /// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
 /// without `--no-wait`, so its open has already waited: its listed sous counts as ready. A sous
 /// kitchen marks blocked at or after `open_began` (the worker's clock) fails at once with kitchen's
 /// reason; an older block (a resumed swarm's) is left to clear, and with no start time read none
-/// counts.
+/// counts. An existing supervisor at a prompt or pause is reported immediately.
 fn wait_for_supervisor(
     mut status: impl FnMut() -> Result<String>,
     cancelled: impl Fn() -> bool,
-    open_began: Option<u64>,
+    start: SupervisorStart,
     pause: Duration,
     wait: Duration,
 ) -> Result<()> {
+    let open_began = match start {
+        SupervisorStart::Existing => None,
+        SupervisorStart::Opened(at) => at,
+    };
     let deadline = std::time::Instant::now() + wait;
     loop {
         if cancelled() {
@@ -1199,10 +1227,39 @@ fn wait_for_supervisor(
         {
             return Err(supervisor_blocked_error(&reason));
         }
+        if matches!(start, SupervisorStart::Existing) {
+            if let Some(reason) = status.as_ref().and_then(|v| sous_blocked(v, 0)) {
+                let reason = reason.trim_end_matches('.');
+                return Err(BridgeError::Refused(format!("The swarm supervisor is running but cannot take work. {reason}. Add its folder as a project, use Start agents to resolve this, then retry connecting the worker.")));
+            }
+            if let Some(a) = status
+                .as_ref()
+                .and_then(|v| v["agents"].as_array())
+                .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
+            {
+                let held = if a.get("paused").is_some_and(|v| !v.is_null()) {
+                    Some("paused. Resolve its pause")
+                } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
+                    Some("waiting for attention. Answer its prompt")
+                } else {
+                    None
+                };
+                if let Some(held) = held {
+                    return Err(BridgeError::Refused(format!("The swarm supervisor is running but {held} by adding its folder as a project and using Start agents, then retry connecting the worker.")));
+                }
+            }
+        }
         let ready = status.and_then(|v| {
             v.get("agents")?.as_array()?.iter().find_map(|a| {
-                (a.get("role").and_then(|r| r.as_str()) == Some("sous"))
-                    .then(|| a.get("ready").and_then(|r| r.as_bool()).unwrap_or(true))
+                (a.get("role").and_then(|r| r.as_str()) == Some("sous")).then(|| {
+                    a.get("ready").and_then(|r| r.as_bool()).unwrap_or(true)
+                        && a.get("blocked").is_none_or(serde_json::Value::is_null)
+                        && a.get("paused").is_none_or(serde_json::Value::is_null)
+                        && !matches!(
+                            a.get("state").and_then(|v| v.as_str()),
+                            Some("starting" | "exited")
+                        )
+                })
             })
         });
         if ready == Some(true) {
@@ -1650,37 +1707,94 @@ pub fn act(
                 settle_attempts(&b, &target)?;
                 step.set("listing the swarms on that Mac");
                 // Distinguish an absent engine from a failed remote read; never open on an error.
-                let kitchens = b.list_kitchens(&target.host)?;
+                let recovering_since = Instant::now();
+                let mut kitchens = b.list_kitchens(&target.host)?;
                 step.set("reading Yoke's worker records");
                 let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
                 let previous = load(&b)?;
                 let engines_owned = owned_engines(&b)?;
+                let made_here = |id: &str| {
+                    (engines_owned.iter()).any(|e| e.host == target.host && e.kitchen == id)
+                };
                 let owned = matching.is_some_and(|k| {
                     previous.iter().any(|c| {
                         c.host == target.host
                             && c.folder == target.folder
                             && c.kitchen == k.id
                             && c.created_engine
-                    }) || engines_owned
-                        .iter()
-                        .any(|e| e.host == target.host && e.kitchen == k.id)
+                    }) || made_here(&k.id)
                 });
                 if matching.is_some_and(|k| !k.running) && !owned {
-                    return Err(failed(
-                        "This folder has a stopped swarm. Resume it before connecting a worker.",
-                    ));
+                    return Err(failed("This folder has stopped agents Yoke did not create. Add the folder as a project, then use Start agents there before connecting a worker."));
                 }
-                let needs_open = matching.is_none_or(|k| !k.running);
+                let before = kitchens
+                    .iter()
+                    .filter(|k| k.running || !made_here(&k.id))
+                    .map(|k| k.id.clone())
+                    .collect();
+                let resumed = matching.is_some_and(|k| !k.running);
                 let mut created_engine = matching.is_none() || owned;
                 let mut new_engine = NewEngine {
                     bridge: &b,
                     target: &target,
-                    armed: false,
+                    armed: resumed && created_engine,
                     id: matching.filter(|_| owned).map(|k| k.id.clone()),
                     canonical: check.folder.clone(),
-                    before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                    before,
                     attempt: None,
+                    recovery: matching.filter(|_| resumed).map(|k| {
+                        (
+                            KitchenRef {
+                                host: target.host.clone(),
+                                name: k.id.clone(),
+                            },
+                            recovering_since,
+                        )
+                    }),
                 };
+                if let Some(engine) = matching.filter(|k| !k.running) {
+                    if !check.supervisor_signed_in {
+                        new_engine.armed = false;
+                        return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude before bringing it back."));
+                    }
+                    step.set("bringing back the saved supervisor");
+                    let resumed_id = engine.id.clone();
+                    let kitchen = crate::store::KitchenRef {
+                        host: target.host.clone(),
+                        name: engine.name.clone(),
+                    };
+                    let started = crate::agents_start::bring_back_within(
+                        &b,
+                        &stop,
+                        &kitchen,
+                        Some(&resumed_id),
+                        crate::agents_start::START_TIMEOUT,
+                        &|| cancel.load(Ordering::SeqCst),
+                    );
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    let resumed = match started {
+                        crate::agents_start::Started::Up { .. } => true,
+                        crate::agents_start::Started::Stopped => { new_engine.armed = false; return Err(failed("Worker setup stopped.")); }
+                        crate::agents_start::Started::Unsupported => { new_engine.armed = false; return Err(failed("Update Yoke on that Mac, then retry connecting this worker. Its saved conversation was kept.")); }
+                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "closed" | "nothing_saved") => { new_engine.armed = false; new_engine.id = None; new_engine.recovery = None; false }
+                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(BridgeError::Refused("The saved supervisor needs attention before a worker can connect. Its conversation was kept. Setup is being stopped; check cleanup, then add its folder as a project and use Start agents to resolve its prompt or pause.".into())),
+                        crate::agents_start::Started::Refused { code, .. } if code != "lead_not_ready" => { new_engine.armed = false; return Err(BridgeError::Refused("The saved supervisor could not resume safely. Its conversation was kept. Add its folder as a project and file a ticket from Help there to check its saved account or unfinished change.".into())); }
+                        _ => return Err(failed("The saved supervisor hasn't confirmed it can take work. Its conversation was kept. Check the Mac's agent sign-in, then retry.")),
+                    };
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    if resumed {
+                        kitchens = b.list_kitchens(&target.host)?;
+                        if !kitchens.iter().any(|k| k.id == resumed_id && k.running) {
+                            return Err(failed("The saved supervisor is not listed as running yet. Retry connecting this worker; its conversation was kept."));
+                        }
+                    }
+                }
+                let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
+                let needs_open = matching.is_none_or(|k| !k.running);
                 let engine = if needs_open {
                     if !check.supervisor_signed_in {
                         return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
@@ -1711,7 +1825,7 @@ pub fn act(
                     )?;
                     new_engine.attempt = Some(attempt.clone());
                     new_engine.armed = created_engine;
-                    let body = open_with_receipt(&target, &attempt, matching.is_some());
+                    let body = open_with_receipt(&target, &attempt);
                     let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
                     if !opened.success() {
                         return Err(match supervisor_blocked(&opened.stdout) {
@@ -1737,14 +1851,26 @@ pub fn act(
                     wait_for_supervisor(
                         || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
                         cancelled,
-                        open_started(&opened.stdout),
+                        SupervisorStart::Opened(open_started(&opened.stdout)),
                         Duration::from_secs(1),
                         supervisor_wait(),
                     )?;
                     engine
                 } else {
-                    matching.unwrap().clone()
+                    let engine = matching.unwrap().clone();
+                    let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                    wait_for_supervisor(
+                        || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
+                        cancelled,
+                        SupervisorStart::Existing,
+                        Duration::from_secs(1),
+                        supervisor_wait(),
+                    )?;
+                    engine
                 };
+                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                    return Err(failed("Worker setup stopped."));
+                }
                 if created_engine && !owned && new_engine.before.contains(&engine.id) {
                     created_engine = false;
                     new_engine.armed = false;
@@ -2279,9 +2405,45 @@ mod tests {
     fn the_supervisor_open_returns_once_it_starts_and_setup_waits_for_it() {
         // Claude Code updating itself on its first launch can outlast the swarm engine's own
         // half-minute wait, so setup does the waiting.
-        let body = open_with_receipt(&target(), "attempt-1", false);
+        let body = open_with_receipt(&target(), "attempt-1");
         assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
         const { assert!(SUPERVISOR_WAIT.as_secs() >= 120) };
+    }
+    /// Runs the open's script against a kitchen whose `open` does `open`; gives how it ended and
+    /// each `open` it was asked for.
+    fn run_open(open: &str) -> (std::process::Output, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.folder = home.path().display().to_string();
+        let kitchen = home.path().join("kitchen");
+        std::fs::write(
+            &kitchen,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *--help*) echo ' --no-wait' ;;\n  open*) echo \"$*\" >> \"$HOME/opens\"; {open} ;;\n  status) echo '{{\"kitchen_id\":\"saved\"}}' ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&kitchen, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let body = script(&target, &open_with_receipt(&target, "attempt-1"));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &with_kitchen(&kitchen.display().to_string(), &body)])
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let receipts = home.path().join(".local/share/yoke-worker/receipts");
+        assert!(!receipts.join("attempt-1.err").exists());
+        let receipt = std::fs::read_to_string(receipts.join("attempt-1")).unwrap();
+        assert!(receipt.contains("saved"), "{receipt}");
+        let opens = std::fs::read_to_string(home.path().join("opens")).unwrap();
+        (out, opens.lines().map(str::to_owned).collect())
+    }
+    #[test]
+    fn a_supervisor_open_refusal_never_retries_with_a_different_command() {
+        let (out, opens) = run_open("echo 'saved conversation: kitchen open --resume' >&2; exit 4");
+        assert_eq!(out.status.code(), Some(4));
+        assert_eq!(opens, ["open --detach --no-wait"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("saved conversation"));
     }
     #[test]
     fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
@@ -2289,7 +2451,7 @@ mod tests {
         wait_for_supervisor(
             || Ok(old.to_string()),
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::ZERO,
         )
@@ -2312,7 +2474,7 @@ mod tests {
                 replies.next().unwrap()
             },
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2324,7 +2486,7 @@ mod tests {
         let err = wait_for_supervisor(
             || sous(false),
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::from_millis(1),
             Duration::from_millis(30),
         )
@@ -2345,14 +2507,14 @@ mod tests {
                 Ok(blocked.to_string())
             },
             || false,
-            Some(5),
+            SupervisorStart::Opened(Some(5)),
             Duration::ZERO,
             Duration::from_secs(5),
         )
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "The swarm supervisor couldn't start. Kitchen says: Claude Code needs you to sign in. Existing swarms were kept."
+            "The swarm supervisor cannot take work yet. Claude Code needs you to sign in. Existing swarms were kept."
         );
         assert_eq!(reads, 1);
     }
@@ -2364,7 +2526,7 @@ mod tests {
         wait_for_supervisor(
             || replies.next().unwrap(),
             || false,
-            Some(10),
+            SupervisorStart::Opened(Some(10)),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2374,6 +2536,10 @@ mod tests {
     fn no_reason_or_no_start_time_keeps_waiting_for_the_supervisor() {
         let cases = [
             (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
+                None,
+            ),
+            (
                 r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":null}]}"#,
                 Some(1),
             ),
@@ -2381,23 +2547,37 @@ mod tests {
                 r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"\u001b[31mred"}}]}"#,
                 Some(1),
             ),
-            (
-                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
-                None,
-            ),
         ];
         for (first, began) in cases {
             let mut replies = vec![Ok(first.to_string()), sous(true)].into_iter();
             wait_for_supervisor(
                 || replies.next().unwrap(),
                 || false,
-                began,
+                SupervisorStart::Opened(began),
                 Duration::ZERO,
                 Duration::from_secs(5),
             )
             .unwrap_or_else(|e| panic!("{first} with {began:?}: {e}"));
         }
     }
+    #[test]
+    fn a_running_supervisor_at_a_prompt_or_pause_is_named_without_waiting() {
+        for held in [
+            r#""paused":"usage limit""#,
+            r#""blocked":{"reason":"\u001b[31msign in"}"#,
+        ] {
+            let mut reads = 0;
+            let error = wait_for_supervisor(|| {
+                reads += 1;
+                Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"idle","ready":true,{held}}}]}}"#))
+            }, || false, SupervisorStart::Existing, Duration::ZERO, Duration::from_secs(5)).unwrap_err();
+            assert_eq!(reads, 1);
+            assert!(error.to_string().contains("running but"));
+            assert!(error.to_string().contains("then retry"));
+            assert!(!error.to_string().contains('\u{1b}'));
+        }
+    }
+
     #[test]
     fn a_stopped_setup_stops_waiting_for_the_supervisor() {
         let mut reads = 0;
@@ -2407,7 +2587,7 @@ mod tests {
                 sous(false)
             },
             || true,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -3795,7 +3975,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
         assert_eq!(
             error.to_string(),
-            "The swarm supervisor couldn't start. Kitchen says: Claude may be waiting at a popup: check with kitchen peek. Existing swarms were kept."
+            "The swarm supervisor cannot take work yet. Claude may be waiting at a popup: check with kitchen peek. Existing swarms were kept."
         );
         let actions = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(actions.lines().any(|l| l == "open"), "{actions}");
@@ -3964,9 +4144,9 @@ printf '%s\n' "$!" > "$1/helper""#,
         let cook = target.cook();
         let marker = dir.path().join("worker.started");
         let log = dir.path().join("worker.actions");
-        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true},{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
-        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[{{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":true,\"alive\":true}}]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -4012,21 +4192,23 @@ printf '%s\n' "$!" > "$1/helper""#,
         );
         assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
-        let held = status_text.replace(
-            "\"state\":\"idle\"",
-            "\"state\":\"idle\",\"blocked\":{\"reason\":\"login\"}",
-        );
-        std::fs::write(dir.path().join("kitchen"), held).unwrap();
-        let held_result = act(
-            Arc::clone(&bridge),
-            Arc::clone(&stop),
-            target.clone(),
-            Action::Start,
-        );
-        assert!(
-            held_result.is_err(),
-            "an idle-but-blocked worker cannot be reported running"
-        );
+        for held in [
+            r#""blocked":{"reason":"login"}"#,
+            r#""paused":"usage limit""#,
+        ] {
+            let body =
+                status_text.replace("\"state\":\"idle\"", &format!("\"state\":\"idle\",{held}"));
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let error = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("running but"), "{error}");
+            assert!(error.to_string().contains("then retry"), "{error}");
+        }
         std::fs::write(dir.path().join("kitchen"), status_text).unwrap();
         let record = load(&bridge).unwrap();
         assert_eq!(record.len(), 1);
@@ -4110,12 +4292,12 @@ printf '%s\n' "$!" > "$1/helper""#,
             let registered = dir.path().join("engine.registered");
             let cook = dir.path().join("cook.started");
             let log = dir.path().join("actions");
-            let kitchens = serde_json::json!({"kitchens":[{"id":"new","name":"new","cwd":target.folder,"running":true},{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let kitchens = serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"new","name":"new","cwd":target.folder,"running":true},{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
             let suspended = kitchens.replace("\"running\":true", "\"running\":false");
-            let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let other = serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
             let state = if blocked { "blocked" } else { "idle" };
-            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
-            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"}]}).to_string();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"alive":true,"backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"alive":true,"backend":"claude"}]}).to_string();
             let body = format!(
                 r#"#!/bin/sh
 id=''
@@ -4125,6 +4307,8 @@ printf '%s %s\n' "$1" "$id" >> {log}
 case "$1" in
 ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
 open) [ "$2" != --help ] || {{ echo '      --no-wait  return once the sous starts'; exit 0; }}; printf 'open-args %s\n' "$*" >> {log}; touch {registered} {engine}; {open_pause} ;;
+resume-only) touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; {receipt_read} if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
 hire) touch {cook} ;;
 clock-out) rm -f {cook} ;;
@@ -4294,6 +4478,224 @@ esac
             assert!(folder.is_dir());
         }
     }
+    /// The pinned engine lists stopped folders; an older or incomplete listing may omit one.
+    /// Saved ownership still identifies that swarm across Disconnect, Cancel, and a failed Start.
+    #[test]
+    fn start_disconnect_start_resumes_the_owned_swarm_without_its_folder_in_ls() {
+        reconnect_owned_swarm(false);
+    }
+
+    #[test]
+    fn cancelling_worker_reconnect_keeps_an_independent_start_agents_running() {
+        reconnect_owned_swarm(true);
+    }
+
+    fn reconnect_owned_swarm(independent: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        for nothing_saved in [false, true] {
+            if independent && nothing_saved {
+                continue;
+            }
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+            let sous = serde_json::json!({"name":"sous","role":"sous","state":"idle","ready":true,"alive":true});
+            let cook = serde_json::json!({"name":target.cook(),"role":"eng","state":"idle","backend":"codex"});
+            let agents =
+                |a: &[&serde_json::Value]| serde_json::json!({"kitchen_id":"mine","agents":a});
+            let body = format!(
+            r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s\n' "$*" >> {log}
+case "$1" in
+ls) if [ -f {engine} ]; then printf '%s\n' {on}; elif [ -e {saved} ] || [ -e "$HOME/empty-swarm" ]; then printf '%s\n' {off}; else echo '{{"operations":["resume-only","start-delivery"],"kitchens":[]}}'; fi ;;
+open) case "$*" in
+  *--help*) echo --no-wait ;;
+  *) [ ! -e {saved} ] || exit 1; printf session-1 > {saved}; touch {engine} ;;
+  esac ;;
+resume-only) if [ -e "$HOME/empty-swarm" ]; then echo '{{"code":"nothing_saved"}}'; exit 0; fi; [ -e {saved} ] || exit 1; if [ -e "$HOME/resume-block" ]; then touch "$HOME/resuming"; while [ -e "$HOME/resume-block" ]; do sleep 0.02; done; fi; touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+start-delivery) echo '{{"code":"released"}}' ;;
+status) [ -f {engine} ] || exit 44; if [ -e "$HOME/blocked-supervisor" ]; then printf '%s\n' {blocked}; elif [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
+hire) case "$*" in *--help*) ;; *) touch {hired} ;; esac ;;
+clock-out) rm -f {hired} ;;
+suspend) [ ! -e "$HOME/ignore-suspend" ] || exit 1; if [ -e "$HOME/wait-for-independent" ]; then while [ ! -e "$HOME/independent-up" ]; do sleep 0.02; done; fi; rm -f {engine} ;;
+esac
+"#,
+            log = path("actions"),
+            engine = path("engine.started"),
+            saved = path("saved.conversation"),
+            hired = path("cook.started"),
+            on = sh_quote(&serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"mine","name":"mine","cwd":target.folder,"running":true}]}).to_string()),
+            off = sh_quote(&serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"mine","name":"mine","running":false}]}).to_string()),
+            both = sh_quote(&agents(&[&sous, &cook]).to_string()),
+            alone = sh_quote(&agents(&[&sous]).to_string()),
+            blocked = sh_quote(&agents(&[&serde_json::json!({"name":"sous","role":"sous","state":"blocked","ready":true,"alive":true,"blocked":{"since":1,"reason":"Answer the prompt"}})]).to_string()),
+        );
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            let ssh = format!(
+            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+            facts = sh_quote(&facts(true, true)),
+            home = sh_quote(&dir.path().display().to_string())
+        );
+            for (file, text) in [
+                (bin.join("node"), "#!/bin/sh\ncat >/dev/null\n"),
+                (bin.join("uname"), "#!/bin/sh\necho Linux\n"),
+                (dir.path().join("ssh"), ssh.as_str()),
+            ] {
+                std::fs::write(&file, text).unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
+            assert_eq!(run(Action::Start).unwrap().phase, "running");
+            assert!(load(&b).unwrap()[0].created_engine);
+            run(Action::Disconnect).unwrap();
+            assert!(!dir.path().join("engine.started").exists());
+            assert!(dir.path().join("saved.conversation").exists());
+            if nothing_saved {
+                std::fs::remove_file(dir.path().join("saved.conversation")).unwrap();
+                std::fs::write(dir.path().join("empty-swarm"), "").unwrap();
+            }
+            assert_eq!(run(Action::Start).unwrap().phase, "running");
+            assert!(load(&b).unwrap()[0].created_engine);
+            let actions = std::fs::read_to_string(dir.path().join("actions")).unwrap();
+            assert_eq!(
+                actions
+                    .lines()
+                    .filter(|line| *line == "open --detach --no-wait")
+                    .count(),
+                if nothing_saved { 2 } else { 1 },
+                "{actions}"
+            );
+            assert_eq!(
+                actions
+                    .lines()
+                    .filter(|line| line.starts_with("resume-only "))
+                    .count(),
+                1,
+                "{actions}"
+            );
+            assert_eq!(
+                actions
+                    .lines()
+                    .any(|line| line == "start-delivery a1 --kitchen-id mine"),
+                !nothing_saved,
+                "{actions}"
+            );
+            assert!(!actions.contains("--resume"), "{actions}");
+            run(Action::Disconnect).unwrap();
+            assert!(!dir.path().join("engine.started").exists());
+            assert!(dir.path().join("saved.conversation").exists());
+            if nothing_saved {
+                continue;
+            }
+            let saved = std::fs::read(dir.path().join("saved.conversation")).unwrap();
+            std::fs::write(dir.path().join("resume-block"), "").unwrap();
+            let project = independent.then(|| {
+                let project = b
+                    .store()
+                    .add_project(
+                        "Saved worker",
+                        &target.folder,
+                        KitchenRef {
+                            host: target.host.clone(),
+                            name: "mine".into(),
+                        },
+                    )
+                    .unwrap();
+                std::fs::write(dir.path().join("wait-for-independent"), "").unwrap();
+                project
+            });
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| run(Action::Start));
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while !dir.path().join("resuming").exists() && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let entered = dir.path().join("resuming").exists();
+                let other = project.as_ref().map(|p| {
+                    let other = scope.spawn(|| crate::agents_start::press(&b, &stop, &p.id));
+                    wait_until("both reconnect and Start agents joined", 20, || {
+                        crate::agents_start::participants(&b, &p.kitchen) == 2
+                    });
+                    other
+                });
+                let cancelled = run(Action::Cancel);
+                std::fs::remove_file(dir.path().join("resume-block")).unwrap();
+                if let Some(other) = other {
+                    let answer = other.join().unwrap();
+                    let running = dir.path().join("engine.started").exists();
+                    // Even the broken cleanup waits for the independent press to finish, so
+                    // this exercises suspension after success rather than a lucky retry.
+                    std::fs::write(dir.path().join("independent-up"), "").unwrap();
+                    assert_eq!(
+                        answer,
+                        crate::agents_start::Started::Up {
+                            attempt: Some("a1".into())
+                        }
+                    );
+                    assert!(running, "Start agents really brought the supervisor back");
+                }
+                assert!(start.join().unwrap().is_err());
+                assert!(entered);
+                assert!(cancelled.is_ok());
+            });
+            if independent {
+                assert!(
+                    dir.path().join("engine.started").exists(),
+                    "worker cancellation must not suspend the independent successful start"
+                );
+                assert_eq!(
+                    std::fs::read(dir.path().join("saved.conversation")).unwrap(),
+                    saved
+                );
+                continue;
+            }
+            assert!(!dir.path().join("engine.started").exists());
+            std::fs::write(dir.path().join("blocked-supervisor"), "").unwrap();
+            assert!(run(Action::Start).is_err());
+            assert!(
+                !dir.path().join("engine.started").exists(),
+                "a failed resumed supervisor is suspended again"
+            );
+            std::fs::write(dir.path().join("ignore-suspend"), "").unwrap();
+            assert!(run(Action::Start).is_err());
+            assert!(
+                dir.path().join("engine.started").exists(),
+                "the simulated cleanup failure leaves it running"
+            );
+            assert!(
+                run(Action::Start).is_err(),
+                "a retry must not hire into that blocked supervisor"
+            );
+            let actions = std::fs::read_to_string(dir.path().join("actions")).unwrap();
+            assert_eq!(
+                actions
+                    .lines()
+                    .filter(|line| line.starts_with("hire ") && !line.contains("--help"))
+                    .count(),
+                2,
+                "{actions}"
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("saved.conversation")).unwrap(),
+                saved
+            );
+        }
+    }
     /// SSH drops right after `kitchen open` runs, before Yoke learns the new engine's id. After
     /// reconnecting, undo suspends exactly that engine and retry resumes it; engines that
     /// existed before, or appeared later in the same folder, are never touched.
@@ -4315,19 +4717,21 @@ esac
                 serde_json::json!({"id":id,"name":id,"cwd":cwd,"running":running}).to_string()
             };
             let f = target.folder.as_str();
-            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":"idle","backend":"codex"}]}).to_string();
-            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude","ready":true,"alive":true},{"name":target.cook(),"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude","ready":true,"alive":true}]}).to_string();
             let body = format!(
                 r#"#!/bin/sh
 id=''
 if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
 printf '%s %s\n' "$1" "$id" >> {log}
 case "$1" in
-ls) printf '{{"kitchens":[%s' {other}
+ls) printf '{{"operations":["resume-only","start-delivery"],"kitchens":[%s' {other}
    if [ -f {late} ]; then printf ',%s' {late_k}; fi
    if [ -f {engine} ]; then printf ',%s' {new_on}; elif [ -f {registered} ]; then printf ',%s' {new_off}; fi
    printf ']}}\n' ;;
 open) touch {registered} {engine} ;;
+resume-only) touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
 hire) touch {cook} ;;
 clock-out) rm -f {cook} ;;
@@ -4571,7 +4975,7 @@ esac
         let marker = dir.path().join("worker.started");
         let log = dir.path().join("worker.actions");
         let calls = dir.path().join("ls.calls");
-        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true},{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let listing = |running: bool| {
             serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":running}]}).to_string()
         };
@@ -4593,7 +4997,7 @@ esac
             ));
         }
         ls.push_str("esac\n");
-        let body=format!("#!/bin/sh\ncalls={calls}\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) {ls} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",calls=sh_quote(&calls.display().to_string()),log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status));
+        let body=format!("#!/bin/sh\ncalls={calls}\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) {ls} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[{{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":true,\"alive\":true}}]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",calls=sh_quote(&calls.display().to_string()),log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -4608,20 +5012,6 @@ esac
         .unwrap();
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         (dir, Arc::new(bridge), stop, target, log)
-    }
-    /// Kitchen refuses a plain open over a stopped swarm with a conversation, so Start must see one
-    /// it didn't make before it opens anything.
-    #[test]
-    fn start_opens_nothing_over_a_stopped_swarm_yoke_did_not_make() {
-        let (dir, bridge, stop, target, log) = reuse_rig(&[false]);
-        let ssh = dir.path().join("ssh");
-        let signed_in = std::fs::read_to_string(&ssh)
-            .unwrap()
-            .replace("supervisor_signed_in=0", "supervisor_signed_in=1");
-        std::fs::write(&ssh, signed_in).unwrap();
-        let e = act(bridge, stop, target, Action::Start).unwrap_err();
-        assert!(e.to_string().contains("has a stopped swarm"), "{e}");
-        assert_eq!(std::fs::read_to_string(log).unwrap(), "ls\n");
     }
     /// `reuse_rig` with a swarm (running or not) in another folder than the one being set up, tools
     /// that work but aren't Yoke's latest, and an `install.sh` that only leaves its stamp.

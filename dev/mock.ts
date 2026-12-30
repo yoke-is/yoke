@@ -98,6 +98,7 @@
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite[=2]          the Join form starts with an invite link (2: to Lantern's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
+//   demogroup           with demochannels and members, a group, Engineering, of three people and Wren, who waits
 //   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
 //   joined[=2]          this Mac has already joined Sam's room (2: and Lantern's)
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
@@ -1329,6 +1330,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
     ...(params.has("joinchannel") ? [{ id: "c-engineering", name: "engineering", at: 5, joined: [] }] : []),
+    ...(params.has("demogroup") ? [{ id: "c-group", name: "Engineering", at: 6, people: ["m1", "m2", "m3", "mw"] }] : []),
     ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
@@ -4238,6 +4240,7 @@ mockIPC(async (cmd, args) => {
     }
     case "selection_capture":
       return mockThumb();
+    case "share_hint":
     case "share_image":
       return null;
     // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
