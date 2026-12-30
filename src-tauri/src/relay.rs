@@ -1988,7 +1988,8 @@ fn session(
                     changed();
                 }
                 let released = lock().release_passing(sous);
-                if !released.is_empty() {
+                let hires = lock().take_hires_changed();
+                if !released.is_empty() || hires {
                     out.queue.extend(released);
                     changed();
                 }
@@ -2321,6 +2322,37 @@ mod tests {
         assert!(api
             .set_join_request("not a user", JoinStatus::Open)
             .is_err());
+    }
+
+    #[test]
+    fn a_countersigned_addition_is_put_to_the_rooms_chain() {
+        use crate::device::{DeviceKey, HostChains};
+        use crate::room::KeyRelay;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for one request
+        std::thread::spawn(move || {
+            let (mut tcp, _) = l.accept().unwrap();
+            let _ = tx.send(read_whole(&mut tcp));
+            let reply = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+            let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+        });
+        let (host, ann) = (DeviceKey::random(), DeviceKey::random());
+        let added = HostChains::new("r1")
+            .admit_device(&host, "user_ann", ann.public(), "Ann's MacBook", 1)
+            .unwrap();
+        (Api::at(&base, "r1", tokens()))
+            .put_chain(std::slice::from_ref(&added))
+            .unwrap();
+        let asked = rx.recv_timeout(Duration::from_secs(5)).expect("a request");
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("PUT /api/rooms/r1/chain HTTP"), "{head}");
+        assert!(head.contains("Bearer host-1"), "{head}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        assert_eq!(body["rows"], serde_json::json!([added.wire().unwrap()]));
+        assert_eq!(body["rows"][0]["device"], ann.id());
     }
 
     /// A stand-in relay that keeps each connection open and answers every request with an empty
@@ -3719,6 +3751,79 @@ mod tests {
         });
         let seen = seen.into_inner().unwrap();
         assert!(seen.contains(&(1, false)), "{seen:?}");
+    }
+
+    #[test]
+    fn the_window_is_told_when_a_queued_new_agent_starts() {
+        let d = tempfile::tempdir().unwrap();
+        // Its start never answers, so nothing goes to the room when it begins.
+        let sous = FakeSous::default();
+        *sous.later.borrow_mut() = Some(Vec::new());
+        let owner = crate::room::tests::FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Nadia".into(),
+            role: crate::room::RoomRole::Owner,
+            admitted: true,
+            ..Default::default()
+        }]);
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &owner).1.unwrap();
+        let approved = crate::audit::Approval::ApprovedBy {
+            name: "Omar".into(),
+        };
+        let queued = serde_json::json!({
+            "member": "m1", "id": "a1", "text": "Add a Claude agent called finch", "logged": true,
+            "hire": {"name": "finch", "backend": "claude", "reply": crate::seal::RoomKey::random().encode()},
+            "approved": approved,
+        });
+        h.room.held.push(serde_json::from_value(queued).unwrap());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let told = AtomicBool::new(false);
+        let changed = || {
+            let h = room.lock().unwrap();
+            let start = h.room.held[0].hire.as_ref().unwrap().start.clone();
+            // Not the last call, made as the connection ends.
+            let live = !stop.load(Ordering::Relaxed);
+            if live && start == Some(crate::room::HireStart::Starting) {
+                told.store(true, Ordering::Relaxed);
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = r#"{"v":1,"type":"hello","member":"host","role":"host","admitted":true,"seq":99}"#;
+                ws.send(Message::text(hello)).unwrap();
+                // Longer than a round of the room's polling: untold by then, it never will be.
+                let until = Instant::now() + 3 * TICK;
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &changed,
+            );
+        });
+        assert!(told.load(Ordering::Relaxed));
+        assert_eq!(sous.hired.borrow().len(), 1);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
@@ -84,12 +85,12 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 }
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
- *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
+ *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
  *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -139,9 +140,27 @@ function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
   return false;
 }
 
+/** A chat message cited in a description: "msg" and its id, Yoke's or Plow's. An id alone may be
+ *  a project's or a reply's. `WORK_ORDER` tests the same pattern. */
+export const CITES_A_MESSAGE = /\bmsg[-_: ]+[\w-]{20}/;
+
+/** Whether a person asked for `b`, as far as the tracker shows: it, or a bead above it, cites a
+ *  message or carries the label the lead adds when someone asks for work already filed. Who wrote
+ *  the message isn't read, so one an agent sent counts too. A closed parent isn't read, as the
+ *  claim command's list has only the open ones. */
+function asked(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set<string>();
+  for (let at: Bead | undefined = b; at && at.status !== "closed" && !seen.has(at.id); at = byId.get(at.parent ?? "")) {
+    if (CITES_A_MESSAGE.test(at.description) || at.labels.includes("asked")) return true;
+    seen.add(at.id);
+  }
+  return false;
+}
+
 /** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
- *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
- *  epics (a task outside an open epic after every epic's), then oldest first. */
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then what people asked for, then
+ *  its epic's place among open epics (a task outside an open epic after every epic's), then
+ *  oldest first. */
 export function workOrder(all: Bead[]): Map<string, number> {
   const byId = new Map(all.map((b) => [b.id, b]));
   // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
@@ -150,8 +169,10 @@ export function workOrder(all: Bead[]): Map<string, number> {
   const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
   // jq compares strings by code point, so a missing date ("~") sorts after every real one.
   const age = (b: Bead) => b.created_at ?? "~";
-  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
-    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog");
+  const first = new Set(line.filter((b) => asked(b, byId)));
+  line.sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || Number(first.has(b)) - Number(first.has(a)) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
     || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
   return new Map(line.map((b, i) => [b.id, i + 1]));
 }
@@ -647,8 +668,8 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
-// A chat message id is a ULID: 26 Crockford base-32 characters.
-const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
+const FIRST_CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
@@ -660,7 +681,7 @@ const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
 export function citedMessages(beads: Bead[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const b of beads) {
-    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+    for (const m of new Set((b.description ?? "").match(ANY_MESSAGE) ?? [])) {
       const ids = out.get(m);
       if (ids) ids.push(b.id);
       else out.set(m, [b.id]);
@@ -866,7 +887,7 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   const at = Date.parse(b.created_at ?? "") || 0;
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
-  const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
+  const msg = FIRST_CITED.exec(b.description ?? "");
   return { at, who: spelled(b.created_by ?? ""), text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 

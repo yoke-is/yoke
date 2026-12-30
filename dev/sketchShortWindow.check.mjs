@@ -27,6 +27,7 @@ async function run(name, browser) {
     await media.locator('img').hover();
     await media.getByRole('button', { name: 'Sketch' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
     if (!quote) await page.locator('.reply-quote button.reply-cancel').click();
     await page.waitForTimeout(1000);
     assert.equal(await page.locator('.reply-quote').count() > 0, quote, `${name}: reply quote ${quote ? 'open' : 'closed'}`);
@@ -121,7 +122,7 @@ async function run(name, browser) {
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
     assert.ok(await reaches(keep), `${label}: Keep draft takes a click at the top of the slot`);
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Attach sketch' })), `${label}: Attach sketch takes a click at the bottom of the slot`);
+    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Send to chat' })), `${label}: Send to chat takes a click at the bottom of the slot`);
     await page.screenshot({ path: `${out}/${name}-sketch-760x520.png` });
     assert.deepEqual(errors, []);
     await page.close();

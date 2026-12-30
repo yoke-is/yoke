@@ -1,12 +1,14 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
+import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -119,7 +121,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   }
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
-  const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -142,8 +144,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -234,9 +236,17 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
           setProjectMenu(false);
           setMode({ kind: "add" });
         }))),
-        list)
+        list,
+        p ? renameRow(p) : null)
     : null;
   return h("div", { class: "project-switcher" }, trigger, menu);
+}
+
+/** Rename in words at the foot of the menu, for the project on screen: double-click and F2 on a row
+ *  don't show. A joined project is its host's to rename. */
+function renameRow(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id) || state.mode.kind === "rename") return null;
+  return h("div", { class: "menu-foot" }, withContext(button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => setMode({ kind: "rename", id: p.id }), "add rename-proj"), controlContext("Change this project's name and subtitle", p)));
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */
@@ -262,6 +272,15 @@ function sideToggle(rail: boolean): HTMLElement {
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
 function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
+}
+
+/** Opens what waits on the person in the selected project, what they wait for and what is new there. */
+function catchUpRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || !catchUpShown(p)) return null;
+  const row = button([icon(History), label("Catch up")], () => navigate(openCatchUp), "add");
+  if (state.mode.kind === "view" && state.view === "catchup") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you in this project, and what is new", p));
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */

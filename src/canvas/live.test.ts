@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Pictures of a scene wait for the test to let them through.
 const drawing = vi.hoisted(() => ({ held: new Map<string, () => void>() }));
 vi.mock("./adapter", () => ({
   loadAdapter: async () => ({
-    preview: (scene: string) => new Promise<Blob>((r) => drawing.held.set(scene, () => r(new Blob([scene])))),
+    preview: (scene: string) => new Promise<Blob>((r) => {
+      const before = drawing.held.get(scene);
+      drawing.held.set(scene, () => (before?.(), r(new Blob([scene]))));
+    }),
   }),
 }));
 import { CanvasRoom, type El, type Incoming, type Part } from "./canvasSync";
@@ -344,6 +347,281 @@ describe("a guest's Send to agents for a canvas the task hasn't added", () => {
     expect(calls.map((c) => c[0])).not.toContain("canvas_load");
     expect(calls.map((c) => c[0])).not.toContain("room_canvas_send_for");
     expect(calls.find((c) => c[0] === "room_canvas_refuse")![1].error).toContain("isn't added to its task");
+  });
+});
+
+describe("a guest's Send to agents while the project can't be read yet", () => {
+  const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
+  const box = (id: string): El => ({ id, version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 });
+  const drawn = JSON.stringify({ type: "excalidraw", elements: [box("x")], files: {} });
+  afterEach(async () => {
+    vi.useRealTimers();
+    // A save's own picture can still be asked for once its Send has gone.
+    await new Promise((done) => setTimeout(done, 50));
+    drawing.held.clear();
+  });
+
+  /** The window's answers to the guest, with canvases that open only while `mac.away` is null. */
+  async function away(kind: string) {
+    vi.resetModules();
+    const live = await import("./live");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const mac = { away: { kind, message: "can't reach imac" } as { kind: string; message: string } | null, stopped: false, asks: [ask] as unknown[], parts: [] as unknown[], sending: async (_: string) => {} };
+    const answers: string[] = [];
+    const scenes: string[] = [];
+    const posted: string[] = [];
+    const call = (async (cmd: string, a: { scene?: string; ask?: string; parts?: Part[] } = {}) => {
+      if (cmd === "room_canvas_take") return { parts: mac.parts.splice(0), cursors: [], asks: mac.asks.splice(0) };
+      if (cmd === "stop_state") return { stopped: mac.stopped };
+      // Refused by the window itself while the project's agents are checked.
+      if (mac.away && (cmd === "bead_show" || cmd === "canvas_load" || (kind === "preparing" && cmd === "room_canvas_refuse"))) throw mac.away;
+      if (cmd === "bead_show") return added;
+      if (cmd === "canvas_load") return drawn;
+      if (cmd === "room_canvas_send_for") {
+        scenes.push(a.scene!);
+        await mac.sending(a.ask!);
+      }
+      if (cmd === "room_canvas_send") posted.push(...a.parts!.map((p) => p.op));
+      if (cmd === "room_canvas_send_for" || cmd === "room_canvas_refuse") answers.push(`${cmd} ${a.ask}`);
+      return null;
+    }) as never;
+    /** The canvas opens from now on, and its pictures are drawn until `took` is done. */
+    const back = async (took: Promise<void>) => {
+      mac.away = null;
+      let done = false;
+      void took.then(() => (done = true));
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(500);
+        // Hashes and pictures take real time.
+        await new Promise((next) => setImmediate(next));
+        for (const go of drawing.held.values()) go();
+        drawing.held.clear();
+      }
+    };
+    return { live, mac, call, answers, scenes, posted, back };
+  }
+
+  /** The parts a guest who drew `ids` one after another sends, its request for the canvas first. */
+  async function drew(...ids: string[]) {
+    const parts: unknown[] = [];
+    const guest = new CanvasRoom({ send: async (p) => void parts.push(...p.map((x) => ({ ...x, from: "m1", role: "collaborator" }))) }, "guest");
+    const canvas = await guest.open("yoke-1/c1");
+    for (const id of ids) {
+      canvas.edit([...canvas.elements.values(), box(id)] as El[], {});
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(parts.length).toBeGreaterThan(ids.length);
+    return parts;
+  }
+
+  const shapes = (scene: string) => (JSON.parse(scene) as { elements: El[] }).elements.map((e) => e.id).sort();
+
+  for (const kind of ["unreachable", "timeout", "preparing"]) it(`goes once the canvas opens (${kind})`, async () => {
+    const { live, call, answers, scenes, back } = await away(kind);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(answers).toEqual([]);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_send_for a1"]);
+    expect(shapes(scenes[0])).toEqual(["x"]);
+  });
+
+  it("goes with what a guest who asked for the canvas meanwhile had drawn", async () => {
+    const { live, mac, call, answers, scenes, posted, back } = await away("unreachable");
+    const [asked, ...edits] = await drew("y");
+    mac.parts = [asked];
+    const took = live.hostTake("far", call);
+    // A Viewer's request says nothing of edits.
+    mac.parts = [{ ...(asked as object), from: "m2", role: "viewer" }];
+    await live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    mac.away = null;
+    for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
+      await vi.advanceTimersByTimeAsync(200);
+      await new Promise((next) => setImmediate(next));
+    }
+    expect([posted.includes("sync1"), answers]).toEqual([true, []]);
+    // The guest's answer to the host asking for what it lacks.
+    mac.parts = edits.map((p) => ({ ...(p as object), op: "sync2" }));
+    await live.hostTake("far", call);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_send_for a1"]);
+    expect(shapes(scenes[0])).toEqual(["x", "y"]);
+  });
+
+  it("is refused once when a guest who asked for the canvas meanwhile never answers", async () => {
+    const { live, mac, call, answers, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(0, 1);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_refuse a1"]);
+    // Not for good: the one sent a moment later goes.
+    await vi.advanceTimersByTimeAsync(11_000);
+    mac.asks = [{ ...ask, id: "a2" }];
+    await back(live.hostTake("far", call));
+    expect(answers.slice(1)).toEqual(["room_canvas_send_for a2"]);
+  });
+
+  it("is refused once the project's agents are checked when an edit was lost meanwhile", async () => {
+    const { live, mac, call, answers, back } = await away("preparing");
+    mac.parts = (await drew("y")).slice(1);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(answers).toEqual([]);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_refuse a1"]);
+  });
+
+  it("is left for Resume when everything was stopped as an edit was lost", async () => {
+    const { live, mac, call, answers } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(1);
+    mac.stopped = true;
+    await live.hostTake("far", call);
+    expect(answers).toEqual([]);
+  });
+
+  it("is left for Resume when everything is stopped while it waits for a guest's answer", async () => {
+    const { live, mac, call, answers, posted, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(0, 1);
+    mac.asks = [];
+    await live.hostTake("far", call);
+    mac.away = null;
+    mac.asks = [ask];
+    const took = live.hostTake("far", call);
+    for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
+      await vi.advanceTimersByTimeAsync(20);
+      await new Promise((next) => setImmediate(next));
+    }
+    expect([posted.includes("sync1"), answers]).toEqual([true, []]);
+    mac.stopped = true;
+    await back(took);
+    expect(answers).toEqual([]);
+    // Resume offers it again.
+    await vi.advanceTimersByTimeAsync(11_000);
+    mac.stopped = false;
+    mac.asks = [ask];
+    await back(live.hostTake("far", call));
+    expect(answers).toEqual(["room_canvas_send_for a1"]);
+  });
+
+  it("is left for Resume when the canvas opens while everything is stopped, after an edit was lost", async () => {
+    const { live, mac, call, answers, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(1);
+    mac.asks = [];
+    await live.hostTake("far", call);
+    mac.stopped = true;
+    mac.asks = [ask];
+    await back(live.hostTake("far", call));
+    expect(answers).toEqual([]);
+  });
+
+  it("goes only after another Send of the same canvas, taken with it or before it, has gone or failed", async () => {
+    const { live, mac, call, back } = await away("unreachable");
+    const log: string[] = [];
+    mac.sending = async (id) => {
+      log.push(`begin ${id}`);
+      await new Promise((done) => setTimeout(done, 5_000));
+      log.push(`end ${id}`);
+      if (id === "a1") throw { kind: "failed", message: "It didn't go." };
+    };
+    mac.asks = [ask, { ...ask, member: "m2", id: "b1" }];
+    const first = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(1_000);
+    mac.asks = [{ ...ask, id: "a2" }];
+    const second = live.hostTake("far", call);
+    await back(Promise.all([first, second]).then(() => {}));
+    expect(log).toHaveLength(6);
+    for (let i = 0; i < 6; i += 2) expect(log[i + 1]).toBe(log[i].replace("begin", "end"));
+  });
+
+  for (const kind of ["unreachable", "failed"]) it(`is refused at once when an edit before it was lost (${kind})`, async () => {
+    const { live, mac, call, answers } = await away(kind);
+    mac.parts = (await drew("y")).slice(1);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(answers).toEqual(["room_canvas_refuse a1"]);
+    await took;
+  });
+
+  it("is refused when the canvas opens after an edit was lost, until guests have had time to send it back", async () => {
+    const { live, mac, call, answers, scenes, posted, back } = await away("unreachable");
+    const edits = (await drew("y")).slice(1);
+    mac.parts = [...edits];
+    mac.asks = [];
+    await live.hostTake("far", call);
+    mac.asks = [ask, { ...ask, id: "b1" }];
+    await back(live.hostTake("far", call));
+    expect(answers.splice(0).sort()).toEqual(["room_canvas_refuse a1", "room_canvas_refuse b1"]);
+    expect(posted).toContain("sync1");
+    mac.parts = edits;
+    mac.asks = [];
+    await live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(11_000);
+    mac.asks = [{ ...ask, id: "a2" }];
+    await back(live.hostTake("far", call));
+    expect(answers).toEqual(["room_canvas_send_for a2"]);
+    expect(shapes(scenes[0])).toEqual(["x", "y"]);
+  });
+
+  it("is refused after ten minutes, however often it is offered again, and so is one beside it", async () => {
+    const { live, mac, call, answers } = await away("unreachable");
+    mac.asks = [ask, { ...ask, id: "a2" }];
+    const took = live.hostTake("far", call);
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      mac.asks.push(ask);
+      await live.hostTake("far", call);
+    }
+    expect(answers).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2.5 * 60_000);
+    await took;
+    expect(answers.sort()).toEqual(["room_canvas_refuse a1", "room_canvas_refuse a2"]);
+  });
+
+  it("is left for Resume when everything is stopped by then", async () => {
+    const { live, mac, call, answers } = await away("unreachable");
+    const took = live.hostTake("far", call);
+    mac.stopped = true;
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await took;
+    expect(answers).toEqual([]);
+  });
+
+  it("is refused at once when the canvas can't be read at all, and dropped when sharing ends", async () => {
+    const broken = await away("failed");
+    await broken.live.hostTake("far", broken.call);
+    expect(broken.answers).toEqual(["room_canvas_refuse a1"]);
+    vi.useRealTimers();
+    const ended = await away("unreachable");
+    let done = false;
+    void ended.live.hostTake("far", ended.call).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    ended.live.hostClosed("far");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([done, ended.answers]).toEqual([true, []]);
+  });
+});
+
+describe("a guest's Send to agents when everything is stopped before it goes", () => {
+  for (const [kind, refusals] of [["stopped", 0], ["failed", 1]] as const) it(`is ${refusals ? "refused" : "left for Resume"} (${kind})`, async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const calls: string[] = [];
+    const call = (async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }], files: {} });
+      if (cmd === "bead_show") return added;
+      if (cmd === "room_canvas_send_for") throw { kind, message: "It didn't go." };
+      return null;
+    }) as never;
+    const answered = live.answerAsk("p7", call, { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" });
+    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
+    for (const go of drawing.held.values()) go();
+    drawing.held.clear();
+    await answered;
+    expect(calls).toContain("room_canvas_send_for");
+    expect(calls.filter((c) => c === "room_canvas_refuse")).toHaveLength(refusals);
   });
 });
 
