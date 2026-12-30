@@ -391,18 +391,15 @@ fn put_back(
 ) -> End {
     let mut asked = false;
     for _ in 0..REOPENS {
-        match stop.unless_stopped_in_turn(k, || b.reopen_kitchen(k, Some(id))) {
-            // Everything was stopped meanwhile: Resume brings it back.
-            None => return End::Stopped,
-            Some(Ok(())) => {
+        use crate::agents_start::Started;
+        match crate::agents_start::bring_back(b, stop, k, Some(id)) {
+            Started::Stopped => return End::Stopped,
+            Started::Up { .. } => {
                 asked = true;
                 break;
             }
-            Some(Err(e)) => {
-                eprintln!("yoke: starting the Concierge of {id} again: {e}");
-                // It may have started all the same: the status says.
-                asked |= matches!(e, BridgeError::Timeout(_) | BridgeError::Unreachable(_));
-            }
+            Started::Unknown { .. } => asked = true,
+            other => eprintln!("yoke: starting the Concierge of {id} again: {other:?}"),
         }
         std::thread::sleep(look);
     }
@@ -475,7 +472,7 @@ mod tests {
 
     fn says_state(rig: &Rig, model: &str, moving: bool, blocked: &str, ready: bool, state: &str) {
         let status = format!(
-            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","alive":true,"model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
     }
@@ -483,7 +480,11 @@ mod tests {
     /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.
     fn answers(rig: &Rig, lead_model: &str, open: &str) {
         rig.kitchen_cases(&format!(
-            "  lead-model) {lead_model} ;;\n  open) {open} ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;"
+            r#"  lead-model) {lead_model} ;;
+  resume-only) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+  start-delivery) echo '{{"code":"released"}}' ;;
+  ls) echo '{{"operations":["resume-only","start-delivery"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
+  status) cat "$(dirname "$0")/lead.json" ;;"#
         ));
     }
 
@@ -605,7 +606,7 @@ mod tests {
             );
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         }
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         assert!(logged(&rig, &p).is_empty());
     }
 
@@ -654,7 +655,7 @@ mod tests {
             assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
             choose(rig.bridge.store(), &p, DEFAULT).unwrap();
         }
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
     }
 
     #[test]
@@ -665,7 +666,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
     }
 
     #[test]
@@ -678,9 +679,9 @@ mod tests {
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
-        let opens = ran(&rig, "open");
+        let opens = ran(&rig, "resume-only");
         assert_eq!(opens.len(), 2);
-        assert!(opens[1].contains(&"--resume".to_string()), "{opens:?}");
+        assert!(opens[1].contains(&"--kitchen-id".to_string()), "{opens:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         // One kitchen kept running is left alone, at a prompt or not.
         for blocked in ["null", ASKS] {
@@ -688,7 +689,7 @@ mod tests {
             let e = try_switch(&rig, &p, "opus").unwrap_err();
             assert!(e.to_string().contains("still on the one it had"), "{e}");
         }
-        assert_eq!(ran(&rig, "open").len(), 2);
+        assert_eq!(ran(&rig, "resume-only").len(), 2);
     }
 
     #[test]
@@ -700,7 +701,7 @@ mod tests {
         answers(&rig, r#": > "$(dirname "$0")/drop""#, "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
     }
 
     #[test]
@@ -711,7 +712,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
         assert!(logged(&rig, &p)[0].ends_with("asked back on the model it had"));
     }
 
@@ -740,7 +741,7 @@ mod tests {
         let e = switch_within(&rig.bridge, &stop, &p, "opus", wait, look).unwrap_err();
         assert!(e.to_string().contains("everything was stopped"), "{e}");
         assert!(logged(&rig, &p)[0].contains("everything was stopped"));
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
     }
 
     #[test]
@@ -762,12 +763,12 @@ mod tests {
             chosen(rig.bridge.store(), &p).unwrap(),
             on("claude", Some("opus"))
         );
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
         says_ready(&rig, r#""opus""#, false, ASKS, true);
         let e = try_switch(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         says(&rig, r#""opus""#, false, "null");
         // Seen restarting, it was taken, whether it is still at it or back on its old model.
         std::fs::remove_file(rig.dir.path().join("read")).unwrap();

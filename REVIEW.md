@@ -30,6 +30,7 @@ Yoke can't do it in-app.
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
+  safe recovery of saved swarms on Resume and after a confirmed Mac restart, only through Kitchen's advertised `resume-only` and `start-delivery`, respecting Stop and verifying a live, ready lead before reporting success (`src-tauri/src/agents_start.rs`, `src-tauri/src/kitchen_revive.rs`; DROdio's 2026-12-24 Plow DM, Owner fast-lane ticket 73f95a62),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
   a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),

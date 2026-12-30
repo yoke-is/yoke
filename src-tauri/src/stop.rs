@@ -146,7 +146,7 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// `kitchen open --resume` on `k`, by id when known.
+    /// A provider without safe recovery refuses here; test providers may model an immediate start.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
     /// Whether the Kitchen on `host` can bring the same agents back or change nothing. Where it
     /// can, that is `bring_back`'s, and `reopen` is only for a Kitchen that can't.
@@ -415,16 +415,11 @@ impl Stop {
         }
     }
 
-    /// Bring `e` back, or say it is one for `bring_back` (true), with nothing asked of it yet: where
-    /// that Mac's Kitchen can't, `kitchen open --resume`. With `patient`, a Mac that couldn't be
-    /// reached is tried again after each of `reopen_waits`, until it answers or everything is
-    /// stopped. Only "couldn't reach" is retried, and a slow answer to what its Kitchen can do, but
-    /// not an unconfirmed host key, which waits on a person.
-    /// That is ssh's own failure (exit 255): usually it never connected, but a connection that
-    /// dropped mid-command ends the same way, after kitchen may already have opened it. So each
-    /// retry first lists the Mac's kitchens: this one running (by its id when known) counts as
-    /// reopened, where it isn't one for `bring_back`. A list that fails for another reason proves
-    /// nothing, and that Mac is asked as usual. Retry by hand asks kitchen directly.
+    /// Check whether `e` can come back safely. An older Kitchen refuses without starting
+    /// anything. With `patient`, a Mac that cannot be reached is asked again after each wait,
+    /// until it answers or everything is stopped. A slow capability read is retryable too;
+    /// an unconfirmed host key waits on a person. A running supervisor alone proves nothing
+    /// about whether the saved lead is ready or its waiting work was released.
     fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<bool, String> {
         let waits = if patient {
             self.reopen_waits.lock().unwrap().clone()
@@ -439,21 +434,14 @@ impl Stop {
         // Asking what its Kitchen can do starts nothing, so one that was only slow is asked again.
         let slow = |err: &BridgeError| matches!(err, BridgeError::Timeout(_));
         let mut asking = false;
-        let this = |i: &KitchenInfo| match e.id.as_deref() {
-            Some(id) => i.id == id,
-            None => i.name == e.name,
-        };
         let mut retrying = false;
         loop {
             let listed = retrying.then(|| k.list(&e.host));
-            let running =
-                matches!(&listed, Some(Ok(list)) if list.iter().any(|i| i.running && this(i)));
             let answer = match listed {
                 Some(Err(err)) if retryable(&err) => Err(err),
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
-                    Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
                         asking = true;
@@ -508,6 +496,12 @@ impl Stop {
     pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
         let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    /// The same Stop fence for an operation that borrows this Stop until it finishes.
+    pub fn unstopped_while_borrowed(&self) -> impl Fn() -> bool + '_ {
+        let before = self.stops.load(Ordering::SeqCst);
+        move || !self.is_stopped() && self.stops.load(Ordering::SeqCst) == before
     }
 
     pub fn state(&self) -> StopState {
@@ -2651,14 +2645,14 @@ mod tests {
         assert_eq!(
             calls
                 .lines()
-                .filter(|line| line.starts_with("open "))
+                .filter(|line| line.starts_with("resume-only "))
                 .count(),
             1
         );
         assert!(calls.lines().any(|line| line == "suspend --kitchen-id i1"));
         assert!(calls
             .lines()
-            .any(|line| line == "open --kitchen-id i1 --resume --detach --no-wait"));
+            .any(|line| line == "resume-only --kitchen-id i1"));
         assert!(
             stopped_view.get("unproven").is_none(),
             "verified suspension state has no schedule-disclaimer field"
@@ -3376,13 +3370,20 @@ mod tests {
             .store()
             .add_project(
                 "Pool House iMac",
-                "/work",
+                "/work/chef",
                 KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
                 },
             )
             .unwrap();
+        std::fs::write(dir.path().join("kitchen-hook"), r#"case "$1" in
+  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":false}]}' ;;
+  resume-only) echo '{"code":"resumed","attempt":"a1"}' ;;
+  status) echo '{"agents":[{"alive":true,"agent":{"name":"sous","ready":true}}]}' ;;
+  start-delivery) echo '{"code":"released"}' ;;
+  *) exit 99 ;;
+esac"#).unwrap();
         let state = dir.path().join("stop");
         std::fs::create_dir_all(&state).unwrap();
         let failed = KitchenStop {
@@ -3405,7 +3406,7 @@ mod tests {
         });
         assert!(s.state().not_reopened.is_empty());
         let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
-        assert!(log.contains("open\0--kitchen-id\0i1\0--resume"), "{log:?}");
+        assert!(log.contains("resume-only\0--kitchen-id\0i1"), "{log:?}");
     }
 
     #[test]

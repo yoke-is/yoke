@@ -529,13 +529,15 @@ impl Lead<'_> {
             );
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
-        let reopened =
-            self.unless_stopped(|| self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id)));
-        if let Some(Err(e)) = reopened {
-            eprintln!(
-                "yoke: starting the lead of kitchen {} again: {e}",
-                self.kitchen.name
-            );
+        if let Some(stop) = self.known.stop {
+            let reopened =
+                crate::agents_start::bring_back(self.b, stop, self.kitchen, Some(&self.kitchen_id));
+            if !matches!(reopened, crate::agents_start::Started::Up { .. }) {
+                eprintln!(
+                    "yoke: starting the lead of kitchen {} again: {reopened:?}",
+                    self.kitchen.name
+                );
+            }
         }
         let back = self.wait(self.waits.ready, |l| {
             l.works_on(&m.from) && l.execution != replaced && l.session == before.session

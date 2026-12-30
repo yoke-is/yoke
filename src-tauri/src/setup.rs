@@ -721,25 +721,12 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
     })
 }
 
-/// Whether kitchen refused a plain `kitchen open`, changing nothing, because the sous it saved
-/// comes back only with `kitchen open --resume`: it has a conversation, or an unfinished change of
-/// account or model. An older kitchen replaces that conversation and never says the first.
-fn needs_resume(stderr: &str) -> bool {
-    stderr.contains(SAVED_SOUS) && stderr.contains("kitchen open --resume")
-}
-/// The words both of those refusals share.
-pub(crate) const SAVED_SOUS: &str = "sous has a saved ";
-
-/// Start a folder's swarm: a new one, or the saved one with the conversation it had. `open` runs
-/// `kitchen` in the folder with the arguments it is given.
+/// Start a new folder's swarm. A saved conversation is left to the safe Resume operation;
+/// a refusal of `open` must never turn into a different command based on its wording.
 fn open_swarm(
     mut open: impl FnMut(&[&str]) -> BResult<crate::exec::Output>,
 ) -> BResult<crate::exec::Output> {
-    let out = open(&["open", "--detach", "--no-wait"])?;
-    if out.success() || !needs_resume(&out.stderr) {
-        return Ok(out);
-    }
-    open(&["open", "--resume", "--detach", "--no-wait"])
+    open(&["open", "--detach", "--no-wait"])
 }
 
 /// The running kitchen whose folder is `folder`, starting one there when none runs.
@@ -1841,24 +1828,34 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_swarm_whose_sous_has_a_conversation_goes_on_with_it() {
+    fn an_open_refusal_never_switches_to_another_command() {
+        let mut calls = Vec::new();
+        let out = open_swarm(|args| {
+            calls.push(args.join(" "));
+            Ok(crate::exec::Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "sous has a saved conversation; kitchen open --resume".into(),
+            })
+        })
+        .unwrap();
+        assert!(!out.success());
+        assert_eq!(calls, ["open --detach --no-wait"]);
+    }
+
+    #[test]
+    fn starting_a_swarm_with_saved_agents_does_not_retry_an_unsafe_open() {
         for says in REFUSALS {
             let rig = crate::bridge::tests::Rig::new();
             let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
-            refusing(&rig, says, ": > \"$(dirname \"$0\")/resumed\"", &folder);
+            refusing(&rig, says, "exit 99", &folder);
             let kitchen = rig.dir.path().join("kitchen");
-            open_here(&kitchen, &folder, &[]).unwrap();
-            let both = [
-                "open --detach --no-wait",
-                "open --resume --detach --no-wait",
-            ];
-            assert_eq!(opens(&rig), both);
-
-            // On another Mac too.
-            std::fs::remove_file(rig.dir.path().join("resumed")).unwrap();
-            let k = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap();
-            assert_eq!((k.id.as_str(), k.running), ("i7", true));
-            assert_eq!(opens(&rig)[2..], both);
+            assert!(open_here(&kitchen, &folder, &[]).is_err());
+            assert!(ensure_kitchen_on(&rig.bridge, "box", &folder).is_err());
+            assert_eq!(
+                opens(&rig),
+                ["open --detach --no-wait", "open --detach --no-wait"]
+            );
         }
     }
 
@@ -1870,14 +1867,14 @@ mod tests {
         let lost = "echo 'ERR_KITCHEN its transcript file is missing' >&2; exit 1";
         refusing(&rig, REFUSALS[0], lost, &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
-        assert!(e.contains("its transcript file is missing"), "{e}");
-        assert_eq!(opens(&rig).len(), 2);
+        assert!(e.contains("saved conversation"), "{e}");
+        assert_eq!(opens(&rig).len(), 1);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
         refusing(&rig, rex, ":", &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("outside Rex"), "{e}");
-        assert_eq!(opens(&rig).len(), 3);
+        assert_eq!(opens(&rig).len(), 2);
     }
 
     #[test]

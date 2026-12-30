@@ -1719,7 +1719,7 @@ impl KitchenBridge {
     }
 
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
-    /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
+    /// the safe Resume operation. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
         // One suspended on purpose stays down even if its Mac then restarts.
         crate::kitchen_revive::forget(self.store().dir(), host, id);
@@ -1730,24 +1730,6 @@ impl KitchenBridge {
             crate::stop::SUSPEND_TIMEOUT,
         )
         .map(drop)
-    }
-
-    /// Bring back a kitchen `suspend_kitchen` stopped, with its sous in the kitchen's own host
-    /// rather than a terminal. An older Kitchen can replace the sous here, so where that Mac's can
-    /// do it safely (`agents_start::can_bring_back`) this isn't used, except to finish a restart
-    /// or a change of an agent's model or account, which `resume-only` leaves to it.
-    pub fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
-        let (flag, which) = match id {
-            Some(id) => ("--kitchen-id", id),
-            None => ("--kitchen", k.name.as_str()),
-        };
-        self.kitchen_call(
-            &k.host,
-            "",
-            &["open", flag, which, "--resume", "--detach", "--no-wait"],
-        )?;
-        crate::kitchen_revive::opened(self.store().dir(), k);
-        Ok(())
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
@@ -3710,8 +3692,8 @@ impl crate::stop::Kitchens for KitchenBridge {
         self.suspend_kitchen(host, id)
     }
 
-    fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
-        self.reopen_kitchen(k, id)
+    fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
+        Err(BridgeError::Refused("This Mac’s Kitchen cannot safely resume saved agents. Update Kitchen, then Resume again.".into()))
     }
 
     fn brings_back(&self, host: &str) -> Result<bool> {
@@ -4720,6 +4702,15 @@ pub(crate) fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    impl KitchenBridge {
+        fn resume_transport(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+            let (flag, which) =
+                id.map_or(("--kitchen", k.name.as_str()), |id| ("--kitchen-id", id));
+            self.kitchen_call(&k.host, "", &["resume-only", flag, which])
+                .map(drop)
+        }
+    }
 
     #[test]
     fn an_imessage_keeps_its_swarm_out_of_memory_by_the_runtimes_id_however_it_is_named() {
@@ -5970,7 +5961,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     fn mdns_reopens_a_suspended_kitchen_on_a_short_mac_name() {
         let rig = mdns_rig();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
@@ -5978,7 +5969,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 Some("i1"),
             )
             .unwrap();
-        assert_eq!(rig.calls()[0][..3], ["open", "--kitchen-id", "i1"]);
+        assert_eq!(rig.calls()[0][..3], ["resume-only", "--kitchen-id", "i1"]);
         let last = ssh_calls(&rig).pop().unwrap();
         assert_eq!(last[last.len() - 2], "box.local");
     }
@@ -6988,11 +6979,9 @@ esac
                 None,
                 &[
                     "kitchen".into(),
-                    "open".into(),
+                    "resume-only".into(),
                     "--kitchen-id".into(),
                     "a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext".into(),
-                    "--resume".into(),
-                    "--detach".into(),
                 ],
                 CALL_TIMEOUT,
             )
@@ -7018,7 +7007,7 @@ esac
         fs::write(rig.dir.path().join("resume-success"), "").unwrap();
         rig.bridge.suspend_kitchen("box", "i1").unwrap();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
@@ -7029,7 +7018,7 @@ esac
         assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
         assert_eq!(
             fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
-            "suspend\nopen\nls\n"
+            "suspend\nresume-only\nls\n"
         );
     }
 
@@ -7040,7 +7029,7 @@ esac
             fs::write(rig.dir.path().join(marker), "").unwrap();
             let err = rig
                 .bridge
-                .reopen_kitchen(
+                .resume_transport(
                     &KitchenRef {
                         host: "box".into(),
                         name: "chef".into(),
@@ -7077,7 +7066,7 @@ esac
             .run(
                 "box",
                 None,
-                &["kitchen".into(), "open".into(), "--resume".into()],
+                &["kitchen".into(), "resume-only".into()],
                 Duration::from_secs(3),
             )
             .unwrap();
@@ -7092,7 +7081,7 @@ esac
     #[test]
     fn remote_resume_preserves_missing_folder_and_arbitrary_argument_characters() {
         let rig = gui_rig();
-        let argv = vec!["kitchen".into(), "open".into(), "--resume".into()];
+        let argv = vec!["kitchen".into(), "resume-only".into()];
         let missing = rig.dir.path().join("missing");
         assert!(
             matches!(rig.bridge.run("box", missing.to_str(), &argv, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("folder not found"))
@@ -7118,7 +7107,7 @@ esac
         assert!(!rig.dir.path().join("launchctl.log").exists());
         let err = rig
             .bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: LOCAL.into(),
                     name: "chef".into(),
@@ -7139,28 +7128,14 @@ esac
                 host: host.into(),
                 name: "chef".into(),
             };
-            rig.bridge.reopen_kitchen(&k, Some("i1")).unwrap();
-            rig.bridge.reopen_kitchen(&k, None).unwrap();
+            rig.bridge.resume_transport(&k, Some("i1")).unwrap();
+            rig.bridge.resume_transport(&k, None).unwrap();
             assert_eq!(
                 rig.calls(),
                 [
                     vec!["suspend", "--kitchen-id", "i1"],
-                    vec![
-                        "open",
-                        "--kitchen-id",
-                        "i1",
-                        "--resume",
-                        "--detach",
-                        "--no-wait"
-                    ],
-                    vec![
-                        "open",
-                        "--kitchen",
-                        "chef",
-                        "--resume",
-                        "--detach",
-                        "--no-wait"
-                    ],
+                    vec!["resume-only", "--kitchen-id", "i1"],
+                    vec!["resume-only", "--kitchen", "chef"],
                 ],
                 "host {host}"
             );
@@ -7445,7 +7420,7 @@ esac
         .unwrap();
         rig.bridge.suspend_kitchen("box", "i1").unwrap();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
