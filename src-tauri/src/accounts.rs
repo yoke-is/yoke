@@ -884,9 +884,9 @@ pub(crate) fn list_with(
             acc.expected_email = email.clone();
         }
         let warning = match (&acc.expected_email, &email) {
-            (Some(want), Some(got)) if want != got => {
-                Some(format!("This folder now logs in as {got}, not {want}."))
-            }
+            (Some(want), Some(got)) if !want.eq_ignore_ascii_case(got) => Some(format!(
+                "This account is now signed in as {got}, not {want}. If that's right, press Use {got}."
+            )),
             _ => None,
         };
         if logged_in && !a.relogin && a.pending.as_deref() == Some(acc.id.as_str()) {
@@ -2494,7 +2494,7 @@ mod tests {
         let drifted = views.iter().find(|v| v.account.id == "drifted").unwrap();
         assert_eq!(
             drifted.warning.as_deref(),
-            Some("This folder now logs in as stranger@x.com, not x@x.com.")
+            Some("This account is now signed in as stranger@x.com, not x@x.com. If that's right, press Use stranger@x.com.")
         );
     }
 
@@ -2906,6 +2906,14 @@ mod tests {
         );
         assert_eq!(v.account.expected_email.as_deref(), Some("me@example.com"));
         add(&s, "codex", "Other").expect("the first login finished");
+        // The same address in other letter case is the same person.
+        cfg("Me@Example.com");
+        let v = list(&s, &[])
+            .unwrap()
+            .into_iter()
+            .find(|v| v.account.id == a.id)
+            .unwrap();
+        assert_eq!(v.warning, None);
         cfg("someone@else.com");
         let v = list(&s, &[])
             .unwrap()
@@ -2914,7 +2922,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v.warning.as_deref(),
-            Some("This folder now logs in as someone@else.com, not me@example.com.")
+            Some("This account is now signed in as someone@else.com, not me@example.com. If that's right, press Use someone@else.com.")
         );
     }
 

@@ -1126,7 +1126,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1404,7 +1405,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
@@ -1413,6 +1414,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
@@ -1477,9 +1480,12 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Those tries are limited per person
-(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
-other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets
