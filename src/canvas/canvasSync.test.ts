@@ -260,6 +260,45 @@ describe("live canvas", () => {
     expect((await r.host.open("yoke-1")).elements.get("offline")).toMatchObject({ version: 1 });
   });
 
+  it("writes only the last of a batch's steps, and sends it within the batch", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    const shape = el("a", 1);
+    for (let n = 2; n <= 16; n++) g.edit([Object.assign(shape, { x: n, version: n })], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(h.elements.get("a")).toMatchObject({ x: 16, version: 16 });
+    expect(Y.getState(g.doc.store, g.doc.clientID)).toBe(1);
+  });
+
+  it("drops a step that waits when someone else's newer change or delete comes first", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    h.edit([el("a", 5, { x: 9 }), el("b", 5, { isDeleted: true })], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS - 50);
+    g.edit([el("a", 3), el("b", 3)], {});
+    await settle();
+    for (const c of [g, h]) {
+      expect(c.elements.get("a")).toMatchObject({ x: 9, version: 5 });
+      expect(c.elements.get("b")).toMatchObject({ isDeleted: true, version: 5 });
+    }
+  });
+
+  it("keeps what waits when the canvas is read or its tab closes, which has saved it", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    r.host.show("yoke-1", true);
+    await settle();
+    h.edit([el("a", 1)], {});
+    expect(h.scene().elements).toHaveLength(1);
+    h.edit([el("b", 1)], {});
+    r.host.show("yoke-1", false);
+    await settle();
+    expect(g.elements.has("b")).toBe(true);
+    expect(r.saves).toEqual([]);
+  });
+
   it("a canvas opened while the host is away fills in once the host is back", async () => {
     const r = room(JSON.stringify({ type: "excalidraw", elements: [el("h", 1)], files: {} }));
     const g = r.join("m1", false);

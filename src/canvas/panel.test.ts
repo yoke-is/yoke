@@ -12,6 +12,16 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
+it("sends the last of a live drawing as the window goes away", async () => {
+  let sent = 0;
+  const live = { saves: false, link: {}, initial: async () => null, problems: () => () => {}, flush: async () => void sent++, close() {} };
+  const panel = new CanvasPanel("t-1", "p", (async () => null) as never, document.createElement("div"), { canvas: "c", attached: true, kind: "task", live } as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
+  await panel.start();
+  window.dispatchEvent(new Event("pagehide"));
+  expect(sent).toBe(1);
+  await panel.close();
+});
+
 /** A panel for a canvas not added yet, whose saves wait for `answer`. */
 async function open() {
   let draw!: (s: { text: string; empty: boolean }) => void;
