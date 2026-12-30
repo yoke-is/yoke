@@ -35,6 +35,14 @@ pub(crate) fn is_post_box(
         }
 }
 
+/// Whether the page at `url` is the post opened at `opened`. Share ends each address it opens with a
+/// mark of its own, which X and Facebook keep: a draft the person opened, or an earlier share's, has
+/// another or none.
+pub(crate) fn is_opened(url: &str, opened: &str) -> bool {
+    let mark = |url: &str| url.split_once("#yoke-").map(|(_, mark)| mark.to_owned());
+    mark(opened).is_some_and(|m| !m.is_empty() && mark(url) == Some(m))
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use mac::*;
 
@@ -44,10 +52,7 @@ mod mac {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSArray, NSBundle, NSNumber, NSString, NSURL};
-    use std::{
-        ptr::NonNull,
-        sync::{Mutex, MutexGuard},
-    };
+    use std::ptr::NonNull;
 
     type Object = Retained<AnyObject>;
 
@@ -122,28 +127,19 @@ mod mac {
         url.map(|url| (url, within))
     }
 
-    struct Old(Object);
-    // SAFETY: an AXUIElement never changes once made, and CoreFoundation counts references atomically.
-    unsafe impl Send for Old {}
-
-    /// The boxes of posts opened before, by any panel since Yoke started, never to be pasted in again.
-    fn old() -> MutexGuard<'static, Vec<Old>> {
-        static OLD: Mutex<Vec<Old>> = Mutex::new(Vec::new());
-        OLD.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The person's browser, while Yoke watches it for the post box.
     #[derive(Default)]
     pub(crate) struct Browser {
         /// The browser Yoke asked to describe its pages, to be told to stop when this is dropped.
         described: Option<Object>,
-        /// The post box last seen.
+        /// The post box at the last look, the only one a paste may go in.
         seen: Option<Object>,
     }
 
     impl Browser {
-        /// The default browser, when it is in front with the cursor in `site`'s post box.
-        fn at_post(&mut self, site: Site) -> Option<Object> {
+        /// The default browser and the post box, when it is in front with the cursor in the box of
+        /// `site`'s post opened at `opened`.
+        fn at_post(&mut self, site: Site, opened: &str) -> Option<(Object, Object)> {
             let workspace = NSWorkspace::sharedWorkspace();
             let https = NSURL::URLWithString(&NSString::from_str("https://x.com"))?;
             let browser = workspace.URLForApplicationToOpenURL(&https)?;
@@ -168,46 +164,47 @@ mod mac {
             let focused = attr(&app, "AXFocusedUIElement")?;
             let role = text(&focused, "AXRole");
             let (url, within) = page(focused.clone())?;
-            let new = is_post_box(
-                site,
-                &url.host()?.to_string(),
-                &url.path()?.to_string(),
-                &url.query().map(|q| q.to_string()).unwrap_or_default(),
-                &role,
-                &within,
-            ) && !old().iter().any(|old| same(&old.0, &focused));
-            if new {
-                self.seen = Some(focused);
-            }
-            new.then_some(app)
-        }
-
-        /// The post is about to be opened again: the box in the one before is no longer the one.
-        pub(crate) fn pass_over(&mut self, site: Site) {
-            self.at_post(site);
-            self.tried();
-        }
-
-        /// Yoke had its one try in the post last seen.
-        pub(crate) fn tried(&mut self) {
-            old().extend(self.seen.take().map(Old));
+            let ours = is_opened(&url.absoluteString()?.to_string(), opened)
+                && is_post_box(
+                    site,
+                    &url.host()?.to_string(),
+                    &url.path()?.to_string(),
+                    &url.query().map(|q| q.to_string()).unwrap_or_default(),
+                    &role,
+                    &within,
+                );
+            ours.then_some((app, focused))
         }
 
         /// Has the browser stop describing its pages, until the next look.
         pub(crate) fn rest(&mut self) {
+            self.seen = None;
             if let Some(app) = self.described.take() {
                 describe(&app, false);
             }
         }
 
-        pub(crate) fn is_at_post(&mut self, site: Site) -> bool {
-            self.at_post(site).is_some()
+        /// Whether the cursor is in the post's box, and was in that same box at the last look: the
+        /// page has settled, and the cursor is there to stay.
+        pub(crate) fn is_at_post(&mut self, site: Site, opened: &str) -> bool {
+            let now = self.at_post(site, opened).map(|(_, post)| post);
+            let before = std::mem::replace(&mut self.seen, now);
+            matches!((&before, &self.seen), (Some(a), Some(b)) if same(a, b))
         }
 
         /// Press Edit > Paste, whatever language the menu is in, if `still` says so just before.
-        /// False when the cursor has left the post, or the browser didn't confirm the press.
-        pub(crate) fn paste(&mut self, site: Site, still: impl FnOnce() -> bool) -> bool {
-            let Some(bar) = self.at_post(site).and_then(|app| attr(&app, "AXMenuBar")) else {
+        /// False when the cursor has left that box, or the browser didn't confirm the press.
+        pub(crate) fn paste(
+            &mut self,
+            site: Site,
+            opened: &str,
+            still: impl FnOnce() -> bool,
+        ) -> bool {
+            let Some(bar) = self
+                .at_post(site, opened)
+                .filter(|(_, post)| self.seen.as_ref().is_some_and(|seen| same(seen, post)))
+                .and_then(|(app, _)| attr(&app, "AXMenuBar"))
+            else {
                 return false;
             };
             let paste = children(&bar)
@@ -224,7 +221,7 @@ mod mac {
             // SAFETY: `item` is an AXUIElement and NSString is a CFString.
             // Finding the menu item takes a while, so the cursor is checked again after it.
             paste.is_some_and(|item| {
-                self.is_at_post(site)
+                self.is_at_post(site, opened)
                     && still()
                     && unsafe { AXUIElementPerformAction(&*item, &*press) == 0 }
             })
@@ -258,6 +255,35 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_post_share_opened_takes_a_paste() {
+        let opened = "https://x.com/intent/tweet?text=Look#yoke-ab12cd34";
+        for (url, yes) in [
+            (
+                "https://x.com/compose/post?intent=post&text=Look#yoke-ab12cd34",
+                true,
+            ),
+            // The person's own draft, an earlier share's, and a caption that names the mark.
+            ("https://x.com/compose/post?intent=post&text=Look", false),
+            (
+                "https://x.com/compose/post?intent=post&text=Look#yoke-99999999",
+                false,
+            ),
+            (
+                "https://x.com/compose/post?intent=post&text=%23yoke-ab12cd34",
+                false,
+            ),
+        ] {
+            assert_eq!(is_opened(url, opened), yes, "{url}");
+        }
+        for unmarked in [
+            "https://www.facebook.com/post/create",
+            "https://www.facebook.com/post/create#yoke-",
+        ] {
+            assert!(!is_opened(unmarked, unmarked), "{unmarked}");
+        }
+    }
 
     #[test]
     fn only_the_sites_own_new_post_takes_a_paste() {

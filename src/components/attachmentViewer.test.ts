@@ -225,10 +225,11 @@ describe("the attachment viewer", () => {
   });
 
   const SITES = [
-    { label: "Open X composer", site: "X", base: "https://x.com/intent/tweet", filled: "https://x.com/intent/tweet?text=Look" },
+    { label: "Open X composer", site: "X", base: "https://x.com/intent/tweet#yoke-ab12cd34", filled: "https://x.com/intent/tweet?text=Look#yoke-ab12cd34" },
     { label: "Open LinkedIn composer", site: "LinkedIn", base: "https://www.linkedin.com/feed/?shareActive=true", filled: "https://www.linkedin.com/feed/?shareActive=true&text=Look" },
-    { label: "Open Facebook", site: "Facebook", base: "https://www.facebook.com/post/create", filled: "https://www.facebook.com/post/create" },
+    { label: "Open Facebook", site: "Facebook", base: "https://www.facebook.com/post/create#yoke-ab12cd34", filled: "https://www.facebook.com/post/create#yoke-ab12cd34" },
   ];
+  beforeEach(() => { vi.spyOn(crypto, "randomUUID").mockReturnValue("ab12cd34-0000-4000-8000-000000000000"); });
   const noteOf = (viewer: HTMLElement) => viewer.querySelector(".viewer-note")?.textContent;
 
   it.each(SITES)("copies the picture shown, opens $site, then floats the paste panel", async ({ label, site, filled }) => {
@@ -342,7 +343,7 @@ describe("the attachment viewer", () => {
     expect(copy.disabled).toBe(false);
     shareChoice(viewer, "Open X composer").click();
     await flush();
-    const base = "https://x.com/intent/tweet";
+    const base = "https://x.com/intent/tweet#yoke-ab12cd34";
     expect(call.mock.calls).toEqual([
       ["open_url", { url: base }],
       ["share_hint", { site: "X", picture: page(0), caption: text, url: base }],

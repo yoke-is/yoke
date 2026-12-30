@@ -425,19 +425,51 @@ mod mac {
         url: String,
     ) -> Result<(), BridgeError> {
         let unavailable = || BridgeError::Failed("Couldn’t show the paste reminder.".into());
+        let ready = app.clone();
+        // The page has just put the picture on the clipboard. Whatever is copied after that is the
+        // person's, and stays.
+        let copied = on_main(&ready, |_| {
+            let board = NSPasteboard::generalPasteboard();
+            board
+                .dataForType(unsafe { NSPasteboardTypePNG })
+                .map(|_| board.changeCount())
+        })
+        .await
+        .flatten();
         // one-shot: a second's wait.
         let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(BROWSER_OPENS)).await;
-        let (reply, mut result) = tauri::async_runtime::channel(1);
         let typed = !caption.trim().is_empty();
-        app.run_on_main_thread(move || {
-            let shown = MainThreadMarker::new()
-                .and_then(|main| present(site, &picture, &caption, url, typed, main));
-            let _ = reply.try_send(shown);
+        let opened = url.clone();
+        let id = on_main(&app, move |main| {
+            present(site, &picture, &caption, url, typed, copied, main)
         })
-        .map_err(|_| unavailable())?;
-        let id = result.recv().await.flatten().ok_or_else(unavailable)?;
-        crate::stop::spawn("share-paste", move || watch(&app, &stop, site, id, typed));
+        .await
+        .flatten()
+        .ok_or_else(unavailable)?;
+        crate::stop::spawn("share-paste", move || {
+            watch(&app, &stop, site, id, typed, opened)
+        });
         Ok(())
+    }
+
+    async fn on_main<T: Send + 'static>(
+        app: &tauri::AppHandle,
+        f: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (reply, mut answer) = tauri::async_runtime::channel(1);
+        app.run_on_main_thread(move || {
+            let _ = reply.try_send(MainThreadMarker::new().map(f));
+        })
+        .ok()?;
+        answer.recv().await.flatten()
+    }
+
+    /// The same address with a mark of its own, so that no post opened before is taken for this one.
+    fn marked_anew(url: &str) -> String {
+        let mut mark = [0; 4];
+        getrandom::getrandom(&mut mark).expect("the system random source failed");
+        let base = url.split_once('#').map_or(url, |(base, _)| base);
+        format!("{base}#yoke-{:08x}", u32::from_be_bytes(mark))
     }
 
     /// Runs `f` on the main thread with panel `id`, unless it has closed or been replaced.
@@ -460,9 +492,15 @@ mod mac {
     /// While the panel is open, keeps what it says true, opens the post again when asked, and pastes
     /// once in each post opened, however long signing in to the site takes first. Stop hands a post
     /// still waiting to the person; one opened after Resume is pasted in again.
-    fn watch(app: &tauri::AppHandle, stop: &crate::stop::Stop, site: Site, id: isize, typed: bool) {
+    fn watch(
+        app: &tauri::AppHandle,
+        stop: &crate::stop::Stop,
+        site: Site,
+        id: isize,
+        typed: bool,
+        mut opened: String,
+    ) {
         let mut browser = share_paste::Browser::default();
-        let mut settled = false;
         loop {
             std::thread::sleep(LOOK_EVERY);
             let allowed = share_paste::allowed();
@@ -484,9 +522,6 @@ mod mac {
                 return;
             };
             if now == Turn::Reopen {
-                if allowed && !stopped && site != Site::LinkedIn {
-                    browser.pass_over(site);
-                }
                 let Some(url) = with_panel(app, id, |hint| {
                     hint.put_picture();
                     hint.begin();
@@ -494,19 +529,21 @@ mod mac {
                 }) else {
                     return;
                 };
-                if let Err(e) = crate::links::open(&url) {
+                opened = if site == Site::LinkedIn {
+                    url
+                } else {
+                    marked_anew(&url)
+                };
+                if let Err(e) = crate::links::open(&opened) {
                     crate::applog::write(&format!("Opening the post again: {e}"));
                 }
                 std::thread::sleep(BROWSER_OPENS);
             }
             if now != Turn::Look {
                 browser.rest();
-                settled = false;
                 continue;
             }
-            // Two looks in a row, so the page has settled and the cursor is there to stay.
-            let there = browser.is_at_post(site);
-            if !std::mem::replace(&mut settled, there) || !there {
+            if !browser.is_at_post(site, &opened) {
                 continue;
             }
             // From here this post is never tried again.
@@ -527,7 +564,7 @@ mod mac {
                 Act::Picture => {
                     with_panel(app, id, |h| h.pasting() && h.put_picture()) == Some(true)
                 }
-                Act::Press => browser.paste(site, || {
+                Act::Press => browser.paste(site, &opened, || {
                     !stop.is_stopped() && with_panel(app, id, Hint::pasting) == Some(true)
                 }),
                 Act::Rest => {
@@ -535,7 +572,6 @@ mod mac {
                     true
                 }
             });
-            browser.tried();
             crate::applog::write(&format!(
                 "Share: {} in the new post",
                 if pasted {
@@ -574,6 +610,7 @@ mod mac {
         caption: &str,
         url: String,
         typed: bool,
+        copied: Option<isize>,
         main: MainThreadMarker,
     ) -> Option<isize> {
         let png = png(picture)?;
@@ -692,8 +729,12 @@ mod mac {
             right: 18.0,
         });
         panel.setContentView(Some(&content));
-        hint.put_picture();
-        hint.begin();
+        if copied == Some(NSPasteboard::generalPasteboard().changeCount()) {
+            hint.put_picture();
+            hint.begin();
+        } else {
+            hint.replaced();
+        }
 
         // Low on the screen, clear of the post boxes, which open at the top or in the middle.
         let screen = NSScreen::mainScreen(main)?.visibleFrame();

@@ -16,6 +16,7 @@ const SITES = [
 
 async function check(engine, name) {
   const browser = await engine.launch();
+  const marks = new Set();
   try {
     for (const colorScheme of ["light", "dark"]) {
       const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, colorScheme });
@@ -44,7 +45,11 @@ async function check(engine, name) {
         await options.waitFor({ state: "hidden" });
         await page.waitForFunction(() => document.querySelector(".viewer-note")?.textContent);
         const done = await page.evaluate(() => window.done.splice(0));
-        assert.deepEqual(done, [["copied", true], ["open_url", url], ["share_hint", url]], `${name} ${label}`);
+        // Each post opened has a mark of its own, the only one Yoke pastes in.
+        const mark = done[1][1].match(/#yoke-[0-9a-f]{8}$/)?.[0] ?? "";
+        assert.equal(!!mark && !marks.has(mark), label !== "Open LinkedIn composer", `${name} ${label} mark`);
+        marks.add(mark);
+        assert.deepEqual(done, [["copied", true], ["open_url", url + mark], ["share_hint", url + mark]], `${name} ${label}`);
       }
       await page.screenshot({ path: `${out}/share-sites-${name}-${colorScheme}-pressed-${tag}.png` });
       await page.close();

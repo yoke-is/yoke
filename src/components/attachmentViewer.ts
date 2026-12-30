@@ -331,9 +331,12 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
     if (!image.isConnected || image.hidden || image.src !== picture) return "";
     const link = new URL(base);
+    // Yoke pastes only in the post with this mark, never in another draft. LinkedIn takes no paste.
+    if (site !== "LinkedIn") link.hash = `yoke-${crypto.randomUUID().slice(0, 8)}`;
+    const bare = link.href;
     if (prefill && hasCaption) link.searchParams.set("text", text);
     const fits = link.href.length <= MAX_OPEN_URL;
-    const url = fits ? link.href : base;
+    const url = fits ? link.href : bare;
     const { call } = await backend();
     try {
       await call("open_url", { url });
