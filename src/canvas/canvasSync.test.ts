@@ -425,6 +425,19 @@ describe("live canvas", () => {
     expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
   });
 
+  it("keeps an image that an Owner's copy holds only as deleted", () => {
+    const image = { f: { id: "f", dataURL: "data:f" } };
+    for (let i = 0; i < 12; i++) {
+      const [host, owner] = [new Shared(), new Shared()];
+      host.edit([], image);
+      owner.edit([], image);
+      // As an update leaves it whose newer entry waits for an edit that never came.
+      owner.doc.transact(() => owner.files.delete("f"));
+      host.apply(owner.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.files.get("f")).toEqual(image.f);
+    }
+  });
+
   it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
     // Yjs picks by random client ids: over twelve goes, the older one would win at least once.
     for (let i = 0; i < 12; i++) {

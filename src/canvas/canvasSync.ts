@@ -228,11 +228,16 @@ export class SharedCanvas {
   }
 
   /** A peer's update. Of two edits to one element made apart, Yjs keeps either, so the one that `wins`
-   *  is put back, as an editor showing the canvas would. */
-  apply(update: Uint8Array, origin: string) {
+   *  is put back, as an editor showing the canvas would. So is a shape or file whose entry is gone: Yoke
+   *  marks a shape deleted and keeps its entry, but a peer still waiting for an edit can hold only the
+   *  delete of the entry before it. `keeping` leaves such shapes to `applyKeeping`. */
+  apply(update: Uint8Array, origin: string, keeping = false) {
     const held = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
+    const files = new Map(this.files.entries());
     this.doc.transact(() => {
       Y.applyUpdate(this.doc, update, origin);
+      if (!keeping) for (const e of held) if (!this.elements.has(e.id)) this.elements.set(e.id, e);
+      for (const [id, f] of files) if (!this.files.has(id)) this.files.set(id, f);
       for (const e of [...held, ...elementsIn(update)]) {
         const now = this.elements.get(e.id);
         if (isElement(now, e.id) && wins(e, now)) this.elements.set(e.id, e);
@@ -247,16 +252,14 @@ export class SharedCanvas {
     // with a later peer's update, past this check: refuse the whole update.
     if (!deletesKnown(this.doc, update)) throw new Error("a change deleting what the owner doesn't have was refused");
     const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
-    const files = new Map(this.files.entries());
     this.doc.transact(() => {
-      this.apply(update, origin);
+      this.apply(update, origin, true);
       for (const [id, was] of live) {
         const now = this.elements.get(id);
         if (isElement(now, id) && !now.isDeleted) continue;
         const base = isElement(now, id) ? now : was;
         this.elements.set(id, { ...base, isDeleted: false, version: Math.max(base.version, was.version) + 1, versionNonce: nonce() });
       }
-      for (const [id, f] of files) if (!this.files.has(id)) this.files.set(id, f);
     }, origin);
   }
 
