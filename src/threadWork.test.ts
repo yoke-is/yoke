@@ -53,9 +53,9 @@ function passes(events: ChatEvent[], shown: ChatEvent[], cursor: ReturnType<type
     waiting: waitingAsksAt(thread, HOST, reachable).map((w) => w.ask.id),
     asked: [...asksByAsker(thread, HOST, reachable).keys()],
     room: roomConversationKeys(thread, HOST).size,
-    items: itemsIn(thread, HOST, "AD", ["drodio"]).length,
+    items: itemsIn(thread, HOST, "AD", ["marlow"]).length,
     readings: readingsIn(thread, { ids: new Set(["yoke-1"]), epic: () => false }, "p").size,
-    inbox: inboxOf([{ id: "p", name: "P", concierge: "AD", reachable }], new Map([["p", thread]]), HOST, ["drodio"], { p: cursor }).replies.length,
+    inbox: inboxOf([{ id: "p", name: "P", concierge: "AD", reachable }], new Map([["p", thread]]), HOST, ["marlow"], { p: cursor }).replies.length,
   };
 }
 
@@ -121,9 +121,9 @@ it("a whole answer keeps an event only while it says the same, and each of two a
 it("who is named is asked again when the viewer's handles change", () => {
   const thread: ChatEvent[] = [{ type: "sent", id: "m", at: 1, text: "@ana please look", to: "p", label: "AD", author: { name: "Sam", role: "guest", id: "u_sam" } }];
   const named = (me: string[]) => itemsIn(thread, HOST, "AD", me).map((i) => !!i.mentionsYou);
-  expect(named(["drodio"])).toEqual([false]);
+  expect(named(["marlow"])).toEqual([false]);
   expect(named(["ana"])).toEqual([true]);
-  expect(named(["drodio"])).toEqual([false]);
+  expect(named(["marlow"])).toEqual([false]);
 });
 
 it("what is kept answers as a first reading does", () => {

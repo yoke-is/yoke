@@ -135,6 +135,15 @@ pub struct AddedHire {
     /// The host didn't approve it, so it stays listed until they dismiss it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unasked: bool,
+    /// Who asked, for one the host didn't approve: they may have left the room.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub who: String,
+    /// It has been among the project's agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    seen: bool,
+    /// It was, and is no longer: an agent by its name now is another one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 /// What the asker's Yoke is told of one that needs no Approve: it knows it by these words.
@@ -309,7 +318,8 @@ impl HostRoom {
         let Some(x) = h.hire.as_ref().filter(|_| !h.is_starting()) else {
             return (Vec::new(), Ok(()));
         };
-        if matches!(approval, Approval::ApprovedBy { .. }) {
+        let by_host = matches!(approval, Approval::ApprovedBy { .. });
+        if by_host {
             let held = self.room.held.iter_mut();
             for x in held.filter(|x| x.member == h.member && x.id == h.id) {
                 x.hire.iter_mut().for_each(|x| x.unasked = false);
@@ -319,6 +329,7 @@ impl HostRoom {
         let late = |s: &&mut super::Hiring| s.member == h.member && s.id == h.id;
         if let Some(s) = self.hiring.iter_mut().find(late) {
             (s.late, s.since) = (false, Instant::now());
+            s.unasked &= !by_host;
             if m.role == RoomRole::Owner {
                 s.permit_until(Some(s.since + self.hire_patience));
             }
@@ -360,7 +371,15 @@ impl HostRoom {
         // Saved before it starts, so a quit meanwhile leaves it listed.
         self.persist();
         let (name, backend) = (&x.name, &x.backend);
-        let frames = self.start_hire(&m.id, &h.id, reply.clone(), name, backend, sous);
+        let frames = self.start_hire(
+            &m.id,
+            &h.id,
+            reply.clone(),
+            name,
+            backend,
+            x.unasked && !by_host,
+            sous,
+        );
         (frames, Ok(()))
     }
 
@@ -388,9 +407,7 @@ impl HostRoom {
             let outcome = h.outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
             let kept = (self.room.held.iter()).find(|x| x.member == h.member && x.id == h.id);
             let (held, approved) = (kept.is_some(), kept.is_some_and(|x| x.approved.is_some()));
-            let unasked = kept
-                .and_then(|x| x.hire.as_ref())
-                .is_some_and(|x| x.unasked);
+            let unasked = h.unasked;
             let unanswered = outcome.is_none();
             let done = match outcome {
                 None if h.late || h.since.elapsed() < self.hire_patience => {
@@ -433,8 +450,15 @@ impl HostRoom {
                             name: h.name.clone(),
                             at: crate::chat::now_ms(),
                             unasked,
+                            who: if unasked { h.who } else { String::new() },
+                            seen: false,
+                            left: false,
                         };
                         if unasked {
+                            let named = self.room.added.iter_mut();
+                            for a in named.filter(|a| a.name.eq_ignore_ascii_case(&added.name)) {
+                                a.left = true;
+                            }
                             self.room.added.push(added);
                             let old = self.room.added.len().saturating_sub(ADDED_KEPT);
                             self.room.added.drain(..old);
@@ -460,6 +484,23 @@ impl HostRoom {
         let since = crate::chat::now_ms().saturating_sub(ADDED_FOR);
         let approved = self.added.iter().filter(|a| a.at > since);
         approved.chain(&self.room.added).cloned().collect()
+    }
+
+    /// Mark each listed agent that has left the project's agents, as `status` now has them.
+    pub(super) fn note_agents(&mut self, status: &serde_json::Value) {
+        let Some(agents) = status["agents"].as_array().filter(|a| !a.is_empty()) else {
+            return;
+        };
+        let mut changed = false;
+        for a in self.room.added.iter_mut().filter(|a| !a.left) {
+            let here = agents.iter().any(|x| x["name"] == a.name.as_str());
+            changed |= here != a.seen;
+            (a.seen, a.left) = (a.seen || here, a.seen && !here);
+        }
+        if changed {
+            self.hires_changed = true;
+            self.persist();
+        }
     }
 
     /// Take `member`'s agent `id`, which started unasked, off the host's list; false when it
@@ -1045,6 +1086,54 @@ exec "$d/ssh-rig" "$@" < "$in"
                 "Approved automatically: an Admin asked to add it"
             ]
         );
+    }
+
+    #[test]
+    fn an_unasked_agent_that_left_is_not_taken_for_a_later_one_by_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        ask(&mut h, &sous, "finch");
+        answer(&sous, 0, Ok(()));
+        round(&mut h, &sous);
+        let left = |h: &HostRoom| h.added_hires().iter().map(|a| a.left).collect::<Vec<_>>();
+        let status = |names: &[&str]| {
+            let agents: Vec<_> = (names.iter())
+                .map(|n| serde_json::json!({ "name": n }))
+                .collect();
+            serde_json::json!({ "agents": agents })
+        };
+        // Not on the list yet, then there, then a list that couldn't be read.
+        for names in [&["sous"][..], &["sous", "finch"], &[]] {
+            h.snapshot("agents", &status(names));
+            assert_eq!(left(&h), [false], "{names:?}");
+        }
+        h.take_hires_changed();
+        h.snapshot("agents", &status(&["sous"]));
+        assert_eq!((left(&h), h.take_hires_changed()), (vec![true], true));
+        h.snapshot("agents", &status(&["sous", "finch"]));
+        assert_eq!(left(&h), [true], "another agent by that name");
+        // One the room starts under the name, before any list without the old one.
+        h.room.added[0].left = false;
+        h.hold_hire("m1", "ask-2", &RoomKey::random(), "Finch", "claude")
+            .unwrap();
+        h.start_unasked("m1", "ask-2", &sous);
+        answer(&sous, 0, Ok(()));
+        round(&mut h, &sous);
+        assert_eq!(left(&h), [true, false]);
+    }
+
+    #[test]
+    fn an_unasked_agent_is_listed_though_whoever_asked_left_while_it_started() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = waiting(d.path(), &[]);
+        ask(&mut h, &sous, "finch");
+        h.revoke("m1", &FakeMembers(vec![])).unwrap();
+        assert!(h.room.held.is_empty());
+        answer(&sous, 0, Ok(()));
+        round(&mut h, &sous);
+        let listed = h.added_hires();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((&*listed[0].name, &*listed[0].who), ("finch", "Nadia"));
     }
 
     #[test]

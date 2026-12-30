@@ -169,7 +169,7 @@ export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
-  if (x.state === "starting") return `${x.name} is starting on the owner's Mac.`;
+  if (x.state === "starting") return `${x.name} starts on the owner's Mac when it's its turn.`;
   if (x.state === "room") return `${x.name} waits for room on the owner's Mac and starts by itself.`;
   if (x.state === "added") return `Added ${x.name} on the owner's Mac. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
@@ -185,10 +185,17 @@ export function guestHireText(r: GuestHire): string {
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
-  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
+  return `Your own agent runs on this Mac, on your own Claude login, in the folder you pick. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
 }
 
-/** What Add agents says once `name` has started in the person's own project `at`. */
+/** A folder as Works in lists it: its own name first, which a narrow list still shows. */
+export function folderLabel(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  const name = parts.pop();
+  return name ? `${name} (/${parts.join("/")})` : path;
+}
+
+/** What Add agents says once `name` has started in `at`, a folder or a project of the person's own. */
 export function ownAgentStarted(name: string, at: string, project: string): string {
   return `Started ${name} on this Mac, in ${at}. It shows in ${project} under your name once the Yoke that runs ${project} takes it in. `;
 }

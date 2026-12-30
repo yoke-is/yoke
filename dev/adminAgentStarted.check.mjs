@@ -36,7 +36,7 @@ try {
   await dialog.locator('input[name="cook"]').fill("helper");
   await dialog.locator('button[type="submit"]').click();
   await dialog.getByText("helper starts by itself on Marlow's Mac.").waitFor();
-  await dialog.getByText("helper is starting on Marlow's Mac.").waitFor();
+  await dialog.getByText("helper starts on Marlow's Mac when it's its turn.").waitFor();
   if (out) await dialog.screenshot({ path: `${out}/admin-add-agents.png` });
   console.log("PASS");
 } finally {
