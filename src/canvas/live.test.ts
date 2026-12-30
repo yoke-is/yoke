@@ -854,6 +854,35 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect([h.scenes.length, h.refused.length]).toEqual([1, 1]);
   });
 
+  it("when a batch of quick edits was too big to share, though the drawing isn't", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    await h.run(500);
+    // A drag: each step is a whole new version of the shape, and all go in one batch.
+    const text = "t".repeat(900_000);
+    for (let version = 1; version <= 10; version++) canvas.edit([box("y", { version, x: version, text })], {});
+    await h.run(500, true);
+    expect(m1.out.filter((p) => p.op === "update")).toEqual([]);
+    await h.send();
+    await h.run(2_000);
+    await h.answered(1);
+    expect(h.refused).toEqual([]);
+    expect(h.scenes.map((t) => elements(t).map((e) => [e.id, e.x]))).toEqual([[["x", 0], ["y", 10]]]);
+  });
+
+  it("or is refused when it holds an image too big to share, with its sender online", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    (await m1.room.open("yoke-1/c1")).edit([box("img")], { big: { id: "big", dataURL: "d".repeat(1_100_000) } });
+    await h.run(500);
+    await h.send();
+    await h.run(9_000);
+    expect([h.scenes, h.refused]).toEqual([[], []]);
+    await h.run(1_500);
+    expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+  });
+
   it("and an answer to an earlier request doesn't count", async () => {
     const h = await setup();
     const m1 = h.join("m1");
