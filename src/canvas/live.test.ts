@@ -722,10 +722,10 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
       if (cmd === "room_canvas_refuse") refused.push(a.error!);
       return null;
     }) as never;
-    const join = (from: string) => {
+    const join = (from: string, role: "collaborator" | "owner" = "collaborator") => {
       const out: Incoming[] = [];
       const problems: string[] = [];
-      const g = { out, problems, online: true, room: new CanvasRoom({ send: async (p) => void out.push(...p.map((x): Incoming => ({ ...structuredClone(x), from, role: "collaborator" }))) }, "guest", undefined, undefined, (m) => problems.push(m)) };
+      const g = { out, problems, online: true, room: new CanvasRoom({ send: async (p) => void out.push(...p.map((x): Incoming => ({ ...structuredClone(x), from, role }))) }, "guest", undefined, undefined, (m) => problems.push(m)) };
       guests.push(g);
       return g;
     };
@@ -833,6 +833,43 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await h.run(2_000);
     await h.answered(1);
     expect([h.scenes.map(shapes), h.refused]).toEqual([[["x", "y"]], []]);
+  });
+
+  it("when the sender is an Owner who holds a shape only as deleted, its newer versions waiting for a lost edit", async () => {
+    // Yjs picks by random client ids: over twelve goes, the delete would win at least once.
+    for (let i = 0; i < 12; i++) {
+      const h = await setup();
+      const m1 = h.join("m1", "owner");
+      const canvas = await m1.room.open("yoke-1/c1");
+      const sent: Part[] = [];
+      // The owner's Yoke before it restarted.
+      const before = new CanvasRoom({ send: async (p) => void sent.push(...p) }, "host", h.s.load);
+      const own = await before.open("yoke-1/c1");
+      const swap = async () => {
+        await before.receive(m1.out.splice(0));
+        await before.flushNow("yoke-1/c1");
+        await m1.room.receive(structuredClone(sent.splice(0)));
+      };
+      await swap();
+      await swap();
+      own.edit([box("img")], {});
+      await before.flushNow("yoke-1/c1");
+      sent.length = 0;
+      for (const version of [2, 3]) {
+        own.edit([box("x", { version, x: version })], {});
+        await swap();
+      }
+      expect(canvas.elements.has("x")).toBe(false);
+      m1.out.length = 0;
+      h.s.load = async () => JSON.stringify({ elements: [box("x", { version: 3, x: 3 })] });
+      canvas.edit([box("y")], {});
+      await h.run(300);
+      await h.send();
+      await h.run(1_000);
+      await h.answered(1);
+      expect([h.scenes.map((t) => elements(t).map((e) => `${e.id}@${e.x}`).sort()), h.refused]).toEqual([[["x@3", "y@0"]], []]);
+      vi.useRealTimers();
+    }
   });
 
   const NO_ANSWER = "the owner's Yoke couldn't send it: your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again";
