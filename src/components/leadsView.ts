@@ -2,7 +2,7 @@
 // open exceptions and its agents, then Other agents.
 import { call, render, showNotice } from "../app";
 import { agents } from "../agents";
-import { agentName, heldLine } from "../agentLogic";
+import { agentName, heldLine, notTakingTickets } from "../agentLogic";
 import { atTip, leadAgents } from "../agentPrompts";
 import { chat } from "../chat";
 import { beadLabel } from "../boardLogic";
@@ -56,8 +56,8 @@ const label = (project: string, id: string) => beadLabel(id, chat.beadMarks.get(
 
 // The Board assigns under the name the panel shows, so a task is the agent's under either name.
 const needsOf = (p: Project, shown: (a: AgentState) => string) => (a: AgentState): string => {
-  // An agent held only at an optional tip waits, but not on the person.
-  const held = atTip(p, a.name) ? "" : heldLine(a, false, leadAgents(p).includes(a.name));
+  // An agent held only at an optional tip waits, but not on the person; one not taking tickets needs them either way.
+  const held = atTip(p, a.name) && !notTakingTickets(a) ? "" : heldLine(a, false, leadAgents(p).includes(a.name));
   if (held) return held;
   const owners = chat.beadOwners.get(p.id);
   const names = new Set([a.name, shown(a)].map((n) => n.toLowerCase()));

@@ -13,6 +13,7 @@ import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
 import { themeChoices } from "../theme";
+import { openUsage, usageView } from "../usage";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 import { cmdReturn, cmdReturnSends, setCmdReturnSends } from "../sendKey";
 
@@ -108,6 +109,7 @@ function menu(p: Person | null): HTMLElement {
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
+    guestWindow() && usageView()?.available ? item("Anonymous usage", then(openUsage)) : null,
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,

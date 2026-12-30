@@ -69,9 +69,12 @@ describe("the composer's attachments", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
     await flush();
     expect(send().disabled).toBe(false);
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     send().click();
     await flush();
     expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "Attached:\n- /Users/me/shot.png" }));
+    expect(counted).toEqual(["message_sent"]);
     // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);
@@ -357,6 +360,11 @@ it("puts an attached sketch in the Library before its message is sent, and keeps
   await attachOne("Move the logo");
   expect(kept()).toEqual([{id:"p",sketch:"01",title:"Move the logo"}]);
   expect(call.mock.calls.some(([cmd])=>cmd==="chat_send")).toBe(false);
+  // The Library's copy, by the sketch's name: its message may list a copy on another Mac.
+  const boxed=()=>[at.inMessageBox("p","/data/sketches/Sketch-01.png"),at.inMessageBox("p","/data/sketches/Sketch-02.png"),at.inMessageBox("q","/data/sketches/Sketch-01.png")];
+  expect(boxed()).toEqual([true,false,false]);
+  document.querySelector<HTMLButtonElement>('[aria-label="Remove Move the logo"]')!.click();
+  expect(boxed()).toEqual([false,false,false]);
   fail=true;draw();await attachOne("Second look");
   expect(kept()).toHaveLength(2);
   expect(at.messageFor(p.id,"").message).toContain("![Second look]");
@@ -424,6 +432,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop(),image:"data:image/png;base64,CCCC"};}
   return null;
  });
+ const counted:string[]=[];(await import("../called")).onUsed((f)=>counted.push(f));
  Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"collaborator"}]});
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  try{
@@ -431,6 +440,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
   expect(attached).toEqual(["/tmp/Sketch-1.png"]);
   expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual([undefined]);
+  expect(counted).toEqual(["sketch_attached"]);
   expect(at.messageFor(p.id,"").message).toBe("![Sketch feedback](data:image/png;base64,CCCC)");
   expect(call.mock.calls.some(([cmd])=>String(cmd).startsWith("library_"))).toBe(false);
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
