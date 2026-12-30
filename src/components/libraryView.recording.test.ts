@@ -42,6 +42,7 @@ vi.stubGlobal("MediaRecorder", FakeRecorder);
 Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
 
 const { libraryView, leaveLibrary, forgetLibrary, libraryBlocksRestart } = await import("./libraryView");
+const { keepingFocus } = await import("../dom");
 const { observeStop, stopped } = await import("../stopSignal");
 const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -91,6 +92,7 @@ describe("leaving with a recording", () => {
   ])("for %s turns the microphone off, and it waits in its own project only", async (_, leave) => {
     app.call.mockClear();
     await startRecording();
+    expect(libraryBlocksRestart()).toBe(true);
     leave();
     await flush();
     expect(tracks[0].stopped).toBe(true);
@@ -99,6 +101,9 @@ describe("leaving with a recording", () => {
     // Coming and going again doesn't drop a stopped one, and an update doesn't restart Yoke over it.
     leaveLibrary();
     expect(libraryBlocksRestart()).toBe(true);
+    app.state.projects = [];
+    expect(libraryBlocksRestart()).toBe(false);
+    app.state.projects = [{ id: "p1" }];
     expect(show().textContent).toContain("Save to Library");
     expect(app.call).not.toHaveBeenCalledWith("library_add", expect.anything());
     press("Discard");
@@ -118,9 +123,10 @@ describe("leaving with a recording", () => {
     who = "ana";
     await startRecording();
     who = null;
-    show();
+    libraryView(project);
     await flush();
     expect(tracks[0].stopped).toBe(true);
+    expect(document.querySelector(".toast")?.textContent).toBe("Recording stopped. Sign in again to save or discard it.");
     expect(show().textContent).not.toContain("Save to Library");
     who = "ana";
     expect(show().textContent).toContain("Save to Library");
@@ -159,6 +165,31 @@ describe("a save that ends while the microphone is on", () => {
     expect(show().textContent).toContain("Stop recording");
   });
 
+  it("saves a recording once, however often Save is pressed, and offers it again when that fails", async () => {
+    await startRecording();
+    press("Stop recording");
+    await settle();
+    const base = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd) => { if (cmd === "library_add") throw new Error("Full"); return base(cmd); });
+    press("Save to Library");
+    await settle();
+    app.call.mockImplementation(base);
+    app.call.mockClear();
+    const end = holdAdd();
+    const save = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Save to Library")!;
+    show();
+    save().click();
+    save().click();
+    await settle();
+    leaveLibrary();
+    show();
+    expect(save().disabled).toBe(true);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "library_add")).toHaveLength(1);
+    end();
+    await settle();
+    expect(show().textContent).not.toContain("Save to Library");
+  });
+
   it("leaves it there after an earlier recording, discarded meanwhile, is saved", async () => {
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
     await startRecording();
@@ -194,8 +225,27 @@ describe("another add panel while the microphone is on", () => {
 
   it("pressing Record audio again leaves Stop recording there", async () => {
     await startRecording();
+    expect(show().textContent).not.toContain("Start recording");
     press("Record audio");
     expect(show().textContent).toContain("Stop recording");
+    expect(show().querySelectorAll('.lib-add[aria-expanded="true"]')).toHaveLength(1);
+  });
+
+  it("Stop recording keeps focus when it's drawn again, and hands it to the recording, not to Save", async () => {
+    pressStart();
+    const start = [...document.querySelectorAll("button")].find((b) => b.textContent === "Start recording")!;
+    grant!();
+    await flush();
+    [...show().querySelectorAll("button")].find((b) => b.textContent === "Stop recording")!.focus();
+    keepingFocus(show);
+    expect(document.activeElement?.textContent).toBe("Stop recording");
+    (document.activeElement as HTMLElement).click();
+    await flush();
+    keepingFocus(show);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Finished recording");
+    // One waiting is never recorded over.
+    start.click();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
   });
 
   it("a file read for memories closes neither the recording nor the form opened meanwhile", async () => {

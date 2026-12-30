@@ -111,7 +111,7 @@ let micTurn = 0;
 let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
-interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date }
+interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date; saving?: boolean }
 /** Finished recordings, each waiting for Save or Discard in the Library of the project it was made in. */
 const takes = new Set<Take>();
 const account = () => signedInPerson()?.user_id ?? null;
@@ -713,18 +713,22 @@ function discardTake(t: Take) {
 
 async function saveTake(p: Project) {
   const t = waitingTake(p.id);
-  if (!t) return;
+  if (!t || t.saving) return;
   if (t.blob.size > MAX_BYTES) {
     shelf(p.id).error = "That recording is too long for the Library (25 MB at most).";
     render();
     return;
   }
-  if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
+  t.saving = true;
+  try {
+    const added = await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) });
     // Discarded meanwhile: the panel may hold a new recording by now.
-    if (takes.has(t)) {
+    if (added && takes.has(t)) {
       discardTake(t);
       closeAdder(shelf(p.id), "record");
     }
+  } finally {
+    t.saving = false;
     render();
   }
 }
@@ -747,7 +751,8 @@ export function leaveLibrary() {
   }
   if (recording?.recorder.state === "recording") {
     stopRecording();
-    toast(`Recording stopped. It's in ${recording.name}'s Library, to save or discard.`, { plain: true });
+    const hidden = recording.by && recording.by !== account();
+    toast(`Recording stopped. ${hidden ? "Sign in again to save or discard it." : `It's in ${recording.name}'s Library, to save or discard.`}`, { plain: true });
   }
 }
 
@@ -797,21 +802,24 @@ function recordingRow(p: Project): HTMLElement | null {
   if (mine) {
     return h(
       "div",
-      { class: "lib-panel lib-panel-row" },
+      { class: "lib-panel lib-panel-row lib-recording" },
       h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
       h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
-      button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"),
+      focusKeyed(button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"), "lib-stop", "lib-take"),
     );
   }
   if (done) {
-    return h(
+    const save = focusKeyed(button("Save to Library", () => void saveTake(p), "lib-btn primary"), "lib-save");
+    save.disabled = !!done.saving;
+    // The row, not Save, takes focus from Stop: a second Enter mustn't save.
+    return focusKeyed(h(
       "div",
-      { class: "lib-panel lib-panel-row" },
+      { class: "lib-panel lib-panel-row lib-recording", role: "group", "aria-label": "Finished recording", tabindex: "-1" },
       h("audio", { controls: "", src: done.url, class: "lib-take" }),
       h("span", { class: "lib-muted" }, clock(done.length)),
-      button("Save to Library", () => void saveTake(p), "lib-btn primary"),
+      save,
       button("Discard", () => (discardTake(done), render()), "lib-btn danger"),
-    );
+    ), "lib-take");
   }
   return null;
 }

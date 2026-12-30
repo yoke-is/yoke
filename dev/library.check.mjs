@@ -50,7 +50,14 @@ try {
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${out}/5-recording.png` });
-  await page.getByRole('button', { name: 'Stop recording' }).click();
+  // Stop stays in sight at the end of the page, and on the keyboard while the timer redraws.
+  await page.setViewportSize({ width: 1280, height: 420 });
+  assert.ok(await page.locator('main.library').evaluate((m) => (m.scrollTo(0, m.scrollHeight), m.scrollTop > 400)));
+  assert.ok((await page.getByRole('button', { name: 'Stop recording' }).boundingBox()).y > 0, 'Stop recording stays in sight');
+  await page.getByRole('button', { name: 'Stop recording' }).focus();
+  await page.waitForTimeout(1200);
+  await page.keyboard.press('Enter');
+  await page.setViewportSize({ width: 1280, height: 860 });
   await page.getByRole('button', { name: 'Save to Library' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.lib-item[data-kind=audio]').length === 2);
   assert.equal(await items.count(), 9);
