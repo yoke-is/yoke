@@ -5,7 +5,7 @@ import { observeStop } from "./stopSignal";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), guest: false, joined: {} as Record<string, unknown>, people: [] as unknown[], list: undefined as unknown }));
 vi.mock("./chat", () => ({ chat: { threads: new Map([["p", [{ author: { id: "m8", name: "Noor" } }, { author: { id: "me", name: "Me" } }, { author: { id: "m8", name: "Noor" } }, { type: "sent" }]]]) } }));
 vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => app.joined }));
-vi.mock("./people", () => ({ projectPeople: () => app.people }));
+vi.mock("./people", () => ({ projectPeople: () => app.people, ringIn: (_p: unknown, who: { id: string }) => `${who.id}'s colour` }));
 vi.mock("./dm", () => ({
   dmLists: { get: () => app.list },
   dmName: (_p: string, id: string) => ({ host: "Marlow", m7: "Tamsin", m8: "Noor" })[id] ?? "Someone",
@@ -26,12 +26,12 @@ beforeEach(() => {
 it("the host can pick everyone let in, not themselves, nor someone removed they once wrote to", () => {
   app.list = talk("gone");
   app.people = [{ name: "Marlow", self: true }, ada, bo];
-  expect(dmPeople(p).map((x) => x.name)).toEqual(["Ada", "Bo"]);
+  expect(dmPeople(p).map((x) => [x.name, x.ring])).toEqual([["Ada", "m1's colour"], ["Bo", "m2's colour"]]);
 });
 
 it("an invited person can pick the owner and whoever wrote in the chat or to them, never a name with no id", () => {
   Object.assign(app, { guest: true, joined: { member: "me", access: "collaborator", host_id: "host" }, people: [{ name: "Marlow" }, { name: "Me", self: true }, { name: "Kim" }], list: talk("m7") });
-  expect(dmPeople(p).map((x) => [x.id, x.name])).toEqual([["host", "Marlow"], ["m7", "Tamsin"], ["m8", "Noor"]]);
+  expect(dmPeople(p).map((x) => [x.id, x.name, x.ring])).toEqual([["host", "Marlow", "host's colour"], ["m7", "Tamsin", "m7's colour"], ["m8", "Noor", "m8's colour"]]);
   // A Viewer can only answer.
   app.joined.access = "viewer";
   expect(dmPeople(p).map((x) => x.id)).toEqual(["m7"]);
