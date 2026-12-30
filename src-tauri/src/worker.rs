@@ -1207,6 +1207,24 @@ fn wait_for_supervisor(
         {
             return Err(supervisor_blocked_error(&reason));
         }
+        if open_began.is_none() {
+            if let Some(a) = status
+                .as_ref()
+                .and_then(|v| v["agents"].as_array())
+                .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
+            {
+                let held = if a.get("paused").is_some_and(|v| !v.is_null()) {
+                    Some("paused. Resolve its pause")
+                } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
+                    Some("waiting for attention. Answer its prompt")
+                } else {
+                    None
+                };
+                if let Some(held) = held {
+                    return Err(BridgeError::Refused(format!("The swarm supervisor is running but {held} on that Mac, then retry connecting the worker.")));
+                }
+            }
+        }
         let ready = status.and_then(|v| {
             v.get("agents")?.as_array()?.iter().find_map(|a| {
                 (a.get("role").and_then(|r| r.as_str()) == Some("sous")).then(|| {
@@ -1726,7 +1744,7 @@ pub fn act(
                         crate::agents_start::Started::Up { .. } => {}
                         crate::agents_start::Started::Stopped => { new_engine.armed = false; return Err(failed("Worker setup stopped.")); }
                         crate::agents_start::Started::Unsupported => { new_engine.armed = false; return Err(failed("Update Yoke on that Mac, then retry connecting this worker. Its saved conversation was kept.")); }
-                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(BridgeError::Refused("The saved supervisor needs attention before a worker can connect. Setup stopped it again and kept its conversation. Check its sign-in or pause on that Mac, then retry.".into())),
+                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(BridgeError::Refused("The saved supervisor needs attention before a worker can connect. Its conversation was kept. Setup is being stopped; check cleanup, then add its folder as a project and use Start agents to resolve its prompt or pause.".into())),
                         crate::agents_start::Started::Refused { code, .. } if code != "lead_not_ready" => { new_engine.armed = false; return Err(BridgeError::Refused("The saved supervisor could not resume. Its conversation was kept. Check its sign-in on that Mac, then retry.".into())); }
                         _ => return Err(failed("The saved supervisor hasn't confirmed it can take work. Its conversation was kept. Check the Mac's agent sign-in, then retry.")),
                     }
@@ -2488,10 +2506,6 @@ mod tests {
                 r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"\u001b[31mred"}}]}"#,
                 Some(1),
             ),
-            (
-                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
-                None,
-            ),
         ];
         for (first, began) in cases {
             let mut replies = vec![Ok(first.to_string()), sous(true)].into_iter();
@@ -2505,6 +2519,24 @@ mod tests {
             .unwrap_or_else(|e| panic!("{first} with {began:?}: {e}"));
         }
     }
+    #[test]
+    fn a_running_supervisor_at_a_prompt_or_pause_is_named_without_waiting() {
+        for held in [
+            r#""paused":"usage limit""#,
+            r#""blocked":{"reason":"\u001b[31msign in"}"#,
+        ] {
+            let mut reads = 0;
+            let error = wait_for_supervisor(|| {
+                reads += 1;
+                Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"idle","ready":true,{held}}}]}}"#))
+            }, || false, None, Duration::ZERO, Duration::from_secs(5)).unwrap_err();
+            assert_eq!(reads, 1);
+            assert!(error.to_string().contains("running but"));
+            assert!(error.to_string().contains("then retry"));
+            assert!(!error.to_string().contains('\u{1b}'));
+        }
+    }
+
     #[test]
     fn a_stopped_setup_stops_waiting_for_the_supervisor() {
         let mut reads = 0;
@@ -4119,21 +4151,23 @@ printf '%s\n' "$!" > "$1/helper""#,
         );
         assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
-        let held = status_text.replace(
-            "\"state\":\"idle\"",
-            "\"state\":\"idle\",\"blocked\":{\"reason\":\"login\"}",
-        );
-        std::fs::write(dir.path().join("kitchen"), held).unwrap();
-        let held_result = act(
-            Arc::clone(&bridge),
-            Arc::clone(&stop),
-            target.clone(),
-            Action::Start,
-        );
-        assert!(
-            held_result.is_err(),
-            "an idle-but-blocked worker cannot be reported running"
-        );
+        for held in [
+            r#""blocked":{"reason":"login"}"#,
+            r#""paused":"usage limit""#,
+        ] {
+            let body =
+                status_text.replace("\"state\":\"idle\"", &format!("\"state\":\"idle\",{held}"));
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let error = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("running but"), "{error}");
+            assert!(error.to_string().contains("then retry"), "{error}");
+        }
         std::fs::write(dir.path().join("kitchen"), status_text).unwrap();
         let record = load(&bridge).unwrap();
         assert_eq!(record.len(), 1);

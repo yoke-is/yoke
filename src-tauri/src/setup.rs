@@ -424,6 +424,9 @@ fn open_in(
             if let Some(dir) = made {
                 let _ = std::fs::remove_dir(dir);
             }
+            if matches!(e, crate::bridge::BridgeError::Refused(_)) {
+                return Err(e);
+            }
             let detail = e.to_string();
             let message = if detail.contains("logged-in desktop session")
                 || detail.contains("bootstrap")
@@ -460,22 +463,14 @@ fn open_in(
     }
     let name = shown(folder);
     let id = store::new_id();
+    let route = match &kitchen {
+        Some(k) => attached_route(b, host, k)?,
+        None => KitchenRef::no_swarm(&id),
+    };
     storage.prepare(b.store().dir(), &id)?;
     let p = b
         .store()
-        .add_with_storage(
-            id.clone(),
-            &name,
-            folder,
-            match &kitchen {
-                Some(k) => KitchenRef {
-                    host: host.into(),
-                    name: k.name.clone(),
-                },
-                None => KitchenRef::no_swarm(&id),
-            },
-            storage.plan,
-        )
+        .add_with_storage(id.clone(), &name, folder, route, storage.plan)
         .inspect_err(|_| {
             if storage.plan.remote() {
                 crate::storage::disconnect(&id);
@@ -677,8 +672,6 @@ pub(crate) fn remote_folder(b: &KitchenBridge, host: &str, folder: &str) -> BRes
 /// Prefer a running swarm, refusing to guess when the preferred folder match is ambiguous.
 /// Record its id even while it is stopped, so Start agents can identify the saved conversation.
 fn attach_listed(
-    b: &KitchenBridge,
-    host: &str,
     listed: &[KitchenInfo],
     matches: impl Fn(&KitchenInfo) -> bool,
 ) -> BResult<Option<KitchenInfo>> {
@@ -689,17 +682,29 @@ fn attach_listed(
     let kitchen = match found.as_slice() {
         [] => return Ok(None),
         [k] if !k.id.is_empty() => (*k).clone(),
-        _ => return Err(crate::bridge::BridgeError::Refused("Yoke cannot tell which saved agents belong to this folder. No agents were started or changed.".into())),
+        _ => return Err(crate::bridge::BridgeError::Refused("This folder has more than one swarm. Choose a folder with one swarm before adding the project. No agents were started or changed.".into())),
     };
-    crate::kitchen_revive::keep_id(
-        b.store().dir(),
-        &KitchenRef {
-            host: host.into(),
-            name: kitchen.name.clone(),
-        },
-        &kitchen.id,
-    )?;
     Ok(Some(kitchen))
+}
+
+/// Record the chosen route after attachment checks, without changing another project's identity.
+pub(crate) fn attached_route(
+    b: &KitchenBridge,
+    host: &str,
+    k: &KitchenInfo,
+) -> BResult<KitchenRef> {
+    let route = KitchenRef {
+        host: host.into(),
+        name: k.name.clone(),
+    };
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    if projects.iter().any(|p| p.kitchen == route)
+        && crate::kitchen_revive::last_id(b.store().dir(), &route).is_some_and(|id| id != k.id)
+    {
+        return Err(crate::bridge::BridgeError::Refused("Another project's agents have the same name on this Mac. Give the swarms distinct names before attaching this folder; the existing project's agents were kept.".into()));
+    }
+    crate::kitchen_revive::keep_id(b.store().dir(), &route, &k.id)?;
+    Ok(route)
 }
 
 /// Resolve only a swarm in this project's folder, on the selected Mac.
@@ -718,12 +723,12 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             .as_deref()
             .is_some_and(|cwd| (cwd == "/" && path == "/") || cwd.trim_end_matches('/') == path)
     };
-    if let Some(k) = attach_listed(b, host, &listed, |k| matches(k, folder))? {
+    if let Some(k) = attach_listed(&listed, |k| matches(k, folder))? {
         return Ok(k);
     }
     let canonical = remote_folder(b, host, folder)?;
     let canonical = canonical.as_str();
-    if let Some(k) = attach_listed(b, host, &listed, |k| matches(k, canonical))? {
+    if let Some(k) = attach_listed(&listed, |k| matches(k, canonical))? {
         return Ok(k);
     }
     let same_folder =
@@ -748,7 +753,7 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         )
     })
     .and_then(|k| {
-        attach_listed(b, host, &[k], |_| true)?.ok_or_else(|| {
+        attach_listed(&[k], |_| true)?.ok_or_else(|| {
             crate::bridge::BridgeError::Failed("The swarm's identity could not be saved.".into())
         })
     })
@@ -767,7 +772,7 @@ fn open_swarm(
 /// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
 pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     let listed = b.list_kitchens(LOCAL)?;
-    if let Some(k) = attach_listed(b, LOCAL, &listed, |k| {
+    if let Some(k) = attach_listed(&listed, |k| {
         k.cwd
             .as_deref()
             .is_some_and(|cwd| same_project_folder(LOCAL, cwd, folder))
@@ -804,7 +809,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     })?
     .ok_or_else(|| failed("the swarm started but isn't listed".into()))
     .and_then(|k| {
-        attach_listed(b, LOCAL, &[k], |_| true)?
+        attach_listed(&[k], |_| true)?
             .ok_or_else(|| failed("The swarm's identity could not be saved.".into()))
     })
 }
@@ -1932,6 +1937,40 @@ mod tests {
                 .any(|c| c == &["resume-only", "--kitchen-id", "i7"]));
             assert!(rig.calls().iter().all(|c| c[0] != "open"));
         }
+    }
+
+    #[test]
+    fn attaching_a_namesake_never_replaces_an_existing_projects_saved_identity() {
+        for host in [LOCAL, "box"] {
+            let rig = crate::bridge::tests::Rig::new();
+            let first = rig.project(host, "app", "/work/first");
+            crate::kitchen_revive::keep_id(rig.bridge.store().dir(), &first.kitchen, "i1").unwrap();
+            let folder = rig.dir.path().join("second");
+            std::fs::create_dir(&folder).unwrap();
+            let folder = folder.display().to_string();
+            rig.kitchen_cases(&format!(r#"  ls) echo '{{"kitchens":[{{"id":"i2","name":"app","cwd":"{folder}","running":false}}]}}' ;;"#));
+            let error = open_named_on(&rig.bridge, host, &folder, "Second").unwrap_err();
+            assert!(error.to_string().contains("same name"), "{error}");
+            assert_eq!(
+                crate::kitchen_revive::last_id(rig.bridge.store().dir(), &first.kitchen).as_deref(),
+                Some("i1")
+            );
+            assert_eq!(
+                rig.bridge.store().load_projects().unwrap().unwrap().len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn adding_an_ambiguous_folder_says_why_retry_cannot_choose_its_agents() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().display().to_string();
+        rig.kitchen_cases(&format!(r#"  ls) echo '{{"kitchens":[{{"id":"i1","name":"one","cwd":"{folder}","running":true}},{{"id":"i2","name":"two","cwd":"{folder}","running":true}}]}}' ;;"#));
+        let error = open_named_on(&rig.bridge, LOCAL, &folder, "Ambiguous").unwrap_err();
+        assert!(matches!(&error, crate::bridge::BridgeError::Refused(_)));
+        assert!(error.to_string().contains("more than one swarm"));
+        assert!(rig.calls().iter().all(|c| c[0] != "open"));
     }
 
     #[test]

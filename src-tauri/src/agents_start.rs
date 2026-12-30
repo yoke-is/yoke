@@ -204,7 +204,7 @@ pub(crate) fn bring_back_within(
         matches!(
             s,
             Started::Busy { .. } | Started::Unknown { .. } | Started::Unreachable { .. }
-        ) || matches!(s, Started::Refused { code, .. } if matches!(code.as_str(), "still_exiting" | "lead_not_ready"))
+        ) || matches!(s, Started::Refused { code, .. } if matches!(code.as_str(), "still_exiting" | "lead_not_ready" | "setup_cancelled"))
     };
     let mut unstopped;
     let started = loop {
@@ -854,7 +854,7 @@ mod tests {
     other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
-    root=$(dirname "$0"); alive=false; waits=null; ready=true; [ -e "$root/unready" ] && ready=false
+    root=$(dirname "$0"); alive=false; waits=null; ready=true; if [ -e "$root/unready" ]; then ready=false; : > "$root/unready-seen"; fi
     blocked=null; [ -e "$root/lead-blocked" ] && blocked='{"reason":"needs attention"}'
     paused=null; [ -e "$root/lead-paused" ] && paused='"usage limit"'
     state=exited; [ -e "$root/up" ] && state=idle
@@ -1076,7 +1076,10 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let json = include_str!("../../test-fixtures/start-agents-refusals.json");
         let all: Vec<String> = serde_json::from_str(json).unwrap();
         assert!(all.len() > 10);
-        all
+        // lead_* are client outcomes after checking a started lead, not engine refusals.
+        all.into_iter()
+            .filter(|code| !code.starts_with("lead_"))
+            .collect()
     }
 
     #[test]
@@ -1125,7 +1128,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
     /// Whether every changed file is one the stand-ins write, not Yoke.
     fn ours(f: &Fake, changed: &[PathBuf]) -> bool {
         changed.iter().all(|p| {
-            ["says", "df", "kitchen.log"]
+            ["says", "df", "kitchen.log", "refused"]
                 .iter()
                 .any(|n| *p == f.dir.path().join(n))
         })
@@ -1444,6 +1447,53 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
+    fn cancelling_one_recovery_does_not_cancel_another_that_joined_it() {
+        let f = Fake::on("local");
+        f.set("slow-ls");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                bring_back_within(
+                    &f.b,
+                    &f.stop,
+                    &k,
+                    Some("i1"),
+                    Duration::from_secs(10),
+                    &|| cancelled.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            });
+            until("the first recovery is listing", || f.has("listing"));
+            let second = scope.spawn(|| {
+                bring_back_within(
+                    &f.b,
+                    &f.stop,
+                    &k,
+                    Some("i1"),
+                    Duration::from_secs(10),
+                    &|| false,
+                )
+            });
+            until("both recoveries have joined", || {
+                UNDER_WAY
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|all| all.get(&key(&f.b, &k)))
+                    .is_some_and(|slot| Arc::strong_count(slot) >= 3)
+            });
+            cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            f.unset("slow-ls");
+            assert!(
+                matches!(first.join().unwrap(), Started::Refused { code, .. } if code == "setup_cancelled")
+            );
+            assert_eq!(second.join().unwrap(), up());
+        });
+        assert_eq!(f.leads(), 1);
+        assert_eq!(f.asked("start-delivery"), 1);
+    }
+
+    #[test]
     fn bring_back_follows_a_committed_lead_until_it_is_ready_then_releases_once() {
         let f = Fake::on("local");
         f.set("unready");
@@ -1459,7 +1509,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     &|| false,
                 )
             });
-            until("the first readiness check", || f.asked("status") > 0);
+            until("the first unready check", || f.has("unready-seen"));
             assert_eq!(f.asked("start-delivery"), 0);
             f.unset("unready");
             assert_eq!(start.join().unwrap(), up());

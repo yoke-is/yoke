@@ -184,7 +184,6 @@ pub enum Switch {
 /// restarted session 30 seconds.
 const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_secs(1);
-/// How many times a Concierge that didn't start is asked back: its last process may still be exiting.
 /// How many more looks find it unchanged before a change whose answer was lost counts as not taken.
 const SETTLED: u32 = 3;
 
@@ -397,16 +396,15 @@ fn put_back(
     let asked = match crate::agents_start::bring_back_within(b, stop, k, Some(id), wait, &|| false)
     {
         Started::Stopped => return End::Stopped,
-        Started::Up { .. }
-        | Started::Busy { .. }
-        | Started::Unknown { .. }
-        | Started::Failed { .. }
-        | Started::Unreachable { .. } => true,
+        Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => true,
         Started::Refused { code, .. } => matches!(
             code.as_str(),
             "lead_blocked" | "lead_paused" | "lead_not_ready"
         ),
-        Started::Mismatch { .. } | Started::Unsupported => false,
+        Started::Mismatch { .. }
+        | Started::Unsupported
+        | Started::Failed { .. }
+        | Started::Unreachable { .. } => false,
     };
     if !asked {
         return End::Down;
@@ -743,6 +741,38 @@ mod tests {
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
+    }
+
+    #[test]
+    fn a_put_back_that_cannot_reach_or_start_the_lead_is_not_said_to_be_asked() {
+        for unreachable in [false, true] {
+            let rig = Rig::new();
+            let p = rig.project(
+                if unreachable { "box" } else { "local" },
+                "chef",
+                "/work/chef",
+            );
+            says(&rig, "null", false, "null");
+            answers(&rig, "echo '{}'", "exit 1");
+            if unreachable {
+                std::fs::write(rig.dir.path().join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+            }
+            let stop = Stop::load(rig.bridge.store().dir());
+            assert_eq!(
+                put_back(
+                    &rig.bridge,
+                    &stop,
+                    &p,
+                    &p.kitchen,
+                    "i1",
+                    "opus",
+                    Duration::from_millis(20),
+                    Duration::ZERO
+                ),
+                End::Down
+            );
+            assert_eq!(ran(&rig, "resume-only").len(), usize::from(!unreachable));
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ jobs:
         run: >-
           cargo test --locked --lib --features dev-tools,update-e2e --
           --test-threads=4 --nocapture agents_start:: kitchen_revive:: stop:: concierge_model::
-          limit_move::lead_tests:: setup::tests:: worker::tests::
+          limit_move::lead_tests:: setup::tests:: worker::tests:: team::tests::
           bridge::tests::remote_resume bridge::tests::mdns_reopens
           bridge::tests::the_stop_suspends bridge::tests::local_resume
           bridge::tests::remote_stop_resume bridge::tests::remote_path
