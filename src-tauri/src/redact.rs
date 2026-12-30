@@ -202,7 +202,7 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             r"(?x) (?P<open> {ESCAPE} (?: \] | %5[dD] ) [0-9]+ (?: ; | %3[bB] ) )
                  | (?P<close> {BELL} | %1[bB]%5[cC] | (?P<escape> {ESCAPE} ) (?P<slashes> \\+ ) )
                  | {ESCAPE} (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[bB] )* [@-Z\\-~]
+                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[abfABF] )* (?: %20 )? [@-Z\\-~]
                  | (?: \x{{9b}} | {EIGHT_BIT} ) [0-?]* [\x20-/]* [@-Z\\-~]
                  | (?: \(B )? \[ [0-9;]* m (?: \(B )?
                  | \[ (?: [0-2]? K | 1G )"
@@ -223,11 +223,17 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             .filter(|title| !text[title.end..code.start].contains('\n'));
         if let (Some(escape), Some(slashes)) = (found.name("escape"), found.name("slashes")) {
             // Written out, the backslash is doubled as often as the escape's own, or was left as it is. Any
-            // more start the next code, and so do these without a title to end.
+            // more start the next code.
             let own = escape.as_str().bytes().take_while(|b| *b == b'\\').count();
-            let single = slashes.len() == own && !STARTS_CODE.is_match(&text[slashes.start()..]);
-            code.end = escape.end() + if single { own } else { (2 * own).max(1) };
-            if title.is_none() || code.end > slashes.end() {
+            let as_it_is = slashes.len() == own.max(1);
+            code.end = escape.end()
+                + if as_it_is {
+                    slashes.len()
+                } else {
+                    (2 * own).max(1)
+                };
+            let next = as_it_is && STARTS_CODE.is_match(&text[slashes.start()..]);
+            if next || code.end > slashes.end() {
                 from = escape.end();
                 continue;
             }
@@ -238,8 +244,8 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             continue;
         }
         if found.name("close").is_some() {
-            let Some(title) = title else { continue };
-            code.start = title.start;
+            // The end of one that was cut short is a code by itself.
+            code.start = title.map_or(code.start, |title| title.start);
         }
         coded.push_str(&text[at..code.start]);
         map.extend((at..code.start).map(|b| b..b + 1));
@@ -1706,7 +1712,7 @@ mod tests {
     ];
 
     /// Rarer codes, and rarer ways a copy writes one's escape.
-    const RARER_CODES: [&str; 49] = [
+    const RARER_CODES: [&str; 51] = [
         // `less` without `-R`, with grep's own colours.
         "ESC[01;31mESC[K",
         "ESC(BESC[m",
@@ -1726,6 +1732,8 @@ mod tests {
         "%1B[31m",
         "%1b%5b1%3b31m",
         "%1B%5B2K",
+        "%1B%5B%3F25l",
+        "%1B%5B2%20q",
         // The escapes lost.
         "[K",
         "[2K",
@@ -1759,8 +1767,8 @@ mod tests {
         "%1B]0;my%20window%07",
         "%1b%5d8%3b%3bhttp://a.b/c%1b%5c",
         "\u{1b}]8;;http://a.b/c\u{1b}\\\u{1b}[31m",
-        r"\u001b]8;;http://a.b/c\u001b\\\u001b[31m",
-        r"\\u001b]8;;http://a.b/c\\u001b\\\\\\u001b[31m",
+        r"\u001b]8;;http://a.b/c\u001b\\\u001b[3G",
+        r"\\u001b]8;;http://a.b/c\\u001b\\\\\\u001b[3G",
     ];
 
     #[test]
@@ -1876,6 +1884,7 @@ mod tests {
             format!("\u{1b}]0;so\n\u{1b}]8;;x\u{7}{key}\u{7}"),
             format!(r"\x1b]0;so\x1b\x1b[3G{key}"),
             format!(r"\x1b]0;so\x1b\x9b31m{key}"),
+            format!("\u{1b}]0;so\u{1b}\\x9b31m{key}"),
             // An escape and a backslash that end none.
             format!(r"so \u001b\\\u001b[31m{key}"),
             format!("so \u{1b}\\\\x9b31m{key}"),
@@ -1884,6 +1893,14 @@ mod tests {
             format!("\u{1b}]0;{key}\u{7}"),
             format!("\u{1b}]8;;http://a.b/{key}\u{1b}\\here"),
         ] {
+            let out = redact(&text, Level::Floor, &People::default());
+            assert!(!out.contains(key), "{text:?}: {out:?}");
+        }
+        let ends = [
+            "\u{7}", "\u{2407}", "^G", "%07", "%1b%5c", r"\u0007", r"\x07", r"\007", r"\a",
+        ];
+        for end in ends {
+            let text = format!("\u{1b}]0;arr[K]{end}{key}");
             let out = redact(&text, Level::Floor, &People::default());
             assert!(!out.contains(key), "{text:?}: {out:?}");
         }
@@ -1901,6 +1918,7 @@ mod tests {
             "100%1B[a] and %1Bx, [m(B)] and [m(Bar)]",
             r"C:\apps\events]8;;x and x];8;;y\z and \a \7 ^G",
             "\u{1b}]0;~/projects\u{7}$ make",
+            r"\\x1b\é",
         ] {
             assert_eq!(redact(said, Level::Full, &people()), said, "{said:?}");
         }
