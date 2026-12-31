@@ -12,7 +12,7 @@ import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import { holdForPress } from "../pressHold";
 import { noAgentsYet } from "./noAgents";
-import { isRemote, isRemoteAgent, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
+import { isRemote, isRemoteAgent, peopleOnly, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
@@ -386,11 +386,12 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
 }
 
 /** An admitted Owner's Add agents: whose Mac the agent runs on, then that choice's form. Their own Mac
- *  is chosen first and nobody approves it; one on the host's Mac is a request to the host. */
+ *  is chosen first and nobody approves it; one on the host's Mac is a request to the host, offered
+ *  only while the project has agents there, since none can start without. */
 function ownerAddAgentForm(p: Project): HTMLElement {
   const running = call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []);
   const mine = h("div", {}, ownAgentForm(p, running), runningAgents(p, running));
-  const ask = askForAgentForm(p);
+  const ask = askForAgentForm(p, () => fit());
   const choices = ([[whoseMac.mine, mine, "where-mine"], [whoseMac.theirs, ask.form, "where-host"]] as const).map(([[label, blurb], part, cls]) => {
     const tile = button([h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, callOwner(label, p.id)), h("span", { class: "blurb" }, callOwner(blurb, p.id))], () => choose(part), `where-tile ${cls}`);
     return { tile, part };
@@ -402,14 +403,21 @@ function ownerAddAgentForm(p: Project): HTMLElement {
     }
   };
   choose(mine);
+  const where = h("div", { class: "add-where", role: "group", "aria-label": "Whose Mac it runs on" }, ...choices.map((c) => c.tile));
+  const fit = () => {
+    where.hidden = peopleOnly(p, state.status.get(p.id));
+    if (where.hidden) choose(mine);
+  };
+  fit();
   // What they already asked the host for shows whichever is chosen.
-  return h("div", { class: "add-agent" }, h("div", { class: "add-where", role: "group", "aria-label": "Whose Mac it runs on" }, ...choices.map((c) => c.tile)), mine, ask.form, ask.held);
+  return h("div", { class: "add-agent" }, where, mine, ask.form, ask.held);
 }
 
 /** Asks the host's app for a Claude or Codex agent on the host's Mac, under the host's agent login,
  *  in the project's folder. Accounts, folders, models, sessions and Plow chats are the host's own,
- *  so they stay in the host's Add agents. `held` lists what they asked for and how it stands. */
-function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
+ *  so they stay in the host's Add agents. `held` lists what they asked for and how it stands.
+ *  `redrawn` is called each second while the dialog is open. */
+function askForAgentForm(p: Project, redrawn: () => void): { form: HTMLElement; held: HTMLElement } {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
@@ -486,6 +494,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
     if (held.isConnected) shown = true;
     else if (shown) return clearInterval(redraw);
     drawHeld();
+    redrawn();
   }, 1000);
   return {
     form: h(

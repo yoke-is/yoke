@@ -10733,6 +10733,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_new_agent_in_a_project_with_no_agents_is_refused_before_the_host_is_asked() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let why = "This project has no agents yet, so one can't be added on the owner's Mac. Add your own on your Mac, or ask the owner to set up agents first.";
+        for (approves, none) in [(false, true), (true, true), (false, false)] {
+            h.room.auto_approve = !approves;
+            sous.swarmless.set(none);
+            let ask = OwnerAsk::Hire {
+                name: "eng5".into(),
+                backend: "claude".into(),
+            };
+            let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+            if none {
+                assert_eq!(g.answer(&id), Some(Err(why.into())));
+                assert!(h.room.held.is_empty() && sous.hired.borrow().is_empty());
+            } else {
+                // Once the project has its agents, the same ask goes as usual.
+                assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng5".into()))));
+            }
+        }
+    }
+
+    #[test]
     fn an_owners_new_agent_waits_for_the_hosts_approve_and_deny_declines_it() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();

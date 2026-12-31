@@ -791,7 +791,7 @@ mod tests {
             shared: None,
         };
         use crate::room::Sous;
-        assert!(sous.without_agents());
+        assert!(sous.without_agents() && sous.no_swarm());
         // What everyone let in is sent: no agents of the host's, not a read that failed, so an
         // Owner's own still go out with it.
         let shared = sous.agents(&Default::default()).unwrap();
@@ -853,7 +853,7 @@ mod tests {
             read: Default::default(),
             shared: None,
         };
-        assert!(!sous.without_agents());
+        assert!(!sous.without_agents() && !sous.no_swarm());
         assert!(sous.send_to_people("late", None, &guest(), None).is_err());
         let t = Threads::new(s.rig.bridge.store().dir());
         t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
