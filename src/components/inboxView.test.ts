@@ -1136,3 +1136,15 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
   noteBlockStarts("p", null);
   needs.ids = [];
 });
+
+it("a Needs you row hides markers and shows its picture under its words", async () => {
+  const resolved = "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->";
+  const ask = (id: string, at: number, text: string) => ({ type: "posted", id, at, file: id, text: `${NEEDS_ANSWER_MARKER}\n${resolved}\n${text}` }) as ChatEvent;
+  chat.threads = new Map([["p", [ask("a", 3, "@DROdio\n![Main chat](data:image/png;base64,iVBORw0KGgo=)\nWhich one?"), ask("b", 2, "![Main chat](data:image/png;base64,iVBORw0KGgo=)"), ask("c", 1, "")]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-items > li")];
+  expect(rows.map((r) => r.querySelector(".inbox-text")!.textContent)).toEqual(["Which one?", "Picture: Main chat", "Needs an answer from you."]);
+  expect(rows.map((r) => r.querySelector("img")?.getAttribute("src"))).toEqual(["data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo=", undefined]);
+  // The picture is a button of its own, which a button can't hold.
+  expect(rows[0].querySelector(".inbox-item .message-image")).toBeNull();
+});
