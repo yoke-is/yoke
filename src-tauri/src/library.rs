@@ -40,6 +40,9 @@ const SKETCH_PARAM: &str = "yoke=sketch";
 pub const BRIEF_MAX: usize = 50;
 pub const BRIEF_BYTES: usize = 12 * 1024;
 const UNTITLED_FILE: &str = "Untitled file";
+/// Why a follow-up isn't added once the item it follows is out of the Library.
+const EARLIER_GONE: &str =
+    "The item this follows up isn't in the Library any more. Add it without the link.";
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -95,6 +98,10 @@ pub struct Item {
     /// labels it with that card. None for an item added in the Library or the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// The id of the item it follows up: each shows the other in the Library. It stays when that
+    /// item is removed, so Undo brings the thread back whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
     /// The labels people gave it. What Yoke labels by itself (Image, HTML) is read from the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
@@ -137,6 +144,7 @@ impl Item {
             room_adder: None,
             lead_edit: false,
             card: None,
+            follows: None,
             labels: Vec::new(),
             sketch: false,
             draft: false,
@@ -213,6 +221,9 @@ pub struct NewItem {
     /// The task or epic card it is added on ([`Item::card`]).
     #[serde(default)]
     pub card: Option<String>,
+    /// The item it follows up ([`Item::follows`]).
+    #[serde(default)]
+    pub follows: Option<String>,
 }
 
 /// A change to an item: a new title, its labels, and for a text item new words.
@@ -630,6 +641,13 @@ impl Library {
             ));
         }
         let index = self.read().inspect_err(|_| self.drop_file(&item))?;
+        if let Some(earlier) = new.follows {
+            if !index.items.iter().any(|i| i.id == earlier) {
+                self.drop_file(&item);
+                return Err(invalid(EARLIER_GONE));
+            }
+            item.follows = Some(earlier);
+        }
         self.write_added(index, item, false)
     }
 
@@ -1291,6 +1309,9 @@ impl Library {
         }
         if !before.labels.is_empty() {
             line["labels"] = before.labels.clone().into();
+        }
+        if let Some(earlier) = &before.follows {
+            line["follows"] = earlier.as_str().into();
         }
         let mut log = fs::OpenOptions::new()
             .create(true)
@@ -3616,6 +3637,51 @@ mod tests {
         // A name that could leave library/ deletes nothing.
         assert!(forget_project(dir.path(), "..").is_err());
         assert!(dir.path().join("library/01KEPT").exists());
+    }
+
+    #[test]
+    fn a_follow_up_keeps_its_link_and_never_names_an_item_that_isnt_there() {
+        let (d, l) = lib();
+        let follow = |text: &str, earlier: &str| {
+            let new = NewItem {
+                kind: Some(Kind::Text),
+                text: Some(text.into()),
+                follows: Some(earlier.into()),
+                ..Default::default()
+            };
+            l.add(new, "AD", 20)
+        };
+        let moment = add_text(&l, "Moment", "Can't stop thinking about it");
+        assert_eq!(moment.follows, None);
+        let next = follow("I woke up no longer thinking about this", &moment.id).unwrap();
+        assert_eq!(next.follows.as_deref(), Some(moment.id.as_str()));
+        // Read again from disk, and still there once the earlier item is taken out and put back.
+        let links = || {
+            let again = Library::of(d.path(), "01PROJECT").unwrap().list().unwrap();
+            let of = |id: &str| again.iter().find(|i| i.id == id).cloned();
+            (of(&moment.id).is_some(), of(&next.id).unwrap().follows)
+        };
+        assert_eq!(links(), (true, Some(moment.id.clone())));
+        l.remove(&moment.id, "AD", 21).unwrap();
+        assert_eq!(links(), (false, Some(moment.id.clone())));
+
+        // Nothing links to an item that is out of the Library, and the refused words leave no file.
+        let files = || fs::read_dir(l.files()).unwrap().count();
+        let before = files();
+        for gone in [moment.id.as_str(), "nosuchitem", ""] {
+            let err = follow("too late", gone).unwrap_err();
+            assert_eq!(err.to_string(), EARLIER_GONE);
+        }
+        assert_eq!((files(), l.list().unwrap().len()), (before, 1));
+
+        l.restore(&moment.id, "AD", 22).unwrap();
+        assert_eq!(links(), (true, Some(moment.id.clone())));
+
+        // The change log says what a follow-up was linked to before it is taken out.
+        l.remove(&next.id, "AD", 23).unwrap();
+        let log = fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["follows"], moment.id.as_str());
     }
 
     #[test]

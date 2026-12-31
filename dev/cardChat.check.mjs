@@ -73,7 +73,7 @@ const read = (page) => page.evaluate(() => {
     scrollers, current, talk: box('.task-chat'), head: box('.task-top'),
     panel: box('.task-panel-content'), window: { width: innerWidth, height: innerHeight },
     title: box('.drawer-head'), state: box('.task-state'), arci: box('.arci-rows > h3'), meta: box('.task-meta'), chat: box('.task-scroll'),
-    compose: box('.task-compose'), text: box('.task-compose .vc-text'), send: box('.task-compose .vc-send'),
+    compose: box('.task-compose'), text: box('.task-compose .vc-text'), send: box('.task-compose .vc-send'), hint: box('.task-compose .send-key-hint'),
     modes: [...panel.querySelectorAll('.task-compose .vc-row button')].filter((b) => b.offsetParent).map((b) => { const r = b.getBoundingClientRect(); return { name: b.textContent.trim(), left: r.left, right: r.right, bottom: r.bottom }; }),
     top: chat.scrollTop, fromEnd: chat.scrollHeight - chat.scrollTop - chat.clientHeight, long: chat.scrollHeight > chat.clientHeight * 2,
     panelTop: panel.querySelector('.task-panel-content').scrollTop + panel.scrollTop,
@@ -89,7 +89,7 @@ async function layout(browser, engine, size, kind) {
   const at = await read(page);
   if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-${kind}.png` });
   const inView = (r, what) => assert.ok(r && r.height !== 0 && r.top >= 0 && r.bottom <= at.window.height + 0.5 && r.left >= 0 && r.right <= at.window.width + 0.5, `${name}: ${what} is in the window: ${JSON.stringify(r)}`);
-  inView(at.title, 'the title'); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box');
+  inView(at.title, 'the title'); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box'); inView(at.hint, 'the line naming the send key');
   const names = at.modes.map((m) => m.name);
   assert.ok(names.some((n) => /to talk/.test(n)) && names.includes('Speak') && names.includes('Send'), `${name}: ${names}`);
   for (const m of at.modes) assert.ok(m.left >= 0 && m.right <= at.window.width + 0.5 && m.bottom <= at.window.height + 0.5, `${name}: ${m.name} is in the window`);
@@ -134,9 +134,9 @@ async function states(browser, engine, size) {
   const panel = page.locator('.drawer');
   const row = panel.locator('.task-state');
   const boxInView = async (when) => { const at = await read(page); assert.ok(at.compose.bottom <= at.window.height + 0.5 && at.send.top >= 0 && at.chat.height >= 90, `${name}: the box and chat are in view ${when}`); return at; };
-  // Blocked, in an epic: the button stands for the status, and nothing about the block is inline.
+  // Blocked, in an epic: the button is beside the status, and nothing about the block is inline.
   const button = row.getByRole('button', { name: 'Blocked', exact: true });
-  assert.deepEqual([await button.count(), await row.locator('.task-status-word').count(), await panel.locator('.unblock').count()], [1, 0, 0], name);
+  assert.deepEqual([await button.count(), await row.locator('.task-status select').inputValue(), await panel.locator('.unblock').count()], [1, 'blocked', 0], name);
   assert.equal(await button.evaluate((b) => getComputedStyle(b).borderTopColor === getComputedStyle(b).color), true, `${name}: its stroke and words are the same red`);
   assert.match(await row.locator('.task-from').innerText(), /^From\s*epic-7k2/, name);
   await button.focus();
@@ -181,7 +181,7 @@ async function states(browser, engine, size) {
   await button.click();
   await dialog.locator('.blockers .pill-id').click();
   await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id && !document.querySelector('dialog[open]'), CARDS.task);
-  assert.equal(await row.locator('.task-status-word').innerText(), 'In progress', name);
+  assert.equal(await row.locator('.task-status select').inputValue(), 'in_progress', name);
   assert.equal(await row.locator('.blocked-button').count(), 0, name);
   // Opening a card reads it again, and the redraw as that lands replaces the row: a press it falls
   // within is lost.
