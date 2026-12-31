@@ -378,6 +378,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.seq = Number(this.meta("seq") ?? 0);
     this.upgrade();
     this.logMembersOnce();
+    this.openBrowserMade();
   }
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
@@ -1647,6 +1648,18 @@ export class Room extends DurableObject<RoomEnv> {
     this.setMeta("members_logged", "1");
   }
 
+  /** A project made in the browser lets in whoever its creator invites, as one shared from a Mac does.
+   *  Older web apps didn't ask for that, so the room judged everyone invited by the creator's own team.
+   *  An older team's project looks the same but for what its Mac left here, and keeps its rule: the app
+   *  marks the room whenever it connects (every version that can move a project does), and the tasks it
+   *  brings keep their tracker's ids, never this log's `t-` and ten hex digits. */
+  private openBrowserMade() {
+    if (!this.meta("tasks_on_server") || this.meta("guest_scope") || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
+    if (this.meta("host_app") || this.meta("registry")) return;
+    if (this.sql.exec("SELECT 1 FROM tasks WHERE substr(id, 1, 2) != 't-' OR length(id) != 12 OR substr(id, 3) GLOB '*[^0-9a-f]*' LIMIT 1").toArray().length) return;
+    this.setMeta("guest_scope", "project");
+  }
+
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
    *  the creator alone, how someone with no name came in. */
   private members(user: string, role: RoomRole): unknown[] {
@@ -1849,6 +1862,7 @@ export class Room extends DurableObject<RoomEnv> {
       // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
       const done = this.log.finishImport(author, fields, this.letInMembers());
       this.setMeta("tasks_on_server", "1");
+      this.openBrowserMade();
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
     });
