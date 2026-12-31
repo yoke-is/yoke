@@ -430,11 +430,17 @@ pub enum Picked {
     Stopped,
     /// The menu asks for Return and is still on screen, so nothing is known to be picked.
     Still,
+    /// A key went and the screen couldn't be read since.
+    Unseen,
 }
 
 /// What the person is told of [`Picked::Still`].
 pub const STILL_UP: &str =
     "the question is still on the agent's screen; try again, or answer it in the agent's terminal";
+
+/// What the phone is told of [`Picked::Unseen`].
+pub const UNSEEN: &str =
+    "The answer may have gone through. Check the agent before answering again.";
 
 /// Pick `option` (1-based) of the prompt `is_it` knows, which `screen` shows: `press(expect, key)`
 /// presses a key while `expect` is on screen, and `read` reads the screen again.
@@ -461,12 +467,22 @@ pub fn pick<E>(
     };
     let up = |lines: &[String]| prompt(lines).is_some_and(|p| is_it(&p));
     let end = Instant::now() + LEAVES_WITHIN;
+    // Once a key has gone, a read that fails says nothing about it, so the screen is read again.
+    let look = || loop {
+        match read() {
+            Ok(lines) => return Some(lines),
+            Err(_) if Instant::now() < end => std::thread::sleep(LOOK_AGAIN),
+            Err(_) => return None,
+        }
+    };
     // Already highlighted, its number would leave nothing to see: Return alone picks it.
     if at != option {
         press(expect, &option.to_string())?;
     }
     while at != option {
-        let lines = read()?;
+        let Some(lines) = look() else {
+            return Ok(Picked::Unseen);
+        };
         if !up(&lines) {
             return Ok(Picked::Done);
         }
@@ -484,21 +500,20 @@ pub fn pick<E>(
         return Ok(Picked::Stopped);
     }
     let row: String = row.chars().take(EXPECT_CHARS).collect();
-    if let Err(e) = press(&row, "Enter") {
-        // It may have acted on its number just after it was read: gone is picked.
-        return if up(&read()?) {
-            Err(e)
-        } else {
-            Ok(Picked::Done)
+    // Refused, it may have acted on its number just after it was read: the screen says.
+    let refused = press(&row, "Enter").is_err();
+    loop {
+        let Some(lines) = look() else {
+            return Ok(Picked::Unseen);
         };
-    }
-    while up(&read()?) {
-        if Instant::now() >= end {
+        if !up(&lines) {
+            return Ok(Picked::Done);
+        }
+        if refused || Instant::now() >= end {
             return Ok(Picked::Still);
         }
         std::thread::sleep(LOOK_AGAIN);
     }
-    Ok(Picked::Done)
 }
 
 /// A stable digest of `parts` (ids are kept on disk and on the phone, so

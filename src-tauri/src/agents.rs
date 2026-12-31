@@ -1210,10 +1210,21 @@ pub fn answer_prompt(
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
     let is_it = |p: &asks::Prompt| asks::prompt_ask(&project.id, cook, p).id == ask;
-    let Some(p) = asks::prompt(&screen.lines)
-        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
-        .filter(is_it)
-    else {
+    let mut unread = None;
+    let shown = asks::prompt(&screen.lines).map(|p| {
+        p.answerable(|| match b.status(project) {
+            Ok(s) => backend(&s.agents, cook),
+            Err(e) => {
+                unread = Some(e);
+                None
+            }
+        })
+    });
+    // Not knowing whose prompt it is isn't its having gone.
+    if let Some(e) = unread {
+        return Err(e);
+    }
+    let Some(p) = shown.filter(is_it) else {
         return Ok(Answered::Gone);
     };
     if p.multi_select {
@@ -1243,6 +1254,7 @@ pub fn answer_prompt(
     )? {
         asks::Picked::Done => {}
         asks::Picked::Stopped => return Ok(Answered::Stopped),
+        asks::Picked::Unseen => return Err(BridgeError::Timeout(asks::UNSEEN.into())),
         asks::Picked::Still => return Err(BridgeError::Failed(asks::STILL_UP.into())),
     }
     crate::report::record(&format!(
@@ -2031,6 +2043,20 @@ mod tests {
             );
             assert_eq!(pressed(&rig).len(), keys, "{codex}");
         }
+    }
+
+    #[test]
+    fn a_read_that_fails_is_never_an_answer() {
+        // Its number went, and then nothing could be read: it may have acted on it.
+        let (rig, p, ask) = at_hooks_menu("2) echo cut > peek.json ;;");
+        let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+        assert!(matches!(err, BridgeError::Timeout(_)), "{err:?}");
+        assert_eq!(pressed(&rig).len(), 1);
+        // Whose prompt it is couldn't be read: nothing is pressed, and it hasn't gone.
+        let (rig, p, ask) = at_hooks_menu(CODEX);
+        rig.kitchen_cases("  status) echo 'no answer' >&2; exit 1 ;;");
+        assert!(answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).is_err());
+        assert_eq!(pressed(&rig), []);
     }
 
     #[test]

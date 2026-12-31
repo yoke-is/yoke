@@ -879,15 +879,29 @@ impl Control {
                         };
                         let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
-                        let screen = host.screen(&a.project, &agent).unwrap_or_default();
+                        let unread = |why: String| {
+                            let error = format!(
+                                "Yoke couldn't check the agent's screen, so nothing was pressed: {why}"
+                            );
+                            (Ack::Failed { error }, Vec::new())
+                        };
+                        let screen = match host.screen(&a.project, &agent) {
+                            Ok(screen) => screen,
+                            Err(e) => return unread(e),
+                        };
+                        let mut missed = None;
                         let is_it =
                             |p: &asks::Prompt| asks::prompt_ask(&a.project, &agent, p).id == a.id;
                         let now = asks::prompt(&screen).map(|p| {
                             p.answerable(|| {
-                                let agents = host.agents(&a.project).ok()?;
+                                let agents = host.agents(&a.project);
+                                let agents = agents.map_err(|e| missed = Some(e)).ok()?;
                                 agents.into_iter().find(|x| x.name == agent)?.backend
                             })
                         });
+                        if let Some(e) = missed {
+                            return unread(e);
+                        }
                         let Some(p) = now.filter(is_it) else {
                             self.asks.retain(|x| x.id != a.id);
                             let gone = self.resolved(&a.id);
@@ -919,6 +933,10 @@ impl Control {
                             }
                             Ok(Picked::Still) => {
                                 let error = asks::STILL_UP.into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            Ok(Picked::Unseen) => {
+                                let error = asks::UNSEEN.into();
                                 (Ack::Failed { error }, Vec::new())
                             }
                             Err(error) => (Ack::Failed { error }, Vec::new()),
@@ -3539,26 +3557,38 @@ mod tests {
                 row(3, "Continue without trusting (hooks won't run)")
             )
         };
-        let tap = |after: Vec<(&'static str, String)>, stops_on: Option<&str>| {
-            let d = tempfile::tempdir().unwrap();
-            let (mut c, mut h) = (control(d.path()), Fake::new());
-            (h.after, h.stops_on) = (after, stops_on.map(String::from));
-            *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy",
+        let tap_with =
+            |after: Vec<(&'static str, String)>, stops_on: Option<&str>, breaks: &str| {
+                let d = tempfile::tempdir().unwrap();
+                let (mut c, mut h) = (control(d.path()), Fake::new());
+                (h.after, h.stops_on) = (after, stops_on.map(String::from));
+                *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy",
                 "backend": "codex", "blocked": {"reason": "permission prompt"}}]);
-            *h.screen.borrow_mut() = menu(1);
-            let out = c.tick(&h);
-            let ask = out.iter().find(|f| f.kind == "ask").unwrap();
-            let id = open(&c, ask)["ask"]["id"].clone();
-            let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
-            let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
-            let keys: Vec<String> = h
-                .calls()
-                .iter()
-                .map(|c| c.split(' ').nth(3).unwrap().to_string())
-                .collect();
-            let closed = out.iter().any(|f| f.kind == "ask");
-            (acks(&c, &out)[0]["status"].clone(), keys, closed)
-        };
+                *h.screen.borrow_mut() = menu(1);
+                let out = c.tick(&h);
+                let ask = out.iter().find(|f| f.kind == "ask").unwrap();
+                let id = open(&c, ask)["ask"]["id"].clone();
+                match breaks {
+                    "screen" => *h.fail_screen.borrow_mut() = true,
+                    "agents" => *h.agents_error.borrow_mut() = Some("kitchen status failed".into()),
+                    _ => {}
+                }
+                let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
+                let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
+                let keys: Vec<String> = h
+                    .calls()
+                    .iter()
+                    .map(|c| c.split(' ').nth(3).unwrap().to_string())
+                    .collect();
+                let closed = out.iter().any(|f| f.kind == "ask");
+                (acks(&c, &out)[0]["status"].clone(), keys, closed)
+            };
+        let tap = |after, stops_on| tap_with(after, stops_on, "");
+        // What it shows, or whose it is, can't be read: that isn't the prompt having gone.
+        for breaks in ["screen", "agents"] {
+            let got = tap_with(Vec::new(), None, breaks);
+            assert_eq!(got, ("failed".into(), Vec::new(), false), "{breaks}");
+        }
         let gone = || ("Enter", "› Ask Codex".to_string());
         let (two, enter) = (|| ("2", menu(2)), || vec!["2".to_string(), "Enter".into()]);
         assert_eq!(
