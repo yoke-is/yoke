@@ -492,7 +492,9 @@ describe("the thread panel", () => {
     expect(needs()!.closest(".threads-item")).toBeNull();
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    const shown = vi.spyOn(app, "inboxShown").mockReturnValueOnce(false);
     needs()!.click();
+    shown.mockRestore();
     await flush();
     call.mockImplementation(usual);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });

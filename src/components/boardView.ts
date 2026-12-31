@@ -28,6 +28,7 @@ import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
 import { taskSession } from "./taskSession";
+import { openTaskAsk } from "./inboxView";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectDialog.css";
@@ -78,6 +79,7 @@ function content(p: Project, presentation?: DetailPresentation) {
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
+    review: (id) => openTaskAsk(p.id, id),
     server: () => {
       const s = onServer(p.id);
       return s && { leases: s.leases ?? {}, write: !!joinedIn(p.id)?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };

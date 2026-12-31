@@ -710,10 +710,19 @@ function openTask(n: TaskNews) {
   openTaskCard(n.project, n.id);
 }
 
-/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+/** What a task needs from the person, on its card over the project's Inbox, where cards show, or
+ *  over the Inbox already open as it is. Approving it there settles its news. */
 export function openTaskAsk(project: string, id: string) {
-  openInboxFor(project);
-  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
+  if (!inboxShown()) openInboxFor(project);
+  openInboxCard({
+    kind: "task",
+    news: { project, id, title: beadTitle(project, id) ?? id },
+    discuss: () => openTaskCard(project, id),
+    approved: () => {
+      seenTaskNews([{ project, id }]);
+      rereadMergeAsks(project);
+    },
+  });
 }
 
 function openTaskCard(project: string, id: string) {
