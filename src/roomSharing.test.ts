@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Project } from "./logic";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true, projects: [] } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), state: { relayUp: true, projects: [] } }));
 vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
@@ -22,6 +22,9 @@ vi.mock("./signin", () => ({
 }));
 const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
+const { called, onCalled, onUsed } = await import("./called");
+const { featureOf } = await import("./usageLogic");
+const { letIn, waitingCards } = await import("./room");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
@@ -1493,5 +1496,178 @@ describe("opening Share for a project that isn't shared yet", () => {
     view.fail({ kind: "failed", message: "x" });
     await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Could not read this project's sharing state."));
     expect(surface()).toEqual([[], true]);
+  });
+});
+
+describe("what sharing counts as", () => {
+  /** Every feature counted from here on, as startUsage counts them. */
+  function counted() {
+    const seen: string[] = [];
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a: never) => {
+      const r = await answer(cmd, a);
+      called(cmd, r);
+      return r;
+    });
+    onUsed((f) => seen.push(f));
+    onCalled((cmd, r) => {
+      const f = featureOf(cmd, r);
+      if (f) seen.push(f);
+    });
+    onTestFinished(() => (onUsed(null), onCalled(null)));
+    return seen;
+  }
+  /** Open Share on a project with no room, whose invites the relay then lists as `history`. */
+  async function opened(id: string, answer: (cmd: string) => unknown) {
+    let made = false;
+    answers.mockImplementation(async (cmd: string) => {
+      if (cmd === "room_view") return made ? openRoom : null;
+      if (cmd === "room_create") return (made = true, openRoom);
+      return answer(cmd);
+    });
+    const p = project(id);
+    app.render.mockImplementation(() => document.body.replaceChildren(roomFacts(p)));
+    await prepareInvite(p);
+    await vi.waitFor(() => expect(linkButton()?.disabled).toBe(false));
+    return p;
+  }
+  const linkButton = () => document.querySelector<HTMLButtonElement>("button.share-create");
+  const email = (to: string) => {
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = to;
+    sendButton().click();
+  };
+
+  it("counts sharing at the first invite, not when Share opens, and once", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+    const seen = counted();
+    await opened("count-first-link", (cmd) => (cmd === "room_link" ? link("collaborator") : cmd === "room_invite_email" ? "i1" : null));
+    expect(seen).toEqual([]);
+    linkButton()!.click();
+    await vi.waitFor(() => expect(seen).toEqual(["person_invited", "project_shared"]));
+    await vi.waitFor(() => expect(sendButton().getAttribute("aria-disabled")).toBe("false"));
+    email("bo@example.com");
+    await vi.waitFor(() => expect(sendButton().textContent).toBe("Sent"));
+    expect(seen).toEqual(["person_invited", "project_shared", "person_invited"]);
+  });
+
+  it("counts an invite that couldn't be emailed only once its link is made to copy", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+    const seen = counted();
+    await opened("count-unsent", (cmd) => {
+      if (cmd === "room_invite_email") throw notEmailed;
+      if (cmd === "room_invite") return { id: "i2", link: "https://example.test/join/r#i=once" };
+      return null;
+    });
+    email("bo@example.com");
+    await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+    expect(seen).toEqual([]);
+    copyInvite()!.click();
+    await vi.waitFor(() => expect(note()?.textContent).toContain("Invite link copied."));
+    expect([...seen].sort()).toEqual(["person_invited", "project_shared"]);
+  });
+
+  /** Share, drawn for a room that is there already with `history`, once its invites are read. */
+  async function reopened(id: string, history: unknown[] = [], room = openRoom) {
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_history" ? history : cmd === "room_invite_email" ? "i1" : null));
+    mount(project(id));
+    await vi.waitFor(() => expect(linkButton()?.disabled).toBe(false));
+    await new Promise((r) => setTimeout(r));
+  }
+  const invite = async () => {
+    email("bo@example.com");
+    await vi.waitFor(() => expect(sendButton().textContent).toBe("Sent"));
+  };
+
+  it("counts a room made earlier and never used at its first invite", async () => {
+    const seen = counted();
+    await reopened("count-unused-room");
+    await invite();
+    expect([...seen].sort()).toEqual(["person_invited", "project_shared"]);
+  });
+
+  it("counts no project as shared again that has an invite or someone in it, or was moved", async () => {
+    const seen = counted();
+    await reopened("count-invited", [{ id: "i1", role: "viewer", reusable: false, created: 1, status: "used", people: [] }]);
+    await invite();
+    await reopened("count-joined", [], { ...openRoom, members: [{ id: "u1", name: "Vera", admitted: true }] } as never);
+    await invite();
+    await reopened("count-moved", [], { ...openRoom, moved: true } as never);
+    await invite();
+    expect(seen).toEqual(["person_invited", "person_invited", "person_invited"]);
+  });
+
+  it("counts the first invite also when a read lists it before it is sent", async () => {
+    const seen = counted();
+    await reopened("count-read-early");
+    let sent!: () => void;
+    const made = { id: "i1", role: "collaborator", reusable: false, created: 1, status: "active", people: [] };
+    answers.mockImplementation(async (cmd: string) => {
+      if (cmd === "room_view" || cmd === "room_act") return openRoom;
+      if (cmd === "room_history") return [made];
+      if (cmd === "room_invite_email") return new Promise((r) => (sent = () => r("i1")));
+      return null;
+    });
+    email("bo@example.com");
+    void prepareInvite(project("count-read-early"));
+    await vi.waitFor(() => expect(document.querySelector(".share-invite")).not.toBeNull());
+    expect(seen).toEqual([]);
+    sent();
+    await vi.waitFor(() => expect([...seen].sort()).toEqual(["person_invited", "project_shared"]));
+  });
+
+  it("counts it once in a window that can't keep it", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => { throw new Error("full"); } });
+    const seen = counted();
+    letIn("count-no-store");
+    letIn("count-no-store");
+    expect(seen).toEqual(["project_shared"]);
+  });
+
+  it("counts no link that was there already as sharing the project", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+    const seen = counted();
+    await opened("count-old-link", (cmd) => (cmd === "room_link" ? link("collaborator", null) : null));
+    linkButton()!.click();
+    await vi.waitFor(() => expect(app.call.mock.calls.some(([cmd]) => cmd === "room_link")).toBe(true));
+    await vi.waitFor(() => expect(linkButton()?.getAttribute("aria-disabled")).toBe("false"));
+    expect(seen).toEqual([]);
+  });
+
+  it("counts Admit in the chat as an invite alone where someone is in already, with Share never opened", async () => {
+    const seen = counted();
+    const x = { member: "u1", name: "Vera", email: "vera@example.com", status: "open" };
+    const p = project("count-chat-admit");
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, members: [{ id: "u2", name: "Sam", admitted: true }], requests: [x] } : null));
+    await prepareInvite(p);
+    document.body.replaceChildren(...waitingCards(p));
+    find("Admit Vera")!.click();
+    await vi.waitFor(() => expect(seen).toEqual(["person_invited"]));
+    await new Promise((r) => setTimeout(r));
+    expect(seen).toEqual(["person_invited"]);
+  });
+
+  it("counts it once across launches, also when what shared it is in no list", async () => {
+    const seen = counted();
+    // A domain, or an invite since withdrawn.
+    letIn("count-relaunched");
+    vi.resetModules();
+    const again = await import("./room");
+    (await import("./called")).onUsed((f) => seen.push(f));
+    again.letIn("count-relaunched");
+    expect(seen).toEqual(["project_shared"]);
+  });
+
+  it("counts Admit on a request to join, which emails an invite, and not Dismiss", async () => {
+    const seen = counted();
+    const x = { member: "u1", name: "Vera", email: "vera@example.com", status: "open" };
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, requests: [x] } : null));
+    mount(project("count-admit"));
+    await vi.waitFor(() => expect(find("Dismiss")).toBeDefined());
+    await new Promise((r) => setTimeout(r));
+    find("Dismiss")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Dismissed Vera's request"));
+    expect(seen).toEqual([]);
+    find("Admit Vera")!.click();
+    await vi.waitFor(() => expect(seen).toEqual(["person_invited", "project_shared"]));
   });
 });

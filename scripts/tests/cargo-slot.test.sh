@@ -25,6 +25,12 @@ cat > "$stub" <<'EOF'
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
 [ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
+# With STUB_TEMP set, it leaves a write-protected folder in the temp folder it got, as some tests do.
+if [ -n "${STUB_TEMP:-}" ]; then
+  mkdir -p "$TMPDIR/.tmpX/shut"; touch "$TMPDIR/.tmpX/shut/file"; chmod 500 "$TMPDIR/.tmpX/shut"
+  echo "metrics off: ${BD_DISABLE_METRICS:-no}"
+  echo "$TMPDIR" > "$STUB_TEMP"; sleep "${STUB_SLEEP:-0}"
+fi
 if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
   now=$(ls "$STUB_DIR" | grep -c '^in\.')
@@ -73,6 +79,24 @@ expect "tests don't get the person's global git config" /dev/null "$(gitconfig t
 expect "nor with a toolchain and the short form" /dev/null "$(gitconfig +stable t)"
 expect "a git config the caller chose is kept" "$tmp/mine" "$(GIT_CONFIG_GLOBAL="$tmp/mine" gitconfig test)"
 expect "a build keeps the person's" default "$(gitconfig build)"
+
+# What a test run leaves in its temp folder goes with it, whether it ends or is stopped.
+fresh; mkdir "$tmp/T"
+temp() { TMPDIR="$tmp/T/" STUB_TEMP="$tmp/temp" STUB_EXIT=5 bash "$script" "$@" 2>/dev/null; }
+out=$(temp +stable test --lib); st=$?
+expect "a test run leaves nothing in the temp folder" "" "$(ls -A "$tmp/T")"
+expect "it had one of its own there, and its status is cargo's" "$tmp/T 5" "$(dirname "$(cat "$tmp/temp")") $st"
+expect "bd sends no usage from tests" "metrics off: 1" "$(echo "$out" | grep metrics)"
+rm "$tmp/temp"; set -m
+STUB_SLEEP=30 temp test > /dev/null & run=$!
+set +m
+for _ in $(seq 200); do [ -s "$tmp/temp" ] && break; sleep 0.05; done
+kill -TERM -- "-$run"; wait "$run" 2>/dev/null
+for _ in $(seq 100); do [ -z "$(ls -A "$tmp/T")" ] && break; sleep 0.05; done
+expect "nor does one that is stopped" "yes " "$([ -s "$tmp/temp" ] && echo yes) $(ls -A "$tmp/T")"
+temp build > /dev/null
+expect "a build keeps the caller's temp folder" "$tmp/T/" "$(cat "$tmp/temp")"
+chmod -R u+w "$tmp/T"
 
 fresh; d="$tmp/default"; mkdir -p "$d"
 for i in 1 2 3 4; do STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait
