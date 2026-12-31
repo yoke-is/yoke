@@ -3022,7 +3022,9 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket.
+    /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket. A Stop
+    /// holds it back until the ticket command runs, and one while it is on its way to another Mac
+    /// leaves it `Unconfirmed`.
     pub(crate) fn resend_waiting(
         &self,
         project: &Project,
@@ -3032,7 +3034,7 @@ impl KitchenBridge {
         let body = self.dress(&k, &e.agent, &e.body);
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &body, false)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &body, true)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
@@ -6961,6 +6963,11 @@ exec /bin/sh -s
     }
 
     impl Rig {
+        /// While held, a call on this Mac whose tool has gone missing waits to look for it.
+        pub(crate) fn hold_tool_lookup(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+            self.bridge.last_lookup.lock().unwrap()
+        }
+
         pub(crate) fn new() -> Rig {
             Rig::with_status(
                 r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}"#,
