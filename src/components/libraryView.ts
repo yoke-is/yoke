@@ -98,7 +98,7 @@ let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY)
 interface Recording {
   project: string;
   name: string;
-  /** Who was signed in when it began, or null. */
+  /** Who was signed in when it began, or first after; null until then. */
   by: string | null;
   recorder: MediaRecorder;
   stream: MediaStream;
@@ -118,11 +118,15 @@ interface Take { project: string; by: string | null; blob: Blob; url: string; le
 const takes = new Set<Take>();
 const account = () => signedInPerson()?.user_id ?? null;
 
-/** The recording waiting in `project`. As with Memory's edits, only the person who made it sees it, and someone else signing in drops it. */
+/** The recording waiting in `project`. As with Memory's edits, only the person who made it sees it, and someone else signing in drops it.
+ *  One begun with nobody signed in is the first person's to sign in, so this runs at each redraw, whichever view is open. */
 function waitingTake(project: string): Take | undefined {
   const who = account();
-  if (who) for (const t of takes) if (t.by && t.by !== who) discardTake(t);
-  return [...takes].find((t) => t.project === project && (!t.by || t.by === who));
+  if (who) {
+    if (recording) recording.by ??= who;
+    for (const t of takes) if ((t.by ??= who) !== who) discardTake(t);
+  }
+  return [...takes].find((t) => t.project === project && t.by === who);
 }
 
 /** A restart would lose a recording under way, or one waiting in a project still in Yoke. */
@@ -751,6 +755,7 @@ async function saveTake(p: Project) {
 
 /** Turns the microphone off when the Library leaves the screen; the recording waits there. */
 export function leaveLibrary() {
+  waitingTake("");
   onScreen = null;
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();

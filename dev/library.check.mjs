@@ -153,6 +153,15 @@ try {
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor({ timeout: 5000 });
   await page.getByRole('button', { name: 'Stop recording' }).click();
+  // Setup takes the whole window, with no Stop in it: the recording ends and waits, as for another view.
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await recordPanel();
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor();
+  await page.waitForTimeout(1200);
+  await page.evaluate(async () => void (await import('/src/setup.ts')).startSetup());
+  await page.getByRole('button', { name: 'Skip', exact: true }).click();
+  await page.getByRole('button', { name: 'Save to Library' }).waitFor({ timeout: 5000 });
 
   assert.deepEqual(errors, []);
   console.log('ok');

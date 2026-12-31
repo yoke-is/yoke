@@ -136,6 +136,41 @@ describe("leaving with a recording", () => {
   });
 });
 
+describe("a recording begun with nobody signed in", () => {
+  const signedInAs = (name: string | null, draw: () => unknown) => { who = name; draw(); };
+
+  it("stops when the first person to sign in signs out, and is theirs", async () => {
+    await startRecording();
+    signedInAs("ana", show);
+    expect(tracks[0].stopped).toBe(false);
+    signedInAs(null, () => libraryView(project));
+    await flush();
+    expect(tracks[0].stopped).toBe(true);
+    expect(document.querySelector(".toast")?.textContent).toBe("Recording stopped. Sign in again to save or discard it.");
+    signedInAs("ana", show);
+    expect(show().textContent).toContain("Save to Library");
+    signedInAs("ben", show);
+    expect(show().textContent).not.toContain("Save to Library");
+    expect(libraryBlocksRestart()).toBe(false);
+  });
+
+  // Every other view's redraw calls leaveLibrary.
+  it.each([["the Library", show], ["another view", leaveLibrary]])("and finished is theirs too, with %s open as they sign in and out", async (_, draw) => {
+    await startRecording();
+    press("Stop recording");
+    await flush();
+    expect(show().textContent).toContain("Save to Library");
+    signedInAs("ana", draw);
+    signedInAs(null, draw);
+    expect(show().textContent).not.toContain("Save to Library");
+    signedInAs("ana", show);
+    expect(show().textContent).toContain("Save to Library");
+    signedInAs("ben", show);
+    expect(show().textContent).not.toContain("Save to Library");
+    expect(libraryBlocksRestart()).toBe(false);
+  });
+});
+
 describe("a save that ends while the microphone is on", () => {
   /** Holds library_add until the returned function is called. */
   const holdAdd = () => {
