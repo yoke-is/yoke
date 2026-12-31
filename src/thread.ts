@@ -2,6 +2,8 @@ import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
 import { spelled } from "./spelledName";
 import { readOnce } from "./readOnce";
+import { isFrontReply } from "./frontLine";
+import type { HandoffLine } from "./handoffLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -116,7 +118,8 @@ export type ChatEvent =
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
-   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
+   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -135,6 +138,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** The front line wrote it: the first word on the message, before whoever it is passed to. */
+  front?: boolean;
   /** The model that wrote it, as its agent's session log names it. */
   model?: string;
   /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
@@ -150,11 +155,12 @@ export interface Review {
 
 /** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
  *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
- *  message is unwatched too, but is always the host's and mentions no one. */
+ *  message is unwatched too, but is always the host's and mentions no one. One with no label had no
+ *  agent in the project to go to. */
 function toPeople(e: ChatEvent): boolean {
   if (e.type !== "sent" || !e.unwatched) return false;
   const role = (e.author ?? HOST).role;
-  return role === "guest" || (role === "host" && authoredMentions(e.text).length > 0);
+  return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
 /** One message from the human and what came back for it. */
@@ -321,6 +327,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       continue;
     }
     if (e.type === "asked_again") {
+      if (e.retry === FROM_LIST) continue;
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
@@ -359,7 +366,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.handedOff = true;
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true }));
     } else {
-      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
+      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
       if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
@@ -403,13 +410,16 @@ function buildTurns(events: ChatEvent[]): Turn[] {
  *  not the message's place: its current turn may be this very message, so the line says what the
  *  count says about the lead and nothing about which ticket comes next. */
 export function busyLeadLine(name: string, queued: number | null | undefined): string {
-  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
-  return `${name} has it and is busy`;
+  if (queued && queued > 0) return `Waiting for ${name}, who is busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `Waiting for ${name}, who is busy`;
 }
 
 /** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
+/** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
+ *  src-tauri/src/chat.rs): no retry, and not a person asking. */
+const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -421,6 +431,13 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
   if (!retry || !at || retry < TELL_AFTER) return null;
   const over = !lookedFor(t, now);
   return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
+}
+
+/** `noAnswerYet` once Yoke has stopped asking and 10 minutes have passed since its last ask: no more
+ *  tries come, so the person has to act. Else null. */
+export function retriesRanOut(t: Turn, now: number): ReturnType<typeof noAnswerYet> {
+  const none = waitState(t, now) === "slow" ? noAnswerYet(t, now) : null;
+  return none?.stopped ? none : null;
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -975,6 +992,10 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
+/** Whether an agent's reply only says its message was room conversation. It has no words, so it never
+ *  shows and isn't counted. */
+export const onlyRoomMarker = (text: string): boolean => isRoomConversation(text) && !stripMarkers(text);
+
 const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
 const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };
 /** `text` without the "STATUS: DONE" line an agent's report to its lead ends with. A report that is
@@ -999,7 +1020,8 @@ const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  // The front line's word that it passes the message on comes before the agent has it.
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) && !isFrontReply(last) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
   return said && !movedPast(turns(events), id);
 }
 
@@ -1497,6 +1519,8 @@ export interface Held {
 /** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
 export interface Polled {
   events: ChatEvent[];
+  /** How the messages the front line took stand; the host's alone. */
+  handoffs?: HandoffLine[];
   errors: [string, string][];
   cursor?: number | null;
   full?: boolean;

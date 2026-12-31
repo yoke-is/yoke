@@ -13,8 +13,9 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const ID = '01SEEDLOCAL';
 const TURNS = 150;
 const ABOVE = 125;
-/** Turns above the reader still waiting for their answer. */
-const WAITING = 12;
+/** Turns above the reader still waiting for their answer. Each grows by only about 8px: its "Received" goes
+ *  as the answer's line comes. */
+const WAITING = 24;
 /** The wheel goes on this many steps after the app has the answers: an app that holds the drawing
  *  while the wheel moves draws them only once it stops. */
 const AFTER = 20;
@@ -76,6 +77,9 @@ async function run(engine) {
       t.scrollTop = w.getBoundingClientRect().top - t.getBoundingClientRect().top + t.scrollTop + 3000;
       window.__harness = false;
     }, `w${ABOVE - 1}`);
+    // The chat opened with its newest 30 turns. It draws the older ones, the first waiting turns among
+    // them, once the reader has left the end and is still: over a second later on a busy machine.
+    await page.locator(`.thread [data-msg="w${ABOVE - WAITING}"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(800);
     const above = await page.evaluate((last) => { const t = document.querySelector('.thread'); return t.querySelector(`[data-msg="${last}"]`).getBoundingClientRect().bottom < t.getBoundingClientRect().top; }, `w${ABOVE - 1}`);
     assert.ok(above, `${engine.name()}: the waiting turns start above the view`);

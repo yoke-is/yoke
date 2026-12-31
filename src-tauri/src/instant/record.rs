@@ -114,6 +114,8 @@ impl State {
             (_, Ended) => true,
             // Words in a ticket that may have gone out can't be taken back.
             (Queued | Unconfirmed, Withdrawn) => !words,
+            // They can only be sent again.
+            (Unconfirmed, Queued) => words,
             (Saved | Held | Sending | Refused | Taken, Withdrawn) => true,
             (Saved, Held | Sending) | (Held, Saved) => true,
             (Sending, Queued | Unconfirmed | Refused | Saved) => true,
@@ -163,6 +165,9 @@ pub struct Handoff {
     pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// When that ticket went to the agent, which can be long after it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
     /// Who was last reminded of it. A move off a usage limit can have given it to another agent
     /// than `to`, and the reminder's ticket, which `ticket` then is, has no route to say so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,6 +186,9 @@ pub struct Handoff {
     /// gone counts as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_asked: Option<u64>,
+    /// The ticket that asked it, when kitchen said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ticket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
 }
@@ -447,7 +455,7 @@ mod tests {
             (
                 Unconfirmed,
                 vec![Taken, Withdrawn, Ended],
-                Some(vec![FindingsIn, Answered, Ended]),
+                Some(vec![Queued, FindingsIn, Answered, Ended]),
             ),
             (Refused, vec![Withdrawn, Ended], None),
             (Taken, vec![FindingsIn, Withdrawn, Answered, Ended], None),

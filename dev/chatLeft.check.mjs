@@ -88,7 +88,7 @@ async function popupsSpill(page, view, scope) {
         s.personEdited({ ...s.signedInPerson(), name: full });
         (await import('/src/app.ts')).render();
       }, full);
-      await page.locator(`${scope} .msg.spoken.me .who > b`).getByText(full, { exact: true }).waitFor();
+      await page.locator(`${scope} .msg.spoken.me .who > .person-pill b`).getByText(full, { exact: true }).waitFor();
     }
     for (const row of await rows.all()) for (const [opener, popup] of [['.msg-menu > summary', '.msg-menu .items'], ['.reaction-add > summary', '.reaction-picker']]) {
       // The viewer's own message takes no reaction.

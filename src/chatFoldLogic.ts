@@ -1,5 +1,8 @@
 import { readingMarker } from "./readingLogic";
+import { meetingsIn } from "./meetingLogic";
 import { asksUnmarked, isQuiet, isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
+
+import { offersOption } from "./imageFeedbackLogic";
 
 /** One piece of a turn's replies as the main chat draws them: a reply shown as it is, or a run of
  *  routine progress updates folded under one disclosure (`at`: the replies' indexes, in order). */
@@ -18,17 +21,20 @@ const QUESTION = /\?[*_~`"'\u201d\u2019)\]]*(\s|$)/;
 
 /** Whether a reply is a routine progress update, which folds away while the work runs: not a
  *  final answer or status line, not edited by a reviewer, and carrying nothing that asks for a
- *  person's attention (a question, an urgent or needs-answer mark, an @-mention, a blocker or an
- *  approval). One that may ask or warn of something stays even once the answer is in, since the
- *  answer might not repeat it, or might have come before it. */
+ *  person's attention (a question, an urgent or needs-answer mark, an @-mention, a blocker, an
+ *  approval, or a picture captioned as an option to choose). One that may ask or warn of something
+ *  stays even once the answer is in, since the answer might not repeat it, or might have come
+ *  before it. */
 export function routine(r: ReplyPart): boolean {
+  // The front line's first word on a message is no update on the work.
+  if (r.front) return false;
   if (r.isFinal || r.note || r.review || needsAnswer(r.text) || isUrgent(r.text)) return false;
   // Any other mark is for Yoke to act on, so it isn't routine.
   if (/<!--\s*yoke:/.test(r.text)) return false;
   const text = stripMarkers(r.text);
   if (text.startsWith("_Reviewer objected:")) return false;
   if (QUESTION.test(text) || /(^|[\s(])@\S/.test(text) || ATTENTION.test(text)) return false;
-  return true;
+  return !offersOption(text);
 }
 
 /** How to draw a turn's replies. While the work runs, each run of two or more routine updates folds
@@ -59,16 +65,16 @@ export function foldReplies(replies: readonly ReplyPart[]): FoldPiece[] {
 
 /** Whether a message an agent posted unasked folds away once a newer one is in: one its agent marked
  *  quiet, whoever it names, a question it has since marked settled (`settled`), or plain news. One
- *  that still asks, is urgent, @-mentions someone, was objected to, or opens with a word that can
- *  mean trouble stays: only the opening line is read for those words, since long news holds most of
- *  them somewhere. */
+ *  that still asks, is urgent, @-mentions someone, was objected to, offers a picture to choose or a
+ *  time for the calendar, or opens with a word that can mean trouble stays: only the opening line is
+ *  read for those words, since long news holds most of them somewhere. */
 export function postFolds(r: ReplyPart, settled: boolean): boolean {
   const text = stripMarkers(r.text);
   if (isUrgent(r.text) || readingMarker(r.text) !== undefined || text.includes("_Reviewer objected:")) return false;
   if (needsAnswer(r.text)) return settled;
   if (isQuiet(r.text)) return true;
   const opening = text.split("\n").find((line) => line.trim()) ?? "";
-  return !QUESTION.test(text) && !asksUnmarked(r.text) && !REQUEST.test(text) && !/(^|[\s(])@\S/.test(text) && !ATTENTION.test(opening);
+  return !QUESTION.test(text) && !asksUnmarked(r.text) && !REQUEST.test(text) && !/(^|[\s(])@\S/.test(text) && !offersOption(text) && !meetingsIn(r.text).length && !ATTENTION.test(opening);
 }
 
 /** Cuts a thread's rows into those drawn as they are and runs of posts that fold. The newest post

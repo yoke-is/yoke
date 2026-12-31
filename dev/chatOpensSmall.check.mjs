@@ -30,6 +30,15 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     await page.waitForTimeout(1500);
     const drawn = () => page.evaluate(() => document.querySelectorAll('.thread .msg[data-msg]').length);
     assert.equal(await drawn(), 30, `${name}: opens with 30`);
+    /** To the end, where the next redraw leaves 30 once the page is still, however late that is on this machine. */
+    const backToEnd = async () => {
+      await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
+      await page.waitForTimeout(400);
+      await page.evaluate(() => import('/src/app.ts').then((m) => m.render()));
+      await page.waitForFunction(() => document.querySelectorAll('.thread .msg[data-msg]').length === 30, null, { timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      assert.equal(await drawn(), 30, `${name}: back at the end it draws 30`);
+    };
 
     const glide = await page.evaluate(async (up) => {
       const t = document.querySelector('.thread');
@@ -51,11 +60,7 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     assert.equal(glide.now, 100, `${name}: a page is drawn once the reader stops`);
 
     // Again with the wheel, watching the message under the middle of the view in every frame.
-    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
-    await page.waitForTimeout(400);
-    await page.evaluate(() => import('/src/app.ts').then((m) => m.render()));
-    await page.waitForTimeout(400);
-    assert.equal(await drawn(), 30, `${name}: back at the end it draws 30`);
+    await backToEnd();
     const box = await page.locator('.thread').boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(30); }
@@ -71,7 +76,12 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
       const was = top();
       let moved = 0;
       const began = performance.now();
-      while (performance.now() - began < 2000) { await new Promise(requestAnimationFrame); moved = Math.max(moved, Math.abs(top() - was)); }
+      let filled;
+      while (performance.now() - (filled ?? began) < (filled ? 2000 : 8000)) {
+        await new Promise(requestAnimationFrame);
+        moved = Math.max(moved, Math.abs(top() - was));
+        if (count() !== start) filled ??= performance.now();
+      }
       return { start, now: count(), moved };
     });
     console.log(`${name}: after the wheel ${held.start} -> ${held.now} drawn; the message being read moved at most ${held.moved.toFixed(1)}px in any frame`);
@@ -84,10 +94,7 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     assert.equal(await page.locator('.thread .chat-earlier').first().textContent(), 'Show 100 earlier (150 more)');
 
     // Straight to just below the top of the 30: the project's details stay in view there.
-    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
-    await page.waitForTimeout(400);
-    await page.evaluate(() => import('/src/app.ts').then((m) => m.render()));
-    await page.waitForTimeout(400);
+    await backToEnd();
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 10; });
     await page.waitForTimeout(1200);
     const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg[data-msg]').length, details: t.querySelector('.facts-box').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
