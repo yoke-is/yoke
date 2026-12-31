@@ -381,7 +381,7 @@ impl Private {
         };
         let list = (says(e).and_then(|m| earlier.late.get(m)).copied())
             .unwrap_or_else(|| earlier.before.iter().filter(|(to, _)| *to <= at).count());
-        self.from_list(nth, list)
+        self.people_from(nth, list)
     }
 
     /// The lists of people it had the `nth` time it was private, before the last.
@@ -394,7 +394,7 @@ impl Private {
 
     /// Everyone it was for the `nth` time it was private, from the list that `list` others came
     /// before on.
-    fn from_list(&self, nth: usize, list: usize) -> BTreeSet<&str> {
+    fn people_from(&self, nth: usize, list: usize) -> BTreeSet<&str> {
         let before = self.earlier(nth).into_iter().flat_map(|e| &e.before);
         (before.skip(list).flat_map(|(_, people)| people))
             .chain(self.people(nth))
@@ -1603,7 +1603,7 @@ pub fn threads_shared(
             let reads = |(nth, list): (usize, usize)| {
                 let private = channel.and_then(|c| Some((c, written.0.get(&c.id)?)));
                 private.is_some_and(|(channel, p)| {
-                    let (people, meant) = (p.people(nth), p.from_list(nth, list));
+                    let (people, meant) = (p.people(nth), p.people_from(nth, list));
                     let over = channel.people.is_none() || nth != p.ended.len();
                     let spell = Spell {
                         channel,
