@@ -143,6 +143,25 @@ impl Fake {
         })
     }
 
+    /// Call `tool`, which must not ask.
+    fn unasked(&self, tools: &Tools, tool: &str) -> Value {
+        let asked = AtomicBool::new(false);
+        // one-shot: ends with its test
+        let answer = std::thread::scope(|s| {
+            let call = s.spawn(|| tools.call(tool, &json!({})));
+            while !call.is_finished() {
+                for shown in self.repairs.shown() {
+                    asked.store(true, Ordering::SeqCst);
+                    self.repairs.answer(&shown.id, false);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            call.join().unwrap()
+        });
+        assert!(!asked.load(Ordering::SeqCst), "{tool} asked: {answer}");
+        answer
+    }
+
     fn answered(&self, tools: &Tools, tool: &str, yes: bool) -> Value {
         self.asked(tools, tool, |shown| {
             assert!(self.repairs.answer(&shown.id, yes))
@@ -465,7 +484,7 @@ fn a_yes_starts_these_agents_once() {
     let asked = fs::read_to_string(f.path("starts")).unwrap();
     assert_eq!(asked, "resume-only --kitchen-id i1\n");
     // They run now, so there is nothing to ask.
-    let again = tools.call(START_AGENTS, &json!({}));
+    let again = f.unasked(&tools, START_AGENTS);
     assert_eq!(again, json!({"code": "already_running"}));
     let state = tools.call(READ_STATE, &json!({}));
     assert_eq!(
