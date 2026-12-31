@@ -2975,7 +2975,7 @@ export const SCENES = {
     query: 'signedin=1&silent=1&update=none',
     steps: [
       { text: 'What this thread is about, named by the agent that answered.', at: '.thread-panel .thread-name h3' },
-      { text: 'In your own project, press the pencil to change it.', at: '.thread-panel .thread-rename' },
+      { text: 'In your own project, point at the name and press its pencil to change it.', at: '.thread-panel .thread-rename' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2988,7 +2988,8 @@ export const SCENES = {
         answer('plans', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
       ], 'plans');
       const panel = await openReplies(page, 'open day on Saturday');
-      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).waitFor();
+      // Its pencil shows only while the name is pointed at.
+      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).hover();
       await settled(page, '.thread-panel .thread-name h3');
       return { selector: '.window', pad: 0 };
     },

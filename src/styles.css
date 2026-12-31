@@ -1272,6 +1272,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-rename[hidden] { display: none; }
 .thread-rename:is(:hover, :focus-visible) { color: var(--ink); background: rgb(var(--tint) / 0.06); }
 .thread-rename .icon { width: 14px; height: 14px; }
+/* Shown while the name's row is pointed at or it has keyboard focus, its place kept; always where nothing can hover. */
+@media (hover: hover) { .thread-name:not(:hover) > .thread-rename:not(:focus-visible) { opacity: 0; } }
 .thread-name-note { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
 .thread-name-note:empty { display: none; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
