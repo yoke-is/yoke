@@ -59,7 +59,15 @@ const forgetRemoved = (project: string, was: Channel) => void removed.set(projec
 const keepRemoved = (project: string, was: Channel) => {
   forgetRemoved(project, was);
   removed.get(project)!.push(was);
+  maybeThere.delete(was.id);
 };
+/** The ids of those in `removed` that may still be there: nobody knows whether the server removed them.
+ *  Undo adds one back as it was last seen, or it could let back in someone taken out since. */
+const maybeThere = new Set<string>();
+function seeStillThere(project: string, view: ChannelsView) {
+  const kept = removed.get(project);
+  if (kept) removed.set(project, kept.map((was) => (maybeThere.has(was.id) && view.channels.find((c) => c.id === was.id)) || was));
+}
 /** The channels being removed now, by id. */
 const goingOut = new Set<string>();
 /** How many changes to its agents or people each channel has under way, by id. */
@@ -102,8 +110,8 @@ const saving = new Set<Settings>();
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
 /** Each project's last change of a channel's agents or people (both, from one settings save), which
- *  Undo sets back. */
-type Change = { channel: string; parts: { part: Part; before: string[] | null }[] };
+ *  Undo sets back. `unsure`: the last of it may not have been made. */
+type Change = { channel: string; parts: { part: Part; before: string[] | null }[]; unsure?: boolean };
 const changed = new Map<string, Change>();
 /** A project's agents (not the Concierge), as the agents panel names them. */
 type Cooks = readonly { name: string; label: string }[];
@@ -170,6 +178,7 @@ function everSeveral(project: string): boolean {
 
 function setView(project: string, view: ChannelsView) {
   views.set(project, view);
+  seeStillThere(project, view);
   versions.set(project, (versions.get(project) ?? 0) + 1);
 }
 
@@ -591,7 +600,10 @@ async function removeChannel(project: string, channel: Channel) {
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
     // Its Undo shows once a read finds the channel gone.
-    if (maybeMade(e)) keepRemoved(project, last);
+    if (maybeMade(e)) {
+      keepRemoved(project, last);
+      maybeThere.add(last.id);
+    }
     const why = (e as UiError | null)?.message ?? "Couldn't remove it.";
     if (settings?.project === project && settings.channel === channel.id) settings.error = why;
     else problems.set(project, `${channel.name}: ${why}`);
@@ -680,6 +692,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     if (staysPrivate(project, part, r.before ?? null, list)) changed.delete(project);
     else into?.parts.push({ part, before: r.before ?? null });
   } catch (e) {
+    if (into && maybeMade(e)) into.unsure = true;
     if (maybeMade(e) && !staysPrivate(project, part, now, list)) into?.parts.push({ part, before: now });
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
     if (into) return why;
@@ -1071,7 +1084,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     const change: Change = { channel: now.channel, parts: [] };
     // In the panel while it's open; under the Channels list once it has closed.
     const fail = (why: string) => {
-      const said = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
+      const said = !savedPeople ? why : change.unsure ? `Saved who can see it. Its agents may not be saved: ${why}` : `Saved who can see it, but not its agents: ${why}`;
       if (settings === now) now.error = said;
       else problems.set(p.id, `${channel.name}: ${said}`);
     };

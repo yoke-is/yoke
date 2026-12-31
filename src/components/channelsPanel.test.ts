@@ -2065,6 +2065,62 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m1"], back: {} }]);
   });
 
+  it("adds a channel back as last seen when its removal's lost answer turns out to have been no", async () => {
+    await start();
+    const done = answering("channel_remove", async () => { throw lost; });
+    try {
+      await press(remove());
+    } finally {
+      done();
+    }
+    // Still there, and another Owner takes m1 out before someone removes it.
+    const read = async (channels: unknown[]) => {
+      saved = { ...saved, channels: channels as typeof saved.channels };
+      told({ payload: "p" });
+      await flush();
+      drawBoth();
+    };
+    await read([general, launch, { ...ideas, agents: ["bee"], people: ["m2"] }]);
+    expect(notes()).toEqual([]);
+    await read([general, launch]);
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["bee"], people: ["m2"], back: {} }]);
+  });
+
+  it("offers no Undo of making a channel private on the server when that answer was lost: it would stay private", async () => {
+    await start();
+    saved = Object.assign({ ...saved }, { moved: true });
+    told({ payload: "p" });
+    await flush();
+    panel.openChannelSettings("p", launch.id);
+    drawBoth();
+    find(".channel-access-private")!.click();
+    drawBoth();
+    set('.channel-person[value="m1"]', true);
+    const done = answering("channel_people", async () => { throw lost; });
+    try {
+      await press(find(".channel-settings-save"));
+    } finally {
+      done();
+    }
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe(lost.message);
+    expect(find(".channel-people-undo")).toBeNull();
+  });
+
+  it("says the agents may not be saved when only their answer was lost", async () => {
+    await start();
+    set(".channel-every", true);
+    find(".channel-access-public")!.click();
+    drawBoth();
+    const done = answering("channel_agents", async () => { throw lost; });
+    try {
+      await press(find(".channel-settings-save"));
+    } finally {
+      done();
+    }
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("Saved who can see it. Its agents may not be saved: Yoke couldn't check whether the change was made.");
+  });
+
   it("offers no Undo of a removal that was refused, once someone else removes the channel", async () => {
     await start();
     const done = answering("channel_remove", async () => { throw { kind: "refused", message: "No." }; });
