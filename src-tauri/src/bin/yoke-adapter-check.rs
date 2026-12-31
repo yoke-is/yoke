@@ -412,6 +412,8 @@ impl Bench {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         change(&mut want);
         let launch = self.adapter.launch(&self.home, &want)?;

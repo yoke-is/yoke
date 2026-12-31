@@ -1,0 +1,18 @@
+[
+  {"text": "@Lee ready?", "mentions": ["lee"]},
+  {"text": "ready, @Lee-Wong?\n@Pat", "mentions": ["lee-wong", "pat"]},
+  {"text": "me@lee.com", "mentions": []},
+  {"text": "run `@Lee` please", "mentions": []},
+  {"text": "run ``a ` @Lee`` please", "mentions": []},
+  {"text": "a stray ` then @Lee", "mentions": ["lee"]},
+  {"text": "one ` tick\n\n@Lee and another `", "mentions": ["lee"]},
+  {"text": "split `over\n@Lee lines`", "mentions": []},
+  {"text": "\\`not code @Lee`", "mentions": ["lee"]},
+  {"text": "> @Lee said so\nwhy?", "mentions": []},
+  {"text": ">not a quote, @Lee", "mentions": ["lee"]},
+  {"text": "```\n* @Lee\n```\nwhy?", "mentions": []},
+  {"text": "```\n* @Lee", "mentions": []},
+  {"text": "~~~\n```\n@Lee\n~~~\n@Pat", "mentions": ["pat"]},
+  {"text": "please fix this\n\n````pasted\n# Owners\n```\n* @Lee\n```\n````", "mentions": []},
+  {"text": "@Zoë and @ŁUKASZ", "mentions": ["zoe", "lukasz"]}
+]

@@ -45,11 +45,11 @@ const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-deta
 
 describe("limitBar", () => {
   it("names a signed-out account at the top and opens Settings → Accounts", () => {
-    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "DROdio AmForge" };
+    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "Marlow Studio" };
     setLimitAccounts([reading(5), out]);
     const bar = limitBar(NOW * 1000)!;
     expect(bar.classList.contains("limit-danger")).toBe(true);
-    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “DROdio AmForge” is signed out and needs to sign in again.");
+    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “Marlow Studio” is signed out and needs to sign in again.");
     expect(live().textContent).toContain("is signed out");
     bar.querySelector<HTMLButtonElement>(".signed-out-open")!.click();
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
@@ -738,6 +738,32 @@ describe("closing the limit banners", () => {
       expect(closed.querySelector('[aria-label="Close paused-agents warning"]')).toBeNull();
     } finally {
       state.status.clear();
+      forget();
+    }
+  });
+
+  it("keeps a closed usage warning closed when the same window's reset time is read a second later or earlier", () => {
+    state.role = "host";
+    forget();
+    const resetting = (at: number) => {
+      const r = reading(100);
+      r.meter.windows[0].resets_at = at;
+      return r;
+    };
+    try {
+      setLimitAccounts([resetting(1798327855)]);
+      const now = 1798320000 * 1000;
+      usageClose(limitBar(now)!)!.click();
+      for (const at of [1798327856, 1798327854]) {
+        setLimitAccounts([resetting(at)]);
+        expect(limitBar(now), String(at)).toBeNull();
+      }
+      // A reload forgets the window's memory; local storage still says what was closed.
+      resetClosedBanners();
+      expect(limitBar(now), "after a reload").toBeNull();
+      setLimitAccounts([resetting(1798327855 + 5 * 3600)]);
+      expect(chip(limitBar(now)!), "the next window").not.toBeNull();
+    } finally {
       forget();
     }
   });

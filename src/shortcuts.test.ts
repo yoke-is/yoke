@@ -13,7 +13,7 @@ const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callbac
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
-const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
+const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn(), openCommandPalette: vi.fn() }));
 const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
 const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
@@ -41,7 +41,10 @@ vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("acco
 vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
 const settingsMod = vi.hoisted(() => ({ focusSettingsSearch: vi.fn(() => true) }));
 vi.mock("./settings", () => settingsMod);
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("./platform", () => platform);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
+import { oneKeyChoice, setOneKey } from "./oneKey";
 
 let dispose = () => {};
 let now = 0;
@@ -425,8 +428,8 @@ it("marks a control with its pill and keys, leaving its text and title alone", (
   const b = document.createElement("button");
   b.title = b.textContent = "Board";
   withShortcut(b, "board");
-  expect(b.getAttribute("aria-keyshortcuts")).toBe("Meta+Shift+B");
-  expect(b.dataset.shortcut).toBe("⌘⇧B");
+  expect(b.getAttribute("aria-keyshortcuts")).toBe("B Meta+Shift+B");
+  expect(b.dataset.shortcut).toBe("B or ⌘⇧B");
   expect([b.title, b.textContent]).toEqual(["Board", "Board"]);
 });
 
@@ -542,4 +545,93 @@ it("⌘F goes to Settings' search only while Settings is open and nothing is ove
   vi.spyOn(Date, "now").mockReturnValue(now);
   expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
   expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
+});
+
+const put = (html: string) => {
+  document.body.innerHTML = html;
+  return document.body.firstElementChild as HTMLElement;
+};
+
+it("finds with F, and opens Chat with C and the Board with B, from the page or a button", () => {
+  dispose = installShortcuts();
+  expect(press("KeyF").defaultPrevented).toBe(true);
+  expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+  const tab = put("<button>Discuss</button>");
+  tab.focus();
+  press("KeyC", {}, tab);
+  expect(app.setView).toHaveBeenLastCalledWith("chat");
+  press("KeyB", {}, tab);
+  expect(app.setView).toHaveBeenLastCalledWith("board");
+});
+
+it("opens the palette with ⌘K, from a text box too, and leaves ⌘K to a palette that is open", () => {
+  dispose = installShortcuts();
+  expect(press("KeyK", { metaKey: true }, put("<textarea></textarea>")).defaultPrevented).toBe(true);
+  expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+  put('<section role="dialog" aria-modal="true"></section>');
+  expect(press("KeyK", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ...["text", "search", "email", "url", "password", "number", "tel", "date"].map((t) => `<input type="${t}">`),
+  "<input>", "<textarea></textarea>", '<select><option>Fox</option></select>', '<div contenteditable="true"></div>',
+  '<div role="textbox" tabindex="0"></div>', '<div role="combobox" tabindex="0"></div>', '<ul role="listbox" tabindex="0"></ul>',
+  '<div class="xterm"><span tabindex="0" class="at"></span></div>',
+])("types f, c and b in %s", (html) => {
+  dispose = installShortcuts();
+  const el = put(html);
+  const at = el.querySelector<HTMLElement>(".at") ?? el;
+  for (const code of ["KeyF", "KeyC", "KeyB"]) expect(press(code, {}, at).defaultPrevented).toBe(false);
+  // Heard from the page while the box has the keyboard.
+  at.focus();
+  expect(press("KeyF").defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+  expect(app.setView).not.toHaveBeenCalled();
+});
+
+it.each(['<div role="menu"></div>', '<div role="alertdialog"><button>Cancel</button></div>', '<div role="dialog"></div>', '<div role="dialog" aria-modal="true"></div>', "<dialog open></dialog>", '<div class="canvas-host"></div>'])("leaves plain letters alone while %s is on screen", (html) => {
+  dispose = installShortcuts();
+  put(html);
+  expect(press("KeyF").defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("leaves a letter alone when something nearer took it, it is held down, or it is part of a word being composed", () => {
+  dispose = installShortcuts();
+  const card = put("<div></div>");
+  card.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
+  press("KeyF", {}, card);
+  press("KeyF", { repeat: true });
+  press("KeyF", { isComposing: true });
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("one checkbox turns one-key shortcuts and their hints off, and the ⌘ keys stay", () => {
+  dispose = installShortcuts();
+  const settings = document.body.appendChild(oneKeyChoice("settings")).querySelector("input")!;
+  const sheet = document.body.appendChild(oneKeyChoice("sheet")).querySelector("input")!;
+  try {
+    expect([settings.checked, sheet.checked]).toEqual([true, true]);
+    settings.click();
+    expect([settings.checked, sheet.checked]).toEqual([false, false]);
+    expect(app.render).toHaveBeenCalled();
+    settings.blur();
+    expect(press("KeyF").defaultPrevented).toBe(false);
+    expect(withShortcut(document.createElement("button"), "board").dataset.shortcut).toBe("⌘⇧B");
+    expect(press("KeyK", { metaKey: true }).defaultPrevented).toBe(true);
+    expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+  } finally {
+    setOneKey(true);
+  }
+});
+
+it("shows no key hints in the web app, which has no shortcuts", () => {
+  platform.browserGuest = true;
+  try {
+    const b = withShortcut(document.createElement("button"), "chat");
+    expect([b.dataset.shortcut, b.getAttribute("aria-keyshortcuts")]).toEqual([undefined, null]);
+  } finally {
+    platform.browserGuest = false;
+  }
 });
