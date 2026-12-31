@@ -2,6 +2,7 @@ import "./agentReference.css";
 import { agentName, kindOf, type Kind } from "../agentLogic";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
+import { repainted } from "../messageReads";
 import { markColor } from "./agentColor";
 import { kindIcon } from "./kindIcon";
 
@@ -11,7 +12,7 @@ const ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
 /** Resolve prose names against this project's current roster, never a global alias list. `had`: the
  *  agents it has ever had. One no longer here is named only with its @, in any case, and its pill
- *  opens nothing. */
+ *  opens nothing. A name `isPerson` knows stays text: the chat never shows a person as an agent. */
 export function agentReferences(
   p: Project,
   text: string,
@@ -19,6 +20,7 @@ export function agentReferences(
   aliases: Record<string, string> | undefined,
   open: (project: Project, cook: string) => void,
   had: readonly string[] = [],
+  isPerson: (name: string) => boolean = () => false,
 ): (Node | string)[] {
   const names = new Map<string, AgentState | null>();
   for (const agent of roster) {
@@ -44,8 +46,9 @@ export function agentReferences(
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
-    const agent = names.get(match[0].replace(/^@/, ""));
-    runs.push(agent ? agentPill(p, agent, match[0], open) : leftPill(left.get(match[0].slice(1).toLowerCase()) ?? match[0].slice(1)));
+    const name = match[0].replace(/^@/, "");
+    const agent = names.get(name);
+    runs.push(isPerson(name) ? match[0] : agent ? agentPill(p, agent, match[0], open) : leftPill(left.get(match[0].slice(1).toLowerCase()) ?? match[0].slice(1)));
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));
@@ -68,7 +71,7 @@ export function agentPill(p: Project, agent: AgentState, said: string, open: (pr
   pill.dataset.agent = agent.name;
   pill.dataset.project = p.id;
   pill.dataset.said = said;
-  paint(p, pill, agent);
+  repainted(() => paint(p, pill, agent));
   return pill;
 }
 

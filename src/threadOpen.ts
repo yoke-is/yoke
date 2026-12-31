@@ -23,6 +23,42 @@ export function closeThreadList() {
   listed = null;
 }
 
+/** How the list of threads is shown, in every project: `all` or only the unread, and those that
+ *  @-mention the viewer first or the newest reply first. The last pick is remembered. */
+export interface ThreadsPick { all: boolean; mentions: boolean }
+const PICK = "yoke.threads-list";
+let pick: ThreadsPick | null = null;
+export function threadsPick(): ThreadsPick {
+  if (pick) return pick;
+  let saved: Partial<ThreadsPick> | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(PICK) ?? "null");
+  } catch { /* Unreadable or no storage: as at first. */ }
+  return (pick = { all: saved?.all === true, mentions: saved?.mentions === true });
+}
+export function pickThreads(change: Partial<ThreadsPick>) {
+  pick = { ...threadsPick(), ...change };
+  try {
+    localStorage.setItem(PICK, JSON.stringify(pick));
+  } catch { /* Kept for this session only. */ }
+}
+
+const pinKey = (project: string) => `yoke.threads-pinned.${project}`;
+/** The threads the person pinned, by their first message, the newest pin first. Read each time, so
+ *  another window's pins count. */
+export function pinnedThreads(project: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(pinKey(project)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
+  } catch { return []; }
+}
+export function pinThread(project: string, root: string, on: boolean) {
+  const rest = pinnedThreads(project).filter((id) => id !== root);
+  try {
+    localStorage.setItem(pinKey(project), JSON.stringify((on ? [root, ...rest] : rest).slice(0, 500)));
+  } catch { /* No storage: the button stays as it was. */ }
+}
+
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
  *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
 export const places = new Map<string, string>();
@@ -73,6 +109,7 @@ export function markThreadRead(project: string, root: string, last: number) {
 export function resetThreads() {
   open = null;
   listed = null;
+  pick = null;
   places.clear();
   cache.clear();
 }

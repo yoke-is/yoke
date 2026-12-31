@@ -1,72 +1,157 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.56",
+  "source": "ed839d5c0dd9c104dc57a8a82a0a48dd6a188ecc",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 31.6
+        },
+        {
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 34,
+          "y": 55.4
+        }
+      ]
+    },
+    {
+      "id": "search-filters",
+      "file": "search-filters.png",
+      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
+      "steps": [
+        {
+          "text": "Combine these filters to narrow the loaded chat history.",
+          "x": 37.2,
+          "y": 10.6
+        },
+        {
+          "text": "Search with words or use a modifier such as is:thread.",
+          "x": 40.2,
+          "y": 4.5
+        }
+      ]
+    },
+    {
+      "id": "project-without-agents",
+      "file": "project-without-agents.png",
+      "alt": "A new project without agents, ready for messages and inviting someone with agents",
+      "steps": [
+        {
+          "text": "Write to the people in the project without setting up agents.",
+          "x": 54.2,
+          "y": 77.5
+        },
+        {
+          "text": "Invite someone who can bring their own agents.",
+          "x": 90.3,
+          "y": 43.2
+        }
+      ]
+    },
+    {
+      "id": "support-inbox",
+      "file": "support-inbox.png",
+      "alt": "The Inbox lists support tickets, including an answer ready to open",
+      "steps": [
+        {
+          "text": "New support updates appear here.",
+          "x": 9.9,
           "y": 40.4
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "Press a ticket to read it in your browser.",
+          "x": 52.1,
+          "y": 46.9
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "ask-worked",
+      "file": "ask-worked.png",
+      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
-          "x": 71.7,
-          "y": 23.8
+          "text": "Yoke asks once the work from your message is out.",
+          "x": 51.4,
+          "y": 49.9
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Answer Works, or explain what is still wrong with Not yet.",
+          "x": 90.2,
+          "y": 49.9
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "urgent-tasks",
+      "file": "urgent-tasks.png",
+      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "Each row says why this task was offered.",
+          "x": 50,
+          "y": 51.7
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
+          "text": "Nothing is lowered until you press this.",
+          "x": 11.8,
+          "y": 71
         }
       ]
     },
     {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
+      "id": "sketch-group",
+      "file": "sketch-group.png",
+      "alt": "A sketch with a group selected and the individual recipients checked below it",
       "steps": [
         {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
+          "text": "Pick a group to select its people.",
+          "x": 27,
+          "y": 79.7
         },
         {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "Check who will get a DM, and untick anyone you like.",
+          "x": 50,
+          "y": 82.7
+        }
+      ]
+    },
+    {
+      "id": "viewer-channels",
+      "file": "viewer-channels.png",
+      "alt": "A Viewer reading a public channel, with Join available beside its name",
+      "steps": [
+        {
+          "text": "Choose a public channel to read its messages.",
+          "x": 24.5,
+          "y": 47.6
+        },
+        {
+          "text": "Viewers can join or leave a public channel.",
+          "x": 30.9,
+          "y": 47.5
+        }
+      ]
+    },
+    {
+      "id": "build-disk-space",
+      "file": "build-disk-space.png",
+      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
+      "steps": [
+        {
+          "text": "Cleanup runs only at the autonomy levels described here.",
+          "x": 47.2,
+          "y": 39.3
+        },
+        {
+          "text": "Check when build output was cleared and what was kept.",
+          "x": 50,
+          "y": 67
         }
       ]
     }

@@ -10,14 +10,15 @@
 // The model runs through headless Claude Code (`claude -p`) on a Claude subscription, not an API key:
 // in CI from CLAUDE_CODE_OAUTH_TOKEN (minted with `claude setup-token`), locally from the CLI's own login.
 // Env: CHANGELOG_TOKEN (yoke.is's /api/changelog), CHANGELOG_URL (default https://yoke.is), CLAUDE_BIN
-// (default `claude`). Entries for commits more than 3 days old are stored as already emailed, so history
-// never reaches subscribers as news; --backfill stores every entry that way.
+// (default `claude`), GH_TOKEN (reads pull requests' descriptions; without it GitHub allows few reads an hour).
+// Entries for commits more than 3 days old are stored as already emailed, so history never reaches
+// subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
 // --only curates just the named commits (full shas), however far back, instead of the newest 600: for
 // rewriting entries deleted from yoke.is. Commits yoke.is still has are left alone, as on any run.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,8 @@ import { upgradeNotice } from "./release-copy.mjs";
 export const MODEL = "claude-haiku-5-5";
 const BATCH = 8;
 const POST_MAX = 100;
+// Longer than any description so far: a note that nothing uses the code yet can come last.
+const TEXT_MAX = 10_000;
 const SCAN = 600;
 const CHECK_GRACE_MS = 2 * 60 * 60 * 1000;
 // A commit older than this when first written up is history, not news: stored as already emailed.
@@ -56,12 +59,13 @@ HARD RULES (never violate):
 2. NO secrets, credentials, keys, environment variable names, file paths, or infrastructure detail.
 3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
 4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.
-5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.`;
+5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.
+6. ONLY what people have now. When the body or the description says nothing changes for people yet (nothing in the app calls or uses the code, or it is only groundwork), skip the commit, however useful the feature will be. If only part of it is unused, write about the rest and leave that part out. A finished feature that says it needs another pull request or a server update first still gets its entry: that has usually landed since.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
 // Markdown counts as non-product only at the top level: src-tauri/preamble/*.md ships in the app.
-const CHORE_SUBJECT = /^(chore|ci|docs?|tests?)(\(.*\))?!?:|^release \d+\.\d+\.\d+|^bump /i;
+const CHORE_SUBJECT = /^(chore|ci|docs?|tests?)(\(.*\))?!?:|^release v?\d+\.\d+\.\d+|^bump /i;
 const NON_PRODUCT = [/^\.github\//, /^docs\//, /^PRD\//, /^evidence\//, /^\.beads\//, /^\.claude\//, /^scripts\/(ci|tests|changelog)\//, /^[^/]+\.md$/i, /(^|\/)[^/]*\.test\.[cm]?[jt]sx?$/, /^src-tauri\/tests\//, /^LICENSE/];
 export function choreReason(c) {
   if (CHORE_SUBJECT.test(c.subject)) return /^release /i.test(c.subject) ? "version bump" : "chore";
@@ -91,9 +95,29 @@ export function onlyShas(argv) {
   return shas;
 }
 
+const oneLine = (text) => text.slice(0, TEXT_MAX).replace(/\s+/g, " ");
 export function prompt(batch) {
   return "Write one entry per commit:\n\n" + batch.map((c, i) =>
-    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${c.body.slice(0, 1500).replace(/\n+/g, " ")}\nfiles: ${c.files.slice(0, 25).join(", ")}`).join("\n\n");
+    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${oneLine(c.body)}\nfiles: ${c.files.slice(0, 25).join(", ")}${c.description ? `\ndescription: ${oneLine(c.description)}` : ""}`).join("\n\n");
+}
+
+// The commits with their pull requests' descriptions, which often say what a squash merge's body doesn't: that
+// nothing uses the code yet. One that can't be read leaves its commit as it was, with a warning.
+export async function withDescriptions(batch, { token = process.env.GH_TOKEN, fetcher = fetch, warn = (m) => console.log(`::warning::${m}`) } = {}) {
+  return Promise.all(batch.map(async (c) => {
+    if (!c.pr) return c;
+    try {
+      const res = await fetcher(`https://api.github.com/repos/yoke-is/yoke/pulls/${c.pr}`, {
+        headers: { accept: "application/vnd.github+json", "user-agent": "yoke-changelog-sync", ...(token && { authorization: `Bearer ${token}` }) },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { ...c, description: String((await res.json()).body ?? "").trim() };
+    } catch (err) {
+      warn(`${c.sha.slice(0, 10)}: its pull request's description wasn't read (${err.message}); written from the commit alone.`);
+      return c;
+    }
+  }));
 }
 
 // What the model wrote is published and emailed, so anything that looks like personal or internal
@@ -155,17 +179,44 @@ export function partition(text, batch) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Runs a command in an empty folder of its own, which goes when the command ends or this process exits.
+// `error` is only for a command that didn't run to its end; one that did has its exit status.
+export function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
+  const cwd = mkdtempSync(join(tmpdir(), "changelog-curator-"));
+  return new Promise((resolve) => {
+    let child, late = false;
+    const clear = () => {
+      child?.kill();
+      // A folder that can't be removed is no reason to lose the entries.
+      try { rmSync(cwd, { recursive: true, force: true }); } catch (err) { console.warn(`Left ${cwd} behind: ${err.message}`); }
+    };
+    process.once("exit", clear);
+    child = execFile(bin, args, { cwd, env, encoding: "utf8", maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+      clearTimeout(timer);
+      process.off("exit", clear);
+      clear();
+      const ran = !late && (!err || typeof err.code === "number");
+      const error = ran ? null : late ? new Error(`no answer after ${timeout / 1000} s`) : typeof err.code === "string" ? err : new Error(`ended by ${err.signal}`);
+      resolve({ status: ran ? err?.code ?? 0 : null, error, stdout, stderr });
+    });
+    // Its own timer: told to stop, a command can still exit with a status, even 0, which hides that it was late.
+    // Its output is closed too, or a process it started could hold that open and keep this waiting.
+    const timer = setTimeout(() => { late = true; child.stdout.destroy(); child.stderr.destroy(); child.kill(); }, timeout);
+    // A command that ends before it has read its input breaks the pipe; its own exit says why.
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
 // Headless Claude Code with no tools, settings or MCP, in an empty folder so no CLAUDE.md shapes the copy.
 // API-key variables are removed so the subscription (CLAUDE_CODE_OAUTH_TOKEN, or the CLI's own login) is
-// what's billed, and yoke.is's token never reaches the model's process.
-let cliDir;
-function runCli(batch) {
-  cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
+// what's billed, and yoke.is's and GitHub's tokens never reach the model's process.
+async function runCli(batch) {
   const env = { ...process.env };
-  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
-  const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN", "GH_TOKEN"]) delete env[k];
+  const res = await runInEmptyFolder(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
-  { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
+  { input: prompt(batch), env });
   // With --output-format json the CLI reports most failures (an expired token, a usage limit) as the JSON's
   // result, so that is quoted when there is one, else whatever it printed.
   let out = null;
@@ -185,13 +236,16 @@ const LASTING = /\b401\b|authenticat|oauth|usage limit|hit your ((weekly|daily|s
 export async function callCli(batch, { wait = sleep } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return runCli(batch);
+      return await runCli(batch);
     } catch (err) {
       if (attempt >= 3 || LASTING.test(err.message)) throw err;
       await wait(15_000 * attempt);
     }
   }
 }
+
+// The model's reply for one batch: what main() gives sync().
+export const curate = async (batch, options) => callCli(await withDescriptions(batch, options));
 
 const site = () => (process.env.CHANGELOG_URL || "https://yoke.is").replace(/\/$/, "");
 const auth = () => ({ authorization: `Bearer ${process.env.CHANGELOG_TOKEN}`, "user-agent": "yoke-changelog-sync" });
@@ -268,6 +322,8 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
 }
 
 async function main() {
+  // Without a listener a signal ends node with no "exit" event, and the folder of the call under way stays.
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => process.exit(code));
   const i = process.argv.indexOf("--limit");
   const raw = i > 0 ? process.argv[i + 1] : "40";
   const limit = Number(raw);
@@ -290,8 +346,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = (batch) => callCli(batch);
-  const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
+  const r = await sync({ fresh, llm: (batch) => curate(batch), post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
 
