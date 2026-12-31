@@ -1426,14 +1426,23 @@ fn a_look_that_fails_on_the_other_mac_says_so_and_leaves_nothing() {
 }
 
 #[test]
-fn ticking_the_other_macs_starts_a_look_also_right_after_unticking_them() {
-    let data = tempfile::tempdir().unwrap();
+fn only_a_new_tick_of_the_other_macs_starts_a_look_also_right_after_unticking_them() {
     let mut before = None;
-    assert!(!newly_ticked(&mut before, false));
-    assert!(newly_ticked(&mut before, true));
+    let mut new = |now| newly_ticked(&mut before, now);
+    assert!(!new(None));
+    assert!(new(Some(0)));
+    assert!(!new(Some(0)), "left ticked, it waits its hour");
     // Unticked and ticked again between two times it was asked, as during a long look.
+    assert!(new(Some(1)));
+    assert!(!new(Some(1)));
+    assert!(!new(None));
+    assert!(new(Some(2)));
+}
+
+#[test]
+fn unticking_the_other_macs_is_counted() {
+    let data = tempfile::tempdir().unwrap();
+    let before = others_forgotten();
     forget_others(data.path()).unwrap();
-    assert!(newly_ticked(&mut before, true));
-    assert!(!newly_ticked(&mut before, false));
-    assert!(newly_ticked(&mut before, true));
+    assert!(others_forgotten() > before);
 }

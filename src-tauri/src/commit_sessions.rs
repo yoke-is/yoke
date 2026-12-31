@@ -778,7 +778,8 @@ pub fn start(
                 OLD_KITCHEN.store(false, Ordering::Relaxed);
                 continue;
             }
-            if newly_ticked(&mut others, bridge.config().commit_sessions_others) {
+            let ticked = bridge.config().commit_sessions_others;
+            if newly_ticked(&mut others, ticked.then(others_forgotten)) {
                 last = None;
             }
             let now = now();
@@ -805,10 +806,10 @@ pub fn start(
 }
 
 /// Whether the other Macs were ticked since this was last asked, also when they were unticked and
-/// ticked again since. `before` is how often they had been unticked then, while they are ticked.
-fn newly_ticked(before: &mut Option<u64>, ticked: bool) -> bool {
-    let now = ticked.then(others_forgotten);
-    std::mem::replace(before, now) != now && ticked
+/// ticked again since. Each is how often they had been unticked by then, and none while they
+/// aren't ticked.
+fn newly_ticked(before: &mut Option<u64>, now: Option<u64>) -> bool {
+    std::mem::replace(before, now) != now && now.is_some()
 }
 
 /// Whether a look that begins now goes on: not once anything was stopped, even if it was resumed
