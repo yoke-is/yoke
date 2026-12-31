@@ -19,7 +19,7 @@ const commit = (file, text) => {
 const run = (head, more = {}) => {
   const out = join(dir, "out");
   writeFileSync(out, "");
-  const r = spawnSync("bash", [script], { cwd: clone, encoding: "utf8", env: { ...env, PR: "7", HEAD_SHA: head, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: join(dir, "summary"), RUNNER_TEMP: dir, ...more } });
+  const r = spawnSync("bash", [script], { cwd: clone, encoding: "utf8", env: { ...env, PR: "7", HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: join(dir, "summary"), ...more } });
   return { status: r.status, said: r.stdout, out: readFileSync(out, "utf8") };
 };
 
@@ -73,15 +73,6 @@ describe("queue-check-merge.sh", () => {
     expect(r.said).toContain(`#7 is now at ${now}, not ${old}.`);
   });
 
-  it("runs no fork's code when started by hand, and does on the pull request's own run", () => {
-    const head = pullRequest("mine.txt", "mine\n");
-    git(origin, "branch", "-qD", "change");
-    const byHand = run(head);
-    expect(byHand.status).toBe(1);
-    expect(byHand.said).toContain("comes from a fork");
-    expect(run(head, { GITHUB_EVENT_NAME: "pull_request" }).status).toBe(0);
-  });
-
   it("refuses a number or a commit that isn't one", () => {
     const head = pullRequest("mine.txt", "mine\n");
     expect(run(head, { PR: "7/merge" }).said).toContain("pr must be");
@@ -92,16 +83,20 @@ describe("queue-check-merge.sh", () => {
 describe("queue-check.yml", () => {
   const code = readFileSync(".github/workflows/queue-check.yml", "utf8").replace(/^\s*#.*$/gm, "");
 
-  it("runs unlanded code with nothing to steal: no secret, a read-only token, GitHub's own machine, no saved cache", () => {
+  it("runs unlanded code with nothing to steal: no secret, a read-only token, GitHub's own machine, no cache of main's", () => {
     expect(code).not.toMatch(/pull_request_target|secrets|github\.token|self-hosted/);
     expect(code.match(/runs-on:.*/g)).toEqual(["runs-on: ubuntu-latest"]);
     expect(code.match(/permissions:\n(?: .*\n)+/g)).toEqual(["permissions:\n  contents: read\n"]);
     expect(code).toContain("persist-credentials: false");
     expect(code.match(/uses: .*/g)).toEqual(["uses: actions/checkout@v4", "uses: actions/setup-node@v4", "uses: actions/cache/restore@v4"]);
-    expect(code).not.toMatch(/^\s*cache:/m);
+    // Any other event would run on main, or with main's secrets.
+    expect(code).toMatch(/\non:\n\s*pull_request:\n\s*types: \[labeled\]\n\s*run-name:/);
+    expect(code).toContain("if: github.event.label.name == 'queue-check'");
   });
 
-  it("passes what it was started with to scripts only through the environment", () => {
-    for (const line of code.split("\n").filter((l) => /\brun:/.test(l))) expect(line).not.toContain("${{");
+  it("puts no value from the pull request in a script, in one line or a block", () => {
+    const lines = code.split("\n").filter((l) => l.includes("${{"));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).toMatch(/^\s*(run-name|group|PR|HEAD_SHA|MAIN|key|restore-keys|if): /);
   });
 });

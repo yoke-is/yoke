@@ -1,7 +1,7 @@
 #!/bin/bash
 # Check out current main with pull request PR merged in at HEAD_SHA, for queue-check.yml, and write
-# that main's commit to GITHUB_OUTPUT. Exits 1, with the reason, when the two conflict, when the pull
-# request has moved off HEAD_SHA, or when its head is on no branch of this repository.
+# that main's commit to GITHUB_OUTPUT. Exits 1, with the reason, when the two conflict or when the
+# pull request has moved off HEAD_SHA, as it can have by the time a run is started again.
 set -euo pipefail
 
 say() { # the reason, as the run's own error and on its summary page
@@ -18,13 +18,6 @@ main() {
   git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main "+refs/pull/$PR/head:refs/queue-check/head"
   now=$(git rev-parse refs/queue-check/head)
   [ "$now" = "$HEAD_SHA" ] || say "#$PR is now at $now, not $HEAD_SHA."
-  # A run started by hand has main's caches within reach, so it takes only code that someone who
-  # can push here has pushed. A fork's pull request still runs its own CI.
-  if [ "${GITHUB_EVENT_NAME:-}" != pull_request ]; then
-    git ls-remote --heads origin > "${RUNNER_TEMP:-/tmp}/queue-check-heads"
-    grep -q "^$HEAD_SHA"$'\t' "${RUNNER_TEMP:-/tmp}/queue-check-heads" ||
-      say "#$PR's head is on no branch of this repository, so it comes from a fork. This check doesn't run a fork's code."
-  fi
   main=$(git rev-parse refs/remotes/origin/main)
   git checkout --quiet --detach "$main"
   if ! git -c user.name=queue-check -c user.email=queue-check@localhost merge --quiet --no-edit "$HEAD_SHA"; then
