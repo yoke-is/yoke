@@ -284,7 +284,7 @@ Sections 3 (values, and what is on screen), 4 (when Yoke may say it) and 5. In `
 ```rust
 // 2b
 key_asks(id) -> Vec<AskView>                                   // Open asks, with the facts of section 3
-key_ask_save(ask, shown: Shown, value) -> Saved { same: bool } // Shown { key, preview, replaces }
+key_ask_save(ask, shown: Shown, value) -> Changed { names, same, recorded } // Shown { key, preview, replaces }
 key_ask_decline(ask)
 // 2a
 Ready::key_names(&self) -> Vec<String>                         // the keys in the upload

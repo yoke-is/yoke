@@ -15,6 +15,7 @@ use std::sync::Mutex;
 const MAX_BYTES: usize = 5 * 1024;
 const LOG: &str = "worker-keys.jsonl";
 const UNREADABLE: &str = "Couldn't read this Worker's keys from the Keychain.";
+pub const NOT_AS_SHOWN: &str = "This changed while the box was open. Check it and save again.";
 const UNSAVED: &str = "Couldn't save this Worker's keys to the Keychain.";
 
 /// A project's item is read, changed and written one at a time.
@@ -160,6 +161,16 @@ pub fn names(id: &str) -> Result<Vec<String>, String> {
     Ok(read(id)?.names())
 }
 
+/// What a change to a preview's keys did, for the owner's window alone.
+#[derive(serde::Serialize)]
+pub struct Changed {
+    pub names: Vec<String>,
+    /// The key saved is the one it had. Never logged, nor told to an agent.
+    pub same: bool,
+    /// Whether an agent's ask for the key was marked.
+    pub recorded: bool,
+}
+
 /// Save `value` as preview `id`'s key `name`, replacing the one it had. The Worker gets it with
 /// the next deploy.
 pub fn set(
@@ -169,6 +180,18 @@ pub fn set(
     value: &str,
     by: Option<String>,
 ) -> Result<Vec<String>, String> {
+    set_as_shown(store, id, name, value, by, None).map(|done| done.names)
+}
+
+/// `set`, refused when `replaces` was shown and isn't whether there is a key to replace.
+pub fn set_as_shown(
+    store: &Store,
+    id: &str,
+    name: &str,
+    value: &str,
+    by: Option<String>,
+    replaces: Option<bool>,
+) -> Result<Changed, String> {
     if !crate::worker_deploy::identifier(name) {
         return Err("Name a key with letters, digits and underscores, starting with a letter or underscore, as the Worker's code reads it (API_KEY).".into());
     }
@@ -183,7 +206,7 @@ pub fn set(
     if shows(value, name) {
         return Err("The name holds part of the key. Give it a name that doesn't.".into());
     }
-    change(store, id, name, Some(value.to_string()), by)
+    change(store, id, name, Some(value.to_string()), by, replaces)
 }
 
 /// Delete preview `id`'s key `name` from this Mac. The live Worker keeps it until the next deploy.
@@ -193,7 +216,7 @@ pub fn remove(
     name: &str,
     by: Option<String>,
 ) -> Result<Vec<String>, String> {
-    change(store, id, name, None, by)
+    change(store, id, name, None, by, None).map(|done| done.names)
 }
 
 fn change(
@@ -202,7 +225,8 @@ fn change(
     name: &str,
     value: Option<String>,
     by: Option<String>,
-) -> Result<Vec<String>, String> {
+    replaces: Option<bool>,
+) -> Result<Changed, String> {
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let project = project_of(id);
     // Asked under the lock `forget_project` takes, so a key never outlives its project.
@@ -211,11 +235,16 @@ fn change(
         .map_err(|_| "This project was removed from Yoke, so its keys weren't changed.")?;
     let mut all = load(project)?;
     let keys = all.entry(id.to_string()).or_default();
+    if replaces.is_some_and(|shown| shown != keys.contains_key(name)) {
+        return Err(NOT_AS_SHOWN.into());
+    }
     let adding = value.is_some();
+    let same = adding && keys.get(name) == value.as_ref();
     let had = match value {
         Some(value) => keys.insert(name.to_string(), value),
         None => keys.remove(name),
     };
+    let names = keys.keys().cloned().collect();
     let (action, undo) = match (adding, had.is_some()) {
         (true, false) => ("added", "remove the key, then deploy again"),
         (true, true) => (
@@ -227,9 +256,14 @@ fn change(
             "add the key again, then deploy again; Yoke keeps no copy of it",
         ),
         // Nothing to remove.
-        (false, false) => return Ok(keys.keys().cloned().collect()),
+        (false, false) => {
+            return Ok(Changed {
+                names,
+                same,
+                recorded: false,
+            })
+        }
     };
-    let names = keys.keys().cloned().collect();
     all.retain(|_, keys| !keys.is_empty());
     save(project, &all)?;
     let line = serde_json::json!({
@@ -247,8 +281,12 @@ fn change(
         save(project, &all)?;
         return Err("Couldn't write the log of key changes, so nothing was changed.".into());
     }
-    crate::key_asks::key_changed(store, id, name, !adding);
-    Ok(names)
+    // The key is changed either way. An ask that couldn't be marked stays as it was.
+    Ok(Changed {
+        names,
+        same,
+        recorded: crate::key_asks::key_changed(store, id, name, !adding),
+    })
 }
 
 fn log(store: &Store, line: &serde_json::Value) -> std::io::Result<()> {

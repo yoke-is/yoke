@@ -1560,6 +1560,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_builder_index",
     "set_builder_index_account",
     // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    // An agent's ask for one is answered here too. Telling the agent waits for Resume.
+    "key_ask_decline",
+    "key_ask_save",
+    "key_asks",
     "worker_key_remove",
     "worker_key_set",
     "worker_keys",

@@ -258,6 +258,9 @@ const HOST_ONLY: &[&str] = &[
     "idea_undo",
     "ideas_list",
     "install_knightwatch",
+    "key_ask_decline",
+    "key_ask_save",
+    "key_asks",
     "knightwatch_pulls",
     "knightwatch_review",
     "knightwatch_settings",
@@ -3075,6 +3078,35 @@ async fn worker_key_remove(b: State<'_, Bridge>, id: String, name: String) -> R<
     blocking(&b, move |b| {
         on_its_mac(b.store(), &id)?;
         worker_keys::remove(b.store(), &id, &name, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// What agents of project `id` ask a key for, for the owner to answer.
+#[tauri::command]
+async fn key_asks(b: State<'_, Bridge>, id: String) -> R<Vec<key_asks::View>> {
+    blocking(&b, move |b| Ok(key_asks::views(b.store(), &id)?)).await
+}
+
+/// Save the key the owner pasted for `ask`, if all is as `shown`. The next deploy sends it.
+#[tauri::command]
+async fn key_ask_save(
+    b: State<'_, Bridge>,
+    ask: String,
+    shown: key_asks::Shown,
+    value: String,
+) -> R<worker_keys::Changed> {
+    blocking(&b, move |b| {
+        key_asks::save_key(b.store(), &ask, &shown, &value, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// Not now: `ask` ends, and its agent can't ask again for a day.
+#[tauri::command]
+async fn key_ask_decline(b: State<'_, Bridge>, ask: String) -> R<()> {
+    blocking(&b, move |b| {
+        key_asks::decline(b.store(), &ask).map_err(failed)
     })
     .await
 }
@@ -11974,6 +12006,9 @@ pub fn run() {
             site_deploy_state,
             site_product_plan,
             site_access_set,
+            key_ask_decline,
+            key_ask_save,
+            key_asks,
             worker_key_remove,
             worker_key_set,
             worker_keys,
@@ -15537,6 +15572,267 @@ mod tests {
         assert_eq!(crate::worker_keys::names(&it.id).unwrap(), ["API_KEY"]);
         // Nor does it stop a deploy.
         it.deploys();
+    }
+
+    impl AskedDeploy {
+        /// What the window reads of the asks that wait.
+        fn views(&self) -> Vec<serde_json::Value> {
+            let views = crate::key_asks::views(&self.store(), &self.id).unwrap();
+            let json = |v| serde_json::to_value(v).unwrap();
+            views.into_iter().map(json).collect()
+        }
+
+        /// Saves `value` for the first ask, with the box showing what it is given.
+        fn answer(
+            &self,
+            shown: (&str, &str, bool),
+            value: &str,
+        ) -> Result<crate::worker_keys::Changed, String> {
+            let (key, preview, replaces) = shown;
+            let shown = serde_json::json!({ "key": key, "preview": preview, "replaces": replaces });
+            let shown = serde_json::from_value(shown).unwrap();
+            let ask = self.first();
+            crate::key_asks::save_key(&self.store(), &ask, &shown, value, None)
+        }
+
+        fn first(&self) -> String {
+            self.kept()[0]["id"].as_str().unwrap().into()
+        }
+
+        /// The API_KEY kept for the project's own preview.
+        fn key(&self) -> Option<String> {
+            crate::worker_keys::read(&self.id)
+                .unwrap()
+                .0
+                .remove("API_KEY")
+        }
+    }
+
+    #[test]
+    fn the_window_gets_each_waiting_ask_with_what_yoke_knows_of_its_app() {
+        let it = AskedDeploy::new();
+        let admin = it.admin();
+        it.ask("API_KEY", Some("Admin"), crate::key_asks::time());
+        crate::worker_keys::vault::set(
+            &it.id,
+            serde_json::json!({ &admin: { "API_KEY": MADE_UP_KEY } })
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let [own, product] = &it.views()[..] else {
+            panic!("two asks wait")
+        };
+        assert_eq!([&own["app"], &product["app"]], ["P", "Admin"]);
+        assert_eq!(own["preview"], *it.id);
+        assert!(own["url"].is_null());
+        assert_eq!(product["url"], "https://admin.example");
+        assert_eq!([&own["replaces"], &product["replaces"]], [false, true]);
+        assert_eq!([&own["from"], &own["service"]], ["Fern", "Stripe"]);
+        assert!(!product.to_string().contains("zqxv"));
+        // A Keychain that can't be read: the box says so, and nothing is saved.
+        crate::worker_keys::vault::set(&it.id, b"torn").unwrap();
+        assert!(it.views()[0]["replaces"].is_null());
+        assert!(it.answer(("API_KEY", &it.id, false), MADE_UP_KEY).is_err());
+        crate::worker_keys::vault::delete(&it.id).unwrap();
+        // An answered one doesn't wait any more.
+        it.answer(("API_KEY", &it.id, false), MADE_UP_KEY).unwrap();
+        assert_eq!(it.views().len(), 1);
+    }
+
+    #[test]
+    fn save_and_not_now_each_answer_an_ask_once() {
+        let it = AskedDeploy::new();
+        let shown = ("API_KEY", it.id.as_str(), false);
+        let done = it.answer(shown, " zqxv line 1\nline 2\n").unwrap();
+        assert!(done.recorded && !done.same);
+        assert_eq!(it.states(), ["API_KEY saved"]);
+        assert_eq!(it.key().unwrap(), "zqxv line 1\nline 2");
+        let decline = |it: &AskedDeploy| crate::key_asks::decline(&it.store(), &it.first());
+        let answered = "This request was already answered.";
+        let again = it.answer(("API_KEY", &it.id, true), MADE_UP_KEY);
+        assert_eq!(again.err().unwrap(), answered);
+        assert_eq!(decline(&it).unwrap_err(), answered);
+        assert_eq!(it.key().unwrap(), "zqxv line 1\nline 2");
+        let it = AskedDeploy::new();
+        decline(&it).unwrap();
+        assert_eq!(it.states(), ["API_KEY declined"]);
+        let late = it.answer(("API_KEY", &it.id, false), MADE_UP_KEY);
+        assert_eq!(late.err().unwrap(), answered);
+        assert_eq!(it.key(), None);
+    }
+
+    #[test]
+    fn a_save_is_refused_when_it_isnt_what_the_box_showed() {
+        let it = AskedDeploy::new();
+        let admin = it.admin();
+        let refused = |key: &str, preview: &str, replaces: bool| {
+            let said = it.answer((key, preview, replaces), MADE_UP_KEY).err();
+            let words = "This changed while the box was open. Check it and save again.";
+            assert_eq!(said.as_deref(), Some(words), "{key} {preview} {replaces}");
+            assert_eq!(it.states(), ["API_KEY open"]);
+        };
+        refused("OTHER_KEY", &it.id, false);
+        refused("API_KEY", &admin, false);
+        refused("API_KEY", &it.id, true);
+        assert_eq!(crate::worker_keys::vault::get(&it.id), Ok(None));
+        // As when Yoke quit once the key was in the Keychain: the same key again answers it.
+        let item = serde_json::json!({ &it.id: { "API_KEY": MADE_UP_KEY } });
+        crate::worker_keys::vault::set(&it.id, item.to_string().as_bytes()).unwrap();
+        refused("API_KEY", &it.id, false);
+        let done = it.answer(("API_KEY", &it.id, true), MADE_UP_KEY).unwrap();
+        assert!(done.recorded && done.same);
+    }
+
+    #[test]
+    fn an_ask_that_ended_with_the_box_open_takes_no_key_and_says_why() {
+        const WEEK: u64 = 7 * 24 * 60 * 60;
+        type End = dyn Fn(&AskedDeploy, &str);
+        let down = |it: &AskedDeploy, id: &str| {
+            let down = crate::site_deploy::Outcome::TakenDown;
+            crate::site_deploy::log(&it.store(), id, "take_down", &down, 2);
+        };
+        let moved = |it: &AskedDeploy, _: &str| {
+            let file = it.store().dir().join("projects.json");
+            let list = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, list.replace("\"local\"", "\"imac\"")).unwrap();
+        };
+        let forgotten = |it: &AskedDeploy, _: &str| it.store().remove_project(&it.id).unwrap();
+        let late = |it: &AskedDeploy, _: &str| {
+            let file = it.store().dir().join("key-asks.json");
+            let mut asks = it.kept();
+            for ask in &mut asks {
+                ask["since"] = (crate::key_asks::time() - WEEK).into();
+            }
+            std::fs::write(file, serde_json::to_vec(&asks).unwrap()).unwrap();
+        };
+        let ends: [(&str, &End, &str); 4] = [
+            ("taken down", &down, "This request ended"),
+            ("on another Mac", &moved, "This request ended"),
+            ("forgotten", &forgotten, "This request is gone"),
+            ("a week later", &late, "This request ended"),
+        ];
+        for (case, end, why) in ends {
+            let it = AskedDeploy::new();
+            let admin = it.admin();
+            let ask = it.ask("API_KEY", Some("Admin"), crate::key_asks::time());
+            let shown =
+                serde_json::json!({ "key": "API_KEY", "preview": admin, "replaces": false });
+            let shown = serde_json::from_value(shown).unwrap();
+            end(&it, &admin);
+            let save = crate::key_asks::save_key(&it.store(), &ask.id, &shown, MADE_UP_KEY, None);
+            let not_now = crate::key_asks::decline(&it.store(), &ask.id);
+            for said in [save.err(), not_now.err()] {
+                assert!(said.is_some_and(|s| s.starts_with(why)), "{case}");
+            }
+            assert_eq!(crate::worker_keys::vault::get(&it.id), Ok(None), "{case}");
+            // A project that isn't here has no asks to read either.
+            let gone = ["on another Mac", "forgotten"].contains(&case);
+            let views = crate::key_asks::views(&it.store(), &it.id);
+            assert_eq!(views.is_err(), gone, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_value_keys_wont_take_leaves_the_ask_open_and_isnt_repeated() {
+        let it = AskedDeploy::new();
+        let long = "zqxv".repeat(1281);
+        for value in ["", " \n ", long.as_str()] {
+            let said = it.answer(("API_KEY", &it.id, false), value).err();
+            assert!(said.is_some_and(|s| !s.contains("zqxv")));
+            assert_eq!(it.states(), ["API_KEY open"]);
+        }
+        // Part of the key is in its name, which is logged and shown.
+        let ask = it.ask("ZQXV_MADE_UP_NAME", None, crate::key_asks::time());
+        let shown = serde_json::json!({ "key": ask.key, "preview": it.id, "replaces": false });
+        let shown = serde_json::from_value(shown).unwrap();
+        let said =
+            crate::key_asks::save_key(&it.store(), &ask.id, &shown, "ZQXV_MADE_UP", None).err();
+        assert!(said.is_some_and(|s| !s.contains("ZQXV")));
+        assert_eq!(it.states(), ["API_KEY open", "ZQXV_MADE_UP_NAME open"]);
+    }
+
+    #[test]
+    fn saving_the_same_key_leaves_the_same_files_as_a_new_one() {
+        /// Every file Yoke wrote, by its place, without its times and ids.
+        fn files(dir: &std::path::Path, it: &AskedDeploy) -> Vec<(String, String)> {
+            let ids = [
+                (it.rig.dir.path().to_string_lossy().into_owned(), "RIG"),
+                (it.folder.path().to_string_lossy().into_owned(), "FOLDER"),
+                (it.id.clone(), "PROJECT"),
+                (it.first(), "ASK"),
+            ];
+            let times = regex::Regex::new(r"\d{10,}|\d{4}-\d\d-\d\dT[\d:.]+").unwrap();
+            let plain = |text: String| {
+                let named = |text: String, (id, name): &(String, &str)| text.replace(id, name);
+                times
+                    .replace_all(&ids.iter().fold(text, named), "TIME")
+                    .into_owned()
+            };
+            let mut all = Vec::new();
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    all.extend(files(&path, it));
+                } else {
+                    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into();
+                    all.push((plain(path.to_string_lossy().into()), plain(text)));
+                }
+            }
+            all.sort();
+            all
+        }
+        let after = |value: &str| {
+            let it = AskedDeploy::new();
+            let item = serde_json::json!({ &it.id: { "API_KEY": MADE_UP_KEY } });
+            crate::worker_keys::vault::set(&it.id, item.to_string().as_bytes()).unwrap();
+            let done = it.answer(("API_KEY", &it.id, true), value).unwrap();
+            assert!(done.recorded);
+            assert_eq!(it.states(), ["API_KEY saved"]);
+            assert_eq!(it.key().unwrap(), value.trim());
+            (done.same, files(it.rig.dir.path(), &it))
+        };
+        let (same, files_same) = after(&format!(" {MADE_UP_KEY}\n"));
+        let (new, files_new) = after("zqxv_made_up_key_2");
+        assert!(same && !new);
+        assert_eq!(files_same, files_new);
+        for name in ["key-asks.json", "worker-keys.jsonl"] {
+            assert!(files_new.iter().any(|(at, _)| at.ends_with(name)), "{name}");
+        }
+        assert!(!format!("{files_new:?}").contains("zqxv"));
+    }
+
+    #[test]
+    fn a_key_saved_when_its_ask_cant_be_written_says_so_and_can_be_saved_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let it = AskedDeploy::new();
+        // Starts the log of key changes, which is only added to from here on.
+        it.set(&it.id, "OTHER", MADE_UP_KEY);
+        let dir = it.store().dir().to_owned();
+        let mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        let done = it.answer(("API_KEY", &it.id, false), MADE_UP_KEY);
+        mode(0o700);
+        assert!(!done.unwrap().recorded);
+        assert_eq!(it.key().unwrap(), MADE_UP_KEY);
+        assert_eq!(it.states(), ["API_KEY open"]);
+        let done = it.answer(("API_KEY", &it.id, true), MADE_UP_KEY).unwrap();
+        assert!(done.recorded);
+        assert_eq!(it.states(), ["API_KEY saved"]);
+    }
+
+    #[test]
+    fn only_the_owners_window_answers_an_ask_and_does_while_everything_is_stopped() {
+        use crate::guest::Mode;
+        for cmd in ["key_asks", "key_ask_save", "key_ask_decline"] {
+            for mode in [Mode::Guest, Mode::Fresh] {
+                let refused = super::mode_refusal(mode, cmd, || false).unwrap();
+                assert_eq!(refused.kind, "host_only", "{cmd}");
+            }
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
     }
 
     #[test]

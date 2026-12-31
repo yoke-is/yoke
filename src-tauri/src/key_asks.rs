@@ -8,6 +8,7 @@ use crate::redact::is_invisible;
 use crate::secrets;
 use crate::site_deploy::{self, project_of};
 use crate::store::{new_id, read_json, write_json, Project, Store};
+use crate::worker_keys::{self, Changed};
 use crate::{limit_move, worker_deploy};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -215,6 +216,88 @@ fn advance(store: &Store, now: u64, to: impl Fn(&mut Ask) -> Option<State>) -> i
         save(store, all, now)?;
     }
     Ok(moved)
+}
+
+/// An open ask with what Yoke itself knows of its app, for the owner's window.
+#[derive(Serialize)]
+pub struct View {
+    #[serde(flatten)]
+    ask: Ask,
+    app: String,
+    /// Where the app is up.
+    url: Option<String>,
+    /// Whether the app has a key with this name. None when the Keychain can't be read.
+    replaces: Option<bool>,
+}
+
+/// `project`'s asks that wait for the owner.
+pub fn views(store: &Store, project: &str) -> io::Result<Vec<View>> {
+    let elsewhere = || io::Error::other("Answer from the project's Mac.");
+    let name = here(store, project)?.ok_or_else(elsewhere)?.name;
+    let mut asks = current(store, project, time())?;
+    asks.retain(|a| a.state == State::Open);
+    let view = |ask: Ask| {
+        let live = site_deploy::read_live_deploy(store, &ask.preview)?;
+        let names = worker_keys::names(&ask.preview).ok();
+        Ok(View {
+            url: live.as_ref().and_then(|e| e.url.clone()),
+            app: live
+                .and_then(|e| e.product)
+                .map_or(name.clone(), |p| p.name),
+            replaces: names.map(|n| n.contains(&ask.key)),
+            ask,
+        })
+    };
+    asks.into_iter().map(view).collect()
+}
+
+/// What the box showed when the owner pressed Save.
+#[derive(Deserialize)]
+pub struct Shown {
+    key: String,
+    preview: String,
+    replaces: bool,
+}
+
+/// Save `value` as the key ask `id` is for, if all is still as the box showed it.
+pub fn save_key(
+    store: &Store,
+    id: &str,
+    shown: &Shown,
+    value: &str,
+    by: Option<String>,
+) -> Result<Changed, String> {
+    let ask = open(store, id)?;
+    if (&ask.key, &ask.preview) != (&shown.key, &shown.preview) {
+        return Err(worker_keys::NOT_AS_SHOWN.into());
+    }
+    let replaces = Some(shown.replaces);
+    worker_keys::set_as_shown(store, &ask.preview, &ask.key, value, by, replaces)
+}
+
+/// The owner chose Not now.
+pub fn decline(store: &Store, id: &str) -> Result<(), String> {
+    open(store, id)?;
+    match settle(store, id, State::Open, State::Declined, time()) {
+        Ok(true) => Ok(()),
+        _ => Err("Couldn't record Not now. Try again.".into()),
+    }
+}
+
+/// Ask `id` while it waits for the owner, or why it doesn't.
+fn open(store: &Store, id: &str) -> Result<Ask, String> {
+    let _changing = changing();
+    let unread = |_| "Couldn't read what agents asked for. Try again.";
+    let mut all = load(store).map_err(unread)?.into_iter();
+    let gone = "This request is gone. Its project may have been removed from Yoke.";
+    let ask = all.find(|a| a.id == id).ok_or(gone)?;
+    if ask.state != State::Open {
+        return Err("This request was already answered.".into());
+    }
+    if !waiting(store, &ask, time()).map_err(unread)? {
+        return Err("This request ended: 7 days passed, the app was taken down, or its project isn't on this Mac.".into());
+    }
+    Ok(ask)
 }
 
 /// Preview `preview`'s key `key` was saved or, with `removed`, deleted. Whether its ask was marked.
