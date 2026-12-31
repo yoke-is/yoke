@@ -26,7 +26,9 @@ async function run(name, engine) {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(mock.href);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+    await page.waitForFunction(() => window.__app.loaded);
     await page.evaluate(async () => {
       const app = await import('/src/app.ts');
       app.setView('chat');
@@ -99,7 +101,7 @@ async function run(name, engine) {
 
     // Drawn inside a dialog, an Ask window or a picture keeps its own look, not the dialog's.
     const restyled = await page.evaluate(async () => {
-      await Promise.all(['confirmDialog', 'projectRegistry', 'secretShare'].map((f) => import(`/src/components/${f}.css`)));
+      await Promise.all(['confirmDialog', 'projectDialog', 'secretShare'].map((f) => import(`/src/components/${f}.css`)));
       const props = ['color', 'fontSize', 'fontWeight', 'marginTop', 'marginRight', 'marginBottom', 'paddingTop', 'borderTopWidth', 'opacity', 'cursor', 'display'];
       const look = (dialogClass, layer) => {
         const dialog = Object.assign(document.createElement(dialogClass ? 'dialog' : 'div'), { className: dialogClass });
@@ -118,7 +120,7 @@ async function run(name, engine) {
       const wrong = [];
       for (const layer of ['yk-pop', 'image-scrim']) {
         const own = look('', layer);
-        for (const d of ['confirm-dialog', 'join-name', 'project-registry', 'secret-share-dialog']) {
+        for (const d of ['confirm-dialog', 'join-name', 'project-dialog', 'secret-share-dialog']) {
           look(d, layer).forEach((l, i) => { if (l !== own[i]) wrong.push(`${layer} in ${d}: ${l} | alone: ${own[i]}`); });
         }
       }

@@ -38,10 +38,13 @@
 .yk-pop .vc-row { flex-wrap: nowrap; }
 
 /* A native text selection keeps its highlight; only its explicit Ask button sends it. */
-.yk-copy { position: fixed; z-index: 61; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 16px); padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 16px rgb(var(--shade) / 0.14); font-size: 12px; user-select: none; -webkit-user-select: none; }
+.yk-copy { position: fixed; z-index: 61; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; max-width: calc(100vw - 16px); padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 16px rgb(var(--shade) / 0.14); font-size: 12px; user-select: none; -webkit-user-select: none; }
 .yk-copy-status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--ink); }
 .yk-copy-ask, .yk-copy-retry { padding: 5px 8px; border-radius: 4px; background: var(--ink); color: var(--white); white-space: nowrap; }
-.yk-copy-ask:hover, .yk-copy-retry:hover { background: var(--ink-2); }
+.yk-copy-ask:hover:not(:disabled), .yk-copy-retry:hover { background: var(--ink-2); }
+.yk-copy-ask:disabled { opacity: 0.55; cursor: default; }
+/* Why the words can't be asked about, on a line under the button and no wider than its row. */
+.yk-copy-why { flex: none; width: 0; min-width: 100%; margin: 0; color: var(--muted); line-height: 1.4; }
 .yk-quote-reply { position: fixed; z-index: 61; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); box-shadow: 0 2px 8px rgb(var(--shade) / 0.12); user-select: none; -webkit-user-select: none; }
 .yk-quote-reply:hover { background: var(--side); }
 

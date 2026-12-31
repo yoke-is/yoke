@@ -14,6 +14,8 @@ vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element, _x: number, _y: number, altKey = false) => Boolean(target.closest(altKey ? ".plain" : ".plain, .beside")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
+const quote = vi.fn((..._args: unknown[]) => {});
+vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 beforeEach(() => {
   ask.mockClear();
   view.mockClear();
@@ -93,7 +95,17 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce(180);
   (actions as unknown as { video: () => void }).video();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
-  document.querySelector(".screen-video-bar")?.remove();
+  // Stop ends its one-second poll, which would otherwise outlive this test and call the reset mock.
+  const press = (name: string) => vi.waitFor(() => {
+    const control = document.querySelector<HTMLButtonElement>(`.screen-video-${name}`);
+    expect(control).not.toBeNull();
+    control!.click();
+  });
+  app.call.mockResolvedValue(null);
+  await press("stop");
+  await press("close");
+  expect(app.call).toHaveBeenCalledWith("screen_video_stop");
+  expect(document.querySelector(".screen-video-bar")).toBeNull();
 });
 
 it("a drag beside words draws no box, and one with Option held does", async () => {
@@ -389,6 +401,47 @@ it("offers no message made of words selected in a row only the host sees, alone 
   chat.threads.delete("p");
 });
 
+it("says why selected words can't be asked about, and nothing when they can", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const p = document.createElement("p");
+  p.className = "plain";
+  p.textContent = "Some words";
+  document.body.append(p);
+  const select = () => {
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const button = document.querySelector<HTMLButtonElement>(".yk-copy-ask")!;
+    const why = document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent ?? null;
+    const shown = [button.disabled, why, document.querySelectorAll(".yk-copy-why").length];
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return shown;
+  };
+  expect(select()).toEqual([false, null, 0]);
+  p.dataset.hostOnly = "";
+  expect(select()).toEqual([true, "Only you see some of this, so it can't go in a message", 1]);
+  delete p.dataset.hostOnly;
+  app.state.selected = "none";
+  try {
+    expect(select()).toEqual([true, "Open a project to ask about this", 1]);
+  } finally {
+    app.state.selected = "p";
+  }
+  // This Mac hosts projects and has joined this one: Yoke knows only the panes marked as the project's.
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(select()).toEqual([true, "Yoke can't tell if this is from the project, so it can't go in a message", 1]);
+    p.dataset.askProject = "p";
+    expect(select()).toEqual([false, null, 0]);
+  } finally {
+    app.state.joined = [];
+  }
+});
+
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
   const { collect } = await import("./gesture");
   const main = document.createElement("main");
@@ -491,6 +544,47 @@ it("Esc cancels a box drag at any point, from the press on: the box goes and not
   expect(ask).not.toHaveBeenCalled();
 });
 
+it("a right-click during a drag ends it, whether or not the release still comes", async () => {
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "under the box" });
+  document.body.append(blank);
+  const clicked = vi.fn();
+  blank.addEventListener("click", clicked);
+  const send = (type: string, at: number, button = 0) => {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX: at, clientY: at });
+    blank.dispatchEvent(e);
+    return e;
+  };
+  const drawn = () => [document.querySelectorAll(".yk-box").length, document.documentElement.className];
+  // WebKit's menu takes the release; Chromium still sends it.
+  for (const released of [false, true]) {
+    send("pointerdown", 205);
+    send("pointermove", 280);
+    expect(drawn()).toEqual([1, "yk-dragging"]);
+    expect(send("contextmenu", 280, 2).defaultPrevented).toBe(false);
+    expect(drawn()).toEqual([0, ""]);
+    if (released) for (const type of ["pointerup", "click"]) send(type, 280);
+    send("pointermove", 300);
+    expect(drawn()).toEqual([0, ""]);
+  }
+  // Pressed, and not yet moved far enough for a box: moving on draws none.
+  send("pointerdown", 205);
+  send("contextmenu", 205, 2);
+  send("pointermove", 280);
+  expect(drawn()).toEqual([0, ""]);
+  await new Promise((r) => setTimeout(r, 5));
+  expect([app.call.mock.calls.length, view.mock.calls.length, clicked.mock.calls.length]).toEqual([0, 0, 0]);
+  // A right-click by itself holds back no later click.
+  send("pointerdown", 205, 2);
+  send("contextmenu", 205, 2);
+  send("pointerup", 205, 2);
+  send("click", 205);
+  expect(clicked).toHaveBeenCalledTimes(1);
+  // And the next drag takes its picture.
+  for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) send(type, at);
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+});
+
 it("discards a pending screenshot when Escape ends the selection", async () => {
   await installed();
   let reply!: (data: string) => void;
@@ -530,4 +624,27 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
+});
+
+it("Reply quoting this says which of the thread's messages the words are from", async () => {
+  await installed();
+  const message = document.createElement("div");
+  message.className = "msg";
+  message.dataset.msg = "m1#2";
+  const words = document.createElement("p");
+  words.className = "plain";
+  words.textContent = "I decided to ship Friday";
+  message.append(words);
+  document.body.append(message);
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+  for (const type of ["pointerdown", "mousedown"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
+  await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
 });
