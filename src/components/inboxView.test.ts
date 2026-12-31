@@ -16,7 +16,7 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
-const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), beadEpics: new Map(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
 vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),

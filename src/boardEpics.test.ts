@@ -19,7 +19,7 @@ describe("an epic's detail header", () => {
     expect(pill.querySelector(".pill-id")?.textContent).toBe("epic-kuok");
     expect(pill.querySelector("svg.epic-mark")).not.toBeNull();
     expect(pill.hasAttribute("data-epic-pill")).toBe(true);
-    expect(pill.title).toContain("yoke-kuok · Epic");
+    expect(pill.title).toContain("epic-kuok · Epic");
   });
 });
 
@@ -83,6 +83,14 @@ describe("the board's layout", () => {
     expect([...card.children].map((c) => c.className)).toEqual(["s", "why", "t"]);
   });
 
+  it("names each bar by its kind: an epic inside an epic is an epic", async () => {
+    const inner = { ...kids[0], id: "e-1.9", title: "The inner epic", issue_type: "epic" } as Bead;
+    const el = boardView(room, vi.fn(async () => [epic, kids[0], inner]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('.epic-card[data-epic="e-1"] .task-bar')).not.toBeNull());
+    const bars = [...el.querySelectorAll<HTMLElement>('.epic-card[data-epic="e-1"] .task-bar')];
+    expect(bars.map((b) => b.title).sort()).toEqual(["epic-1.9: The inner epic", "task-1.1: Make the button blue"]);
+  });
+
   it("marks an epic as one and draws its mini board, a placeholder for each empty column", async () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
@@ -106,7 +114,7 @@ describe("the board's layout", () => {
       ["status-col col-in_progress", 1, 0],
       ["status-col col-done", 2, 0],
     ]);
-    expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("e-1.1: Make the button blue");
+    expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("task-1.1: Make the button blue");
     // Its drawing is hidden from assistive tech, whose way in is the panel the card opens.
     expect(card.querySelector(".epic-board")!.getAttribute("aria-hidden")).toBe("true");
     expect(card.textContent).toContain("2 of 3 done");
@@ -160,7 +168,7 @@ describe("the board's layout", () => {
       expect(col.querySelectorAll(":scope > .pills > .task-id-pill")).toHaveLength(pills);
     }
     expect(pill.textContent).toContain("task-1.1");
-    expect(pill.title).toContain("Make the button blue");
+    expect(pill.title).toMatch(/^task-1\.1 · .*\nMake the button blue$/);
     expect(pill.querySelector(".pill-size")?.textContent).toBe("S");
     expect(pill.querySelector(".dot")).not.toBeNull();
     expect(pill.querySelector(".prio")).not.toBeNull();

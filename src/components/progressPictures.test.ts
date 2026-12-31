@@ -119,7 +119,7 @@ it("calls no agent working while the agents can't be listed, though their pictur
   await vi.advanceTimersByTimeAsync(15_000);
   const working = pill();
   const foot = () => panel().querySelector(".picture-foot")!.textContent;
-  expect(foot()).toContain("yoke-7");
+  expect(foot()).toContain("task-7");
   expect(panel().querySelector(".pictures-without")!.textContent).toContain("Birch");
   app.state.status.set("p", { kind: "not_running", message: "The swarm isn't running." });
   await vi.advanceTimersByTimeAsync(15_000);

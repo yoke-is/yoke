@@ -302,7 +302,7 @@ it("a pill whose task list can no longer be read says its details aren't there",
   await loadBeadIds("local");
   const { agentsPanel } = await import("./agentsPanel");
   const row = agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
-  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual(["yoke-a2", "Priority and size not read"]);
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual(["task-a2", "Priority and size not read"]);
 });
 
 /** The iMac's ph-1's reason for no task, and its pill, with `assignee` holding the one claim. */

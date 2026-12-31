@@ -17,7 +17,7 @@ const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const world = vi.hoisted(() => ({ beads: {} as Record<string, unknown[]>, comments: {} as Record<string, unknown[] | null>, hands: [] as string[], handled: vi.fn() }));
 vi.mock("../chat", () => ({
-  chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadMarks: new Map() },
+  chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadEpics: new Map(), beadMarks: new Map() },
   savedThread: () => undefined,
   writableAgents: () => new Set<string>(),
   notedBeads: (p: string) => world.beads[p] ?? [],

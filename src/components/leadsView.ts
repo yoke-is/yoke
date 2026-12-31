@@ -14,6 +14,7 @@ import { leads, setViewOf, viewOf, whoLine, type Card, type LeadsJob, type Statu
 import type { AgentState, Project } from "../logic";
 import { beadChip } from "./beadChip";
 import { openProjectTask } from "./chatTaskPanel";
+import { beadKind } from "./inboxKind";
 import { icon } from "./icons";
 import { ChevronRight } from "lucide";
 
@@ -52,7 +53,7 @@ function jobsOf(project: string): Read | undefined {
   return reads.get(project);
 }
 
-const label = (project: string, id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic ?? false);
+const label = (project: string, id: string) => beadLabel(id, beadKind(project, id) === "epic");
 
 // The Board assigns under the name the panel shows, so a task is the agent's under either name.
 const needsOf = (p: Project, shown: (a: AgentState) => string) => (a: AgentState): string => {

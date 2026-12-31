@@ -23,6 +23,7 @@ import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, show
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { beadKind } from "./inboxKind";
 import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
@@ -2099,9 +2100,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
   }
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
-  const marks = chat.beadMarks.get(t.to);
   const tasks = help ? [] : (chat.workFor.get(t.to)?.get(t.id) ?? []);
-  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
+  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, beadKind(t.to, id) === "epic")) : null;
   if (work) {
     const column = WORK_COLUMN[work.state];
     const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };

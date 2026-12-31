@@ -20,7 +20,7 @@ const world = vi.hoisted(() => ({
   held: [] as unknown[], red: false,
 }));
 vi.mock("../chat", () => ({
-  chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadMarks: new Map(), beadColumns: new Map(), beadNeedsYou: new Map(), beadPriority: new Map(), beadSizes: new Map() },
+  chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadEpics: new Map(), beadMarks: new Map(), beadColumns: new Map(), beadNeedsYou: new Map(), beadPriority: new Map(), beadSizes: new Map() },
   savedThread: (p: string) => world.threads.get(p),
   writableAgents: () => new Set<string>(),
   notedBeads: (p: string) => (p === "p" ? world.beads : []),

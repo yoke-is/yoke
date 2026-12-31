@@ -33,6 +33,28 @@ describe("bead pills in a reply", () => {
     clearChatTask();
   });
 
+  // One id each way a message may write it: the tracker's own, a task's, an epic's and a child's.
+  it.each([
+    ["yoke-6r31b", "task-6r31b"],
+    ["task-6r31b", "task-6r31b"],
+    ["yoke-760w", "epic-760w"],
+    ["epic-760w", "epic-760w"],
+    ["yoke-760w.1", "task-760w.1"],
+    ["task-760w.1", "task-760w.1"],
+  ])("a message that says %s shows a pill reading %s, on hover too", async (said, shown) => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    const kinds = { "yoke-6r31b": false, "yoke-760w": true, "yoke-760w.1": false };
+    chat.beadIds.set("p", new Set(Object.keys(kinds)));
+    chat.beadMarks.set("p", new Map(Object.entries(kinds).map(([id, epic]) => [id, { epic, color: "gray", words: "Backlog" }])));
+    chat.threads.set("p", [{ type: "sent", id: "m9", at: 1, text: `how is ${said} going?`, to: "p", label: "Concierge" }] as never);
+    const [pill, ...more] = chatView(p as never).querySelectorAll<HTMLElement>('[data-msg="m9"] .bubble .bead-pill');
+    expect(more).toEqual([]);
+    expect(pill.querySelector(".pill-id")!.textContent).toBe(shown);
+    expect(pill.title).toBe(`${shown} · Backlog · open task details`);
+  });
+
   it("shows a known id in a sent message as a pill too, beside an @mention", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

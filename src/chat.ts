@@ -14,7 +14,7 @@ import { threadPostError } from "./agentThreadLogic";
 import { inBrackets, isKitchenText, kitchenPlain } from "./kitchenWords";
 import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
-import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
+import { sizeOf, beadMark, citedMessages, columnOf, isEpic, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -72,6 +72,9 @@ export const chat = {
   onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
+  /** Which of those ids are epics. It never changes with what a bead is doing, so it stays when a
+   *  read fails, and pills go on reading epic-… or task-…. */
+  beadEpics: new Map<string, Set<string>>(),
   /** A reply verdict waits for its read; failure leaves absence unknown until a retry succeeds. */
   beadReadPending: new Set<string>(),
   /** By project, each message with a reply newer than the last read of the tasks, and its newest
@@ -273,7 +276,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     if (where && !transient) forgetList(where);
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
     // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
-    // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
+    // go plain rather than show it stale. Which ids are beads or epics and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
     for (const m of [chat.beadClaims, chat.beadOwners, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
@@ -346,6 +349,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     oldMarks?.size === marks.size &&
     [...marks].every(([id, m]) => JSON.stringify(oldMarks.get(id)) === JSON.stringify(m));
   chat.beadIds.set(projectId, new Set(byId.keys()));
+  chat.beadEpics.set(projectId, new Set(beads.filter(isEpic).map((b) => b.id)));
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);

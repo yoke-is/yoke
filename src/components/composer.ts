@@ -56,6 +56,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
+import { beadKind } from "./inboxKind";
 import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
@@ -138,8 +139,8 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const titles = new Map(notedBeads(pid).map((b) => [b.id, b.title]));
   const beads: Choice[] = [...(chat.beadIds.get(pid) ?? [])]
     .map((id) => {
-      const epic = chat.beadMarks.get(pid)?.get(id)?.epic;
-      const kind = epic === undefined ? "Bead" : epic ? "Epic" : "Task";
+      const epic = beadKind(pid, id) === "epic";
+      const kind = epic ? "Epic" : "Task";
       const title = titles.get(id);
       return { kind: epic ? "epics" as const : "tasks" as const, insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: title ? `${kind} · ${title}` : kind };
     })

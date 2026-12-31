@@ -403,7 +403,7 @@ export function pillWords(column: Column, needsYou = false): string {
 export interface StripGroup {
   column: Column;
   /** The column's tasks, one bar each; a bar opens its task. */
-  tasks: { id: string; title: string; needsYou?: boolean }[];
+  tasks: { id: string; title: string; epic?: boolean; needsYou?: boolean }[];
 }
 
 export interface EpicSummary {
@@ -429,7 +429,7 @@ export function isEpic(b: Bead): boolean {
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
   const kids = all.filter((b) => b.parent === epic.id);
   const cols = kids.map((k) => columnOf(k, byId));
-  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(needsYou(k) ? { needsYou: true } : {}) }));
+  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(isEpic(k) ? { epic: true } : {}), ...(needsYou(k) ? { needsYou: true } : {}) }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const waiting = kids.filter((k, i) => cols[i] === "blocked" && needsYou(k)).length;
@@ -792,9 +792,9 @@ export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}. Ask them to reply in a comment on that task in the project’s tracker.`;
 }
 
-/** A human-facing label; bd calls and stored bead identities keep the canonical id. */
-export function beadLabel(id: string, epic?: boolean): string {
-  if (epic === undefined) return id;
+/** A human-facing label, a task's until its kind is read; bd calls and stored bead identities keep
+ *  the canonical id. */
+export function beadLabel(id: string, epic = false): string {
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
 }

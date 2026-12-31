@@ -4,6 +4,7 @@ import { openProjectTask } from "./chatTaskPanel";
 import { pillDot, pillWords } from "../boardLogic";
 import { chat } from "../chat";
 import { controlContext, withContext } from "../context";
+import { beadKind } from "./inboxKind";
 import { taskIdPill } from "./taskIdPill";
 
 export function beadChip(id: string, project: string, { beforeOpen }: { beforeOpen?: () => void } = {}): HTMLElement {
@@ -12,7 +13,7 @@ export function beadChip(id: string, project: string, { beforeOpen }: { beforeOp
   const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
   const mark = chat.beadMarks.get(project)?.get(id) ?? (column ? { epic: false, color: pillDot(column, needsYou), words: pillWords(column, needsYou) } : undefined);
   const priority = chat.beadPriority.get(project);
-  const pill = taskIdPill({ id, mark, column, priority: priority?.has(id) ? priority.get(id) ?? null : undefined, size: chat.beadSizes.get(project)?.get(id) }, () => {
+  const pill = taskIdPill({ id, mark, epic: beadKind(project, id) === "epic", column, priority: priority?.has(id) ? priority.get(id) ?? null : undefined, size: chat.beadSizes.get(project)?.get(id) }, () => {
     openProjectTask(project, id, pill.querySelector<HTMLElement>(".pill-open"), beforeOpen);
   }, { action: inProject ? "Open task details" : "Open on the board" });
   pill.dataset.beadId = id;

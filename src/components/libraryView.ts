@@ -19,12 +19,12 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
+import { beadKind } from "./inboxKind";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
-import { chat } from "../chat";
 
-/** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
-const cardName = (project: string) => (id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic);
+/** A card's name as its pill shows it: task-… or epic-…. */
+const cardName = (project: string) => (id: string) => beadLabel(id, beadKind(project, id) === "epic");
 
 const DENSITY_KEY = "yoke.library.view";
 const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });

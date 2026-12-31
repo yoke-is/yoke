@@ -132,7 +132,7 @@ describe("the row under a card's title", () => {
     const row = () => drawer(el)!.querySelector<HTMLElement>(".task-top > .task-state")!;
     expect(row().querySelector(".task-status-word")!.textContent).toBe("In progress");
     expect(row().querySelector(".task-from")!.firstChild!.textContent).toBe("From");
-    expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toContain("The epic");
+    expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toMatch(/^epic-5si · .*\nThe epic$/);
     const pill = () => row().querySelector<HTMLElement>(".task-from .pill-open")!;
     const drawn = pill();
     drawn.focus();
