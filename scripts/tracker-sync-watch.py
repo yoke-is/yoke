@@ -31,6 +31,9 @@ QUESTION = "Question from the lead on: "
 LOCKED = re.compile(r"read only|locked by another|database is locked")
 MIGRATE = re.compile(r"this bd release uses schema v|requires v\d+ \(\d+ pending|bd migrate schema")
 
+# dolt push starts a list's shared Git history over at 64 commits, or when old data is dropped, unless told not to.
+KEEP_HISTORY = {"DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS": "2000", "DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE": "false"}
+
 
 class Failed(Exception):
     pass
@@ -51,11 +54,11 @@ def reason(text):
     return last.replace(str(Path.home()), "~")[:400]
 
 
-def run(args, limit, cwd=None):
+def run(args, limit, cwd=None, env=None):
     """The command's stdout. Output goes to files: a child that outlives a timeout holds a pipe open."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+            p = subprocess.Popen(args, cwd=cwd, env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
         except OSError as e:
             raise Failed(f"couldn't start {args[0]}: {e.strerror}") from e
         deadline = time.monotonic() + limit
@@ -83,6 +86,24 @@ def run(args, limit, cwd=None):
 
 def sql(store, query):
     return json.loads(run(["dolt", "sql", "-r", "json", "-q", query], 60, store) or "{}").get("rows", [])
+
+
+def shared_url(store):
+    rows = sql(store, "select url from dolt_remotes where name = 'origin'")
+    return rows[0]["url"] if rows else ""
+
+
+def push(beads, store):
+    """Sends this Mac's changes. bd ignores KEEP_HISTORY, and once the shared Git history starts over every
+    Mac downloads the whole list again, so a list shared through Git never goes with bd."""
+    if not shared_url(store).startswith("git+"):
+        return run(["bd", "dolt", "push", "--remote", "origin"], 90, beads.parent)
+    if "git-remote.max-history-commits" not in run(["dolt", "config", "--help"], 30):
+        raise Failed("this dolt is too old to keep the shared list's history, so nothing was sent. Update dolt")
+    with tempfile.TemporaryDirectory() as home:  # settings of its own: by default dolt reports its use to DoltHub
+        (Path(home) / ".dolt").mkdir()
+        (Path(home) / ".dolt/config_global.json").write_text('{"metrics.disabled":"true"}')
+        return run(["dolt", "push", "origin", "main"], 90, store, {**KEEP_HISTORY, "DOLT_ROOT_PATH": home})
 
 
 def fetch(store):
@@ -115,18 +136,21 @@ def heard_lately(store, now):
 
 def behind(store, now, synced=False):
     """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read.
-    `synced`: a pull and a push just worked, so the store holds the shared list as it is now."""
+    `synced`: a pull and a push just worked. dolt can push from a held store but can't note there what
+    was sent, so the next run compares."""
     held = None
     try:
         fetch(store)
     except Failed as e:
         if not LOCKED.search(str(e)):
             raise
+        if synced:
+            return None
         held = e  # comparing needs no lock, and each sync leaves the shared list's state in the store
     unsent, unsent_age = waiting(store, "origin/main..main", now)
     unread, unread_age = waiting(store, "main..origin/main", now)
     if unsent_age <= LIMIT and unread_age <= LIMIT and unsent < PILE:
-        if held and not synced and not heard_lately(store, now):
+        if held and not heard_lately(store, now):
             raise held
         return None
     return f"{unsent} changes here not sent, {unread} from other Macs not received"
@@ -141,24 +165,24 @@ def check(beads, now):
         return "couldn't compare it with the shared list", str(e)
     if not overdue:
         return None
-    for step, limit in (("pull", 300), ("push", 90)):
+    pull = lambda: run(["bd", "dolt", "pull", "--remote", "origin"], 300, beads.parent)
+    for step, sync in (("pull", pull), ("push", lambda: push(beads, store))):
         try:
-            run(["bd", "dolt", step, "--remote", "origin"], limit, beads.parent)
+            sync()
         except Failed as e:
             return overdue, f"{step}: {e}"
     try:
         overdue = behind(store, now, synced=True)
     except Failed as e:
         return "couldn't compare it with the shared list", str(e)
-    return (overdue, "bd's pull and push both said they worked") if overdue else None
+    return (overdue, "the pull and push both said they worked") if overdue else None
 
 
 def tracker_repo(beads):
     """The GitHub repo the list syncs through, as OWNER/NAME. Reports are written to and read from
     a private one only: what is read goes to an agent."""
     meta = json.loads((beads / "metadata.json").read_text())
-    rows = sql(beads / "embeddeddolt" / meta["dolt_database"], "select url from dolt_remotes where name = 'origin'")
-    m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", rows[0]["url"] if rows else "")
+    m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", shared_url(beads / "embeddeddolt" / meta["dolt_database"]))
     if not m:
         raise Failed("the list doesn't sync through GitHub")
     if run(["gh", "repo", "view", m[1], "--json", "isPrivate", "-q", ".isPrivate"], 30).strip() != "true":

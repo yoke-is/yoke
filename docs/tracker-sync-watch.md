@@ -11,8 +11,11 @@ It is for the project's maintainers and needs `dolt`, `bd` and a signed-in `gh`.
 1. It fetches the shared list and compares. The list is overdue when a change on either side has
    waited 30 minutes, or 100 changes here are unsent. When other processes hold the store and the
    fetch can't run, it compares with the shared list as the last sync left it.
-2. An overdue list gets one `bd dolt pull` and `bd dolt push`. If nothing is overdue after them,
-   nothing is reported.
+2. An overdue list gets one pull and one push. If nothing is overdue after them, nothing is reported.
+   A list shared through Git is pushed with `dolt`, told to keep the shared history. `bd` starts that
+   history over every 64 commits, and every Mac then downloads the whole list again, so with a `dolt`
+   too old to keep it nothing is sent, and the report says to update it. A list shared another way is
+   pushed with `bd`. With no `dolt` at all the run can't compare, sends nothing, and reports that.
 3. After a second failed run in a row, it reports the counts, the last check that found nothing
    overdue, and the error's last line. A list that can't be compared is reported once that has lasted
    30 minutes: no network, or a held store whose copy of the shared list has no change from the last
