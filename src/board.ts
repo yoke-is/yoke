@@ -148,6 +148,8 @@ export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T
 export type Tell = (text: string) => Promise<boolean>;
 /** How long a move's toast (and its Undo) stays. */
 export const TOAST_MS = 8000;
+/** Said of an epic, in place of its counts, while the host's snapshot leaves tasks out. */
+const NOT_ALL_SHOWN = "Some tasks may not be shown";
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
@@ -441,6 +443,7 @@ class Board {
   private onCardsKey = "";
   /** What the cards and the open task last said about the Macs that took them. */
   private drawnLeases = "";
+  /** The host left tasks out, so this window can't count an epic's. */
   private drawnLeftOut = false;
   /** Tasks whose Stop or Allow again is on its way. */
   private leasing = new Set<string>();
@@ -2601,7 +2604,7 @@ class Board {
         "data-status": column,
         // A guest can't move cards: a press on one is drag-to-ask.
         ...(this.fixed ? {} : { "data-drag": "" }),
-        [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
+        [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? b.parent ?? null)),
       },
       h(
         "div",
@@ -2649,7 +2652,7 @@ class Board {
       this.leaseMark(b),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("div", { class: "epic-foot" },
-        h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+        this.drawnLeftOut ? h("p", { class: "line" }, NOT_ALL_SHOWN) : h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
         h("span", { class: "epic-status", style: `--dot: ${beadMark(b, this.beads ?? [], byId).color}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -3084,7 +3087,8 @@ class Board {
           const pill = this.identityPill(child, byId, { open });
           pill.title = `${child.title}\n${pill.title}`;
           return pill;
-        }) : null,
+        }, !this.drawnLeftOut) : null,
+        isEpic(known) && this.drawnLeftOut ? h("p", { class: "muted" }, `${NOT_ALL_SHOWN}.`) : null,
         isEpic(known) && !this.room && !this.server ? this.links.epicDeploy?.(known.id) ?? null : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's own card only: a guest's snapshot and the project server carry no epic comments.
@@ -3261,6 +3265,7 @@ class Board {
     const size = sizeOf(b);
     const { open, ...pillOptions } = options;
     let mark = beadMark(b, this.beads ?? [], byId);
+    if (mark.epic && this.drawnLeftOut) mark = { ...mark, words: `Epic, ${NOT_ALL_SHOWN.toLowerCase()}` };
     // Its status stays In progress until someone allows it again, but nothing is to run on it: no green.
     const stop = this.stopOn(b);
     if (stop) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, b.status, Date.now())! };
