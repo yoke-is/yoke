@@ -47,6 +47,20 @@ describe("the host's card panel and moves", () => {
     expect(tell.mock.calls[0][0]).toMatch(/to Blocked .*stop\. Reason: Waiting on the relay/);
   });
 
+  it("keeps the words in any field but a title through a redraw, also when they are the ones it was drawn with", async () => {
+    const { el } = setup();
+    document.body.replaceChildren(el);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, "blocked");
+    const reason = () => el.querySelector<HTMLInputElement>('.board-prompt [name="reason"]')!;
+    const drawn = reason();
+    drawn.defaultValue = "Waiting on the relay";
+    drawn.focus();
+    drag(el, "blocked");
+    expect(reason()).not.toBe(drawn);
+    expect(reason().value).toBe("Waiting on the relay");
+  });
+
   it.each([
     ["an open blocker", "in_progress", "In progress", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
     ["an open blocker", "backlog", "Backlog", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],

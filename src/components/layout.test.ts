@@ -1533,6 +1533,18 @@ describe("toolbar", () => {
     d.remove();
   });
 
+  it("gives the next agent a name field of its own after a rename is cancelled", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    esc(byLabel(d, "New name for @a")!);
+    withText(d, "@b")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename");
+    expect([field?.getAttribute("aria-label"), field?.value]).toEqual(["New name for @b", "b"]);
+    d.remove();
+  });
+
   it("a blur that comes once the dialog is gone saves nothing", async () => {
     bots = { a: "cht_a" };
     const { d, dialogOverlay } = await openAddAgent();
