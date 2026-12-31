@@ -3769,7 +3769,13 @@ async fn setup_open(
 
 #[tauri::command]
 async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
-    blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let said = b.bd_init(&p)?;
+        codex_hooks::clean(b, &p);
+        Ok(said)
+    })
+    .await
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the

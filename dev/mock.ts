@@ -341,6 +341,7 @@ import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { changedOneFile } from "../src/teamLogic";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -1194,7 +1195,7 @@ if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "Orchard", folde
 type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer" | "codex_hooks"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
 // ?codex-hooks: Yoke has just removed bd's Codex hooks from the first project.
-if (params.has("codex-hooks")) actions.push({ id: "01ACTHOOKS", at: Date.now(), project: seed[0].id, kind: "codex_hooks", summary: `Removed ${seed[0].folder}/.codex/hooks.json, which bd init wrote, so Codex agents no longer stop to ask about its hooks. If it is in git, commit the removal so new worktrees leave it out too.`, after: seed[0].kitchen, file: `${seed[0].folder}/.codex/hooks.json`, undone: false });
+if (params.has("codex-hooks")) actions.push({ id: "01ACTHOOKS", at: Date.now(), project: seed[0].id, kind: "codex_hooks", summary: `Removed ${seed[0].folder}/.codex/hooks.json, which made Codex agents here stop and ask about hooks. If it is in git, commit the removal so new worktrees leave it out too.`, after: seed[0].kitchen, file: `${seed[0].folder}/.codex/hooks.json`, undone: false });
 /** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
 const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
@@ -2417,13 +2418,13 @@ mockIPC(async (cmd, args) => {
       return act;
     }
     case "last_project_action": {
-      // As the app: a closed CLAUDE.md pointer gives the slot back; any other closed action keeps it.
-      const last = [...actions].reverse().find((x) => x.project === a.id && (x.kind !== "claude_pointer" || !(x.undone || x.dismissed)));
+      // As the app: a closed action on one file gives the slot back; any other closed action keeps it.
+      const last = [...actions].reverse().find((x) => x.project === a.id && (!changedOneFile(x) || !(x.undone || x.dismissed)));
       return last && !last.undone && !last.dismissed ? last : null;
     }
     case "team_shared_choice": {
       const p = load().find((x) => x.id === a.id);
-      const last = [...actions].reverse().find((x) => x.project === a.id && x.kind !== "claude_pointer");
+      const last = [...actions].reverse().find((x) => x.project === a.id && !changedOneFile(x));
       const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
       return back ? last : null;
     }
@@ -2435,7 +2436,7 @@ mockIPC(async (cmd, args) => {
       act.undone = true;
       if (act.kind === "own_team") save(load().map((x) => (x.id === act.project ? { ...x, kitchen: act.before! } : x)));
       else if (act.kind === "claude_pointer") claudeMd.delete(act.project);
-      else save(load().filter((x) => x.id !== act.project));
+      else if (act.kind === "added") save(load().filter((x) => x.id !== act.project));
       return act;
     }
     case "list_kitchens":

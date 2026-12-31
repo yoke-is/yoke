@@ -518,6 +518,8 @@ fn open_in(
             p.name
         )));
     }
+    // After the add's own entry, so its Undo is the one shown first.
+    crate::codex_hooks::clean(b, &p);
     Ok(p)
 }
 
@@ -558,7 +560,6 @@ pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
     if let Err(e) = b.bd_init(p) {
         eprintln!("yoke: setting up beads for {}: {e}", p.name);
     }
-    crate::codex_hooks::clean(b, p);
     match (had, b.has_beads(p)) {
         (Ok(true), _) => Beads::Had,
         (Ok(false), Ok(true)) => Beads::SetUp,

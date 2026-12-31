@@ -58,7 +58,7 @@ fn remove(b: &KitchenBridge, p: &Project) -> Result<Option<ProjectAction>> {
     let mut a = crate::team::action(
         &p.id,
         ActionKind::CodexHooks,
-        format!("Removed {file}, which bd init wrote, so Codex agents no longer stop to ask about its hooks. If it is in git, commit the removal so new worktrees leave it out too."),
+        format!("Removed {file}, which made Codex agents here stop and ask about hooks. If it is in git, commit the removal so new worktrees leave it out too."),
         None,
         p.kitchen.clone(),
     );
@@ -203,6 +203,39 @@ pub(crate) mod tests {
         assert_eq!(
             crate::team::last_undoable(&rig.bridge, "yoke").unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn adding_a_folder_that_has_the_file_shows_its_removal_with_its_undo() {
+        let mut rig = Rig::new();
+        // With no swarm to start, so the add asks nothing of kitchen.
+        rig.take_agent_tools();
+        let folder = rig.dir.path().join("cloned");
+        fs::create_dir_all(folder.join(".codex")).unwrap();
+        fs::create_dir(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".codex/hooks.json"), bds()).unwrap();
+        let p = crate::setup::add_project(
+            &rig.bridge,
+            rig.dir.path(),
+            LOCAL,
+            folder.to_str().unwrap(),
+            "Cloned",
+            Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(hooks(&p), None);
+        let open = || crate::team::last_undoable(&rig.bridge, &p.id).unwrap();
+        let logged = || rig.bridge.store().actions().unwrap();
+        let removed = open().unwrap_or_else(|| panic!("{:?}", logged()));
+        assert_eq!(removed.kind, ActionKind::CodexHooks);
+        rig.bridge.store().dismiss(&removed.id).unwrap();
+        assert_eq!(
+            open().map(|a| a.kind),
+            Some(ActionKind::Added),
+            "{:?}",
+            logged()
         );
     }
 

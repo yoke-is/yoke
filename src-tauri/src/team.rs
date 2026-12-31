@@ -136,6 +136,8 @@ pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectActio
             eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
         }
     })
+    // After the move's own entry, so its Undo is the one shown first.
+    .inspect(|_| crate::codex_hooks::clean(b, &moved))
 }
 
 /// Separate old shared projects before the window loads agents and threads.
@@ -420,15 +422,17 @@ fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<Strin
     let actions = b.store().actions()?;
     Ok(projects
         .iter()
-        .filter(|p| {
-            actions
-                .iter()
-                .rev()
-                .find(|a| a.project == p.id)
-                .is_some_and(|a| chose_to_share(a, p))
-        })
+        .filter(|p| latest_routing(&actions, &p.id).is_some_and(|a| chose_to_share(a, p)))
         .map(|p| p.id.clone())
         .collect())
+}
+
+/// The latest action on project `id` that added it or changed its swarm.
+fn latest_routing<'a>(actions: &'a [ProjectAction], id: &str) -> Option<&'a ProjectAction> {
+    actions
+        .iter()
+        .rev()
+        .find(|a| a.project == id && !a.kind.one_file())
 }
 
 /// Whether `a`, the latest action on `p`, is a separation the person undid and `p` still
@@ -444,12 +448,9 @@ pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(None);
     };
-    Ok(b.store()
-        .actions()?
-        .into_iter()
-        .rev()
-        .find(|a| a.project == id && !a.kind.one_file())
-        .filter(|a| chose_to_share(a, p)))
+    Ok(latest_routing(&b.store().actions()?, id)
+        .filter(|a| chose_to_share(a, p))
+        .cloned())
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -1031,13 +1032,26 @@ mod automatic_tests {
         undo(&rig.bridge, &action.id).unwrap();
         let back = rig.bridge.store().get_project("first").unwrap();
         assert_eq!(back.kitchen, projects[0].kitchen);
-        // The next launch keeps the person's choice: not blocked, not separated again.
+        // The next launch keeps the person's choice: not blocked, not separated again. A file Yoke
+        // changed in the folder since says nothing about the swarm.
+        for kind in [ActionKind::ClaudePointer, ActionKind::CodexHooks] {
+            let kitchen = action.after.clone();
+            log(
+                &rig.bridge,
+                &action.project,
+                kind,
+                "One file.".into(),
+                None,
+                kitchen,
+            )
+            .unwrap();
+        }
         let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.message.is_none(), "{:?}", report.message);
         assert!(report.ready.contains(&back));
         assert!(!report.blocked.contains(&back.id));
         assert_eq!(rig.bridge.kitchen_of(&back).unwrap(), back.kitchen);
-        assert_eq!(rig.bridge.store().actions().unwrap().len(), 1);
+        assert_eq!(rig.bridge.store().actions().unwrap().len(), 3);
         // Giving it its own swarm again by hand ends the choice.
         give_own_team(&rig.bridge, "first").unwrap();
         assert_eq!(

@@ -17,7 +17,7 @@ export interface ProjectAction {
 }
 
 /** Whether it changed one file in the folder: closed or undone, it gives an earlier action's Undo the slot back. */
-export const changedOneFile = (a: ProjectAction): boolean => a.kind === "claude_pointer" || a.kind === "codex_hooks";
+export const changedOneFile = (a: Pick<ProjectAction, "kind">): boolean => a.kind === "claude_pointer" || a.kind === "codex_hooks";
 
 /** What Undo will do, so the person knows before pressing it. */
 export function undoHint(a: ProjectAction, projects: Project[]): string {
