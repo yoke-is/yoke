@@ -62,7 +62,7 @@ export async function refreshHands(force = false) {
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
   }
-  catch { if (requestedAt === version) error = "Your checklist couldn't be fully checked. Try again shortly."; }
+  catch { /* Keep the last known work while the automatic read is retried. */ }
   finally {
     loading = false;
     if (before !== JSON.stringify([snapshot, error])) render();
@@ -81,7 +81,7 @@ export async function refreshHands(force = false) {
       const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
       snapshot = checked; error = checked.problem ?? "";
       if (changed) render();
-    }).catch(() => { if (scanVersion === version) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
+    }).catch(() => { /* The next poll retries; no action is needed from the person. */ }).finally(() => { refreshing = false; });
   }
 }
 
@@ -127,7 +127,7 @@ export function handsWaiting(project: Project, listed: ReadonlySet<string>): num
   return pending().filter(i => i.project === project.id && !listed.has(taskOf(i) ?? "")).length + waitingAgents(project).length;
 }
 
-/** Why that count may be short, when the checklist couldn't be fully read; else empty. */
+/** A reviewed task whose human-only steps need opening on the task itself; else empty. */
 export const handsProblem = (): string => (error === NOT_SAVED ? "" : error);
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist

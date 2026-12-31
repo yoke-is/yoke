@@ -86,7 +86,13 @@ fn load(bridge: &KitchenBridge) -> Result<Saved> {
 fn snapshot(saved: Saved) -> Snapshot {
     Snapshot {
         items: saved.items.into_values().collect(),
-        problem: saved.problem,
+        // Older sweeps saved aggregate review progress with no action for the person.
+        problem: saved.problem.filter(|problem| !matches!(problem.as_str(),
+            "Some tasks are still being reviewed or couldn't be checked."
+            | "Some tasks couldn't be checked."
+            | "Some tasks' steps couldn't be added here; they're on the task."
+            | "Some tasks are still being reviewed or couldn't be checked. Some tasks' steps couldn't be added here; they're on the task."
+        )),
         warnings: Vec::new(),
     }
 }
@@ -1350,10 +1356,9 @@ fn sync_tasks_at(
         return read(bridge);
     }
     let policy = crate::reply_review::policy(bridge)?;
-    let mut incomplete = false;
     // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
     // not saved): its steps are on the task instead.
-    let mut unkept = false;
+    let mut unkept = Vec::new();
     let mut warnings = Vec::new();
     let mut round = crate::reply_review::Round::default();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
@@ -1363,7 +1368,6 @@ fn sync_tasks_at(
         let listed = match crate::beads::list_in_turn(bridge, &project) {
             Ok(tasks) => tasks,
             Err(_) => {
-                incomplete = true;
                 continue;
             }
         };
@@ -1487,7 +1491,6 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let Some(detail) = detail else {
-                incomplete = true;
                 unknown.insert(source);
                 continue;
             };
@@ -1512,10 +1515,17 @@ fn sync_tasks_at(
                     .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
             });
             if not_kept {
-                unkept = true;
+                let id = detail
+                    .bead
+                    .id
+                    .rsplit_once('-')
+                    .map_or(detail.bead.id.as_str(), |(_, id)| id);
+                unkept.push(format!(
+                    "{} (task-{id}, {}): Open the task for its steps.",
+                    detail.bead.title, project.name
+                ));
                 unknown.insert(source);
             } else if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
-                incomplete = true;
                 unknown.insert(source);
             } else {
                 let urgent = reviewed.as_ref().is_ok_and(|text| {
@@ -1604,20 +1614,7 @@ fn sync_tasks_at(
         .into_iter()
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
-    let said: Vec<&str> = [
-        (
-            incomplete,
-            "Some tasks are still being reviewed or couldn't be checked.",
-        ),
-        (
-            unkept,
-            "Some tasks' steps couldn't be added here; they're on the task.",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(yes, line)| yes.then_some(line))
-    .collect();
-    saved.problem = (!said.is_empty()).then(|| said.join(" "));
+    saved.problem = (!unkept.is_empty()).then(|| unkept.join(" "));
     store::write_json(&path(bridge), &saved)?;
     Ok(Snapshot {
         warnings,
@@ -1692,7 +1689,7 @@ mod task_intake_tests {
                 .any(|call| call.first().is_some_and(|arg| arg == "comments")),
             "Stop must prevent the next remote read"
         );
-        assert_eq!(read(&rig.bridge).unwrap().problem, saved.problem);
+        assert_eq!(load(&rig.bridge).unwrap().problem, saved.problem);
     }
 
     #[test]
@@ -2271,9 +2268,9 @@ mod task_intake_tests {
 
         let swept = sweep(1);
         assert_eq!(bd_runs(&rig), [4, 0, 1], "no verdict yet, and no new read");
-        assert_eq!(
-            swept.problem.as_deref(),
-            Some("Some tasks are still being reviewed or couldn't be checked.")
+        assert!(
+            swept.problem.is_none(),
+            "a background review asks nothing of the person"
         );
 
         list_asks(&rig, &[1, 2, 1, 2]);
@@ -2299,7 +2296,10 @@ mod task_intake_tests {
         let swept = sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
         assert_eq!(bd_runs(&rig), [2, 2, 1], "a couple are read alone");
         assert_eq!(asked(&rig), [vec!["p-0", "p-1"]]);
-        assert!(swept.problem.is_some());
+        assert!(
+            swept.problem.is_none(),
+            "unread comments are retried without asking the person"
+        );
 
         // The two left are read at the next sweep, few enough to be read alone.
         sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
@@ -2761,11 +2761,43 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert!(snapshot.items.is_empty());
+        let problem = snapshot
+            .problem
+            .as_deref()
+            .expect("the person must open the task");
+        assert!(problem.contains("Finish sign-in"), "{problem}");
+        assert!(problem.contains("task-human"), "{problem}");
+        assert!(problem.contains("Open the task"), "{problem}");
         assert_eq!(
-            snapshot.problem.as_deref(),
-            Some("Some tasks' steps couldn't be added here; they're on the task."),
-            "a reviewed request with no item on the list says where its steps are"
+            serde_json::to_value(&snapshot).unwrap(),
+            serde_json::from_str::<serde_json::Value>(include_str!(
+                "../../test-fixtures/hands-review-fallback.json"
+            ))
+            .unwrap()
         );
+    }
+
+    #[test]
+    fn a_saved_background_review_notice_is_not_an_inbox_action() {
+        let rig = crate::bridge::tests::Rig::new();
+        for problem in [
+            "Some tasks are still being reviewed or couldn't be checked.",
+            "Some tasks couldn't be checked.",
+            "Some tasks' steps couldn't be added here; they're on the task.",
+            "Some tasks are still being reviewed or couldn't be checked. Some tasks' steps couldn't be added here; they're on the task.",
+        ] {
+            let saved = Saved { problem: Some(problem.into()), ..Saved::default() };
+            store::write_json(&path(&rig.bridge), &saved).unwrap();
+            assert!(read(&rig.bridge).unwrap().problem.is_none(), "{problem}");
+        }
+        let named =
+            "Some tasks need a decision (task-human, Project): Open the task for its steps.";
+        let saved = Saved {
+            problem: Some(named.into()),
+            ..Saved::default()
+        };
+        store::write_json(&path(&rig.bridge), &saved).unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().problem.as_deref(), Some(named));
     }
 
     #[test]

@@ -18,8 +18,10 @@ so a new one doesn't repeat it, and neither does a changed status or claim.
 While a review waits, the sweep reads its task again only once the task's list entry
 changes, and it reads the comments of more than two tasks at once in one tracker call.
 Evidence the reviewer needs belongs in the Unblock itself. Closed or unlabelled
-tasks leave the active list on the next successful sweep. Incomplete scans show
-a status rather than treating the list as fully checked.
+tasks leave the active list on the next successful sweep. Pending reviews and
+unreadable tasks are retried without an Inbox notice. If a reviewed human-only
+request's steps cannot be added to the checklist, a notice names the task and
+its project and says to open that task for its steps.
 
 A task marked urgent also shows a warning. The reviewer can offer a corrected Unblock,
 which Yoke asks its author to post; Yoke never writes the comment itself. If a
