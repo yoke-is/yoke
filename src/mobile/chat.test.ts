@@ -21,7 +21,7 @@ function fakeVoice() {
 }
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, fetch: vi.fn(async (_p: string, _m: string) => "f1"), drop: vi.fn(), withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice() };
+  const deps = { send, fetch: vi.fn(async (_p: string, _m: string) => "f1"), drop: vi.fn(), withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), voiceUsed: vi.fn() };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -157,9 +157,9 @@ describe("a tapped message link's message", () => {
   });
 
   /** The chat with only its latest message, m9, and what the Mac answers when asked for `id`. */
-  const seek = async (id: string, ack: { status: string; error?: string; events?: unknown[] }) => {
+  const seek = async (id: string, ack: { status: string; error?: string; events?: unknown[] }, at = 9) => {
     const m = mount();
-    const latest = [{ ...events[0], id: "m9", at: 9, text: "Say m9" }];
+    const latest = [{ ...events[0], id: "m9", at, text: "Say m9" }];
     m.chat.update(base({ events: latest }));
     m.chat.reveal(id);
     await flush();
@@ -185,6 +185,17 @@ describe("a tapped message link's message", () => {
     chat.update(base({ events: latest }));
     expect(rows(chat.el)).toEqual(["Say m9"]);
     expect(deps.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't said to wait for an answer that may be missing on this phone", async () => {
+    const at = Date.now() - 60_000;
+    const { chat } = await seek("m2", { status: "found", events: events.map((e) => ({ ...e, at })) }, at + 1);
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    const received = () => [...chat.el.querySelectorAll(".chat-lines > li")].filter((l) => l.querySelector(".received")).map((l) => l.querySelector(".bubble")!.textContent);
+    expect(received()).toEqual(["Say m9"]);
+    // Where nothing is missing they are.
+    chat.update(base({ events: events.map((e) => ({ ...e, at })) }));
+    expect(received()).toEqual(["Say m1", "Say m2", "Say m3"]);
   });
 
   it("goes from the page and the app core once the person leaves its chat", async () => {

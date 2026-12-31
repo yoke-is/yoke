@@ -64,7 +64,7 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
-    /// The agents of the project's swarm: the ones `held_screen` and `press` can reach.
+    /// The agents of the project's swarm: the ones `held_prompts` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
     /// The agents this Mac's own node may be running in each of `projects` that can have one, or
     /// why they couldn't be read. One read answers for them all.
@@ -1433,7 +1433,12 @@ impl AppHost {
             .map_err(|e| e.to_string())
     }
 
+    /// Tell the Concierge of a change already made. A project without agents has none to tell, so
+    /// the change alone is what was asked.
     fn tell(&self, p: &crate::store::Project, text: &str) -> Result<(), String> {
+        if p.without_agents() {
+            return Ok(());
+        }
         self.threads
             .send_with(
                 &self.bridge,
@@ -1711,22 +1716,11 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
-    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
-    /// working there; pairing again moves them, since the phone holds the relay from the code.
-    pub test_server: bool,
 }
 
 /// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
 const OTHER_SERVER: &str =
     "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
-
-/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
-/// live one (`base`), so pairing again moves it there.
-fn on_test_server(relay: &str, base: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
-    norm(relay) == norm(crate::relay::STAGING_RELAY)
-        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
-}
 
 /// This Mac's control room, kept connected on its own thread once it exists.
 pub struct Controls {
@@ -1912,7 +1906,6 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
-                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1923,7 +1916,6 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
-                    test_server: false,
                 });
             }
         };
@@ -1939,7 +1931,6 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -2199,19 +2190,6 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
-        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
-        assert!(on_test_server(staging, live));
-        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
-        // An app pointed at the test server pairs there on purpose.
-        assert!(!on_test_server(staging, staging));
-        assert!(!on_test_server(live, live));
-        assert!(!on_test_server("http://127.0.0.1:8787", live));
-        // Pairing again would go to a relay of the person's own, not the live server.
-        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
-    }
 
     #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
@@ -3827,24 +3805,36 @@ mod tests {
         assert!(c.asks().is_empty());
     }
 
-    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
-    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
-    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
-        use crate::bridge::tests::Rig;
-        let rig = Rig::with_status(&format!(
+    /// A roster of `others`, then willow at a permission prompt.
+    fn with_willow(others: &str) -> String {
+        format!(
             r#"{{"kitchen_id":"i1","agents":[{others}{{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{{"reason":"permission prompt"}}}}]}}"#
-        ));
+        )
+    }
+
+    /// The app over `rig`, whose agents' screens show `PROMPT`, with its folder and its store's.
+    fn prompt_host(
+        rig: crate::bridge::tests::Rig,
+    ) -> (tempfile::TempDir, AppHost, std::path::PathBuf) {
         rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let lines: Vec<&str> = PROMPT.lines().collect();
         let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
         std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
         let store = rig.bridge.store().dir().to_path_buf();
-        let Rig { dir, bridge } = rig;
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
         let host = AppHost {
             bridge: Arc::new(bridge),
             threads: Arc::new(Threads::new(&store)),
             stop: Arc::new(crate::stop::Stop::load(&store)),
         };
+        (dir, host, store)
+    }
+
+    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
+    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
+    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
+        use crate::bridge::tests::Rig;
+        let (dir, host, store) = prompt_host(Rig::with_status(&with_willow(others)));
         let mut c = control(dir.path());
         let first = c.tick(&host);
         let kept = store.join("prompt-routes.json");
@@ -3863,6 +3853,83 @@ mod tests {
             out
         };
         [asked(first), asked(second)]
+    }
+
+    #[test]
+    fn a_prompt_on_the_phone_stays_while_its_projects_lead_cant_be_read() {
+        // A lead then takes it as the phone looks, or between two looks, with the status unreadable
+        // again at the second.
+        for between in [false, true] {
+            stays_until_a_lead_has_it(between);
+        }
+    }
+
+    fn stays_until_a_lead_has_it(between: bool) {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(&with_willow(""));
+        // Each look reads the agents, then the lead. In the look named `unread` only the first
+        // status read works; in the one named `led` a lead runs.
+        let dir = rig.dir.path().to_path_buf();
+        let led = with_willow(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
+        rig.kitchen_cases(&format!(
+            "  status) case \"$(cat {d}/look)\" in\n\
+             unread) [ ! -e {d}/agents-read ] || {{ echo broken >&2; exit 1; }}; : > {d}/agents-read ;;\n\
+             led) printf '%s\\n' '{led}'; exit 0 ;;\n\
+             esac; exit 99 ;;",
+            d = dir.display()
+        ));
+        let (_dir, host, store) = prompt_host(rig);
+        let mut c = control(&dir);
+        let mut look = |named: &str| -> Vec<(String, serde_json::Value)> {
+            std::fs::write(dir.join("look"), named).unwrap();
+            let out = c.tick(&host);
+            let of = |f: &&Wire| f.kind == "ask" || f.kind == "notify";
+            (out.iter().filter(of))
+                .map(|f| (f.kind.to_string(), open(&c, f)["open"].clone()))
+                .collect()
+        };
+        let none = serde_json::Value::Null;
+        let shown = [
+            ("ask".to_string(), true.into()),
+            ("notify".to_string(), none),
+        ];
+        assert_eq!(look("none"), shown, "no lead runs");
+        assert_eq!(look("unread"), [], "whether one runs isn't known");
+        assert!(
+            dir.join("agents-read").exists(),
+            "that look read the agents"
+        );
+        assert_eq!(look("none"), [], "still none");
+        let closed = [("ask".to_string(), false.into())];
+        if !between {
+            assert_eq!(look("led"), closed, "a lead took it");
+            return;
+        }
+        std::fs::write(dir.join("look"), "led").unwrap();
+        let project = host.project(&host.projects().unwrap()[0].0).unwrap();
+        let read = crate::prompt_route::read(&host.bridge, &project, &["willow".into()], &|| false);
+        let route = read.unwrap().prompts[0].route.clone();
+        assert_eq!(route, Some(crate::prompt_route::Route::Lead));
+        // Due to be sent to the lead again, so the next look asks who the lead is.
+        let file = store.join("prompt-routes.json");
+        let kept = || -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        let mut due = kept();
+        assert_eq!(due.len(), 1);
+        for k in due.values_mut() {
+            assert!(k["again"].as_u64().unwrap() > 1, "it was sent");
+            k["again"] = 1.into();
+        }
+        std::fs::write(&file, serde_json::to_string(&due).unwrap()).unwrap();
+        std::fs::remove_file(dir.join("agents-read")).unwrap();
+        assert_eq!(look("unread"), closed, "a lead has it");
+        assert!(dir.join("agents-read").exists());
+        assert_eq!(
+            kept(),
+            due,
+            "the lead couldn't be read, so nothing was sent"
+        );
     }
 
     #[test]
@@ -4953,6 +5020,19 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_in_the_chat_never_reaches_the_phone() {
+        let sent =
+            phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\n(ok)");
+        assert_eq!(
+            sent,
+            format!(
+                "It printed:\n\u{1b}[31m{}\u{1b}[0m\n(ok)",
+                crate::secrets::MARKER
+            )
+        );
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -5352,6 +5432,41 @@ mod tests {
         let out = c.tick(&host);
         let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
         open(&c, roster)["projects"][0].clone()
+    }
+
+    #[test]
+    fn a_phones_move_and_comment_go_through_where_there_are_no_agents_to_tell() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut p = rig.project(crate::store::LOCAL, "", folder.to_str().unwrap());
+        p.kitchen = crate::store::KitchenRef::no_swarm(&p.id);
+        rig.bridge.store().save_projects(&[p.clone()]).unwrap();
+        std::fs::write(
+            rig.dir.path().join("show.json"),
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"Pat"}]"#,
+        )
+        .unwrap();
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        // Each call the stand-in bd got is its arguments, each ended by a NUL.
+        let wrote = |start: &str| {
+            let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+            log.split('\u{1e}').filter(|c| c.starts_with(start)).count()
+        };
+        let threads = Arc::new(Threads::new(&store));
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::clone(&threads),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        host.move_card(&p.id, "r-1", "in_progress").unwrap();
+        assert_eq!(wrote("update\0"), 1, "moved");
+        host.comment(&p.id, "r-1", "Looks good").unwrap();
+        assert!(
+            threads.load(&p.id).unwrap().is_empty(),
+            "nothing in the chat"
+        );
     }
 
     /// A stand-in for the node of the Mac whose home is `home`, running `agents`.

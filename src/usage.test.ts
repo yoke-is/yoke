@@ -10,7 +10,8 @@ vi.mock("./signin", async (real) => {
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { call, onRender, state } from "./app";
+import { call, onRender, setMode, setView, state } from "./app";
+import { modal } from "./components/modal";
 import { loadPerson } from "./signin";
 import { openUsage, pageDrawn, resetUsage, setUsage, startUsage, usageNote, usageSection } from "./usage";
 
@@ -47,8 +48,10 @@ beforeEach(() => {
   state.mode = { kind: "view" };
   state.view = "chat";
   state.loaded = true;
-  state.projects = [];
+  state.projects = [{ id: "p" }] as typeof state.projects;
+  state.selected = "p";
   state.status.clear();
+  state.status.set("p", { kind: "failed", message: "x" });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
 });
 afterEach(() => {
@@ -72,12 +75,53 @@ describe("counting", () => {
     await loadPerson();
     await startUsage();
     pageDrawn();
+    await flush();
     pageDrawn();
+    await flush();
     state.view = "board";
     pageDrawn();
+    await flush();
     await call("memory_save", { text: "secret" });
     expect(sent("usage_count")).toEqual([{ feature: "chat" }, { feature: "board" }, { feature: "memory_saved" }]);
     expect(sent("usage_day")).toEqual([{ agents: 0, agentKinds: [], signedIn: false }]);
+  });
+
+  it("counts only the page it ends on when going there takes several draws", async () => {
+    mac = { ...mac, on: true, ask: false };
+    state.mode = { kind: "inbox" };
+    state.view = "board";
+    onRender(pageDrawn);
+    await startUsage();
+    await flush();
+    // As an Inbox card's "Show in the chat" does.
+    setMode({ kind: "view" });
+    setView("chat");
+    await flush();
+    expect(sent("usage_count")).toEqual([{ feature: "inbox" }, { feature: "chat" }]);
+  });
+
+  it("counts no page until there is a project to show", async () => {
+    mac = { ...mac, on: true, ask: false };
+    state.projects = [];
+    await startUsage();
+    pageDrawn();
+    await flush();
+    expect(sent("usage_count")).toEqual([]);
+    state.projects = [{ id: "p" }] as typeof state.projects;
+    pageDrawn();
+    await flush();
+    expect(sent("usage_count")).toEqual([{ feature: "chat" }]);
+  });
+
+  it("counts a swarm that two projects share once", async () => {
+    mac = { ...mac, on: true, ask: false };
+    const kitchen = { host: "local", name: "k" };
+    state.projects = [{ id: "a", kitchen }, { id: "b", kitchen }] as typeof state.projects;
+    for (const id of ["a", "b"]) state.status.set(id, { kitchen_id: "k", agents: ["x", "y", "z"].map((name) => ({ name, backend: "claude" })) } as never);
+    await loadPerson();
+    await startUsage();
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([{ agents: 3, agentKinds: ["claude"], signedIn: false }]);
   });
 
   it("says how the Mac is set up only once every project's agents have loaded", async () => {
@@ -172,6 +216,17 @@ describe("the note", () => {
     await flush();
     expect(sent("usage_set")).toEqual([{ on: true }]);
     expect(usageNote(false)).toBeNull();
+  });
+
+  it("is built again when a window that only joined projects adds one of its own", async () => {
+    await startUsage();
+    state.role = "guest";
+    try {
+      expect(usageNote(false)!.textContent).toContain("in the menu at the bottom of the sidebar, under Anonymous usage");
+    } finally {
+      state.role = "host";
+    }
+    expect(usageNote(false)!.textContent).toContain("in Settings under Anonymous usage");
   });
 
   it("keeps it off for Don't share and for the X", async () => {
@@ -377,6 +432,46 @@ describe("Settings", () => {
       state.role = "host";
     }
     expect(usageNote(false)).toBeNull();
+  });
+
+  it("gives the keyboard back to the account row, also one drawn again while it was open", async () => {
+    mac = { ...mac, on: true, ask: false };
+    await startUsage();
+    const row = () => {
+      const account = document.createElement("div");
+      account.className = "account";
+      const more = document.createElement("button");
+      more.className = "account-more";
+      account.append(more);
+      return account;
+    };
+    const first = row();
+    document.body.append(first);
+    openUsage();
+    const again = row();
+    first.replaceWith(again);
+    document.querySelector<HTMLElement>("dialog.usage-dialog .dialog-x")!.click();
+    expect(document.activeElement).toBe(again.firstElementChild);
+  });
+
+  it("keeps Tab in the guest's dialog, and Escape closes only that", async () => {
+    mac = { ...mac, on: true, ask: false };
+    await startUsage();
+    const behind = vi.fn();
+    const release = modal(document.body.appendChild(document.createElement("div")), { escape: behind });
+    openUsage();
+    const dialog = document.querySelector("dialog.usage-dialog")!;
+    const box = dialog.querySelector("input")!;
+    expect(document.activeElement).toBe(box);
+    const key = (name: string, shiftKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, shiftKey, bubbles: true, cancelable: true }));
+    key("Tab");
+    expect(document.activeElement, "round to the first control").toBe(dialog.querySelector(".dialog-x"));
+    key("Tab", true);
+    expect(document.activeElement).toBe(box);
+    key("Escape");
+    expect(document.querySelector("dialog.usage-dialog")).toBeNull();
+    expect(behind).not.toHaveBeenCalled();
+    release();
   });
 
   it("keeps the keyboard on Show what was sent when the file can't be shown", async () => {

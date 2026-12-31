@@ -3,7 +3,7 @@
  *  opening something never takes it off a list, and only what happened to it does. */
 import { isReaction } from "./imageFeedbackLogic";
 import { underRoot, type MyThread } from "./threadLogic";
-import { awaitsAgent, isMine, isQuiet, stripMarkers, type Author, type Turn } from "./thread";
+import { awaitsAgent, isMine, isQuiet, onlyRoomMarker, stripMarkers, type Author, type Turn } from "./thread";
 
 /** The decision a message opens with, in the one form the Concierge reports a choice it made for the person. */
 export function decisionIn(text: string): string | null {
@@ -23,7 +23,7 @@ export const waitingOnOthers = (turns: readonly Turn[], viewer: Author): Turn[] 
 export const unsentBy = (turns: readonly Turn[], viewer: Author): Turn[] =>
   turns.filter((t) => t.notSent && isMine(t, viewer) && awaitsAgent({ ...t, notSent: false }) && !isReaction(t)).sort((a, b) => b.at - a.at);
 
-const answers = (t: Turn): Said[] => t.replies.flatMap((r, n) => (r.isFinal && !r.note && r.text.trim() ? [{ key: `${t.id}#${n}`, at: r.at, text: r.text, turn: t, agent: true as const }] : []));
+const answers = (t: Turn): Said[] => t.replies.flatMap((r, n) => (r.isFinal && !r.note && r.text.trim() && !onlyRoomMarker(r.text) ? [{ key: `${t.id}#${n}`, at: r.at, text: r.text, turn: t, agent: true as const }] : []));
 
 /** The newest message in a thread that `viewer` didn't write, under the one it hangs from. */
 export function newestFromOthers({ root, turns }: MyThread, viewer: Author): Said | null {
@@ -38,7 +38,7 @@ export function newestFromOthers({ root, turns }: MyThread, viewer: Author): Sai
 export interface Update extends Said { decision?: string; thread?: MyThread }
 
 /** What was decided and said, newest first: each decision; the newest message from someone else in
- *  each thread the viewer is in; and what the Concierge posted on its own. A message is listed once,
+ *  each thread the viewer is in or follows; and what the Concierge posted on its own. A message is listed once,
  *  and one whose key is in `asked` waits on the viewer, so it isn't news. */
 export function updatesIn(turns: readonly Turn[], threads: readonly MyThread[], viewer: Author, asked: ReadonlySet<string>): Update[] {
   const out = new Map<string, Update>();

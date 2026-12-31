@@ -1,6 +1,8 @@
 // One project's chat on the phone. Its element is kept across redraws, so typing, the keyboard and
 // the scroll stay where they are while the Mac's messages come in.
 
+import { Check } from "lucide";
+import { icon } from "../components/icons";
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, gapBefore, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
@@ -21,6 +23,8 @@ export interface ChatDeps {
   read(id: string): Promise<CommandState | null>;
   back(): void;
   voice: Voice;
+  /** The person asked for the mic, and it opened. */
+  voiceUsed(): void;
 }
 
 export interface ChatState {
@@ -98,7 +102,7 @@ export function createChat(deps: ChatDeps): Chat {
   const heard = h("div", { class: "chat-heard", role: "status" });
   const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
 
-  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
+  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk, used: deps.voiceUsed });
   /** Agents' messages already here, or already read, while this chat is open. */
   let known = new Set<string>();
 
@@ -347,6 +351,8 @@ export function createChat(deps: ChatDeps): Chat {
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
     const lines = chatLines([...older, ...s.events]);
     const gap = gapBefore(older, s.events);
+    // An answer to an older one may be among those that aren't here.
+    if (gap) for (const l of lines.slice(0, lines.findIndex((l) => l.key === gap))) delete l.received;
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
       ...lines.flatMap((l) => [
@@ -466,5 +472,6 @@ function lineRow(l: Line): HTMLElement {
     h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
     h("div", { class: "bubble" }, phoneMarkdown(l.text)),
     l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
+    l.received ? h("div", { class: "line-state received" }, icon(Check, 14), "Received") : null,
   );
 }

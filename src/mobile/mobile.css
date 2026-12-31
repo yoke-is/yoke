@@ -89,6 +89,7 @@ html.scanning, html.scanning body { background: transparent; }
 .line.mine .bubble { max-width: 86%; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .line.pending .bubble { opacity: 0.65; }
 .line-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 14px; margin-top: 3px; font-size: 13px; color: var(--muted); }
+.line-state.received { gap: 4px; }
 .line.failed .line-state { color: var(--danger); }
 .line-state button { min-height: 44px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .md > * { margin: 0 0 8px; }
@@ -118,3 +119,19 @@ html.scanning, html.scanning body { background: transparent; }
 /* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
 .phone.chat { height: var(--seen, 100%); }
 html.keyboard .chat-composer { padding-bottom: 8px; }
+/* Anonymous usage: the note between the header and the page, and its section in Settings. */
+.usage-note { flex: none; padding: 12px 20px 14px; background: var(--side); border-bottom: 1px solid var(--rule); font-size: 14px; line-height: 1.4; }
+.usage-note p { margin: 0 0 8px; }
+.usage-note .error { color: var(--danger); }
+/* With the note up, a short phone still shows the page's button. */
+.usage-note + .phone-page .empty { margin-top: 0; }
+.usage-answers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.usage-answers .action { margin: 0; width: 100%; }
+.usage-settings { margin-top: 28px; }
+.usage-switch { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 8px; }
+.usage-switch input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--ink); }
+.usage-record { width: calc(100% - 24px); max-width: none; max-height: 80vh; overflow-y: auto; padding: 16px; border: 1px solid var(--rule); border-radius: 8px; color: var(--ink); background: var(--white); }
+.usage-record h2 { margin: 0; font-size: 18px; }
+.usage-record .hint { font-size: 13px; color: var(--muted); }
+.usage-record ul { list-style: none; margin: 0; padding: 0; }
+.usage-record li { padding: 8px 0; border-top: 1px solid var(--rule); font: 12px/1.45 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }

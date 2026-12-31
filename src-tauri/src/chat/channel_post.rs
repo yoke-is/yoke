@@ -108,6 +108,13 @@ pub(super) fn signed(from: Option<&str>, text: &str) -> String {
     format!("{head}\n{by}{body}").trim_start().to_string()
 }
 
+/// The agent `signed` says a post is from. A line of the lead's own can look the same.
+pub(crate) fn signer(text: &str) -> Option<&str> {
+    let (by, _) = markers(text).1.trim_start().split_once("\n\n")?;
+    let name = by.strip_prefix("**")?.strip_suffix(":**")?;
+    (!name.contains(['*', '\n'])).then_some(name)
+}
+
 /// Who a post by `cook` is from, in a reason it isn't posted.
 fn who(cook: Option<&str>) -> String {
     cook.map_or("the project's lead".into(), |cook| format!("@{cook}"))
