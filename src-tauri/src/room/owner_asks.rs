@@ -39,6 +39,10 @@ pub(super) struct Asked {
     person: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel: Option<String>,
+    /// Which time that channel was private when this was written, if its writer said it was
+    /// (`HostRoom::written_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spell: Option<usize>,
     at: u64,
     /// What the agent's person's app last said of it; none until it says it has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +63,23 @@ impl HostRoom {
         text: &str,
         context: Option<&str>,
         channel: Option<&str>,
+        sous: &dyn Sous,
+    ) -> Result<(String, Vec<Frame>), String> {
+        self.ask_written(author, sender, to, text, context, channel, None, sous)
+    }
+
+    /// `ask_owner_agent`, for a message written the `spell` time `channel` was private, if it was:
+    /// it stays that time's people's, and goes only if its sender and the agent's person are two.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_written(
+        &mut self,
+        author: &Author,
+        sender: Option<&str>,
+        to: &OwnerAgentRef,
+        text: &str,
+        context: Option<&str>,
+        channel: Option<&str>,
+        spell: Option<usize>,
         sous: &dyn Sous,
     ) -> Result<(String, Vec<Frame>), String> {
         if !self.running() {
@@ -89,14 +110,15 @@ impl HostRoom {
                 self.name_of(&to.member)
             ));
         }
-        if let Some(why) = self.ask_refusal(sender, &to.member, channel) {
+        if let Some(why) = self.ask_refusal(sender, &to.member, channel, spell) {
             return Err(why.into());
         }
         if self.room.asked.len() >= MAX_ASKED {
             return Err(FULL.into());
         }
         // Placed first, as `channels::send_placed` says: the room must never find it unplaced.
-        let id = crate::channels::place_new(&self.store_dir, &self.room.project, channel)
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let id = crate::channels::place_held(dir, project, channel, spell.is_some(), spell)
             .map_err(|e| {
                 eprintln!("yoke: a message to an Owner's agent couldn't be placed: {e}");
                 CHANNELS_UNREAD
@@ -114,6 +136,7 @@ impl HostRoom {
             },
             person: self.name_of(&to.member),
             channel: channel.map(str::to_string),
+            spell,
             at: crate::chat::now_ms(),
             state: None,
         };
@@ -166,13 +189,14 @@ impl HostRoom {
             Some(_) if msg.canvas.is_some() || msg.cook.is_some() => {
                 Err("A message goes to one agent, and a canvas to the project's own.".into())
             }
-            Some(m) if !unchecked => self.ask_owner_agent(
+            Some(m) if !unchecked => self.ask_written(
                 &Author::guest(&m.id, &m.name),
                 Some(member),
                 to,
                 &msg.text,
                 msg.context.as_deref(),
                 msg.channel.as_deref(),
+                self.written_in(msg.to.as_ref(), msg.channel.as_deref()),
                 sous,
             ),
             _ => Err("Wait for the owner to let you in first.".into()),
@@ -208,12 +232,14 @@ impl HostRoom {
     }
 
     /// Why a message from `sender` (none: the host) can't reach the agent of `person` in
-    /// `channel`: either can't read it, or it holds only chosen agents, all the project's own.
+    /// `channel`: either can't read it, it holds only chosen agents, all the project's own, or this
+    /// was written the `spell` time it was private, and that isn't known or was without either.
     fn ask_refusal(
         &self,
         sender: Option<&str>,
         person: &str,
         channel: Option<&str>,
+        spell: Option<usize>,
     ) -> Option<&'static str> {
         let id = channel.filter(|c| *c != crate::channels::GENERAL)?;
         let view = match crate::channels::view(&self.store_dir, &self.room.project) {
@@ -231,7 +257,23 @@ impl HostRoom {
         if !c.open_to(person) {
             return Some(NOT_THERE);
         }
-        c.refusal(None).map(|_| CHANNEL_AGENTS)
+        if c.refusal(None).is_some() {
+            return Some(CHANNEL_AGENTS);
+        }
+        let nth = spell?;
+        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("yoke: a message to an Owner's agent waits on what was private: {e}");
+                return Some(CHANNELS_UNREAD);
+            }
+        };
+        // Nobody's when the time isn't known.
+        let people = (written.held(c, Some(nth)))
+            .filter(|s| s.nth == nth)
+            .map_or(&[][..], |s| s.people);
+        let theirs = |m: &str| people.iter().any(|p| p == m);
+        (!(theirs(person) && sender.is_none_or(theirs))).then_some(WRITTEN_PRIVATE)
     }
 
     /// What `from`'s app says of message `id` to their agent `agent`: recorded in the thread, if
@@ -283,7 +325,11 @@ impl HostRoom {
         let Asked { ask, person, .. } = &self.room.asked[at];
         let agent = &ask.agent;
         let (role, text) = match state {
-            AskState::Working => ("note", format!("{agent} has this and will answer here.")),
+            // Also while their Mac asks them to confirm it, or another message is ahead of it.
+            AskState::Working => (
+                "note",
+                format!("{person}'s Mac has this for {agent}. The answer comes here."),
+            ),
             AskState::Answered { text } => ("bot", text.clone()),
             AskState::Waiting => (
                 "note",
@@ -337,7 +383,7 @@ impl HostRoom {
             } else if age > WAIT_MS {
                 Some(format!("{person}'s Yoke hasn't said anything for 30 days."))
             } else {
-                match self.ask_refusal(sender, &a.ask.to, a.channel.as_deref()) {
+                match self.ask_refusal(sender, &a.ask.to, a.channel.as_deref(), a.spell) {
                     // Not known for now: it stays, and isn't sent.
                     Some(CHANNELS_UNREAD) => {
                         at += 1;
