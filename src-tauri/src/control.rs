@@ -2483,6 +2483,8 @@ mod tests {
         stopped: RefCell<bool>,
         /// The key someone stops everything just after.
         stops_on: Option<String>,
+        /// The key after which its screen can't be read.
+        unread_after: Option<String>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
@@ -2600,6 +2602,7 @@ mod tests {
             if let Some((_, next)) = self.after.iter().find(|(k, _)| *k == key) {
                 *self.screen.borrow_mut() = next.clone();
             }
+            *self.fail_screen.borrow_mut() |= self.unread_after == Some(key.to_string());
             *self.stopped.borrow_mut() |= self.stops_on == Some(key.to_string());
             Ok(())
         }
@@ -3571,7 +3574,7 @@ mod tests {
                 match breaks {
                     "screen" => *h.fail_screen.borrow_mut() = true,
                     "agents" => *h.agents_error.borrow_mut() = Some("kitchen status failed".into()),
-                    _ => {}
+                    key => h.unread_after = Some(key.into()),
                 }
                 let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
                 let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
@@ -3581,13 +3584,22 @@ mod tests {
                     .map(|c| c.split(' ').nth(3).unwrap().to_string())
                     .collect();
                 let closed = out.iter().any(|f| f.kind == "ask");
-                (acks(&c, &out)[0]["status"].clone(), keys, closed)
+                let ack = &acks(&c, &out)[0];
+                let said = ack["error"].as_str().or(ack["status"].as_str());
+                (said.unwrap().to_string(), keys, closed)
             };
         let tap = |after, stops_on| tap_with(after, stops_on, "");
         // What it shows, or whose it is, can't be read: that isn't the prompt having gone.
-        for breaks in ["screen", "agents"] {
-            let got = tap_with(Vec::new(), None, breaks);
-            assert_eq!(got, ("failed".into(), Vec::new(), false), "{breaks}");
+        for (breaks, why) in [
+            ("screen", "kitchen peek failed"),
+            ("agents", "kitchen status failed"),
+        ] {
+            let said =
+                format!("Yoke couldn't check the agent's screen, so nothing was pressed: {why}");
+            assert_eq!(
+                tap_with(Vec::new(), None, breaks),
+                (said, Vec::new(), false)
+            );
         }
         let gone = || ("Enter", "› Ask Codex".to_string());
         let (two, enter) = (|| ("2", menu(2)), || vec!["2".to_string(), "Enter".into()]);
@@ -3596,11 +3608,22 @@ mod tests {
             ("done".into(), enter(), true)
         );
         // Return did nothing: the question stays open on the phone.
-        assert_eq!(tap(vec![two()], None), ("failed".into(), enter(), false));
+        assert_eq!(
+            tap(vec![two()], None),
+            (asks::STILL_UP.into(), enter(), false)
+        );
+        let said = "Everything was stopped before the answer went.";
         assert_eq!(
             tap(vec![two(), gone()], Some("2")),
-            ("failed".into(), vec!["2".into()], false)
+            (said.into(), vec!["2".into()], false)
         );
+        // A key went and nothing could be read since: it may have been the answer.
+        for (key, keys) in [("2", vec!["2".into()]), ("Enter", enter())] {
+            assert_eq!(
+                tap_with(vec![two(), gone()], None, key),
+                (asks::UNSEEN.into(), keys, false)
+            );
+        }
     }
 
     #[test]

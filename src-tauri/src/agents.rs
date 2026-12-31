@@ -1208,21 +1208,28 @@ pub fn answer_prompt(
     running: &dyn Fn() -> bool,
 ) -> Result<Answered> {
     check_cook(cook)?;
-    let screen = peek(b, project, cook, false)?;
+    // No key has gone yet, so no failure here may read as one that might have, as a timeout does.
+    let unread = |e| match e {
+        BridgeError::Unreachable(_) | BridgeError::Invalid(_) => e,
+        _ => BridgeError::Invalid(format!(
+            "Couldn't read {cook}'s screen, so nothing was pressed. Try again."
+        )),
+    };
+    let screen = peek(b, project, cook, false).map_err(unread)?;
     let is_it = |p: &asks::Prompt| asks::prompt_ask(&project.id, cook, p).id == ask;
-    let mut unread = None;
+    let mut missed = None;
     let shown = asks::prompt(&screen.lines).map(|p| {
         p.answerable(|| match b.status(project) {
             Ok(s) => backend(&s.agents, cook),
             Err(e) => {
-                unread = Some(e);
+                missed = Some(e);
                 None
             }
         })
     });
     // Not knowing whose prompt it is isn't its having gone.
-    if let Some(e) = unread {
-        return Err(e);
+    if let Some(e) = missed {
+        return Err(unread(e));
     }
     let Some(p) = shown.filter(is_it) else {
         return Ok(Answered::Gone);
@@ -2053,10 +2060,17 @@ mod tests {
         assert!(matches!(err, BridgeError::Timeout(_)), "{err:?}");
         assert_eq!(pressed(&rig).len(), 1);
         // Whose prompt it is couldn't be read: nothing is pressed, and it hasn't gone.
-        let (rig, p, ask) = at_hooks_menu(CODEX);
-        rig.kitchen_cases("  status) echo 'no answer' >&2; exit 1 ;;");
-        assert!(answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).is_err());
-        assert_eq!(pressed(&rig), []);
+        for broken in ["status", "peek"] {
+            let (rig, p, ask) = at_hooks_menu(CODEX);
+            rig.kitchen_cases(&format!("  {broken}) echo 'no answer' >&2; exit 1 ;;"));
+            let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+            assert!(
+                matches!(&err, BridgeError::Invalid(m)
+                    if m == "Couldn't read eng1's screen, so nothing was pressed. Try again."),
+                "{broken}: {err:?}"
+            );
+            assert_eq!(pressed(&rig), []);
+        }
     }
 
     #[test]
