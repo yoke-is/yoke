@@ -5,6 +5,7 @@
 import { callOwner } from "./role";
 import { Link } from "lucide";
 import { call, render } from "./app";
+import { used } from "./called";
 import { writeClipboard } from "./components/copyButton";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
@@ -168,12 +169,17 @@ const listLinks = (at: At) =>
 /** How long the links this Owner makes last, per room, as they last chose; Never until they do. */
 const newLasts = new Map<string, number | null>();
 
+/** A link made longer ago than this was there before the press that asked for it. */
+const NEW_LINK_MS = 60_000;
+
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
     const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r, lasts: newLasts.get(at.room) ?? null }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
       if (!l) throw new Error(callOwner("The project owner's Yoke didn't make the link; try again.", at.room));
+      // One someone else made since the links were listed is handed out as it is.
+      if (Date.now() - l.created < NEW_LINK_MS) used("person_invited");
       return l.url;
     });
     await copy(url);

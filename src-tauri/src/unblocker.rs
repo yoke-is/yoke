@@ -215,6 +215,7 @@ fn sweep_ready(task: &Bead) -> bool {
                     | "risk:very-high"
                     | "one-reading"
                     | "discussion"
+                    | "ticket"
             )
         })
 }
@@ -251,7 +252,7 @@ preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, human-only, one-reading (on the task or any bead above it), discussion,
-yoke:idea and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
 Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
 Queue one specific task, and record the assignment in
@@ -305,9 +306,12 @@ One that may be private is yours to decide only if you can record the decision w
 it was about, and a question only if you can record the decision and its reason as a comment on the
 task it is about; otherwise it stays for the host.
 
-Each question is a message of yours: its id and how it starts. If it is settled, or you may decide
-it, record any decision as described above, then post one ordinary outbox message, even when nothing
-was decided. It holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
+Each question is a message: its id and how it starts. One with \"from\" is that agent's: never decide
+or resolve it. If it looks settled, ask that agent once, naming only msg-<id>, to recheck it and post
+the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no agent has
+that name, it is yours, as the rest are. If one of yours is settled, or you may decide it, record any
+decision as described above, then post one ordinary outbox message, even when nothing was decided. It
+holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
 No answer is needed any more.
 Everyone in the project may read that message and the question may have been private, so add nothing
 about it. If you can't tell what a question asked, leave it. Leave the others as they are, and don't
@@ -1231,6 +1235,7 @@ mod tests {
             questions: (ids.iter())
                 .map(|id| hands::Question {
                     id: id.to_string(),
+                    from: None,
                     text: "Ship it?".into(),
                 })
                 .collect(),
@@ -1626,6 +1631,7 @@ Ship it?","by_concierge":true}),
             questions: (0..80)
                 .map(|n| hands::Question {
                     id: format!("question-{n}"),
+                    from: None,
                     text: "Only a person can do this.".into(),
                 })
                 .collect(),
@@ -1685,6 +1691,7 @@ Ship it?","by_concierge":true}),
         port.asks.borrow_mut().questions = (0..80)
             .map(|n| hands::Question {
                 id: format!("question-{n}"),
+                from: None,
                 text: "Only a person can do this.".into(),
             })
             .collect();
@@ -1837,6 +1844,7 @@ Ship it?","by_concierge":true}),
             questions: (0..400)
                 .map(|n| hands::Question {
                     id: format!("q-{n}"),
+                    from: None,
                     text: "A long question".repeat(500),
                 })
                 .collect(),
@@ -2654,7 +2662,7 @@ mod selection_tests {
             "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
         ));
         assert!(one_line.contains(
-            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea and risk:very-high"
+            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high"
         ));
         assert!(one_line.contains("Exclude epics, tasks with an open child, assigned work"));
     }
@@ -2673,6 +2681,7 @@ mod selection_tests {
             "one-reading",
             "discussion",
             "human-only",
+            "ticket",
         ] {
             assert!(!sweep_ready(&task("held", "open", &[label])));
         }

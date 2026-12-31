@@ -159,10 +159,25 @@ fn decision(line: &str) -> Option<Said> {
     })
 }
 
+/// Whether `line`, still being written, may turn out to be one of those lines.
+pub fn may_become_decision(line: &str) -> bool {
+    const LINES: [&str; 4] = [
+        "ANSWER",
+        "HANDOFF researcher",
+        "HANDOFF lead",
+        "HANDOFF agent:",
+    ];
+    let line = line.trim();
+    !line.is_empty() && decision(line).is_none() && LINES.iter().any(|l| l.starts_with(line))
+}
+
 /// Whether `reply` can be shown: it says something, and holds no second decision, which would
-/// mean that the session changed its mind after the one Yoke acted on.
+/// mean that the session changed its mind after the one Yoke acted on. Nor may it hold one of
+/// Yoke's marks: people don't see them, and one can settle an agent's question.
 pub fn can_show(reply: &str) -> bool {
-    !reply.trim().is_empty() && !reply.lines().any(|l| decision(l.trim_start()).is_some())
+    !reply.trim().is_empty()
+        && !reply.contains("<!-- yoke:")
+        && !reply.lines().any(|l| decision(l.trim_start()).is_some())
 }
 
 /// Who can be given a message in one channel now.
@@ -194,6 +209,7 @@ impl Roster {
             words: words(a),
         };
         let here = KitchenStatus {
+            awaiting_release: None,
             kitchen_id: status.kitchen_id.clone(),
             agents: (status.agents.iter())
                 .filter(|a| a.name != LEAD && channel.refusal(Some(&a.name)).is_none())
@@ -346,6 +362,7 @@ mod tests {
 
     fn status(agents: serde_json::Value) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: serde_json::from_value(agents).unwrap(),
         }

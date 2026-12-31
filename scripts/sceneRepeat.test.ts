@@ -58,6 +58,7 @@ function scenePage(step: { x: number; y: number; width: number; height: number }
       on: () => {},
       url: () => "http://127.0.0.1/dev/mock.html",
       evaluate: async () => false,
+      addStyleTag: async () => {},
       viewportSize: () => ({ width: 1200, height: 900 }),
       locator: () => ({
         count: async () => 1,

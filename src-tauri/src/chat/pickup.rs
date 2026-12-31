@@ -72,6 +72,8 @@ struct Waiting {
     /// Yoke's own setup message: a paused agent takes it once it runs again, so only a ticket
     /// the swarm dropped or an agent that can't take it is worth the person's attention.
     unwatched: bool,
+    /// The agent it was sent to by name, if any: the lead's messages stay the lead's.
+    named: Option<String>,
 }
 
 impl OpenIndex {
@@ -96,6 +98,7 @@ impl OpenIndex {
                 replacement: None,
                 noted: self.noted.contains(&m.id),
                 unwatched: m.unwatched,
+                named: m.cook.clone(),
             })
             .collect()
     }
@@ -516,7 +519,7 @@ impl Threads {
                     .inspect_err(|e| eprintln!("yoke: checking what {to} picked up: {e}"))
                     .ok()
             };
-            for (m, ticket) in messages {
+            for (mut m, ticket) in messages {
                 let Some(wait) = looks.waits.get_mut(&m.id) else {
                     continue;
                 };
@@ -528,6 +531,15 @@ impl Threads {
                     continue;
                 };
                 wait.unread = None;
+                // Asked again after a move, its words went to the replacement with a ticket of
+                // their own, which no move handed over: the swarm says whose it is.
+                if let (Found::Swarm(record), Some(named)) = (found, &m.named) {
+                    if let Some(t) = record.tickets.iter().find(|t| t.id == ticket) {
+                        if t.cook != *named {
+                            m.replacement = Some(t.cook.clone());
+                        }
+                    }
+                }
                 match found.pickup(&m, &ticket) {
                     Pickup::Taken => {
                         wait.taken = true;
@@ -792,8 +804,14 @@ impl Threads {
                         Some(_) => _ = line(Delivered::Queued, ticket.clone()),
                         None => restore(),
                     }
-                    // The thread doesn't say this copy went, so any later one has to say so.
+                    // Its agent may have read the file it joined with, or got a copy nothing
+                    // confirmed, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
+                    if let Some(t) = &ticket {
+                        if let Err(err) = self.sent_from_list(thread, &e.id, t, now) {
+                            note(e, &format!("its new ticket isn't in the thread: {err}"));
+                        }
+                    }
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
@@ -885,6 +903,26 @@ impl Threads {
                 format!("{NEEDS_ANSWER}\n{text}")
             }
         })
+    }
+
+    /// Records that message `id` went again from the waiting list as `ticket`, which its delivery
+    /// line says too. This line also starts the wait for Yoke's next retry over, tells a later copy,
+    /// after a restart, to say the message may have reached its agent before, and is what the audit
+    /// log calls sent again.
+    fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(
+            thread,
+            &[Event::AskedAgain {
+                id: id.into(),
+                at: now,
+                resent: true,
+                ticket: Some(ticket.into()),
+                retry: Some(FROM_LIST),
+                author: ask_again::yoke(),
+            }],
+        )?;
+        Ok(())
     }
 
     /// Adds Yoke's line about message `m`, in the words `say` gives for its agent, the message
@@ -1155,7 +1193,8 @@ pub(crate) mod tests {
                     for (key, value) in fields.as_object().unwrap() {
                         agent[key] = value.clone();
                     }
-                    serde_json::json!({"agent": agent, "alive": true, "delivering_seconds": null})
+                    serde_json::json!({"name": name, "agent": agent, "alive": true,
+                        "delivering_seconds": null})
                 })
                 .collect();
             let tickets: Vec<_> = tickets
@@ -2445,6 +2484,124 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_joined_message_whose_own_ticket_failed_is_retried_with_its_words_not_a_reminder() {
+        let s = Swarm::on(LOCAL);
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.rig.kitchen_cases(
+            r#"  ticket) for t in 2 3; do [ -e "$0.t$t" ] || { touch "$0.t$t"; echo "{\"status\":\"queued\",\"ticket\":\"t$t\"}"; break; }; done ;;"#,
+        );
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        let list = s.rig.bridge.store().dir();
+        assert_eq!(crate::waiting::ticket_of(list, "m2").as_deref(), Some("t2"));
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "completed"), ("t2", "sous", "failed")],
+        );
+        settle(&s, now + 2 * MINUTE);
+        settle(&s, now + 4 * MINUTE);
+        assert!(crate::waiting::in_thread(list, &s.project.id).is_empty());
+        // Yoke restarts: only what's on disk is left.
+        let threads = Threads::new(list);
+        threads.ask_again_on_its_own();
+        let nobody = HashSet::new();
+        threads.retry_unanswered(&s.rig.bridge, &s.project.id, &nobody, now + 5 * MINUTE);
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 3, "the message, its own ticket, and the retry");
+        assert!(sent[2].contains("Fix the login page"), "{}", sent[2]);
+        assert!(!sent[2].contains("Reminder:"), "{}", sent[2]);
+        // The agent may have read the file it joined with, also from before the restart.
+        assert!(sent[2].contains("this message may have reached you before"));
+        // The retry is Yoke's first: sending it again from the list used none up.
+        let asked = threads.load(&s.project.id).unwrap();
+        let retries: Vec<_> = (asked.iter())
+            .filter_map(|e| match e {
+                Event::AskedAgain { ticket, retry, .. } => Some((ticket.as_deref(), *retry)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries, [(Some("t2"), Some(0)), (Some("t3"), Some(1))]);
+    }
+
+    #[test]
+    fn a_joined_message_sent_again_after_an_interrupt_still_waits_for_the_person_to_ask() {
+        let s = Swarm::on(LOCAL);
+        s.message("m2", "t1");
+        s.add(Event::Interrupted {
+            id: "i1".into(),
+            at: s.sent + 1000,
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: "sous".into(),
+            author: Author::default(),
+        });
+        let due = |s: &Swarm| {
+            let due = |i: &mut OpenIndex| i.retries_due(s.sent + 30 * MINUTE).len();
+            s.threads.open_index(&s.project.id, due).unwrap()
+        };
+        assert_eq!(due(&s), 0);
+        s.add(Event::AskedAgain {
+            id: "m2".into(),
+            at: s.sent + 2000,
+            resent: true,
+            ticket: Some("t2".into()),
+            retry: Some(0),
+            author: Author::default(),
+        });
+        assert_eq!(due(&s), 0);
+    }
+
+    #[test]
+    fn after_a_move_and_ask_again_the_note_names_the_replacement() {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: Some("eng".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        let route = crate::limit_move::TicketRoute {
+            ticket: "t2".into(),
+            cook: "eng-moved".into(),
+            at: s.sent + MINUTE,
+        };
+        crate::limit_move::record_ticket_move(s.rig.bridge.store(), &s.project.id, "t1", route)
+            .unwrap();
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t3"}' ;;"#);
+        s.says(
+            &[("eng-moved", idle())],
+            &[("t1", "eng", "interrupted"), ("t2", "eng-moved", "failed")],
+        );
+        (s.threads)
+            .ask_again(
+                &s.rig.bridge,
+                &s.project.id,
+                "m1",
+                "Fix the login page",
+                None,
+            )
+            .unwrap();
+        s.says(&[("eng-moved", idle())], &[("t3", "eng-moved", "queued")]);
+        // Asking again started the wait over.
+        let asked = (now_ms() - s.sent) / 1000;
+        s.looks(asked + 270, asked + 420);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("eng-moved isn't working"), "{notes:?}");
+    }
+
+    #[test]
     fn polls_seconds_apart_ask_once_about_the_ticket_a_joined_message_waits_on() {
         let s = Swarm::on("box");
         two_sent(&s);
@@ -3255,6 +3412,114 @@ pub(crate) mod tests {
         assert_eq!(tickets_sent(&s).len(), 2);
     }
 
+    /// From here on, a file written to the waiting folder lands and the write says it failed.
+    fn writes_land_but_fail(s: &Swarm) {
+        let d = s.rig.dir.path();
+        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
+        fs::write(
+            d.join("ssh"),
+            format!(
+                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// m2, new, sent while the person's m1 is queued as t1: its copy lands though the write fails,
+    /// and the swarm says `ticket` to the ticket it goes as instead.
+    fn new_one_whose_copy_landed(s: &Swarm, ticket: &str) -> crate::bridge::Result<()> {
+        first_sent(s, "m1", "queued");
+        writes_land_but_fail(s);
+        s.rig.kitchen_cases(ticket);
+        let author = s.rig.bridge.host_author();
+        (s.rig.bridge)
+            .send_ticket_with_id(&s.project, "sous", "second", None, &author, "m2")
+            .map(drop)
+    }
+
+    #[test]
+    fn a_new_message_whose_copy_landed_though_its_write_failed_leaves_none_once_cancelled() {
+        let s = Swarm::on("box");
+        let queued = r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#;
+        new_one_whose_copy_landed(&s, queued).unwrap();
+        // It went as its own ticket.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        let landed = waiting_file(&s);
+        assert!(landed.exists());
+        s.message("m2", "t2");
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "queued"), ("t2", "sous", "queued")],
+        );
+        // The copy its own ticket waits with is that same file.
+        settle(&s, now_ms());
+        assert_eq!(waiting_file(&s), landed);
+        (s.threads)
+            .cancel(&s.rig.bridge, &s.project.id, "m2")
+            .unwrap();
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn a_new_message_that_was_refused_leaves_no_copy_for_the_agent_to_answer() {
+        let s = Swarm::on("box");
+        new_one_whose_copy_landed(&s, REFUSED).unwrap_err();
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn a_new_message_that_may_have_gone_loses_its_copy_when_the_one_ahead_starts() {
+        let s = Swarm::on("box");
+        new_one_whose_copy_landed(&s, LOST).unwrap_err();
+        assert!(waiting_file(&s).exists());
+        s.says(&[("sous", idle())], &[("t1", "sous", "delivered")]);
+        settle(&s, now_ms());
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_message_sent_after_a_restart_leaves_one_copy_at_most_when_its_write_landed_but_failed() {
+        use crate::chat::deliver::{delivery, handoff_of};
+        let taken = r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#;
+        for (ticket, copies) in [(taken, true), (REFUSED, false)] {
+            let s = Swarm::on("box");
+            first_sent(&s, "m1", "queued");
+            // Yoke quit once m2 was saved, before anything of it went out.
+            s.add(Event::Sent {
+                id: "m2".into(),
+                at: now_ms(),
+                text: "second".into(),
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: None,
+                context: None,
+                author: s.rig.bridge.host_author(),
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+            });
+            s.add(delivery("m2", 1, Delivered::Saved, None));
+            writes_land_but_fail(&s);
+            s.rig.kitchen_cases(ticket);
+            let t = Threads::new(s.rig.bridge.store().dir());
+            t.ask_again_on_its_own();
+            t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+            // m1's ticket, and the one try at m2's.
+            assert_eq!(tickets_sent(&s).len(), 2, "{ticket}");
+            let events = t.load(&s.project.id).unwrap();
+            let state = handoff_of(&events, "m2").unwrap().state;
+            assert_eq!(state == Delivered::Queued, copies, "{state:?}");
+            assert_eq!(waiting_file(&s).exists(), copies, "{ticket}");
+            assert_eq!(kept(&s).contains(&"m2".to_string()), copies, "{ticket}");
+        }
+    }
+
     #[test]
     fn a_copy_that_landed_though_its_write_failed_goes_with_a_message_sent_again_before() {
         let s = Swarm::on("box");
@@ -3274,17 +3539,7 @@ pub(crate) mod tests {
         assert!(!waiting_file(&s).exists());
         crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
         s.rig.kitchen_cases(REFUSED);
-        let d = s.rig.dir.path();
-        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
-        fs::write(
-            d.join("ssh"),
-            format!(
-                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
-                d.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        writes_land_but_fail(&s);
         (s.threads)
             .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
             .unwrap_err();

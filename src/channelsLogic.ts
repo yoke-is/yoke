@@ -23,6 +23,10 @@ export interface ChannelsView {
   placed: Record<string, string>;
   /** The project moved to its server, where a private channel can't be opened to everyone again. */
   moved?: boolean;
+  /** The names the host gave threads, by the message each hangs from. */
+  threads?: Record<string, string>;
+  /** The channels with earlier messages Yoke can't tell the people of, on the host's Mac. */
+  unsure?: string[];
 }
 
 /** A project before its channels are read: General alone. */
@@ -42,8 +46,9 @@ export function readChannels(x: unknown): ChannelsView | null {
       ...(Array.isArray(joined) ? { joined: joined.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
-  const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { channels, placed, ...(v.moved === true ? { moved: true } : {}) };
+  const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
+  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(Object.keys(threads).length ? { threads } : {}), ...(Array.isArray(v.unsure) ? { unsure: v.unsure } : {}) };
 }
 
 /** The channel a message is in: the one it was sent or posted in, or General when the file doesn't
@@ -142,10 +147,10 @@ export function guestChannels(
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
   const people = Object.entries(v.channels?.names ?? {}).map(([id, name]) => ({ id, label: spelled(name) }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
+  return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
-const HOST_HERE = "host";
+export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
 export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
