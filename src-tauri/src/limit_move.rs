@@ -16,10 +16,11 @@ use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::sync::Arc;
 
 mod lead;
 mod remote;
-pub(crate) use remote::folder_account;
+pub(crate) use remote::{folder_account, per_kitchen};
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
@@ -41,6 +42,9 @@ const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
 const LEAD_UNDO_PENDING: &str = "lead_undo_pending";
 static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Each project's [`resending`] lock, by its store's folder and its id.
+type Resending = BTreeMap<(std::path::PathBuf, String), Arc<std::sync::Mutex<()>>>;
+static RESENDING: std::sync::Mutex<Resending> = std::sync::Mutex::new(BTreeMap::new());
 /// A watcher pass that left an agent where it was: the account it would go to has no live sign-in,
 /// or the agent, paused on a limit, couldn't move at all ([`Stay`]).
 const REFUSED: &str = "refused";
@@ -763,6 +767,10 @@ pub trait Mover {
     fn signed_in(&self, _to: &AccountView) -> Option<SignIn> {
         None
     }
+    /// [`Mover::signed_in`] for `own`, the account `c` is on, where `c` runs.
+    fn still_signed_in(&self, _c: &Cook, own: &AccountView) -> Option<SignIn> {
+        self.signed_in(own)
+    }
     /// Record that `m` wasn't made because its account's sign-in has expired or couldn't be checked.
     fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
@@ -902,7 +910,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         let own = accts.iter().find(|a| a.view.account.id == account_of(c));
-        if own.is_some_and(|a| !matches!(m.signed_in(&a.view), None | Some(SignIn::In))) {
+        if own.is_some_and(|a| !matches!(m.still_signed_in(c, &a.view), None | Some(SignIn::In))) {
             continue;
         }
         match m.release(c) {
@@ -1670,6 +1678,16 @@ pub(crate) struct TicketRoute {
 }
 
 type TicketRoutes = BTreeMap<String, BTreeMap<String, TicketRoute>>;
+
+/// Held while a limit's reset or asking again sends `project`'s messages again, from reading which
+/// have gone to recording what it sent. A reset frees the agent before its messages go, and without
+/// this the other would take one for still unsent and send a second copy.
+pub(crate) fn resending(store: &Store, project: &str) -> Arc<std::sync::Mutex<()>> {
+    let mut all = RESENDING.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry((store.dir().into(), project.into()))
+        .or_default()
+        .clone()
+}
 
 /// Record the replacement only once Kitchen confirms the new ticket's ID.
 pub(crate) fn record_ticket_move(
@@ -2733,6 +2751,8 @@ impl Mover for Live<'_> {
             };
             record_ticket_move(store, &c.project, original, route)
         };
+        let resending = resending(store, &c.project);
+        let sending = resending.lock().unwrap_or_else(|e| e.into_inner());
         let problem = release_in_place(
             &|args| self.b.kitchen_call(&k.host, &k.name, args),
             &|| self.stopped(),
@@ -2740,6 +2760,7 @@ impl Mover for Live<'_> {
             &handed_over(store, &c.project)?,
             &c.name,
         )?;
+        drop(sending);
         record_release(store, self.threads, c, problem);
         Ok(())
     }
