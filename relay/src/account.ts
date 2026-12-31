@@ -70,10 +70,23 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   const read = request.body ? await jsonWithin<{ erases?: unknown }>(request) : null;
   if (read instanceof Response) return read;
   const shown = Array.isArray(read?.body?.erases) ? read.body.erases : [];
+  const list = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+  let attempt: string | undefined;
+  const refuse = async (error: string, status: number) => {
+    // Nothing was deleted. A mark that can't be taken off now runs out by itself.
+    if (attempt) await list.cancelDelete(attempt).catch(() => {});
+    return answer(error, status);
+  };
   try {
-    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return answer("projects_not_confirmed", 409);
+    // First, so no project can become theirs between the comparison and the erasing.
+    const begun = await list.beginDelete();
+    attempt = begun.attempt;
+    await Promise.all(begun.pending.map(async ({ room, offer }) => {
+      if (await env.ROOMS.get(env.ROOMS.idFromName(room)).endOfferTo(person.user) !== "owner") await list.dropClaim(room, offer);
+    }));
+    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return await refuse("projects_not_confirmed", 409);
   } catch {
-    return answer("projects_unavailable", 503);
+    return await refuse("projects_unavailable", 503);
   }
   if (env.SPARKLE_PARTNER_KEY) {
     try {
