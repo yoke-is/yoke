@@ -43,7 +43,8 @@ export function dmPeople(p: Project): DmPerson[] {
     if (id && id !== room?.member && ![UNNAMED, NO_NAME, ""].includes(name.trim()) && !found.has(id)) found.set(id, { id, name: spelled(name.trim()), photo });
   };
   if (room) add(room.host_id, dmName(p.id, room.host_id ?? ""), room.host?.photo);
-  for (const x of projectPeople(p)) if (!x.self) add(x.id, x.name, x.photo);
+  // An invited person's list says the name their conversation's title does.
+  for (const x of projectPeople(p)) if (!x.self) add(x.id, room && x.id ? dmName(p.id, x.id) : x.name, x.photo);
   const list = dmLists.get(p.id);
   // The host knows everyone let in; a conversation can outlast someone the host removed.
   if (room) {
