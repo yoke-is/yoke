@@ -160,7 +160,6 @@
 //   nobatch             background reads redraw at the next frame (benchmarks)
 //   nocred              Plow has no agent credential on this Mac
 //   nodeagents=failed   Agents: this Mac's node died, so its agents can't be read
-
 //   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
 //                       saved before spawns had tags of their own (so it has no Stop)
@@ -173,6 +172,7 @@
 //   oldhost             with mode=guest: the host's Yoke is too old to share its channels
 //   oldyoke             with members=N: the second admitted person's Yoke can't read private channels
 //   one-mac             agent capacity comes from this Mac alone
+//   meet                the Concierge suggests a time two people settled on for their calendars, and one it wrote wrong
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
@@ -302,7 +302,7 @@
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
 //   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
-//   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|cant_check  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
+//   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|keys_unread|cant_check|folder  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -1779,6 +1779,18 @@ if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R
   record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
 }
 
+// `?meet`: Priya and the host settle on a time, and the Concierge suggests it for their calendars; a
+// second suggestion names a day that doesn't exist.
+if (params.has("meet") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH4EQDN36ZJBBQ9A")) {
+  const at = Date.UTC(2026, 11, 29, 18);
+  const say = (id: string, minutes: number, text: string, author?: { id: string; name: string; role: "guest" }) =>
+    record(seed[0].id, { type: "sent", id, at: at + minutes * 60_000, text, to: seed[0].id, label: "AD", ...(author ? { author } : {}) });
+  say("01MA2R7PVQZH4EQDN36ZJBBQ99", 0, "This was great. Let's talk tomorrow at three?", { id: "m0", name: "Priya Nair", role: "guest" });
+  say("01MA2R7PVQZH4EQDN36ZJBBQ9A", 1, "Yes, three works.");
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
+}
+
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
@@ -2491,7 +2503,7 @@ mockIPC(async (cmd, args) => {
       const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
       const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
       const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
-      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" ? { cant_check: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" || noPassword === "folder" ? { [noPassword]: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Sunroom iMac",host:"Sunroom-iMac.local"}] : [{name:"Sunroom iMac",host:"Sunroom-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -2632,7 +2644,7 @@ mockIPC(async (cmd, args) => {
     case "thread_rename": {
       const { message, name: typed } = args as { message: string; name: string };
       const name = typed.trim().split(/\s+/).join(" ");
-      if ([...name].length > 60) throw { kind: "invalid", message: "A thread's name can be at most 60 characters." };
+      if ([...name].length > 140) throw { kind: "invalid", message: "A thread's name can be at most 140 characters." };
       const names = (mockChannels(a.id).threads ??= {});
       const before = names[message] ?? null;
       if (name) names[message] = name;
@@ -2855,6 +2867,10 @@ mockIPC(async (cmd, args) => {
       const max = a.app === "grok" ? 1000 : 8000;
       return { prefilled: !!a.text && [...a.text].length <= max };
     }
+    case "calendar_open":
+      if ((window as unknown as { __calendarFails?: boolean }).__calendarFails) throw { kind: "failed", message: "open: zqxv" };
+      ((window as unknown as { __calendar?: string[] }).__calendar ??= []).push(String((args as { text: string }).text));
+      return null;
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;

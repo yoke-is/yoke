@@ -595,10 +595,12 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads-when { flex: none; }
 .threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-item .threads-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .threads-last { color: var(--muted); font-size: 13px; }
 .threads-last b { font-weight: 500; }
 :is(.threads-item, .catch-up-item).unread .threads-about { font-weight: 700; }
 .threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-count { display: flex; flex-wrap: wrap; align-items: center; gap: inherit; }
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
 .threads-needs-you { background: var(--bad, #a61b1b); }
@@ -938,6 +940,11 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .reading-card .reading-hold { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .reading-card h4.reading-proposal { margin: 10px 0 0; }
 .reading-answers { margin: 8px 0 0; }
+/* A time people settled on, which the reader can add to their own calendar. */
+.meeting-card { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.meeting-what { display: grid; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.meeting-card .meeting-said { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
+.meeting-card .meeting-said[role=alert] { color: var(--bad, #a61b1b); }
 .reading-answers p { margin: 0 0 6px; }
 .reading-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .reading-choice { display: inline-flex; align-items: center; gap: 6px; }

@@ -8,7 +8,7 @@ import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn, joinedIn, shutOut } from "../role";
 import { roleName } from "../roleNames";
-import { letIn, takeOut, waitingToJoin } from "../room";
+import { admitPerson, takeOut, waitingToJoin } from "../room";
 import { ASKED_AGAIN_CHECK } from "../shareLogic";
 import { spelled } from "../spelledName";
 import { askKey, putAway, removing } from "../waitingAsks";
@@ -58,7 +58,7 @@ async function answer(w: Waiter, act: "admit" | "remove"): Promise<void> {
     } catch (e) {
       problem = (e as UiError | null)?.message || "That didn't go through. Try again.";
     }
-  } else problem = await (act === "admit" ? letIn : takeOut)(w.project, w.id);
+  } else problem = await (act === "admit" ? admitPerson : takeOut)(w.project, w.id);
   if (problem !== null) {
     answering.delete(w.key);
     // Part of it may have gone through, or someone else answered: then there is no row to say it on.

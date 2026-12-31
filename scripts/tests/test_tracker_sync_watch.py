@@ -44,12 +44,17 @@ elif name == "bd":
     if w[args[1]]: fail(w[args[1]])
     if not w["idle_bd"]: w["unread" if args[1] == "pull" else "unsent"] = [0, None]; save()
 elif w["gh"]: fail(w["gh"])
-elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"]))
+elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"] + (w["closed"] if "all" in args else [])))
 elif args[:2] == ["repo", "view"]: print("true" if w["private"] else "false")
 elif args[:2] == ["issue", "create"]:
-    w["issues"].append({"number": 7, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
+    number = 7 + len(w["closed"])
+    w["issues"].append({"number": number, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
     if w["lost_answer"]: fail("timeout")
-    print("https://github.com/example/list/issues/7")
+    print(f"https://github.com/example/list/issues/{number}")
+elif args[:2] == ["issue", "view"]:
+    if args[2] in w["unreadable"]: fail("no such issue")
+    found = [i for i in w["issues"] if str(i["number"]) == args[2]]
+    print(json.dumps({"state": "OPEN" if found else "CLOSED", "comments": [{"body": b} for b in w["comments"]]}))
 elif args[:2] == ["issue", "close"]:
     w["issues"] = [i for i in w["issues"] if str(i["number"]) != args[2]]; save()
 ''' % sys.executable
@@ -71,7 +76,7 @@ class TrackerSyncWatch(unittest.TestCase):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
         self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
-                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
+                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "closed": [], "comments": [], "unreadable": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
@@ -83,6 +88,15 @@ class TrackerSyncWatch(unittest.TestCase):
         self.world = json.loads((self.dir / "world.json").read_text())
         self.calls = (self.dir / "calls.log").read_text()
         self.assertIn("dolt fetch origin", self.calls, "the stand-ins ran")
+        return p.returncode, p.stdout
+
+    def ask(self, question, **changes):
+        self.world.update(changes)
+        (self.dir / "world.json").write_text(json.dumps(self.world))
+        p = subprocess.run([sys.executable, str(SCRIPT), "--state", str(self.dir / "state.json"), "--ask"], cwd=self.dir, input=question,
+                           env={**os.environ, "PATH": f"{self.dir}/bin:/usr/bin:/bin", "WORLD": str(self.dir)}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.stderr, "")
+        self.world = json.loads((self.dir / "world.json").read_text())
         return p.returncode, p.stdout
 
     def age_state(self, **minutes):
@@ -163,6 +177,72 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertIn("gh issue list", self.calls)
         self.assertEqual(len(self.world["issues"]), 1, "an open report isn't opened again, even with the state lost")
         self.assertEqual(self.run_watch(pull="")[0], 0)
+        self.assertEqual(self.world["issues"], [])
+
+    def test_a_question_reaches_the_lead_of_all_macs_and_the_answer_comes_back_once(self):
+        # The task list is stuck all the while: that is when a lead most needs an answer.
+        stuck = {"unsent": [3, ago(60)], "pull": CONFLICT}
+        code, said = self.ask("May I keep vale's `row`?\nIt's $1.", **stuck)
+        self.assertEqual((code, said.split(".")[0]), (0, "SENT as issue 7"))
+        lead = ["--fleet-lead", "--state", str(self.dir / "lead.json")]
+        code, said = self.run_watch(*lead, mac="Lead Mac", unsent=[0, None])
+        self.assertEqual(code, 1)
+        self.assertIn("The lead on Test Mac (an agent, not a person) asks:\nMay I keep vale's `row`?\nIt's $1.", said)
+        self.assertIn("gh issue close 7 -R example/list --comment", said)
+        self.assertEqual(self.run_watch(*lead)[0], 0, "quiet until an hour has passed")
+        self.assertEqual(self.run_watch(mac="Test Mac", **stuck)[0], 0, "no answer yet")
+        self.world["issues"], self.world["comments"] = [], ["Not that way.", "Yes, keep it."]
+        code, said = self.run_watch(unsent=[0, None])
+        self.assertEqual((code, said.strip()), (1, "The lead of all the Macs answered your question.\n"
+                         "You asked: May I keep vale's `row`?\nIt's $1.\nAnswer: Yes, keep it."))
+        self.assertEqual(self.run_watch()[0], 0)
+        self.assertNotIn("gh ", self.calls, "GitHub is left alone once every question is answered")
+
+    def test_an_answer_that_cant_be_read_yet_comes_later(self):
+        self.ask("Which one?")
+        self.world["issues"], self.world["comments"] = [], []
+        self.assertEqual(self.run_watch(gh="error connecting to github.com")[0], 0)
+        self.assertIn("(closed without an answer)", self.run_watch(gh="")[1])
+
+    def test_a_question_whose_first_try_lost_githubs_answer_is_asked_once_and_answered(self):
+        code, said = self.ask("Which one?", lost_answer=True)
+        self.assertEqual((code, said.startswith("NOT SENT")), (1, True))
+        self.assertEqual(self.ask("Which one?\n", lost_answer=False)[0], 0)
+        self.assertEqual([i["title"] for i in self.world["issues"]], ["Question from the lead on: Test Mac"])
+        self.assertIn("Answer: The first.", self.run_watch(issues=[], comments=["The first."])[1])
+
+    def test_a_question_answered_before_its_second_try_still_brings_its_answer(self):
+        self.ask("Which one?", lost_answer=True)
+        self.world["closed"], self.world["issues"] = self.world["issues"], []
+        code, said = self.ask("Which one?", lost_answer=False, comments=["The first."])
+        self.assertEqual((code, said.split(".")[0]), (0, "SENT as issue 7"))
+        self.assertEqual(self.world["issues"], [], "it isn't asked again")
+        self.assertIn("Answer: The first.", self.run_watch()[1])
+        # The same words later are a new question, also when its first try never got through.
+        self.assertEqual(self.ask("Which one?", gh="error connecting to github.com")[0], 1)
+        self.assertIn("SENT as issue 8", self.ask("Which one?", gh="")[1])
+        self.assertEqual(len(self.world["issues"]), 1)
+
+    def test_a_reference_cut_short_while_saved_matches_no_other_question(self):
+        self.ask("Which one?", gh="error connecting to github.com")
+        next((self.dir / "state.asked").glob("pending-*")).write_text("")
+        others = [{"number": 3, "title": "Question from the lead on: Other Mac", "body": "Something else"}]
+        self.assertIn("SENT as issue 7", self.ask("Which one?", gh="", issues=others)[1])
+
+    def test_one_question_that_cant_be_read_doesnt_hold_up_the_next(self):
+        self.ask("Which one?")
+        (self.dir / "state.asked/3").write_text("An older one?")
+        self.world["issues"], self.world["comments"] = [], ["The first."]
+        said = self.run_watch(unreadable=["3"])[1]
+        self.assertIn("You asked: Which one?\nAnswer: The first.", said)
+        self.assertNotIn("older", said)
+        self.assertIn("An older one?", self.run_watch(unreadable=[])[1])
+
+    def test_a_question_that_cant_be_sent_says_so(self):
+        for changes, why in (({"private": False}, "isn't private"), ({"private": True, "gh": "not logged in"}, "not logged in")):
+            code, said = self.ask("Which one?", **changes)
+            self.assertEqual((code, said.startswith("NOT SENT"), why in said), (1, True, True), said)
+        self.assertEqual(self.ask(" \n", gh="")[0], 2)
         self.assertEqual(self.world["issues"], [])
 
     def test_a_folder_without_a_task_list_is_refused_at_once(self):

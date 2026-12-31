@@ -2933,6 +2933,10 @@ impl HostRoom {
     /// Try again to post the host's replies from shared item pages that couldn't go before,
     /// oldest first, stopping at the first that still can't. True when one went.
     pub fn retry_host_replies(&mut self, sous: &dyn Sous) -> bool {
+        // The room this project moved to holds them now.
+        if self.closed {
+            return false;
+        }
         let mut posted = false;
         while let Some(reply) = self.room.host_replies.first().cloned() {
             if !self.post_host_reply(&reply, sous, false) {
@@ -6767,6 +6771,10 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        // The room this project moved to holds them now.
+        if self.closed {
+            return Vec::new();
+        }
         let (frames, result) = self.release_ready(sous, None);
         if let Err(e) = result {
             eprintln!("yoke: sending held messages that no longer wait: {e}");
@@ -9862,6 +9870,36 @@ pub(crate) mod tests {
                 "{hold}: the move never stopped it at delivery"
             );
         }
+    }
+
+    #[test]
+    fn a_room_that_moved_away_sends_nothing_it_held_and_the_new_one_still_holds_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "m1", "c1", hi), &sous, &sam());
+        // The host's own reply from a shared page, which the chat refused.
+        h.room.host_replies.push(Held {
+            id: "reply-1".into(),
+            ..h.room.held[0].clone()
+        });
+        // Both could go now.
+        h.room.auto_approve = true;
+
+        let moved = h.retire_into("https://new.example", "r2", "org_1", "host", 0);
+        assert!(!h.retry_host_replies(&sous));
+        assert!(h.release_passing(&sous).is_empty());
+        assert!(sous.sent.borrow().is_empty(), "the old room sends nothing");
+
+        let mut new = HostRoom::new(d.path(), moved).unwrap();
+        assert_eq!(new.room.held.len(), 1);
+        assert_eq!(new.room.host_replies.len(), 1);
+        assert!(new.retry_host_replies(&sous));
+        assert_eq!(sous.sent.borrow().len(), 1);
+        assert_eq!(new.release_passing(&sous).len(), 1);
+        assert_eq!(sous.sent.borrow().len(), 2, "each goes once, from the new");
     }
 
     #[test]
@@ -13270,10 +13308,10 @@ pub(crate) mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": [turn],
             })
         };
-        let cache = serde_json::json!({"turn_ids": ["sent-s1", "sent-s2"], "moments": [
-            find("deleted", "sent-s1"),
-            find("standing", "sent-s2"),
-        ]});
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("s2");
+        let mut finds = vec![find("deleted", "sent-s1"), find("standing", "sent-s2")];
+        finds.extend(edit_turns.iter().map(|t| find(t, t)));
+        let cache = serde_json::json!({"turn_ids": [], "moments": finds});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
         let threads = crate::chat::Threads::new(dir.path());
@@ -13287,15 +13325,18 @@ pub(crate) mod tests {
                 "to": project, "label": "AD"}),
             );
         }
+        threads.add_from_server(&project, &edits).unwrap();
         let mut got = || {
             let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
                 panic!("an admitted Owner gets the host's Memory");
             };
             moments.into_iter().map(|m| m.id).collect::<Vec<_>>()
         };
-        assert_eq!(got(), ["deleted", "standing"]);
+        assert_eq!(got().len(), 12, "nothing is deleted yet");
         add(serde_json::json!({"type": "cancelled", "id": "s1", "at": 2, "deleted": true}));
-        assert_eq!(got(), ["standing"]);
+        threads.add_from_server(&project, &edit_deletes).unwrap();
+        let edits_left = ["reply-s2-b.md", "posted-b", "reply-s2-b2.md", "posted-b2"];
+        assert_eq!(got(), [&["standing"][..], &edits_left].concat());
 
         // Without knowing which messages were deleted, no finds go.
         let thread = dir.path().join("threads").join(format!("{project}.jsonl"));
@@ -17687,6 +17728,8 @@ pub(crate) mod tests {
         let (again, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(!made);
         assert_eq!(again.url, first.url);
+        // The window tells one handed out again from a new one by this.
+        assert_eq!(again.joined, None);
         let (owner, _) = h.link(RoomRole::Owner, &relay).unwrap();
         assert_ne!(owner.url, first.url);
         assert_eq!(*relay.made.borrow(), 2);

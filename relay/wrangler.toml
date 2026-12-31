@@ -12,6 +12,7 @@ workers_dev = false
 # off. Wrangler reads keep_vars only at the top level; it applies to --env production too.
 keep_vars = true
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
+# A Worker secret this code needs is also listed in secrets.json, which the deploy scripts check first.
 # Clerk (D16). Public config, set per environment once DROdio's Clerk app exists:
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
 #   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS),

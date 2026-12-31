@@ -1291,13 +1291,14 @@ fn wait_for_supervisor(
                 .and_then(|v| v["agents"].as_array())
                 .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
             {
-                let held = if a.get("paused").is_some_and(|v| !v.is_null()) {
-                    Some("paused. Resolve its pause")
-                } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
-                    Some("waiting for attention. Answer its prompt")
-                } else {
-                    None
-                };
+                let held =
+                    if a.get("paused").is_some_and(|v| !v.is_null()) || a["state"] == "paused" {
+                        Some("paused. Resolve its pause")
+                    } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
+                        Some("waiting for attention. Answer its prompt")
+                    } else {
+                        None
+                    };
                 if let Some(held) = held {
                     return Err(BridgeError::Refused(format!("The swarm supervisor is running but {held} by adding its folder as a project and using Start agents, then retry connecting the worker.")));
                 }
@@ -1311,7 +1312,7 @@ fn wait_for_supervisor(
                         && a.get("paused").is_none_or(serde_json::Value::is_null)
                         && !matches!(
                             a.get("state").and_then(|v| v.as_str()),
-                            Some("starting" | "exited")
+                            Some("starting" | "paused" | "exited")
                         )
                 })
             })
@@ -2630,6 +2631,38 @@ mod tests {
             assert!(error.to_string().contains("then retry"));
             assert!(!error.to_string().contains('\u{1b}'));
         }
+    }
+
+    #[test]
+    fn an_existing_plain_paused_supervisor_is_refused_without_a_pause_reason() {
+        let status = r#"{"agents":[{"name":"sous","role":"sous","state":"paused","ready":true}]}"#;
+        let error = wait_for_supervisor(
+            || Ok(status.into()),
+            || false,
+            SupervisorStart::Existing,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(matches!(&error, BridgeError::Refused(_)), "{error}");
+        assert!(error.to_string().contains("paused"), "{error}");
+    }
+
+    #[test]
+    fn a_new_supervisor_waits_until_a_reasonless_pause_clears() {
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                let state = if reads == 1 { "paused" } else { "idle" };
+                Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"{state}","ready":true}}]}}"#))
+            },
+            || false,
+            SupervisorStart::Opened(None),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        ).unwrap();
+        assert_eq!(reads, 2);
     }
 
     #[test]
