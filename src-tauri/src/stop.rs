@@ -1558,6 +1558,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
+    // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
     // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",

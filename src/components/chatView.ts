@@ -123,6 +123,7 @@ import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
+import { followedIn } from "./threadFollow";
 import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
@@ -134,7 +135,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -565,7 +566,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = [start ? null : historyStart(p), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads)];
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -726,7 +727,13 @@ function pinnedMessages(p: Project): PinnedMessage[] {
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
   mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
 
-/** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
+/** Everything sent in the thread under `root`, in the channel on screen. */
+export function turnsUnder(p: Project, root: string): Turn[] {
+  const { groups, threads } = channelThreads(p);
+  return [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
+}
+
+/** The threads the viewer is in or follows as last worked out, kept while no message, channel, name or follow changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
 export function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
@@ -734,8 +741,9 @@ export function myThreads(p: Project): MyThread[] {
   const me = ownHandles(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id) };
+  const followed = followedIn(p);
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
   return inThreads.threads;
 }
 
@@ -789,7 +797,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   }));
 }
 
-/** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
+/** The threads the viewer is in or follows, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
     const el = h("section", { class: "threads-list", "aria-label": "Threads" });
@@ -817,7 +825,7 @@ export function threadsView(p: Project): HTMLElement {
       // The line is gone from All, and the keyboard's place with it.
       if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
     }, "link threads-owed")] : []),
-    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in, follow or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, due, asks)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
@@ -2597,6 +2605,14 @@ export function memoryChip(key: string, project: string): HTMLElement {
     setView("memory");
   }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
+}
+
+/** Where an invited person's chat begins. The relay hands a new device the last day at most, and what
+ *  was said before the project was shared never leaves the host's Mac (`Rooms::create`), so without
+ *  this an old project's chat reads as empty or broken. */
+function historyStart(p: Project): HTMLElement | null {
+  if (!isGuestIn(p.id) || onServer(p.id) || !joinedIn(p.id)?.admitted) return null;
+  return h("p", { class: "muted history-start" }, callOwner("Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.", p.id));
 }
 
 /** A new project's empty chat: what to ask, with examples until they are hidden, and the host's way to invite people. In someone else's
