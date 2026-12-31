@@ -305,6 +305,7 @@ function sayWhy(next, root) {
   const back = next && new URL(next).searchParams.get('redirect_uri');
   if (!IPHONE_CALLBACKS.includes(back) || root.querySelector('.why')) return;
   const why = root.createElement('p'); why.className = 'why';
+  why.style.cssText = 'font-size:14px;line-height:1.45;margin:-16px 0 20px';
   why.textContent = 'To connect your iPhone to your Mac, use the same Yoke account here as on the Mac.';
   root.querySelector('h1').after(why);
 }

@@ -153,7 +153,7 @@ describe("Your phone", () => {
     let answer!: () => void;
     let held = true;
     const slow = vi.fn((cmd: string) => cmd === "phone_devices" && held
-      ? new Promise((r) => (answer = () => r({ paired: true, devices: [PHONE], error: null, test_server: false })))
+      ? new Promise((r) => (answer = () => r({ paired: true, devices: [PHONE], error: null })))
       : call(cmd));
     const { element: el, redraw } = mountAs(slow, () => who);
     who = SAM;
