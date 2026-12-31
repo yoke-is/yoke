@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/projectLinks.check.mjs OUT_DIR [chromium|webkit]
 import playwright from 'playwright-core';
 import assert from 'node:assert/strict';
+import { inApp } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
@@ -18,7 +19,7 @@ async function open(query, { theme = 'light', width = 1280, height = 860 } = {})
   page.shot = (name) => page.screenshot({ path: `${out}/${kind}-${theme}-${width}-${name}.png` });
   return page;
 }
-const app = (page, fn, arg) => page.evaluate(`import('/src/app.ts').then((a) => { (${fn})(a, ${JSON.stringify(arg ?? null)}); })`);
+const app = (page, fn, arg) => inApp(page, '/src/app.ts', fn, arg);
 const sharing = async (page, id) => {
   await app(page, (a, id) => { a.select(id); a.setMode({ kind: 'settings' }); }, id);
   const section = page.locator('.sharing-settings');
