@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => {
-  const state = { projects: [{ id: "p", kitchen: { host: "imac" } }], status: new Map<string, unknown>() };
+  const state = { projects: [{ id: "p", kitchen: { host: "imac" } }], status: new Map<string, unknown>(), beads: new Map<string, unknown>() };
   return { call: vi.fn(), render: vi.fn(), state, swarmPreparing: () => false, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
@@ -15,7 +15,7 @@ const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
 function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () => []) {
-  app.call.mockImplementation((async (cmd: string) => (cmd === "beads_list" ? beads() : (status.shift() ?? (() => Promise.reject({ kind: "failed", message: "no answer" })))())) as never);
+  app.call.mockImplementation((async (cmd: string) => (cmd === "has_beads" ? true : cmd === "beads_list" ? beads() : (status.shift() ?? (() => Promise.reject({ kind: "failed", message: "no answer" })))())) as never);
 }
 const busy = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] };
 
@@ -24,6 +24,7 @@ afterEach(() => {
   vi.useRealTimers();
   app.state.projects = [...initial];
   app.state.status.clear();
+  app.state.beads.clear();
   chat.blocked.clear();
   chat.needsYou.clear();
   chat.inProgress.clear();
@@ -45,6 +46,47 @@ describe("status lights", () => {
     expect(asked).toContain("p");
     expect(asked).not.toContain("mac");
     expect(lightOf(app.state.projects[0] as never)).toBeNull();
+  });
+
+  it("reads whether a project's tasks are set up until they are, for the Inbox", async () => {
+    vi.useFakeTimers();
+    let set: unknown = false;
+    app.call.mockReset();
+    app.call.mockImplementation((async (cmd: string) => (cmd === "has_beads" ? set : cmd === "beads_list" ? [] : busy)) as never);
+    const looks = () => app.call.mock.calls.filter(([cmd]) => cmd === "has_beads").length;
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(app.state.beads.get("p")).toBe(false);
+    set = true;
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(app.state.beads.get("p")).toBe(true);
+    const before = looks();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(looks()).toBe(before);
+  });
+
+  it("doesn't ask about another Mac's own chat, which the Inbox never lists", async () => {
+    vi.useFakeTimers();
+    app.state.projects = [...app.state.projects, { id: "mac", kitchen: { host: "studio" }, remote_agent: true } as never];
+    app.call.mockReset();
+    app.call.mockImplementation((async (cmd: string) => (cmd === "has_beads" ? false : cmd === "beads_list" ? [] : busy)) as never);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY * 2);
+    const asked = new Set(app.call.mock.calls.filter(([cmd]) => cmd === "has_beads").map(([, args]) => (args as { id: string }).id));
+    expect([...asked]).toEqual(["p"]);
+  });
+
+  it("doesn't put back a late answer from before the tasks were set up", async () => {
+    vi.useFakeTimers();
+    let late = (_: boolean) => {};
+    app.call.mockReset();
+    app.call.mockImplementation((async (cmd: string) => (cmd === "has_beads" ? new Promise((r) => { late = r; }) : cmd === "beads_list" ? [] : busy)) as never);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    app.state.beads.set("p", true);
+    late(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.state.beads.get("p")).toBe(true);
   });
 
   it("reads the tasks of a project as soon as it moves off its Mac", async () => {

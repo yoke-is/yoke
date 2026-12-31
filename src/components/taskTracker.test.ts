@@ -15,12 +15,12 @@ async function places(task_tracker?: string) {
   const p = project(task_tracker);
   app.state.projects = [p];
   const board = (await import("./boardView")).boardView(p as never).querySelector(".board-tracker")!;
-  const facts = (await import("./chatView")).chatView(p as never).querySelector(".project-facts")!;
+  const facts = (await import("./projectSettings")).projectSettings(p as never);
   const tasks = [...facts.querySelectorAll("dt")].find((dt) => dt.textContent === "Tasks")!.nextElementSibling!;
   return [board, tasks].map((el) => ({ text: el.textContent!, buttons: [...el.querySelectorAll("button")].map((b) => b.textContent) }));
 }
 
-it("offers no way to connect Linear from the Board or Project details", async () => {
+it("offers no way to connect Linear from the Board or Project settings", async () => {
   for (const tracker of [undefined, "beads", "postgres"]) {
     for (const { text } of await places(tracker)) expect(text, tracker).not.toContain("Linear");
   }

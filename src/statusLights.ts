@@ -13,7 +13,7 @@ import { isRemote, isRemoteAgent, isUnreachable, withoutAgents, type KitchenStat
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
 import { spelled } from "./spelledName";
-import { viewerIn } from "./role";
+import { isGuestIn, viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -112,6 +112,18 @@ async function readAll() {
   );
 }
 
+/** Whether project `id`'s tasks are set up, for the Inbox: opening a project reads only its own. Once
+ *  they are, it isn't asked again: on another Mac each look is a connection. */
+async function readSetup(id: string) {
+  const was = state.beads.get(id);
+  if (was === true) return;
+  const now = await call<boolean>("has_beads", { id }).catch((e: UiError) => e);
+  // Read again meanwhile, as setting them up does: that answer is the newer one.
+  if (state.beads.get(id) !== was || JSON.stringify(now) === JSON.stringify(was)) return;
+  state.beads.set(id, now);
+  render();
+}
+
 const beadsAsked = new Set<string>();
 
 /** Read every listed project's beads, or only those not read yet. One whose swarm is still being
@@ -121,6 +133,8 @@ function readBeads(onlyNew: boolean) {
     if (p.on_mac || (state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
+    // Another Mac's own chat has no row in the Inbox.
+    if (!isGuestIn(p.id) && !isRemoteAgent(p)) void readSetup(p.id);
   }
 }
 

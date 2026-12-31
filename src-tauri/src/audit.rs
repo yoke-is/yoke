@@ -1148,7 +1148,7 @@ mod tests {
         .unwrap();
     }
 
-    /// The host makes `member` Accountable for the project, as Project details does.
+    /// The host makes `member` Accountable for the project, as Project settings does.
     fn pick(app_dir: &Path, member: &str) {
         let megan = crate::arci_lists::Entry::Person {
             id: "m-megan".into(),
@@ -1194,7 +1194,7 @@ mod tests {
         assert_eq!(enter().as_deref(), Some("Megan"));
         assert!(raw().starts_with(&before), "entries already written stay");
 
-        // A Viewer can't be Accountable, so the host is again, as Project details shows.
+        // A Viewer can't be Accountable, so the host is again, as Project settings shows.
         save_room(d.path(), "viewer");
         assert_eq!(enter().as_deref(), Some("DROdio"));
         // Nor can someone in a room that is gone.

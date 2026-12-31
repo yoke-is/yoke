@@ -2,6 +2,7 @@
 //   python3 scripts/check-ui.py --base origin/main -- node dev/roleWords.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectSettings } from './projectMenu.mjs';
 import { redrawn } from './redrawn.mjs';
 
 const out = process.argv[2] ?? '.';
@@ -14,10 +15,7 @@ try {
 
   await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest`);
   await page.locator('html[data-mock-ready]').waitFor();
-  const details = page.locator('summary', { hasText: 'Project details' });
-  if (await details.count()) await details.first().click();
-  const facts = page.locator('.facts-box').first();
-  await facts.waitFor();
+  const facts = (await openProjectSettings(page)).locator('.facts-box');
   await redrawn(() => facts.screenshot({ path: `${out}/${tag}-invited-facts.png` }));
   const you = await facts.locator('dt:has-text("You") + dd').textContent();
   console.log(`${tag} You: ${you}`);

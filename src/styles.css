@@ -108,7 +108,7 @@ input, select { font: inherit; color: inherit; }
   .compact-guest .sub-bar { --sub-h: 48px; }
   .compact-guest .app-bar :is(.modes button, .page-invite, .bar-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
   .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
-  .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row, .channel-join, .channel-leave) { min-height: 44px; }
+  .compact-guest :is(dd button.link, .project-settings, .agent .caret.agent-pill, .channel-row, .channel-join, .channel-leave) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
   .compact-guest .card .task-id-pill { margin-bottom: 15px; }
@@ -733,12 +733,11 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
 .room-held .media-caption, .inbox .inbox-request-text .media-caption { color: var(--muted); font-size: 12px; }
 .room-context { margin: 2px 0; white-space: pre-wrap; font-size: 12px; color: var(--faint); }
-.thread .facts { margin-bottom: 28px; padding-bottom: 20px; border-bottom: 1px solid var(--rule); font-size: 12.5px; }
-/* A narrow chat puts each label above its value, so values keep the full width. */
+/* A narrow window puts each label above its value, so values keep the full width. */
 .facts-box { container-type: inline-size; }
-@container (max-width: 440px) {
-  .thread .facts { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
-  .thread .facts dd + dt { margin-top: 8px; }
+@container (max-width: 400px) {
+  .facts-box .facts { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+  .facts-box .facts dd + dt { margin-top: 8px; }
 }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
@@ -1781,9 +1780,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .app-bar .bar-invite:enabled:hover { border-color: var(--ink-2); background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .app-bar .bar-invite:disabled { border-color: var(--faint); color: var(--faint); }
 
-.project-facts { margin-bottom: 16px; }
-.project-facts > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
-.project-facts[open] > summary { margin-bottom: 12px; }
 /* Share this Project: a card per way to share, and a card per role's secret link. */
 .whats-new.dialog:has(.room.share) { width: min(680px, calc(100vw - 40px)); }
 .dialog .room.share { display: grid; gap: 12px; }

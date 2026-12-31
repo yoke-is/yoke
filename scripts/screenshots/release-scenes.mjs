@@ -7,6 +7,7 @@
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 
+import { openProjectSettings } from '../../dev/projectMenu.mjs';
 import { openReplies, record } from '../../dev/threadFixture.mjs';
 
 /** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
@@ -1533,19 +1534,16 @@ export const SCENES = {
     },
   },
   'project-accountable': {
-    alt: 'Project details, with who is Accountable for the whole project',
+    alt: 'Project settings, with who is Accountable for the whole project',
     query: 'members=3&relay=up',
     steps: [
-      { text: 'One person answers for everything done in the project, agents’ work included.', at: 'main.chat .project-facts dt:text-is("Accountable")' },
-      { text: 'You by default. Choose an Admin or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
+      { text: 'One person answers for everything done in the project, agents’ work included.', at: '.dialog .facts dt:text-is("Accountable")' },
+      { text: 'You by default. Choose an Admin or Collaborator here instead.', at: '.dialog .facts .project-accountable select' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const details = page.locator('main.chat details.project-facts');
-      await details.waitFor();
-      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
-      await details.locator('.project-accountable select').waitFor();
-      return { selector: 'main.chat details.project-facts dl.facts', pad: 24 };
+      await (await openProjectSettings(page)).locator('.project-accountable select').waitFor();
+      return { selector: '.dialog:has(.facts)', pad: 24 };
     },
   },
   'sidebar-fold': {
@@ -1764,10 +1762,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const facts = page.locator('details.project-facts');
-      await facts.waitFor();
-      if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
-      await facts.getByRole('button', { name: 'Open the audit log' }).click();
+      await (await openProjectSettings(page)).getByRole('button', { name: 'Open the audit log' }).click();
       await page.locator('.dialog .audit-log .audit-row').first().waitFor();
       return { selector: '.dialog:has(.audit-log)', pad: 24 };
     },
@@ -1888,17 +1883,15 @@ export const SCENES = {
     },
   },
   'local-web': {
-    alt: 'Project details, with Local web’s Open Yoke and Open Plow',
+    alt: 'Project settings, with Local web’s Open Yoke and Open Plow',
     steps: [
-      { text: 'Open this Mac’s projects in your browser.', at: '.project-facts button.local-web-yoke' },
-      { text: 'Copy the project’s ID for an agent.', at: '.project-facts button.copy[aria-label="Copy the project ID"]' },
+      { text: 'Open this Mac’s projects in your browser.', at: '.dialog .facts button.local-web-yoke' },
+      { text: 'Copy the project’s ID for an agent.', at: '.dialog .facts button.copy[aria-label="Copy the project ID"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const details = page.locator('details.project-facts');
-      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
-      await details.locator('button.local-web-yoke').waitFor();
-      return { selector: 'details.project-facts', pad: 24 };
+      await (await openProjectSettings(page)).locator('button.local-web-yoke').waitFor();
+      return { selector: '.dialog:has(.facts)', pad: 24 };
     },
   },
   'autonomy-from-settings': {
@@ -2235,7 +2228,7 @@ export const SCENES = {
     query: 'joined=1&invite=2&signedin=1&silent=1&relay=up&update=none',
     steps: [
       { text: 'Each project you joined is in your list, with who shared it.', at: 'nav.side .projects > li:has-text("Lantern")' },
-      { text: 'Leave one here. The others stay.', at: 'main button:has-text("Leave project…")' },
+      { text: 'Leave one here. The others stay.', at: 'nav.side button.trash.leave' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2253,7 +2246,6 @@ export const SCENES = {
       await page.locator('main textarea[name=link]').waitFor();
       await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
       await page.locator('.app-bar h1', { hasText: 'Lantern' }).waitFor();
-      await page.getByRole('button', { name: 'Leave project…' }).waitFor();
       await page.locator('nav.side .project-switch').click();
       await page.locator('nav.side .projects > li').filter({ hasText: 'Shared by' }).nth(1).waitFor();
       return { selector: '.window', pad: 0 };

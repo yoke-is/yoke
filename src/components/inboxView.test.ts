@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
+  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null, beads: new Map<string, unknown>() },
   call: vi.fn(async () => "DROdio"),
   refreshProject: vi.fn(async () => {}),
   render: vi.fn(),
@@ -14,6 +14,8 @@ const app = vi.hoisted(() => ({
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
+const dialogs = vi.hoisted(() => ({ openProjectSettings: vi.fn() }));
+vi.mock("./dialogs", async (original) => ({ ...(await original<typeof import("./dialogs")>()), ...dialogs }));
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
@@ -719,6 +721,43 @@ it("lists a project that needs you for something with no row of its own, counted
   row.click();
   expect(app.select).toHaveBeenCalledWith("p");
   expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
+});
+
+it("lists a project whose tasks aren't set up, or can't be checked, and opens its Project settings", async () => {
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const rows = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Projects that need you'] .inbox-item")];
+  const why = () => rows().map((r) => r.querySelector(".inbox-text")!.textContent);
+  const p = app.state.projects[0] as { folder?: string };
+  p.folder = "/y";
+  app.state.beads.set("p", true);
+  const before = inboxBadge();
+  expect(why()).toEqual([]);
+  try {
+    app.state.beads.set("p", false);
+    expect(why()).toEqual(["Its tasks aren't set up yet."]);
+    expect(inboxBadge()).toBe(before + 1);
+    rows()[0].click();
+    expect(app.select).toHaveBeenCalledWith("p");
+    expect(dialogs.openProjectSettings).toHaveBeenCalledWith("p");
+    app.state.beads.set("p", { kind: "failed", message: "zqxv: Permission refused" });
+    expect(why()).toEqual(["Yoke can't check whether its tasks are set up."]);
+    // A Mac out of reach has its own row, and Stop its own banner.
+    for (const kind of ["unreachable", "timeout", "stopped"]) {
+      app.state.beads.set("p", { kind, message: "" });
+      expect([kind, why()]).toEqual([kind, []]);
+    }
+    // A joined project's setup is its host's, and one with no folder has nowhere to set them up.
+    app.state.beads.set("p", false);
+    (app.state as { joined?: unknown }).joined = [{ room: "p" }];
+    expect(why()).toEqual([]);
+    delete (app.state as { joined?: unknown }).joined;
+    p.folder = "";
+    expect(why()).toEqual([]);
+  } finally {
+    delete p.folder;
+    delete (app.state as { joined?: unknown }).joined;
+    app.state.beads.clear();
+  }
 });
 
 it("lists a joined project for its own tasks and questions too, which have no other row here", async () => {

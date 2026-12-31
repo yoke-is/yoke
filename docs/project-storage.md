@@ -18,7 +18,7 @@ The Owner’s Mac makes provider connections. It keeps credentials in the login 
 
 ## Project environments
 
-Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. The Owner sees the label under **Project details** in the project's chat.
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. The Owner sees the label in **Project settings**, at the bottom of the project menu.
 
 Use separate projects with distinct folders or worktrees for parallel environments. Choose separate provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
@@ -40,7 +40,7 @@ The task document uses Beads fields such as `title`, `description`, `priority`, 
 
 ## Services
 
-**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the Owner’s Mac to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
+**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the Owner’s Mac to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or beside **Tasks** in **Project settings**, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
 
 On a Board that uses Linear, add the `epic` label to an issue to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
@@ -75,7 +75,7 @@ WHERE project_id = $1 ORDER BY byte_offset;
 
 ## Local web on the Owner’s Mac
 
-Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** under **Project details** in a project's chat. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
+Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** in **Project settings**, at the bottom of the project menu. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
 
 Bookmark [Yoke](http://127.0.0.1:1421/) and [Plow](http://127.0.0.1:1421/plow). Both addresses use the same connection. Localhost on port 1421 redirects to the numeric loopback address so the browser uses one origin. You can close the tab, reopen your browser or restart Yoke. The login for sharing projects is independent.
 

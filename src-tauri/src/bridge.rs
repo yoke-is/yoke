@@ -3774,18 +3774,34 @@ impl KitchenBridge {
     /// Whether the project's folder has beads set up: a `.beads` directory that is more
     /// than an exported task list waiting for `bd init --from-jsonl`.
     pub fn has_beads(&self, project: &Project) -> Result<bool> {
+        Ok(self.beads_in_folder(project)? == Some(true))
+    }
+
+    /// `has_beads` for the window, where a folder that can't be found, as on an unplugged drive,
+    /// is an error: nobody can say its tasks aren't set up.
+    pub fn check_beads(&self, project: &Project) -> Result<bool> {
+        self.beads_in_folder(project)?.ok_or_else(|| {
+            BridgeError::Invalid(format!("its folder can't be found: {}", project.folder))
+        })
+    }
+
+    /// `None` when the project's folder can't be found.
+    fn beads_in_folder(&self, project: &Project) -> Result<Option<bool>> {
         if project.folder.is_empty() {
-            return Ok(false);
+            return Ok(Some(false));
         }
         if project.is_local() {
-            let beads = Path::new(&project.folder).join(".beads");
-            return Ok(beads.is_dir() && !export_only(&beads));
+            let folder = Path::new(&project.folder);
+            let beads = folder.join(".beads");
+            return Ok(folder
+                .is_dir()
+                .then(|| beads.is_dir() && !export_only(&beads)));
         }
-        Ok(self
-            .run_script(&project.kitchen.host, &has_beads_script(&project.folder))?
-            .stdout
-            .trim()
-            == "yes")
+        let out = self.run_script(&project.kitchen.host, &has_beads_script(&project.folder))?;
+        Ok(match out.stdout.trim() {
+            "gone" => None,
+            said => Some(said == "yes"),
+        })
     }
 
     pub fn bd_init(&self, project: &Project) -> Result<String> {
@@ -3962,10 +3978,11 @@ macro_rules! export_only_sh {
     };
 }
 
-/// Prints `yes` when `folder` has beads set up, as `has_beads` answers for this Mac.
+/// Prints `yes` when `folder` has beads set up, as `has_beads` answers for this Mac, `gone` when
+/// there is no such folder, else `no`.
 fn has_beads_script(folder: &str) -> String {
     format!(
-        "set -- {}\n{}cd \"$1\" 2>/dev/null && [ -d .beads ] && ! export_only && echo yes || echo no",
+        "set -- {}\n{}if [ ! -d \"$1\" ]; then echo gone\nelif cd \"$1\" 2>/dev/null && [ -d .beads ] && ! export_only; then echo yes\nelse echo no; fi",
         sh_quote(folder),
         export_only_sh!()
     )
@@ -8417,14 +8434,22 @@ esac
                 .arg(has_beads_script(folder.to_str().unwrap()))
                 .output()
                 .unwrap();
-            String::from_utf8(out.stdout).unwrap().trim() == "yes"
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
+        // A folder that can't be found is neither set up nor waiting to be.
+        assert!(!rig.bridge.has_beads(&p).unwrap() && remote() == "gone");
+        assert!(
+            matches!(rig.bridge.check_beads(&p), Err(BridgeError::Invalid(m)) if m.contains("can't be found"))
+        );
         fs::create_dir_all(folder.join(".beads")).unwrap();
         fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
-        assert!(!rig.bridge.has_beads(&p).unwrap() && !remote());
+        assert!(!rig.bridge.check_beads(&p).unwrap() && remote() == "no");
         for set_up in ["metadata.json", "redirect", "beads.db"] {
             fs::write(folder.join(".beads").join(set_up), "{}").unwrap();
-            assert!(rig.bridge.has_beads(&p).unwrap() && remote(), "{set_up}");
+            assert!(
+                rig.bridge.check_beads(&p).unwrap() && remote() == "yes",
+                "{set_up}"
+            );
             fs::remove_file(folder.join(".beads").join(set_up)).unwrap();
         }
     }

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
-import { openProjectMenu } from './projectMenu.mjs';
+import { openProjectMenu, openProjectSettings } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'several-shared-'));
 const kind = process.argv[3] ?? 'chromium';
@@ -61,6 +61,7 @@ try {
   assert.equal(await page.locator('main').getByText('Only for the first project').count(), 0);
   await page.locator('main').getByText('Only for the second project').first().waitFor();
 
+  await openProjectSettings(page);
   await page.getByRole('button', { name: 'Leave project…' }).click();
   await page.getByRole('button', { name: 'Leave project', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-bar h1')?.textContent !== 'Lantern');

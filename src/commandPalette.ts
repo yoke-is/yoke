@@ -21,7 +21,7 @@ import { personKey } from "./directoryLogic";
 import { shortDate } from "./mentionMenuLogic";
 import { isPersonMention } from "./peopleMentionLogic";
 import { openProjectTask } from "./components/chatTaskPanel";
-import { openDialog } from "./components/dialogs";
+import { openDialog, openProjectSettings } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
 import { keepInlineSketch } from "./components/inlineSketch";
@@ -91,6 +91,7 @@ function destinations(): PaletteEntry[] {
     action("library", "Open Library", p.name, "files links recordings");
     if (catchUpShown(p)) action("catchup", "Open Catch up", p.name, "waiting on you decisions updates");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
+    if (!p.on_mac) action("project-settings", "Open Project settings", p.name, "details folder id jobs audit log accountable beads");
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
       action("add-agent", "Add agents…", p.name);
@@ -312,7 +313,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report" || t.action === "record-short"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "project-settings" || t.action === "report" || t.action === "record-short"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
@@ -332,6 +333,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "copy-logs") openCopyLogs();
     else if (t.action === "record-short") openShortClip();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
+    else if (p && t.action === "project-settings") { setMode({ kind: "view" }); openProjectSettings(p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
   }
 }

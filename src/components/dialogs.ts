@@ -36,6 +36,7 @@ import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
+import { projectSettings, type LocalWebSaid } from "./projectSettings";
 import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
@@ -46,6 +47,7 @@ type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: 
   | { kind: "mac-agents"; project: string; part: MacPart; over: string | null }
   | { kind: "session"; project: string; name: string }
   | { kind: "linear"; project: string }
+  | { kind: "project-settings"; project: string }
   | { kind: "jobs"; project: string }
   | { kind: "audit"; project: string }
   | { kind: "autonomy"; project: string; cook: string; shown: string; over: string | null }
@@ -59,6 +61,7 @@ let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
 let linearEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
+let settingsEl: { el: HTMLElement; body: HTMLElement; web: LocalWebSaid } | null = null;
 let auditEl: HTMLElement | null = null;
 let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
@@ -66,7 +69,8 @@ let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 let opener: HTMLElement | null = null;
 
 function noteOpener() {
-  opener = controlInUse();
+  // Jobs and the rest opened from Project settings take its place, so closing them goes back to what opened it.
+  if (open?.kind !== "project-settings") opener = controlInUse();
 }
 
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it.
@@ -119,6 +123,17 @@ export function openInstructions(project: string, cook: string, shown: string, r
   render();
 }
 
+/** Project settings: everyone's in the project, each with the rows for their role. Yoke's own Settings,
+ *  which hold dialogs back, close first. */
+export function openProjectSettings(project: string) {
+  noteOpener();
+  if (state.mode.kind === "settings") state.mode = { kind: "view" };
+  open = { kind: "project-settings", project };
+  settingsEl = null;
+  invite = null;
+  render();
+}
+
 /** The project's jobs: editable by the host and an admitted Owner, read by everyone else in it. */
 export function openJobs(project: string) {
   noteOpener();
@@ -167,7 +182,7 @@ export function openLinear(project: string) {
 
 export function closeDialog() {
   if (!open) return;
-  open = linearEl = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
+  open = linearEl = botsEl = instructionsEl = sessionEl = jobsEl = settingsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -213,7 +228,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
   // Everyone in a project may read its jobs; the form itself says who may change them. An
   // admitted Owner also invites people and adds agents, through the host's app.
-  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
+  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && open.kind !== "project-settings" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
     linearEl = null;
@@ -243,6 +258,16 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
       showNotice(`${p.name} now uses Beads for tasks.`);
       void refreshProject(p.id);
     })));
+  }
+  if (open.kind === "project-settings") {
+    if (!settingsEl) {
+      const body = h("div", { class: "facts-box" });
+      settingsEl = { body, el: modal(`Project settings for ${p.name}`, body), web: { error: "" } };
+    }
+    // Unchanged, it stays as it is: a redraw would close its open menus.
+    const now = projectSettings(p, settingsEl.web);
+    if (!settingsEl.body.firstElementChild?.isEqualNode(now)) settingsEl.body.replaceChildren(now);
+    return settingsEl.el;
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
   if (open.kind === "audit") {

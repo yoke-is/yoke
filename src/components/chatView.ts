@@ -17,7 +17,7 @@ import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
-import { call, initBeads, render, setView, state } from "../app";
+import { call, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -26,7 +26,7 @@ import { beadChip } from "./beadChip";
 import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
-import { controlContext, factsContext, withContext } from "../context";
+import { controlContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { openNewChat } from "./newChat";
@@ -37,15 +37,13 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { measureNarrowChat } from "../chatNarrow";
-import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
-import { environments } from "../registryLogic";
+import { peopleOnly, type KitchenStatus, type Project } from "../logic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
-import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
+import { guestBanner, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
-import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
 import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
@@ -119,7 +117,7 @@ import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
+import { openDialog } from "./dialogs";
 import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -165,7 +163,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
  *  `places`: where the reader left each channel, by its id (see `changeChannel`).
  *  `pastGuide`: the reader scrolled to the end of an empty chat, past the first-chat guide's heading. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; pastGuide?: boolean; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; pastGuide?: boolean; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -560,7 +558,6 @@ export function chatView(p: Project): HTMLElement {
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
   const refocus = drewAllAfterPress(s.win, start);
-  const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
@@ -572,7 +569,7 @@ export function chatView(p: Project): HTMLElement {
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -1542,7 +1539,7 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
 /** Where the reader is, read before a redraw changes the thread.
  *  Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
  *  is kept by the message at the top of the view rather than by a distance from the top. A
- *  reader at the very top stays there, to see the notice and project details above the turns.
+ *  reader at the very top stays there, to see the notice above the turns.
  *  A thread off the page has the place last read: it can come back at another width, where its old
  *  scroll position is another message, or past the end. */
 function placeNow(s: Scroller): ScrollRestore {
@@ -1820,7 +1817,7 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
     onReaderScroll(el, () => { made.inputAt = performance.now(); });
     el.addEventListener("click", () => pressing(made), true);
@@ -2678,69 +2675,4 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
-}
-
-/** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */
-function localWeb(p: Project): HTMLElement {
-  const status = h("span", { class: "error", role: "status" });
-  const open = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
-    status.textContent = "";
-    void call("open_local_web", { id: p.id, plow }).catch((e) => { status.textContent = ` ${(e as UiError).message}`; });
-  }, plow ? "link local-web-plow" : "link local-web-yoke");
-  return h("span", {}, open(false), " · ", open(true), status);
-}
-
-function facts(p: Project): HTMLElement {
-  const beads = state.beads.get(p.id);
-  const linear = p.task_tracker === "linear";
-  const postgres = p.task_tracker === "postgres";
-  const label = linear ? "Linear" : postgres ? "Postgres" : `Beads · ${beadsLabel(p.folder, beads)}`;
-  const canInit = !linear && !postgres && beads === false && !!p.folder;
-  const content = withContext(
-    h(
-      "dl",
-      { class: "facts" },
-      h("dt", {}, "Concierge"),
-      h("dd", {}, peopleOnly(p, state.status.get(p.id)) ? "None yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
-      h("dt", {}, "Folder"),
-      h("dd", {}, p.folder || "not known yet"),
-      ...(isGuestIn(p.id) ? [] : [
-        h("dt", {}, "Project ID"),
-        h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
-        h("dt", {}, "Environment"),
-        h("dd", {}, environments[p.storage?.environment ?? "local"]),
-        h("dt", {}, "Local web"),
-        h("dd", {}, localWeb(p)),
-      ]),
-      h("dt", {}, "Tasks"),
-      h(
-        "dd",
-        {},
-        label,
-        canInit ? " · " : null,
-        canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
-        linear ? " · " : null,
-        linear ? button("Manage Linear", () => openLinear(p.id), "link") : null,
-      ),
-      h("dt", {}, "Jobs"),
-      h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
-      ...(isGuestIn(p.id) ? [] : [
-        h("dt", {}, "Audit log"),
-        h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
-      ]),
-      h("dt", {}, "Accountable"),
-      h("dd", {}, projectAccountableHost(p)),
-    ),
-    factsContext(p, label),
-  );
-  const saved = scroller(p.id);
-  const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
-  details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
-  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
-  // The press is kept at once, as updatesFold does: a redraw held during it comes before the toggle
-  // event and rebuilds this.
-  details.querySelector("summary")?.addEventListener("click", (e) => {
-    if (!e.defaultPrevented) saved.factsOpen = !details.open;
-  });
-  return details;
 }

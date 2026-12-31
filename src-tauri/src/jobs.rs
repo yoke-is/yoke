@@ -39,7 +39,7 @@ pub const UNREADABLE: &str = "The saved jobs can't be read. Start over to replac
 
 /// Why a message isn't sent while the saved jobs can't be read: its agent would work without
 /// the rules the owner set.
-pub const SEND_UNREADABLE: &str = "The project's jobs can't be read, so their rules can't go with this message. Open Project details → Set up jobs and start over before sending.";
+pub const SEND_UNREADABLE: &str = "The project's jobs can't be read, so their rules can't go with this message. Open Project settings from the project menu, choose Set up jobs and start over before sending.";
 
 /// Held across each read, change and write of the file, so two edits can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());

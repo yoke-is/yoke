@@ -295,6 +295,35 @@ describe("sidebar", () => {
     }
   });
 
+  it("offers Project settings in the menu to everyone in the project, but not for one the web app only names", async () => {
+    const offer = async () => (await openSidebar()).querySelector<HTMLButtonElement>(".project-menu .project-settings");
+    const settings = (await offer())!;
+    expect(settings.textContent).toBe("Project settings");
+    settings.click();
+    const { closeDialog, dialogOverlay } = await import("./dialogs");
+    expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Project settings for Yoke");
+    closeDialog();
+    // Yoke's own Settings hold dialogs back, so they close first.
+    app.state.mode = { kind: "settings" };
+    (await offer())!.click();
+    expect(app.state.mode).toEqual({ kind: "view" });
+    expect(dialogOverlay()).not.toBeNull();
+    closeDialog();
+    app.state.joined = [{ room: "p" }] as never;
+    try {
+      expect(await offer()).not.toBeNull();
+    } finally {
+      app.state.joined = [];
+    }
+    const own = app.state.projects;
+    app.state.projects = [{ ...p, on_mac: true }] as never;
+    try {
+      expect(await offer()).toBeNull();
+    } finally {
+      app.state.projects = own;
+    }
+  });
+
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
     app.state.mode = { kind: "rename", id: "p" };
     const { sidebar } = await import("./sidebar");
@@ -811,7 +840,7 @@ describe("toolbar", () => {
     expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
   });
 
-  it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
+  it("opens the room from Invite people, and Project settings has no Room row", async () => {
     const invite = (await import("./sidebar")).sidebar().querySelector<HTMLElement>("button.people-invite")!;
     expect(await drawn(invite, "UserPlus")).toBe(true);
     invite.click();
@@ -824,8 +853,8 @@ describe("toolbar", () => {
     expect(d.querySelector("[role=dialog] > .dialog-x")!.getAttribute("aria-label")).toBe("Close");
     await flush();
     expect(call).toHaveBeenCalledWith("room_view", { id: "p" });
-    const { chatView } = await import("./chatView");
-    expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
+    const { projectSettings } = await import("./projectSettings");
+    expect([...projectSettings(p as never).querySelectorAll("dt")].map((x) => x.textContent)).not.toContain("Room");
     d.querySelector<HTMLElement>(".dialog-x")!.click();
     expect(dialogOverlay()).toBeNull();
   });

@@ -3423,7 +3423,7 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        Ok(b.store().storage(&id)?.tasks != storage::Tasks::Beads || b.has_beads(&project)?)
+        Ok(b.store().storage(&id)?.tasks != storage::Tasks::Beads || b.check_beads(&project)?)
     })
     .await
 }

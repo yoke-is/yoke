@@ -4,12 +4,12 @@ const app = vi.hoisted(() => ({
   state: { role: "host", setup: false, relayUp: true, selected: "local", view: "chat", mode: { kind: "view" }, projects: [] as any[], status: new Map() },
   call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), selectedProject: vi.fn(),
 }));
-const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
+const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openProjectSettings: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
 vi.mock("./app", () => app);
 vi.mock("./agents", () => ({ agents: { aliases: {} } }));
 vi.mock("./board", () => ({ openBead: routes.openBead }));
 vi.mock("./components/liveView", () => ({ openLive: routes.openLive }));
-vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog }));
+vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog, openProjectSettings: routes.openProjectSettings }));
 vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }));
 vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection }));
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>(), viewer: { name: "", role: "host" } }));
@@ -51,6 +51,13 @@ it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores fo
   key("Tab", { shiftKey: true }); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab"); expect(document.activeElement).toBe(input());
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
   key("k", { ctrlKey: true }); expect(input()).toBeNull();
+});
+it("opens Project settings, found by what they hold", () => {
+  openCommandPalette(); search("project settings"); key("Enter");
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(routes.openProjectSettings).toHaveBeenCalledWith("local");
+  openCommandPalette(); search("audit log");
+  expect(document.querySelector('[role="listbox"]')!.textContent).toContain("Open Project settings");
 });
 it("closes on Escape before a listener added to the window later, as a sketch's search adds one", () => {
   const behind = vi.fn((e: KeyboardEvent) => e.stopPropagation()); window.addEventListener("keydown", behind, true);

@@ -7,6 +7,7 @@
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
+import { openProjectSettings } from './projectMenu.mjs';
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 
@@ -209,6 +210,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       ]));
     });
     await open('signedin=1&mode=guest&access=owner');
+    await openProjectSettings(page);
     await page.getByRole('button', { name: "See who's here" }).click();
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');

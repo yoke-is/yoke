@@ -1,10 +1,11 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
-import { isRemoteAgent, projectLabel } from "../logic";
+import { isRemoteAgent, isUnreachable, projectLabel, type Project } from "../logic";
+import { openProjectSettings } from "./dialogs";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
@@ -376,11 +377,23 @@ export function inboxUnreadCount(): number {
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
  *  joined project's tasks and questions have none, so its whole light counts. */
-function projectRows(): { project: string; name: string; why: string }[] {
+function projectRows(): { project: string; name: string; why: string; settings?: true }[] {
   return state.projects.filter((p) => !isRemoteAgent(p)).flatMap((p) => {
     const light = isGuestIn(p.id) ? lightOf(p) : lightBesidesInbox(p);
-    return light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why }] : [];
+    const beads = beadsWarning(p);
+    return [
+      ...(light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why }] : []),
+      ...(beads ? [{ project: p.id, name: p.name, why: beads, settings: true as const }] : []),
+    ];
   });
+}
+
+/** What is wrong with the setup of `p`'s tasks, which Project settings fixes or explains. A Mac that
+ *  can't be reached has its own row. */
+function beadsWarning(p: Project): string | null {
+  const beads = isGuestIn(p.id) || !p.folder ? undefined : state.beads.get(p.id);
+  if (beads === false) return "Its tasks aren't set up yet.";
+  return beads && beads !== true && !isUnreachable(beads) && beads.kind !== "stopped" ? "Yoke can't check whether its tasks are set up." : null;
 }
 
 /** What the Inbox counts by project: each of those rows, and each project's list of Urgent tasks to
@@ -404,9 +417,11 @@ function projectsSection(f: InboxFilter): HTMLElement | null {
         leaveInboxFor(i.project);
         select(i.project);
         setMode({ kind: "view" });
+        if (i.settings) openProjectSettings(i.project);
       }, "inbox-item");
-      row.setAttribute("title", `Open ${i.name}`);
-      return h("li", {}, row);
+      row.setAttribute("title", i.settings ? `Open ${i.name}'s Project settings` : `Open ${i.name}`);
+      // The row is gone once its dialog closes: focus goes to the project menu's button, or the folded sidebar's.
+      return h("li", {}, i.settings ? focusKeyed(row, `project-settings:${i.project}`, "project-switch", "side-toggle") : row);
     })));
 }
 
