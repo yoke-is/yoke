@@ -43,7 +43,7 @@ An outbox file, written under a temporary name and then renamed:
 
 An agent may ask without being told to. Any other field refuses the request (`deny_unknown_fields`), so nobody can add a `value`, a link or a command.
 
-`service` and `why` become one line, lose control characters and characters that reorder text, and pass through `secrets::redact` before they are kept.
+`service` and `why` become one line, lose control characters and characters that reorder text, and pass through the strict screen, `secrets::redact_strict`, before they are kept. It also hides a short key that starts with `sk_live_` or `rk_live_`.
 
 **Yoke refuses when:**
 

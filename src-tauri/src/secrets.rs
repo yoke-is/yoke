@@ -262,6 +262,11 @@ pub fn redact(text: &str) -> String {
     marked(text, past_codes(text, |t| spans(t, false)))
 }
 
+/// [`redact`] with the strict screen of [`spans`], which knows a short key by more prefixes.
+pub fn redact_strict(text: &str) -> String {
+    marked(text, past_codes(text, |t| spans(t, true)))
+}
+
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
 /// `p` follows "the password is".
 const GROUPS: [&str; 7] = ["u", "v", "w", "x", "y", "o", "p"];

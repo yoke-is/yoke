@@ -253,10 +253,10 @@ fn save(store: &Store, mut all: Vec<Ask>, now: u64) -> io::Result<()> {
 fn tidy(text: &str) -> String {
     static UNSEEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
-    let written = crate::secrets::redact(text);
+    let written = crate::secrets::redact_strict(text);
     let pieces: Vec<&str> = UNSEEN.split(&written).collect();
     let seen = pieces.iter().rev().fold(String::new(), |rest, piece| {
-        crate::secrets::redact(&format!("{piece}{rest}"))
+        crate::secrets::redact_strict(&format!("{piece}{rest}"))
     });
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -491,6 +491,12 @@ mod tests {
             assert!(hidden, "{text:?} became {shown:?}");
             assert!(shown.starts_with("Use") && shown.ends_with(" now"));
         }
+        for short in ["sk_live_4eC39HqLyj", "rk_live_\u{200B}4eC39HqLyj"] {
+            let shown = tidy(&format!("It says \u{202E}{short} expired"));
+            assert_eq!(shown, format!("It says {} expired", crate::secrets::MARKER));
+        }
+        let words = "Payments fail: sk_live_ keys expired, see npm_package_version";
+        assert_eq!(tidy(words), words);
         assert_eq!(
             tidy(" Pay\u{202E}ments\r\n fail:\u{7} é "),
             "Payments fail: é"
