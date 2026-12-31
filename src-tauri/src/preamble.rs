@@ -673,7 +673,7 @@ limited() {{ \"$@\" & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
 kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
 wait $s; }}; tracker_sync() {{ if [ \"$1\" = push ] && dolt config --help 2>/dev/null | grep -q 'git-remote.max-history-commits' && \
-list=$(bd where 2>/dev/null | head -n 1) && list=\"$list/embeddeddolt/$(jq -er '.dolt_database' \"$list/metadata.json\" 2>/dev/null)\" && grep -q '\"url\": *\"git+' \"$list/.dolt/repo_state.json\" 2>/dev/null; then \
+list=$(bd where 2>/dev/null | head -n 1) && list=\"$list/embeddeddolt/$(jq -er '.dolt_database' \"$list/metadata.json\" 2>/dev/null)\" && jq -e '.remotes.origin.url | startswith(\"git+\")' \"$list/.dolt/repo_state.json\" >/dev/null 2>&1; then \
 (own=~/.yoke/keep-busy/dolt; set=\"$own/.dolt/config_global.json\"; \
 [ -f \"$set\" ] || {{ mkdir -p \"$own/.dolt\" && echo '{{\"metrics.disabled\":\"true\"}}' >\"$set.$$\" && mv \"$set.$$\" \"$set\"; }} && \
 cd \"$list\" && export DOLT_ROOT_PATH=\"$own\" DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=2000 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false && limited dolt push --silent origin main); \
@@ -2586,7 +2586,7 @@ printf '%s' '{ready}' | command jq -r --arg x \"$x\" '($x | split(\",\")) as $s 
     /// A `broken` of `dolt-new` has a Dolt that can keep the shared history, whose pushes are printed
     /// with their folder and settings; `dolt-refused` and `dolt-slow` break those pushes, `dolt-old`
     /// has a Dolt without the settings, `dolt-away` a tracker with no folder here, and `dolt-hub` one
-    /// that isn't shared through Git.
+    /// that isn't shared through Git, though it has a second remote that is.
     fn pull(
         ready: &str,
         taken: &str,
@@ -2688,7 +2688,9 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
                 tracker
                     .path()
                     .join("embeddeddolt/test/.dolt/repo_state.json"),
-                format!(r#"{{"remotes": {{"origin": {{"name": "origin", "url": "{remote}"}}}}}}"#),
+                format!(
+                    r#"{{"remotes": {{"mirror": {{"name": "mirror", "url": "git+https://example.invalid/b.git"}}, "origin": {{"name": "origin", "url": "{remote}"}}}}}}"#
+                ),
             )
             .unwrap();
             // Unlike the others, these need bd to say where the tracker is.
