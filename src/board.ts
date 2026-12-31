@@ -113,6 +113,7 @@ import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { taskAlone } from "./components/taskAlone";
 import { docLink } from "./components/docLink";
+import { dragCaptureOn } from "./drag/capturePreference";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -180,6 +181,8 @@ export interface ChatLinks {
   cardFilesKey?: (id: string) => string;
   /** A tile for each file added on a task or epic, to list them on another card. */
   cardTiles?: (id: string) => HTMLElement[];
+  /** The way to the session of the agent that worked on a task, or why there is none. */
+  session?: (b: Bead) => HTMLElement;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -428,6 +431,8 @@ class Board {
   private drawnStartReason: string | null = null;
   /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
   private drawnMove: string | null = null;
+  /** The open task's session line, as drawn. */
+  private drawnSession: { of: Bead; html: string } | null = null;
   /** Whether the drawn "not here yet" said its tasks were on their way. */
   private drawnOnItsWay = false;
   private stopPillOverflow = () => {};
@@ -1050,6 +1055,8 @@ class Board {
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    // Undo of Done: closing it took this off.
+    if (to === "blocked" && b.labels.includes(NEEDS_YOU)) await this.write(b.id, { kind: "label", label: NEEDS_YOU });
     used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
@@ -1530,9 +1537,10 @@ class Board {
     return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
-  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
+  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask,
+   *  unless the person turned that off. */
   private press(down: PointerEvent, b: Bead, card: HTMLElement) {
-    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
+    if (down.button !== 0 || (down.altKey && dragCaptureOn()) || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
     const start = { x: down.clientX, y: down.clientY };
     let ghost: HTMLElement | null = null;
     const laneAt = (e: PointerEvent) => (e.target instanceof Element ? e.target.closest<HTMLElement>(".board-view .lane") : null);
@@ -1699,6 +1707,7 @@ class Board {
   private renderContent() {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.drawnMove = null;
+    this.drawnSession = null;
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnDeferred = deferredKey(this.beads ?? []);
@@ -3000,13 +3009,15 @@ class Board {
       // What only the person can clear stays on the card; any other block is a button away.
       this.blockedDetail = waitsForPerson || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
       state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
+      const session = isEpic(known) ? null : this.links.session?.(assignee) ?? null;
+      this.drawnSession = session && { of: assignee, html: session.outerHTML };
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
         h("div", { class: "task-side" },
           h("div", { class: `task-labels labels${chips.length ? "" : " in-header"}`, role: "group", "aria-label": "Priority, size, risk, agents and labels" }, ...inHeader, ...chips),
-          this.peopleRows(assignee, byId, responsible)),
+          this.peopleRows(assignee, byId, responsible), session),
         this.mediaSection(data),
         this.filesSection(known),
         // Each child as its task ID pill, under its status column.
@@ -3495,6 +3506,7 @@ class Board {
       if (onMove) this.el.querySelector<HTMLElement>(".drawer .unblock-move button")?.focus();
       return;
     }
+    if (this.drawnSession && this.links.session?.(this.drawnSession.of).outerHTML !== this.drawnSession.html) return this.render();
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .card-discussion")) return;

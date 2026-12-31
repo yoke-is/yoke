@@ -3404,6 +3404,11 @@ impl HostRoom {
         (!theirs).then_some(Shut::WrittenPrivate)
     }
 
+    /// Whether a message sent in `channel` waits here for the host's Admit or Approve.
+    pub fn waits_in(&self, channel: &str) -> bool {
+        (self.room.held.iter()).any(|h| h.channel.as_deref() == Some(channel))
+    }
+
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
     /// to send it under. None in General.
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
@@ -3454,11 +3459,19 @@ impl HostRoom {
 
     /// Which time the channel `h` names is private now, if it is and that can be read.
     fn spell(&self, h: &Held) -> Option<usize> {
+        self.private_now(h.channel.as_deref()).ok().flatten()
+    }
+
+    /// Which time `channel` is private now, if it is. General never is.
+    fn private_now(&self, channel: Option<&str>) -> crate::bridge::Result<Option<usize>> {
+        let Some(id) = channel.filter(|c| *c != crate::channels::GENERAL) else {
+            return Ok(None);
+        };
         let (dir, project) = (&self.store_dir, &self.room.project);
-        let view = crate::channels::view(dir, project).ok()?;
-        let written = crate::channels::written(dir, project).ok()?;
-        let c = (view.channels.iter()).find(|c| Some(&c.id) == h.channel.as_ref())?;
-        written.now(c).map(|s| s.nth)
+        let view = crate::channels::view(dir, project)?;
+        let written = crate::channels::written(dir, project)?;
+        let c = (view.channels.iter()).find(|c| c.id == id);
+        Ok(c.and_then(|c| written.now(c)).map(|s| s.nth))
     }
 
     /// An Owner's ask: done here with the host's own sign-in, for an admitted Owner only, and
