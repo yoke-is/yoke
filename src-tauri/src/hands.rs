@@ -51,6 +51,9 @@ struct Saved {
     problem: Option<String>,
     #[serde(default)]
     warned: BTreeSet<String>,
+    /// Reviewed human-only tasks whose steps remain on the task instead of an item.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    task_problems: BTreeMap<String, String>,
     changes: Vec<Change>,
 }
 #[derive(Serialize, Deserialize)]
@@ -1358,7 +1361,10 @@ fn sync_tasks_at(
     let policy = crate::reply_review::policy(bridge)?;
     // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
     // not saved): its steps are on the task instead.
-    let mut unkept = Vec::new();
+    let mut unkept = {
+        let _lock = bridge.store().lock();
+        load(bridge)?.task_problems
+    };
     let mut warnings = Vec::new();
     let mut round = crate::reply_review::Round::default();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
@@ -1389,6 +1395,13 @@ fn sync_tasks_at(
         };
         let key_of = |id: &str| (path(bridge), project.id.clone(), id.to_string());
         let tasks: Vec<_> = listed.iter().filter(|b| asks(b)).collect();
+        let prefix = format!("task/{}/", project.id);
+        unkept.retain(|source, _| {
+            !source.starts_with(&prefix)
+                || tasks
+                    .iter()
+                    .any(|task| source == &format!("{prefix}{}", task.id))
+        });
         read_tasks().retain(|(at, of, id), _| {
             *at != path(bridge) || *of != project.id || tasks.iter().any(|t| t.id == *id)
         });
@@ -1448,6 +1461,7 @@ fn sync_tasks_at(
             let kept = kept
                 .filter(|kept| crate::reply_review::decided(bridge, &kept.hash).unwrap_or(false));
             if let Some(kept) = kept {
+                unkept.remove(&format!("task/{}/{}", project.id, task.id));
                 if kept.urgent {
                     warnings.push((
                         kept.hash.clone(),
@@ -1496,6 +1510,7 @@ fn sync_tasks_at(
             };
             // Closed, or its label taken off, since the list was read: a sweep can take a while.
             if !asks(&detail.bead) {
+                unkept.remove(&source);
                 continue;
             }
             if let Some(seen) = &seen {
@@ -1520,14 +1535,18 @@ fn sync_tasks_at(
                     .id
                     .rsplit_once('-')
                     .map_or(detail.bead.id.as_str(), |(_, id)| id);
-                unkept.push(format!(
-                    "{} (task-{id}, {}): Open the task for its steps.",
-                    detail.bead.title, project.name
-                ));
+                unkept.insert(
+                    source.clone(),
+                    format!(
+                        "{} (task-{id}, {}): Open the task for its steps.",
+                        detail.bead.title, project.name
+                    ),
+                );
                 unknown.insert(source);
             } else if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
                 unknown.insert(source);
             } else {
+                unkept.remove(&source);
                 let urgent = reviewed.as_ref().is_ok_and(|text| {
                     text.as_deref()
                         .is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
@@ -1614,7 +1633,15 @@ fn sync_tasks_at(
         .into_iter()
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
-    saved.problem = (!unkept.is_empty()).then(|| unkept.join(" "));
+    // An unread source keeps its last known action; only a checked outcome retires it.
+    unkept.retain(|source, _| {
+        present
+            .iter()
+            .any(|id| source.starts_with(&format!("task/{id}/")))
+    });
+    saved.problem =
+        (!unkept.is_empty()).then(|| unkept.values().cloned().collect::<Vec<_>>().join(" "));
+    saved.task_problems = unkept;
     store::write_json(&path(bridge), &saved)?;
     Ok(Snapshot {
         warnings,
@@ -1971,7 +1998,10 @@ mod task_intake_tests {
         for minute in 0..3 {
             let at = now + Duration::from_secs(61 * minute);
             let swept = sync_tasks_at(&rig.bridge, &|| true, at).unwrap();
-            assert!(swept.problem.is_some(), "they are still being reviewed");
+            assert!(
+                swept.problem.is_none(),
+                "pending review asks nothing of the person"
+            );
         }
         let calls = rig.calls();
         let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
@@ -2775,6 +2805,23 @@ mod task_intake_tests {
             ))
             .unwrap()
         );
+        // A later automatic read cannot erase a known action, including across reloads.
+        let list = fs::read_to_string(rig.dir.path().join("list.json")).unwrap();
+        fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
+        let unread = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(unread.problem, snapshot.problem);
+        assert_eq!(read(&rig.bridge).unwrap().problem, snapshot.problem);
+        fs::write(rig.dir.path().join("list.json"), list).unwrap();
+        fs::write(rig.dir.path().join("bead.json"), "not json").unwrap();
+        let unread_detail =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert_eq!(unread_detail.problem, snapshot.problem);
+        fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
+        assert!(
+            closed.problem.is_none(),
+            "a successful list retires the resolved request"
+        );
     }
 
     #[test]
@@ -2895,8 +2942,8 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert!(
-            snapshot.problem.is_some(),
-            "the new revision is still under review"
+            snapshot.problem.is_none(),
+            "the new revision waits on its reviewer, not the person"
         );
         assert_eq!(
             snapshot

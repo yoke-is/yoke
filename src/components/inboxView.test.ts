@@ -25,8 +25,8 @@ vi.mock("../chat", () => ({
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
-const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false, known: true }));
+vi.mock("./hands", () => ({ handsReadKnown: () => hands.known, handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -70,7 +70,7 @@ beforeEach(async () => {
   handles.self = [];
   hands.count = 0;
   hands.tasks = [];
-  hands.hide = false;
+  hands.hide = false; hands.known = true;
   lights.clear();
   wholeLights.clear();
   needs.ids = [];
@@ -1065,4 +1065,19 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
   expect(await row()).toBe("Blocked, start time not known");
   noteBlockStarts("p", null);
   needs.ids = [];
+});
+
+
+it("doesn't claim nothing needs you before the checklist was read", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true; hands.known = false;
+  const { inboxView } = await import("./inboxView");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+  const el = inboxView();
+  expect(el.textContent).not.toContain("Nothing needs you right now.");
+  expect(el.querySelectorAll("section")).toHaveLength(0);
+  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Your checklist hasn't been read yet.");
+  hands.known = true;
+  expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });

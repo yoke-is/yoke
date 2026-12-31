@@ -48,7 +48,7 @@ const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
 beforeAll(async () => { await start(); }, 60_000);
 beforeEach(() => {
-  call.mockImplementation(async () => null);
+  call.mockImplementation(async (cmd) => cmd === "hands_list" ? { items: [] } : null);
   vi.resetModules();
   kept = { "yoke.threads-read.p": JSON.stringify({ since: 0, at: {} }) };
   Object.assign(state, { role: "host", joined: [], relayUp: false, view: "catchup", mode: { kind: "view" } });
@@ -226,12 +226,15 @@ it("never says nothing waits while someone waits to be let in or a message wasn'
   expect(yours.textContent).not.toContain("No question or task waits on you.");
 });
 
-it("says when the checklist couldn't be read", async () => {
+it("never claims all clear before the checklist has been read", async () => {
   Object.assign(state, { relayUp: false });
   call.mockImplementation(async (...args: unknown[]) => { if (args[0] === "hands_list") throw new Error("no"); return null; });
   await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
   app.render();
-  expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("Your checklist couldn't be fully checked.");
+  const yours = document.querySelector('section[aria-label="Your turn"]')!.textContent;
+  expect(yours).not.toContain("No question or task waits on you.");
+  expect(yours).not.toContain("Your checklist couldn't be fully checked.");
+  expect(yours).toContain("Your checklist hasn't been read yet.");
 });
 
 it("doesn't guess who has a message that was handed on", async () => {

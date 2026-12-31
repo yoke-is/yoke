@@ -20,6 +20,13 @@ export interface HandsItem { id: string; project: string; source: string; need: 
 interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
+let known = false, readFailureLogged = false;
+/** An unread checklist is unknown, rather than proof that nothing waits. */
+export const handsReadKnown = () => state.role !== "host" || known;
+function logReadFailure() {
+  if (!readFailureLogged) console.warn("Could not read the checklist; the automatic poll will retry.");
+  readFailureLogged = true;
+}
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const NOT_SAVED = "That change wasn't saved. Try again.";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
@@ -56,16 +63,16 @@ export async function refreshHands(force = false) {
   loading = true;
   loadedAt = Date.now();
   const requestedAt = version;
-  const before = JSON.stringify([snapshot, error]);
+  const before = JSON.stringify([snapshot, error, known]);
   try {
     const next = await call<Snapshot>("hands_list");
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
-    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
+    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; known = true; readFailureLogged = false; }
   }
-  catch { /* Keep the last known work while the automatic read is retried. */ }
+  catch { logReadFailure(); /* Keep the last known work while the automatic read is retried. */ }
   finally {
     loading = false;
-    if (before !== JSON.stringify([snapshot, error])) render();
+    if (before !== JSON.stringify([snapshot, error, known])) render();
   }
   if (requestedAt !== version) return;
   if (!refreshing && connectionsRunning() && state.role === "host") {
@@ -78,10 +85,10 @@ export async function refreshHands(force = false) {
         for (const { project, title, body } of warnings) tellAboutTask(project, title, body);
       }
       if (scanVersion !== version) return;
-      const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
-      snapshot = checked; error = checked.problem ?? "";
+      const changed = !known || JSON.stringify(snapshot) !== JSON.stringify(checked);
+      snapshot = checked; error = checked.problem ?? ""; known = true; readFailureLogged = false;
       if (changed) render();
-    }).catch(() => { /* The next poll retries; no action is needed from the person. */ }).finally(() => { refreshing = false; });
+    }).catch(() => { logReadFailure(); /* The next poll retries; no action is needed from the person. */ }).finally(() => { refreshing = false; });
   }
 }
 

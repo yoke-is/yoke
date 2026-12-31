@@ -21,7 +21,7 @@ import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { showNotice } from "../app";
 import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "../supportTickets";
-import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
+import { handledTaskIds, handsCount, handsReadKnown, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { startAsking } from "../shippedAskLogic";
@@ -929,7 +929,7 @@ export function inboxView(): HTMLElement {
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
   const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + dms.length + support.length + asked.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
-  const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
+  const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, handsReadKnown() ? "Nothing needs you right now." : "Your checklist hasn't been read yet.");
   return h(
     "main",
     { class: "form-view inbox" },

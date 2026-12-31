@@ -315,3 +315,22 @@ it("keeps a project's place in the Inbox when its only question closes, and leav
     app.state.projects.pop();
   }
 });
+
+it("knows the checklist only after a successful read and keeps that knowledge on retry failure", async () => {
+  const hands = await import("./hands");
+  const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    app.call.mockRejectedValue(new Error("private transport detail"));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(false);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls.flat().join(" ")).not.toContain("private transport detail");
+    app.call.mockResolvedValue(snap([]));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(true);
+    app.call.mockRejectedValue(new Error("offline"));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(true);
+    expect(hands.handsSection()).toBeNull();
+  } finally { logged.mockRestore(); }
+});

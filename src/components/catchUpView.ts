@@ -20,7 +20,7 @@ import { authorName, type ChatEvent, type Turn } from "../thread";
 import { waitingAgentAsks } from "./agentAsks";
 import { channelName, channelsOf, readableTurns, showChannel } from "./channelsPanel";
 import { answererOf, answerKey, chatTurns, lastReplyAt, listedUnread, myThreads, ownHandles, showInChat } from "./chatView";
-import { handsProblem, handsWaiting } from "./hands";
+import { handsProblem, handsReadKnown, handsWaiting } from "./hands";
 import { icon } from "./icons";
 import { openInboxCard } from "./inboxCard";
 import { cardOf, inboxLine, openInboxFor, requestsWaiting, waitingTasks } from "./inboxView";
@@ -181,8 +181,8 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const yours = [...asks.map(ask), ...[...tasks].map(task), ...outbox.filter(notSent).map(pending), ...unsentBy(turns, viewer).map(failed)];
   // Without the tasks, read later or not at all, one of them may wait.
   const known = guest || chat.beadNeedsYou.has(p.id);
-  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : guest ? "No question waits on you." : "No question or task waits on you.";
   const unchecked = guest ? "" : handsProblem();
+  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : guest ? "No question waits on you." : !handsReadKnown() ? "Your checklist hasn't been read yet." : unchecked ? null : "No question or task waits on you.";
   return [
     section(p, at, "Your turn", yours, false, ...links, unchecked ? h("p", { class: "note", role: "status" }, unchecked) : null, note ? h("p", { class: "note", role: "status" }, note) : null),
     section(p, at, "Waiting on others", [...outbox.filter((m) => !notSent(m)).map(pending), ...waitingOnOthers(turns, viewer).map(waits)], true),
