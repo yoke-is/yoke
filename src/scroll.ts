@@ -55,7 +55,12 @@ export function keepingScroll(root: HTMLElement, render: () => void) {
   const leaving = root.isConnected ? viewBoxes(root) : new Map<string, HTMLElement>();
   for (const [key, el] of leaving) if (!returning.has(key)) left.set(key, { top: el.scrollTop, left: el.scrollLeft });
   const were = scopesShown();
-  keepOver(root, render);
+  draws++;
+  try {
+    keepOver(root, render);
+  } finally {
+    draws--;
+  }
   if (!root.isConnected) return;
   const now = scopesShown();
   for (const [key, place] of left) {
@@ -65,6 +70,10 @@ export function keepingScroll(root: HTMLElement, render: () => void) {
   }
   putBack();
 }
+
+let draws = 0;
+/** Whether a redraw is under way: a box can be at its top until its scroll is put back. */
+export const redrawing = () => draws > 0;
 
 /** The scrolled boxes of a view, remembered between visits. What is scrolled inside one message or
  *  field, or in a dialog, starts again each time it is opened. */

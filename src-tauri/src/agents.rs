@@ -7,7 +7,7 @@
 use crate::account_launch;
 use crate::accounts;
 use crate::asks::{self, Ask};
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, IfIdle, KitchenBridge, Result};
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,9 @@ pub fn type_line(
     }
     let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        return Err(BridgeError::NotDelivered(format!(
+            "{cook}'s screen is empty."
+        )));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(
@@ -265,42 +267,67 @@ pub fn type_line(
 /// window's status may be old) is refused, so it can ask again. The sous (the
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
-    check_retire(b, project, cook, warned)?;
-    clock_out_checked(b, project, cook)
-}
-
-/// Clocks out `cook`, which the caller has just checked with `check_idle`.
-pub(crate) fn clock_out_checked(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    let idle = check_retire(b, project, cook, warned)?;
+    // Kitchen's own check takes only an idle cook, so a paused or exited one goes without it.
+    if idle && !warned {
+        if clock_out_idle(b, project, cook, &|| false)? {
+            return Ok(());
+        }
+        return Err(BridgeError::Invalid(format!(
+            "{cook} just got work, or a turn it was released from still runs. Try again once that ends."
+        )));
+    }
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
 }
 
-/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
-pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
-    check_retire(b, project, cook, false)
+/// Clocks out `cook`, which the caller has just checked with `check_idle` or `check_retire`.
+/// False when Kitchen says it isn't idle after all. A Kitchen too old to say is asked for its
+/// status once more, and `held` (a Stop or Keep) read again after it: false when that kept the cook.
+pub(crate) fn clock_out_idle(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    held: &dyn Fn() -> bool,
+) -> Result<bool> {
+    let k = b.kitchen_of(project)?;
+    match b.clock_out_if_idle(&k.host, &k.name, cook)? {
+        IfIdle::Retired => return Ok(true),
+        IfIdle::NotIdle => return Ok(false),
+        IfIdle::TooOld => {}
+    }
+    check_idle(b, project, cook)?;
+    if held() {
+        return Ok(false);
+    }
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(true)
 }
 
-fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
+/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
+pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_retire(b, project, cook, false).map(drop)
+}
+
+/// Whether `cook`, which may be retired, reads as idle.
+fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<bool> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
-        Some(a) if a.role == "sous" => {
-            return Err(BridgeError::Invalid(
-                "The Concierge can't be retired.".into(),
-            ))
-        }
+        None => Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
+        Some(a) if a.role == "sous" => Err(BridgeError::Invalid(
+            "The Concierge can't be retired.".into(),
+        )),
         Some(a)
             if !warned
                 && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) =>
         {
-            return Err(BridgeError::Invalid(format!(
+            Err(BridgeError::Invalid(format!(
                 "{cook} has work now: look again before retiring it."
             )))
         }
-        Some(_) => {}
+        Some(a) => Ok(a.state == "idle"),
     }
-    Ok(())
 }
 
 /// What hiring a cook from Add agent came to: hired (it starts in the
@@ -1263,7 +1290,7 @@ fn tail(s: &str, n: usize) -> String {
         .to_string()
 }
 
-fn parse_screen(stdout: &str) -> Result<Screen> {
+pub(crate) fn parse_screen(stdout: &str) -> Result<Screen> {
     serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen peek: {e}")))
 }
 
@@ -2044,7 +2071,7 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
             type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
-            Err(BridgeError::Failed(_))
+            Err(BridgeError::NotDelivered(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
@@ -2072,7 +2099,14 @@ mod tests {
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(
             rig.calls().last().unwrap(),
-            &["clock-out", "--kitchen", "chef", "--", "eng1"]
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "eng1"
+            ]
         );
         // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
         assert!(matches!(
@@ -2094,6 +2128,105 @@ mod tests {
                 rig.calls().last().unwrap(),
                 &["clock-out", "--kitchen", "chef", "--", cook]
             );
+        }
+    }
+
+    #[test]
+    fn an_older_kitchen_still_retires_an_idle_agent_after_one_more_look() {
+        let idle = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#;
+        let busy = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy","active":"t9"}]}"#;
+        for refusal in [
+            "ERR_USAGE error: unexpected argument '--idle-only' found",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"clock-out-idle\".",
+        ] {
+            for (then, held, retired) in [
+                (idle, false, Ok(true)),
+                (idle, true, Ok(false)),
+                (
+                    busy,
+                    false,
+                    Err(BridgeError::Invalid(
+                        "eng1 has work now: look again before retiring it.".into(),
+                    )),
+                ),
+            ] {
+                let rig = Rig::with_status(idle);
+                let p = rig.project("box", "chef", "/work/chef");
+                let dir = rig.dir.path();
+                std::fs::write(dir.join("said"), format!("A shell warning\n{refusal}\n")).unwrap();
+                std::fs::write(dir.join("then"), then).unwrap();
+                rig.kitchen_cases(&format!(
+                    r#"  status) cat '{0}/then' ;;
+  clock-out) case "$*" in *--idle-only*) cat '{0}/said' >&2; exit 1 ;; esac ;;"#,
+                    dir.display()
+                ));
+                assert_eq!(
+                    clock_out_idle(&rig.bridge, &p, "eng1", &|| held),
+                    retired,
+                    "{refusal}"
+                );
+                let calls = rig.calls();
+                let plain = ["clock-out", "--kitchen", "chef", "--", "eng1"];
+                assert_eq!(
+                    calls.iter().filter(|c| **c == plain).count(),
+                    usize::from(retired == Ok(true)),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_failure_of_the_idle_check_retires_nothing() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        std::fs::write(rig.dir.path().join("clock-out-refused"), "ERR_KITCHEN disk").unwrap();
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "eng1", false),
+            Err(BridgeError::Failed(_))
+        ));
+        let calls = rig.calls();
+        assert_eq!(calls.iter().filter(|c| c[0] == "clock-out").count(), 1);
+    }
+
+    #[test]
+    fn a_paused_or_exited_agent_with_no_work_retires_without_the_idle_check() {
+        for state in ["paused", "exited", "blocked", "starting"] {
+            let rig = Rig::with_status(&format!(
+                r#"{{"kitchen_id":"i1","agents":[{{"name":"eng1","role":"eng","state":"{state}"}}]}}"#
+            ));
+            let p = rig.project("box", "chef", "/work/chef");
+            clock_out(&rig.bridge, &p, "eng1", false).unwrap();
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &["clock-out", "--kitchen", "chef", "--", "eng1"],
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_never_retired_unwarned() {
+        // Said on either stream, after a warning of the login shell's.
+        for to in ["&2", "&1"] {
+            let rig = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) echo 'A shell warning' >&2; echo 'ERR_KITCHEN not_idle: cook eng1 is not idle or has unfinished work' >{to}; exit 1 ;; esac ;;"#
+            ));
+            assert_eq!(
+                clock_out(&rig.bridge, &p, "eng1", false),
+                Err(BridgeError::Invalid(
+                    "eng1 just got work, or a turn it was released from still runs. Try again once that ends.".into(),
+                ))
+            );
+            let asked = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            assert_eq!(asked, 1, "no retirement without the idle check");
+            clock_out(&rig.bridge, &p, "eng1", true).unwrap();
         }
     }
 

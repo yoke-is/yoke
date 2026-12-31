@@ -8,14 +8,22 @@ import { browserStore } from "./mentionMarksLogic";
 import { namesBead, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 
 interface Seen {
-  /** Each task that needs the person, or stopped a moment ago: from when to when Yoke saw that it
-   *  did, and since when that it doesn't. */
+  /** Each task that needs the person, or stopped a moment ago: from when on a question may be about
+   *  that, when Yoke last saw that it does, and since when that it doesn't. */
   needs: Record<string, [from: number, to: number, off?: number]>;
-  /** Each time a task needed them and then stopped, newest first, and when that was taken as final. */
+  /** Each stretch Yoke saw a task need them that has ended, newest first, and when that was taken as
+   *  final: 0 while the task still needs them, for one that ended only because Yoke stopped reading. */
   over: [id: string, from: number, to: number, final: number][];
+  /** When the newest read taken began, and the first of those since Yoke last stopped reading. */
+  at?: number;
+  since?: number;
 }
 
-const KEEP = 200;
+/** Stretches kept for each project, of those final and of those not yet. */
+const KEEP = 1000;
+/** And for each task: each time Yoke is closed or hidden for long ends one for every task that needs the
+ *  person, and those of one task mustn't push out another's. */
+const KEEP_EACH = 50;
 /** How often an unchanged list's time is saved. */
 const SAVE_MS = 60_000;
 /** An agent often asks just before it labels the task, and asks again just after it takes the label off. */
@@ -51,6 +59,16 @@ function save(project: string, s: Seen, now: number) {
   } catch { /* Kept for this session only. */ }
 }
 
+/** `over` less what is too much to keep: a task's shortest stretches, which are least likely to hold a
+ *  question, then the oldest of any task. */
+function trimmed(over: Seen["over"]): Seen["over"] {
+  const each = new Map<string, Seen["over"]>();
+  for (const o of over) each.set(o[0], [...(each.get(o[0]) ?? []), o]);
+  const short = new Set([...each.values()].flatMap((own) => own.sort((a, b) => b[2] - b[1] - (a[2] - a[1])).slice(KEEP_EACH)));
+  const kept = { final: 0, open: 0 };
+  return over.filter((o) => !short.has(o) && ++kept[o[3] ? "final" : "open"] <= KEEP);
+}
+
 /** Take a read of the project's tasks, `ids`, and of those that need the person. `began`: when it
  *  started, since a label can go while a slow read is on its way. True if a question may now be over,
  *  or wait again. */
@@ -60,15 +78,30 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   known.set(project, ids);
   if (knew?.length !== ids.length || knew.some((id, i) => id !== ids[i])) changed(project);
   const was = seenIn(project);
-  const now: Seen = { needs: { ...was.needs }, over: was.over };
-  for (const id of needs) now.needs[id] = [was.needs[id]?.[0] ?? began, began];
-  for (const [id, [from, to, off = began]] of Object.entries(was.needs)) {
+  // Closed or hidden, Yoke reads nothing. After longer than a label must stay off, one may have gone, and
+  // come back for something else, unseen: what was seen before and after is never joined into one stretch.
+  const missed = began - (was.at ?? -Infinity) > NEAR_MS;
+  const since = missed ? began : was.since ?? began;
+  const now: Seen = { needs: { ...was.needs }, over: was.over, at: began, since };
+  const end = (id: string, from: number, to: number, final: number) => {
+    // A single read after a gap covers no question.
+    if (to > from) now.over = [[id, from, to, final], ...now.over];
+  };
+  for (const id of needs) {
+    const had = was.needs[id];
+    if (had && missed) end(id, had[0], had[1], 0);
+    now.needs[id] = [had && !missed ? had[0] : Math.max(since, began - NEAR_MS), began];
+  }
+  for (const [id, [from, to, wentOff]] of Object.entries(was.needs)) {
     if (needs.has(id)) continue;
+    const off = missed ? began : wentOff ?? began;
     now.needs[id] = [from, to, off];
     if (began - off < NEAR_MS) continue;
     delete now.needs[id];
-    now.over = [[id, from, to, began] as Seen["over"][number], ...now.over].slice(0, KEEP);
+    now.over = now.over.map((o) => (o[0] === id && !o[3] ? [id, o[1], o[2], began] : o));
+    end(id, from, to, began);
   }
+  if (now.over !== was.over) now.over = trimmed(now.over);
   const same = Object.keys(now.needs).join() === Object.keys(was.needs).join();
   if (!same) changed(project);
   // The time a label went off is saved, and cleared, at once: a stale one would settle a question after a restart.
@@ -93,7 +126,7 @@ const opens = (e: ChatEvent, task: string) => "text" in e && namesBead(stripMark
 function endedNeed(project: string, e: ChatEvent): { task: string; final: number } | null {
   if (e.type !== "reply" && e.type !== "posted") return null;
   const { needs, over: ended } = seenIn(project);
-  const over = ended.filter(([id, from, to]) => !(id in needs) && e.at >= from - NEAR_MS && e.at <= to);
+  const over = ended.filter(([id, from, to]) => !(id in needs) && e.at >= from && e.at <= to);
   const found = over.find(([id]) => opens(e, id));
   return found && beadIdsIn(stripMarkers(e.text), known.get(project) ?? []).join() === found[0] ? { task: found[0], final: found[3] } : null;
 }
