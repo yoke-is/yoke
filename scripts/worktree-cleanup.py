@@ -148,10 +148,11 @@ def activity(cwd):
     return [path for pid, items in paths.items() if pid != os.getpid() for path in items]
 
 
-def merged_pr(snapshot, tree):
-    """The merged PR whose head is exactly this checkout's commit, on its branch if it has one."""
-    return next((pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-                 (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
+def merged_prs(snapshot, tree):
+    """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
+    one into another branch, say. None, when the checkout has a branch and no such PR is of it."""
+    prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
+    return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
 
 @functools.lru_cache(maxsize=None)
@@ -280,13 +281,32 @@ def by_name(names):
 
 def on_this_mac(folder):
     """Every swarm there is on this Mac, whichever project it is of: what tells kitchen each one that is
-    open, the folders of those that aren't, whose agents and tickets nobody can tell, and every one's."""
+    open, the folders of those that aren't, whose agents and tickets nobody can tell, every one's, and
+    their names."""
     said = json.loads(run(["kitchen", "ls"], folder))
     rows = said.get("kitchens") if isinstance(said, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("cwd"), str)
-                                         or not isinstance(row.get("running"), bool) for row in rows):
+                                         or not isinstance(row.get("name"), str) or not isinstance(row.get("running"), bool) for row in rows):
         raise ValueError("this Mac's swarms are unavailable")
-    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]], [row["cwd"] for row in rows]
+    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]], [row["cwd"] for row in rows], [row["name"] for row in rows]
+
+
+def claims_from(name):
+    """The folder a swarm's agents claim their tasks in when it isn't their own, or None: the second
+    line of a file, read as the claim command reads it (CLAIM_AS in src-tauri/src/preamble.rs)."""
+    place = Path.home() / ".yoke" / "claims" / name
+    try:
+        if not stat.S_ISREG(place.stat().st_mode):
+            return None
+        lines = place.read_bytes().split(b"\n")
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise ValueError(f"what swarm {name} claims from can't be read") from None
+    folder = os.fsdecode(lines[1]).strip(" \t") if len(lines) > 1 else ""
+    if folder and (not folder.startswith("/") or ".." in folder.split("/")):
+        raise ValueError(f"the tracker swarm {name} claims from can't be told: {folder}")
+    return Path(folder) if folder else None
 
 
 def tracked(folder):
@@ -394,20 +414,29 @@ class ProjectReader(Reader):
         self.managed, self.disk, self.own, self.unsure, self.beside = (repo, folder), repo, by_name(swarms), unsure, beside
 
     def issues(self):
-        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
-        # that can't be read stops the run: what it would say is open can't be told from other words.
-        rows = {}
-        for folder in [self.root] + sorted(self.root.parent.iterdir()):
-            if folder == self.root and rows or folder != self.root and not there(folder / ".beads"):
+        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder, or
+        # wherever a swarm was told to claim from. One that can't be read stops the run: what it would
+        # say is open can't be told from other words.
+        read = [self.root, *(folder for folder in sorted(self.root.parent.iterdir()) if folder != self.root and there(folder / ".beads"))]
+        rows = [row for folder in read for row in tracked(folder)]
+        for name in self.names:
+            folder = claims_from(name)
+            if folder is None or folder in read:
                 continue
-            for row in tracked(folder):
-                if row["id"] not in rows or rows[row["id"]].get("status") == "closed":
-                    rows[row["id"]] = row
-        return list(rows.values())
+            read.append(folder)
+            try:
+                rows += tracked(folder)
+            except ValueError:
+                raise ValueError(f"the tracker swarm {name} claims from can't be read: {folder}") from None
+        found = {}
+        for row in rows:
+            if row["id"] not in found or found[row["id"]].get("status") == "closed":
+                found[row["id"]] = row
+        return list(found.values())
 
     def snapshot(self):
         # Another project's agents can work in this checkout too.
-        others, closed, homes = on_this_mac(self.root)
+        others, closed, homes, self.names = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
         seen = super().snapshot()
@@ -427,9 +456,14 @@ class ProjectReader(Reader):
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "trees": trees, "sharing": list(dict.fromkeys([*trees, *places]))}
 
     def cited(self, snapshot, tree):
-        pr = merged_pr(snapshot, tree)
-        if pr is None:
+        prs = merged_prs(snapshot, tree)
+        if not prs:
             raise Kept("checkout does not match a merged PR")
+        # What a commit adds differs by base branch, so each of its PRs has to allow this.
+        return sorted(set().union(*(self.cited_in(pr, snapshot, tree) for pr in prs)))
+
+    def cited_in(self, pr, snapshot, tree):
+        """The tasks cited by the commits this checkout adds to one merged PR's base branch."""
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
             raise Kept("the merged PR's base branch is unknown")
@@ -533,6 +567,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
@@ -546,6 +581,7 @@ def used_elsewhere(snapshot, artifact):
     """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    own += [one_name(folder) for folder in own]
     return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
@@ -601,7 +637,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
-    if merged_pr(snapshot, tree) is None:
+    if not merged_prs(snapshot, tree):
         return "checkout does not match a merged PR"
     if not reader.holds(tree):
         return "another checkout is in its place"

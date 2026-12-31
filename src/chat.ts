@@ -16,7 +16,7 @@ import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } fro
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
-import { claimsOf } from "./agentLogic";
+import { claimOrder, claimsOf } from "./agentLogic";
 import { CONNECT_SUBSCRIPTION } from "./addAgent";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -222,8 +222,9 @@ export function resetTracker(p: Project) {
   noteBeads(p.id, []);
   noted.delete(p.id);
   dropTaskAsks(p.id);
-  // Which asks the new tracker's tasks cite isn't known until it is read.
+  // Which asks the new tracker's tasks cite, and who has which, isn't known until it is read.
   chat.filedFor.delete(p.id);
+  chat.beadClaims.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -332,6 +333,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    claimOrder(oldClaims) === claimOrder(claims) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
     oldWork?.size === work.size &&

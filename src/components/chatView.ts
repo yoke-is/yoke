@@ -2017,10 +2017,12 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         } : {}),
       } : null,
     })];
+    // An open thread's first message shows in the channel too.
+    const again = drawing?.panel && read(() => drawing?.threads.top(t.id) === t.id);
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p, `${again ? "thread:" : ""}own ${t.group_id ?? t.id}`), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
