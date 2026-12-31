@@ -32,6 +32,24 @@ pub fn open_spoken_content() -> Result<(), BridgeError> {
     run_open(SPOKEN_CONTENT)
 }
 
+/// The apps allowed to control others: Accessibility, which macOS 27.3 calls System & App
+/// Protection Override.
+const APP_CONTROL: &str =
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility";
+
+/// Open System Settings at the apps allowed to control others. The address is fixed.
+pub fn open_app_control() -> Result<(), BridgeError> {
+    run_open(APP_CONTROL)
+}
+
+/// System Settings > General > Storage, where a person frees up space.
+pub const STORAGE: &str = "x-apple.systempreferences:com.apple.settings.Storage";
+
+/// Open System Settings at Storage, a fixed address too.
+pub fn open_storage() -> Result<(), BridgeError> {
+    run_open(STORAGE)
+}
+
 /// An address someone typed, fit to email an invite to: one `@`, a dot in the domain, no spaces,
 /// nothing a mail client reads as another header or recipient.
 pub fn is_email(s: &str) -> bool {

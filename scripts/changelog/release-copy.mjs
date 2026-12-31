@@ -18,6 +18,22 @@ export function assertReleaseCopy(notes) {
   if(upgradeNotice(notes))throw Error('Release notes contain a coordinated upgrade notice; describe the product behavior instead.');
 }
 
+/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
+export function featureDemos(notes) {
+  const ids = [], missing = [];
+  let section = null;
+  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
+    if (/^## /.test(line)) break;
+    const heading = line.match(/^### (.+)/);
+    if (heading) section = heading[1].trim();
+    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
+      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
+      if (id) ids.push(id); else missing.push(line.trim());
+    }
+  }
+  return { ids, missing };
+}
+
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
     if(!process.argv[2])throw Error('Pass a release notes file');
