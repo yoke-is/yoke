@@ -630,11 +630,11 @@ impl Threads {
                 &format!("agent-replay-{post_id}.md"),
                 "This thread post was recorded earlier. It was not sent again.",
             )?;
-            Ok(true)
+            self.tell_fates(bridge, source, post, &post_id, None, deliver)
         };
         if let Some(record) = record.as_ref().filter(|record| record.over(&copies)) {
             return match record.refused {
-                Some(_) => self.tell_refused(bridge, source, post, record, deliver),
+                Some(_) => self.tell_fates(bridge, source, post, &post_id, Some(record), deliver),
                 None => replayed(),
             };
         }
@@ -651,7 +651,7 @@ impl Threads {
             let mut record = record.take().unwrap_or_default();
             record.refused = Some(why.trim_end_matches('.').into());
             crate::store::write_json(&self.post_path(&post_id), &record)?;
-            self.tell_refused(bridge, source, post, &record, deliver)
+            self.tell_fates(bridge, source, post, &post_id, Some(&record), deliver)
         };
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
@@ -804,28 +804,22 @@ impl Threads {
         if started {
             self.mark_untold(source, post);
         }
-        Ok(true)
+        self.tell_fates(bridge, source, post, &post_id, None, deliver)
     }
 
-    /// Tells the sender of refused thread post `post` why, who has it and who doesn't. False
-    /// while it can't be told: a later read tries again.
-    fn tell_refused(
+    /// Tells the sender of thread post `post_id`, in `post`, why it was `refused` or why copies of a
+    /// session's failed, and who has it. False while it can't be told: a later read tries again.
+    fn tell_fates(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         post: &Outgoing,
-        record: &PostRecord,
+        post_id: &str,
+        refused: Option<&PostRecord>,
         deliver: &dyn Fn() -> bool,
     ) -> Result<bool> {
-        let copies = self.post_copies(&source.id, &thread_post_id(post))?;
-        let refused = record.refused.as_deref().unwrap_or_default();
-        // Guests can read the chat, so its note names no agent.
-        self.agent_note(
-            &source.id,
-            &post.file,
-            &format!("Yoke won't send an agent's thread post to anyone else: {refused}."),
-        )?;
-        let mut all: Vec<&AgentPeer> = record.to.iter().collect();
+        let copies = self.post_copies(&source.id, post_id)?;
+        let mut all: Vec<&AgentPeer> = refused.iter().flat_map(|r| &r.to).collect();
         for (_, to) in &copies {
             if !all.contains(&to) {
                 all.push(to);
@@ -852,20 +846,39 @@ impl Threads {
                 MISSED
             }
         };
-        let mut why = format!("Yoke won't send this agent thread post to anyone else: {refused}.");
-        for what in [HAS, UNSURE, MISSED] {
-            let names = all.iter().filter(|to| fate(to) == what);
+        let mut why = if let Some(refused) = refused.and_then(|r| r.refused.as_deref()) {
+            // Guests can read the chat, so its note names no agent.
+            let note = format!("Yoke won't send an agent's thread post to anyone else: {refused}.");
+            self.agent_note(&source.id, &post.file, &note)?;
+            format!("Yoke won't send this agent thread post to anyone else: {refused}.")
+        } else {
+            let missed = all.iter().filter(|to| fate(to) != HAS).filter_map(|to| {
+                let last = copies.iter().rfind(|copy| &&copy.1 == to)?;
+                Some(self.receipt(&last.0)?.as_str()?.to_string())
+            });
+            missed.collect::<Vec<_>>().join(" ")
+        };
+        if why.is_empty() {
+            return Ok(true);
+        }
+        // Without a refusal, the reasons name who missed it.
+        for what in [HAS, UNSURE, MISSED].iter().take(2 + refused.iter().len()) {
+            let names = all.iter().filter(|to| fate(to) == *what);
             let names: Vec<_> = names.map(|to| to.name.as_str()).collect();
             if !names.is_empty() {
                 why.push_str(&format!(" {what} {}.", names.join(", ")));
             }
         }
-        why.push_str(" Don't send it again to an agent that has it.");
+        let mut context = NOT_SENT;
+        if all.iter().any(|to| fate(to) != MISSED) {
+            why.push_str(" Don't send it again to an agent that has it.");
+            context = PARTLY_SENT;
+        }
         let sent: serde_json::Value =
             serde_json::from_str(post.text[MARKER.len()..].trim()).unwrap_or_default();
         let from = sent["from"].as_str().unwrap_or_default();
         let request = (post.file.as_str(), sent["text"].as_str());
-        let why = (why.as_str(), PARTLY_SENT);
+        let why = (why.as_str(), context);
         Ok(tell_session(bridge, source, from, request, why, deliver))
     }
 
@@ -1099,8 +1112,17 @@ impl Threads {
                     if untold && resend_of.is_none() {
                         self.mark_untold(source, post);
                     }
+                    let why = undelivered_why(&message.to.name, &error);
+                    let mut kept = serde_json::json!(false);
+                    if message.from.session && thread.is_some() {
+                        kept = serde_json::json!(why);
+                    }
+                    if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &kept) {
+                        crate::report::record(&format!(
+                            "not-delivered receipt could not be saved: {error}"
+                        ));
+                    }
                     if message.from.session {
-                        let why = undelivered_why(&message.to.name, &error);
                         // A host's resend names the file the session wrote for the original.
                         let original = self.outbox_index(&source.id, |seen| {
                             seen.events.iter().find_map(|e| match e {
@@ -1112,17 +1134,19 @@ impl Threads {
                                 _ => None,
                             })
                         });
-                        // Not worth failing the send's own record over.
-                        let original = original.ok().flatten();
-                        let written = original.as_ref().unwrap_or(&post.file);
-                        tell_session(
-                            bridge,
-                            source,
-                            &message.from.name,
-                            (written, Some(&message.text)),
-                            (&why, NOT_SENT),
-                            deliver,
-                        );
+                        let post = Outgoing {
+                            // Not worth failing the send's own record over.
+                            file: original.ok().flatten().unwrap_or(post.file.clone()),
+                            text: post.text.clone(),
+                        };
+                        let request = (post.file.as_str(), Some(message.text.as_str()));
+                        let (from, why) = (&message.from.name, (why.as_str(), NOT_SENT));
+                        // A thread post's sender is told once every copy was tried.
+                        if thread.is_none() {
+                            tell_session(bridge, source, from, request, why, deliver);
+                        } else if let (Some(id), Some(_)) = (thread, &resend_of) {
+                            self.tell_fates(bridge, source, &post, id, None, deliver)?;
+                        }
                     } else if !message.from.person && resend_of.is_none() {
                         // A host's resend has no file of the sender's to leave this beside.
                         tell_session(
@@ -1130,14 +1154,9 @@ impl Threads {
                             source,
                             &message.from.name,
                             (&post.file, None),
-                            (&undelivered_why(&message.to.name, &error), NOT_SENT),
+                            (&why, NOT_SENT),
                             deliver,
                         );
-                    }
-                    if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
-                        crate::report::record(&format!(
-                            "not-delivered receipt could not be saved: {error}"
-                        ));
                     }
                 } else {
                     self.uncertain_note(&source.id, &id)?;
@@ -1509,7 +1528,7 @@ impl Threads {
         Ok(())
     }
 
-    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
+    /// `true` or `{"ticket": …}` once kitchen took the request; else `false`, or why it missed.
     fn receipt(&self, id: &str) -> Option<serde_json::Value> {
         serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
     }
@@ -2201,12 +2220,14 @@ mod tests {
         }
     }
 
-    /// `from`'s post to eng1, who gets it, eng2, whom it can't reach, and eng3, whose copy Stop
-    /// holds. Yoke is started again before each read.
+    /// `from`'s post, which can't reach the agents it `misses`. Stop lands with eng2's copy. Yoke is
+    /// started again before each read.
     struct CutShort {
         rig: crate::bridge::tests::Rig,
         source: Project,
         from: &'static str,
+        text: &'static str,
+        misses: &'static str,
         going: std::cell::Cell<bool>,
     }
 
@@ -2217,9 +2238,9 @@ mod tests {
             agent: &str,
             _: &crate::agent_transport::Message,
         ) -> Result<Option<String>> {
-            if agent == "eng2" {
-                self.going.set(false);
-                return Err(BridgeError::NotDelivered("no kitchen".into()));
+            self.going.set(agent != "eng2");
+            if self.misses.contains(agent) {
+                return Err(BridgeError::NotDelivered("can't reach box".into()));
             }
             Ok(None)
         }
@@ -2228,15 +2249,22 @@ mod tests {
     impl CutShort {
         const TEXT: &str = "@eng1 @eng2 @eng3 plan it";
 
-        fn new(from: &'static str) -> Self {
+        fn unread(from: &'static str, text: &'static str, misses: &'static str) -> Self {
             let (rig, source) = five_engineers();
             crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
-            let post = CutShort {
+            CutShort {
                 rig,
                 source,
                 from,
+                text,
+                misses,
                 going: std::cell::Cell::new(true),
-            };
+            }
+        }
+
+        /// eng1 has it, eng2 can't be reached, and Stop holds eng3's copy.
+        fn new(from: &'static str) -> Self {
+            let post = CutShort::unread(from, Self::TEXT, "eng2");
             assert!(!post.read().unwrap());
             assert_eq!(post.copies(), ["eng1", "eng2"]);
             post
@@ -2246,7 +2274,7 @@ mod tests {
             Threads::new(self.rig.bridge.store().dir()).agent_outbox_with_transport(
                 &self.rig.bridge,
                 &self.source,
-                &thread_outgoing("ask.md", self.from, Self::TEXT),
+                &thread_outgoing("ask.md", self.from, self.text),
                 &|| self.going.get(),
                 self,
             )
@@ -2279,6 +2307,53 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+    }
+
+    #[test]
+    fn a_session_is_told_once_which_agents_missed_its_post_and_if_others_can_answer() {
+        for (text, misses, has) in [
+            (CutShort::TEXT, "eng1 eng3", " It went to eng2."),
+            ("@eng1 @eng2 plan it", "eng1 eng2", ""),
+            ("@eng1 plan it", "eng1", ""),
+            ("@eng1 @eng2 plan it", "eng2", " It went to eng1."),
+        ] {
+            let post = CutShort::unread("Dragon", text, misses);
+            let (b, source) = (&post.rig.bridge, &post.source);
+            let told = |misses: &str, has: &str| {
+                let why = misses.split(' ').map(|to| format!("Agent message was not delivered to {to}: Yoke couldn't reach its Mac. It was not resent automatically; check before submitting it again."));
+                let (mut why, mut context) = (why.collect::<Vec<_>>().join(" ") + has, NOT_SENT);
+                if !has.is_empty() {
+                    why += " Don't send it again to an agent that has it.";
+                    context = PARTLY_SENT;
+                }
+                let want = serde_json::json!([why, context, "ask.md"]);
+                let mut files = inbox(&post.rig, source, "Dragon").into_iter();
+                files.any(|(_, f)| {
+                    want == serde_json::json!([f["text"], f["context"], f["outbox_file"]])
+                })
+            };
+            // Done with only once it is told, which Stop holds.
+            assert_eq!(post.read().unwrap(), told(misses, has));
+            post.going.set(true);
+            // Read again, as when its file couldn't be moved.
+            assert!(post.read().unwrap() && post.read().unwrap());
+            assert!(told(misses, has) && inbox(&post.rig, source, "Dragon").len() == 1);
+            if misses == "eng2" {
+                // The host sends eng1's again, not knowing if the first arrived, and that fails.
+                let t = Threads::new(b.store().dir());
+                let (id, _, thread) = thread_copies(&t, &source.id, text).remove(0);
+                fs::write(t.dispatch_path(&id), "false").unwrap();
+                let sent = thread_outgoing("resent.md", "Dragon", text);
+                let request = serde_json::from_str(&sent.text[MARKER.len()..]).unwrap();
+                let route = thread_routes(b, source, &request).unwrap().remove(0);
+                let (to, id, thread) = ((request, route), Some(id), Some(&thread[..]));
+                let fails = CutShort::unread("Dragon", text, "eng1");
+                t.dispatch_agent(b, source, &sent, to, id, thread, &|| true, &fails)
+                    .unwrap();
+                let unsure = " Yoke couldn't confirm that it reached eng1.";
+                assert!(told("eng1 eng2", unsure));
+            }
         }
     }
 
