@@ -1739,7 +1739,7 @@ export class Room extends DurableObject<RoomEnv> {
     try {
       this.log.expire(Date.now());
       const { status, body } = method === "GET"
-        ? this.readProject(path, caller.user, role, new URL(request.url).searchParams)
+        ? this.withFormer(path, this.readProject(path, caller.user, role, new URL(request.url).searchParams))
         : this.writeProject(method, path, caller.user, role, read?.body);
       if (method !== "GET") {
         this.countInUse();
@@ -1756,6 +1756,16 @@ export class Room extends DurableObject<RoomEnv> {
   private mayImport(user: string) {
     if (user !== this.meta("owner")) throw new Refused("host_only", 403);
     if (this.meta("tasks_on_server")) throw new Refused("tasks_on_server", 409);
+  }
+
+  /** `GET /members` with who else the log has a name for, so what they wrote can say who wrote it. */
+  private withFormer(path: string, answer: Answer): Answer {
+    if (path !== "/members") return answer;
+    const body = answer.body as { members: { id: string }[] };
+    const here = new Set(body.members.map((m) => m.id));
+    // The log's oldest events can have an email address for a name.
+    const former = this.log.recorded().map((p) => ({ ...p, name: personName(p.name) })).filter((p) => p.name && !here.has(p.id));
+    return { ...answer, body: { ...body, former } };
   }
 
   private readProject(path: string, user: string, role: RoomRole, query: URLSearchParams): Answer {

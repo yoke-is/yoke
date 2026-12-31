@@ -3404,6 +3404,11 @@ impl HostRoom {
         (!theirs).then_some(Shut::WrittenPrivate)
     }
 
+    /// Whether a message sent in `channel` waits here for the host's Admit or Approve.
+    pub fn waits_in(&self, channel: &str) -> bool {
+        (self.room.held.iter()).any(|h| h.channel.as_deref() == Some(channel))
+    }
+
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
     /// to send it under. None in General.
     fn place(&self, h: &Held) -> Result<Option<String>, String> {

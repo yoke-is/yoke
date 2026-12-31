@@ -1563,6 +1563,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "thread_move",
     "thread_rename",

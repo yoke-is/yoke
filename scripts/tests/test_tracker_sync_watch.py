@@ -18,6 +18,7 @@ spec.loader.exec_module(watch)
 LOCKED = "fetch failed: cannot update manifest: database is read only"
 # The script, with its waits between tries cut short.
 QUICK = "import runpy, sys, time; wait = time.sleep; time.sleep = lambda s: wait(min(s, 0.05)); del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')"
+SENT_KEEPING_HISTORY = "DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=0 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false dolt push origin main"
 CONFLICT = "Error: merge origin/main: merge conflicts in issues require operator resolution; merge aborted"
 
 # One program under several names. world.json holds what each answers; calls.log what was asked.
@@ -25,13 +26,21 @@ STAND_IN = '''#!%s -IS
 import json, os, sys
 d = os.environ["WORLD"]
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
-open(d + "/calls.log", "a").write(name + " " + " ".join(args) + "\\n")
+kept = [f"{k}={os.environ[k]} " for k in ("DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS", "DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE") if k in os.environ]
+open(d + "/calls.log", "a").write("".join(kept) + name + " " + " ".join(args) + "\\n")
 w = json.load(open(d + "/world.json"))
 def save(): json.dump(w, open(d + "/world.json", "w"))
 def fail(text): sys.stderr.write(text + "\\n"); sys.exit(1)
 if name == "scutil": print(w["mac"])
 elif name == "dolt" and args[0] == "fetch":
     if w["fetch"]: fail(w["fetch"])
+elif name == "dolt" and args[0] == "config": print("git-remote.max-history-commits" if w["new_dolt"] else "user.name")
+elif name == "dolt" and args[0] == "push":
+    if json.load(open(os.environ["DOLT_ROOT_PATH"] + "/.dolt/config_global.json")) != {"metrics.disabled": "true"}: fail("reports its use")
+    if os.path.basename(os.getcwd()) != "list": fail("not in the list's folder")
+    if w["push"]: fail(w["push"])
+    # As the real one: it sends from a held store, but can't note there what it sent.
+    if not w["idle_bd"] and not w["fetch"]: w["unsent"] = [0, None]; save()
 elif name == "dolt":
     q = args[-1]
     if "dolt_remotes" in q: rows = [{"url": w["remote"]}]
@@ -75,7 +84,7 @@ class TrackerSyncWatch(unittest.TestCase):
         for name in ("dolt", "bd", "gh", "scutil"):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
-        self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
+        self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "", "new_dolt": True,
                       "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "closed": [], "comments": [], "unreadable": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
@@ -286,8 +295,27 @@ class TrackerSyncWatch(unittest.TestCase):
     def test_a_held_store_whose_late_change_was_just_sent_says_nothing(self):
         self.fail_for_half_an_hour()
         self.assertEqual(self.run_watch(fetch=LOCKED, newest=ago(31), unsent=[1, ago(31)])[0], 0)
-        self.assertIn("bd dolt push --remote origin", self.calls)
+        self.assertIn(SENT_KEEPING_HISTORY, self.calls)
         self.assertEqual(self.failed_runs(), 0)
+
+    def test_an_overdue_list_is_never_sent_in_a_way_that_starts_its_shared_history_over(self):
+        # Shared another way than Git, only bd is asked, as it has no such history.
+        for remote, new_dolt, sent in [("git+https://github.com/example/list.git", True, SENT_KEEPING_HISTORY), ("git+ssh://git@github.com/./example/list.git", False, None),
+                                       ("https://doltremoteapi.dolthub.com/example/list", False, "bd dolt push --remote origin")]:
+            with self.subTest(remote=remote, new_dolt=new_dolt):
+                (self.dir / "state.json").unlink(missing_ok=True)
+                self.run_watch(remote=remote, new_dolt=new_dolt, unsent=[3, ago(60)])
+                self.assertEqual([c for c in self.calls.splitlines() if " push" in c], [sent] if sent else [])
+                self.assertEqual(self.failed_runs(), 0 if sent else 1)
+                if not sent:
+                    self.assertIn("push: this dolt is too old to keep the shared list's history, so nothing was sent. Update dolt", self.run_watch()[1])
+
+    def test_without_dolt_nothing_is_sent_and_the_reason_is_plain(self):
+        (self.dir / "bin/dolt").unlink()
+        (self.dir / "calls.log").write_text("")
+        with patch.dict(os.environ, {"PATH": f"{self.dir}/bin", "WORLD": str(self.dir)}):
+            self.assertEqual(watch.check(self.dir / ".beads", time.time())[1], "couldn't start dolt: No such file or directory")
+        self.assertEqual((self.dir / "calls.log").read_text(), "")
 
     def test_a_held_store_with_a_change_unsent_for_half_an_hour_is_told(self):
         self.run_watch(fetch=LOCKED, newest=ago(1), unsent=[3, ago(31)], pull="Error: database is locked")
@@ -321,7 +349,7 @@ class TrackerSyncWatch(unittest.TestCase):
         self.run_watch(unsent=[3, ago(60)], idle_bd=True)
         code, said = self.run_watch()
         self.assertEqual(code, 1)
-        self.assertIn("bd's pull and push both said they worked", said)
+        self.assertIn("the pull and push both said they worked", said)
         self.assertIn("nothing overdue: none yet", said)
 
     def test_a_report_closed_by_mistake_is_opened_again_within_the_hour(self):

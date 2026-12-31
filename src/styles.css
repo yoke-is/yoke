@@ -62,8 +62,8 @@ input, select { font: inherit; color: inherit; }
 .side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
 .side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
 .side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
-.side-panel-head .secret-link-button, .side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
-.side-panel-head .secret-link-button:not(.copied):is(:hover, :focus-visible), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
+.side-panel-head .secret-link-button, .thread-pin, .side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.side-panel-head .secret-link-button:not(.copied):is(:hover, :focus-visible), .thread-pin:is(:hover, :focus-visible, [aria-pressed="true"]), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
 .side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
 .side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
@@ -557,6 +557,10 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 :is(.channel-add, .group-add):is(:hover, [aria-expanded="true"]) { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list, .group-list { margin-bottom: 14px; }
+/* Many pins scroll in a box of their own, so the channels stay near. */
+.pin-list ul { max-height: 240px; overflow-y: auto; }
+.thread-pin[hidden] { display: none; }
+.thread-pin[aria-pressed="true"] .icon { fill: currentColor; }
 .channel-hash > .icon { vertical-align: -2px; }
 .new-chat { display: flex; align-items: center; gap: 5px; margin: 0 0 8px auto; padding: 4px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .new-chat:hover { background: var(--side-hover); }
@@ -670,6 +674,8 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-settings-form .channel-agents-choice, .channel-settings-form .channel-people-choice { font-size: 13px; gap: 4px; }
 .channel-settings-actions { display: flex; gap: 8px; }
 .channel-settings-undo { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.channel-remove-part { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.channel-removed { margin: 6px 4px 0; color: var(--muted); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 /* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
 .thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px calc(var(--chat-right) + var(--chat-inset) - var(--rail-w) - var(--rail-gap)) 8px var(--chat-inset); position: relative; scrollbar-width: none; }
@@ -1142,6 +1148,9 @@ main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-he
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
 main.chat > .notice { box-sizing: border-box; width: calc(100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
+main.chat > .notice { display: flex; align-items: flex-start; gap: 10px; flex: none; }
+.chat-notice-words { min-width: 0; max-height: 25vh; overflow-y: auto; overflow-wrap: anywhere; }
+main.chat > .notice > .banner-close { margin-block: -4px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
