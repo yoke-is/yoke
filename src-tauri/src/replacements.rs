@@ -103,7 +103,7 @@ impl Matcher {
             })
             .filter(|(words, _)| !words.is_empty())
             .collect();
-        // Longer phrases first: "Drew Dio" wins over "Drew" where both could match.
+        // Longer phrases first: "Mar Low" wins over "Mar" where both could match.
         live.sort_by_key(|(words, _)| std::cmp::Reverse(words.join(" ").chars().count()));
         let bodies: Vec<String> = live
             .iter()
@@ -241,23 +241,23 @@ mod tests {
     #[test]
     fn rewrites_whole_words_in_any_case_and_spacing() {
         let t = rows(&[
-            ("Drodeo", "DROdio"),
-            ("Judeo", "DROdio"),
-            ("Drew Dio", "DROdio"),
+            ("Marlo", "Marlow"),
+            ("Barlow", "Marlow"),
+            ("Mar Low", "Marlow"),
             ("yolk", "Yoke"),
         ]);
         for (text, want) in [
             (
-                "Tell Drodeo the build is green.",
-                "Tell DROdio the build is green.",
+                "Tell Marlo the build is green.",
+                "Tell Marlow the build is green.",
             ),
-            ("judeo, are you there?", "DROdio, are you there?"),
-            ("Is that Drodeo's branch?", "Is that DROdio's branch?"),
-            ("Ask drew  dio about it", "Ask DROdio about it"),
-            ("Judeo Judeo", "DROdio DROdio"),
+            ("barlow, are you there?", "Marlow, are you there?"),
+            ("Is that Marlo's branch?", "Is that Marlow's branch?"),
+            ("Ask mar  low about it", "Ask Marlow about it"),
+            ("Barlow Barlow", "Marlow Marlow"),
             ("The yolk app", "The Yoke app"),
             ("The yolks are fine", "The yolks are fine"),
-            ("Drodeoish and éJudeo", "Drodeoish and éJudeo"),
+            ("Marloish and éBarlow", "Marloish and éBarlow"),
             ("ayolk yolk", "ayolk Yoke"),
             ("", ""),
         ] {
@@ -267,10 +267,10 @@ mod tests {
 
     #[test]
     fn longer_phrases_first_and_heard_text_is_literal() {
-        let t = rows(&[("Drew", "Andrew"), ("Drew Dio", "DROdio"), ("a.b", "A-B")]);
+        let t = rows(&[("Mar", "Omar"), ("Mar Low", "Marlow"), ("a.b", "A-B")]);
         assert_eq!(
-            apply("Drew Dio said a.b to Drew", &t),
-            "DROdio said A-B to Andrew"
+            apply("Mar Low said a.b to Mar", &t),
+            "Marlow said A-B to Omar"
         );
         assert_eq!(apply("axb", &t), "axb");
         assert_eq!(apply("hello", &rows(&[("  ", "x")])), "hello");
@@ -278,17 +278,17 @@ mod tests {
 
     #[test]
     fn a_shorter_row_still_matches_where_a_longer_one_runs_into_a_word() {
-        let t = rows(&[("Drew", "Andrew"), ("Drew Dio", "DROdio")]);
-        assert_eq!(apply("Drew Dioxide", &t), "Andrew Dioxide");
-        assert_eq!(apply("Drew Dio, yes", &t), "DROdio, yes");
+        let t = rows(&[("Mar", "Omar"), ("Mar Low", "Marlow")]);
+        assert_eq!(apply("Mar Lowland", &t), "Omar Lowland");
+        assert_eq!(apply("Mar Low, yes", &t), "Marlow, yes");
         let t = rows(&[
-            ("Drew", "Andrew"),
-            ("Drew Dio", "DROdio"),
-            ("Drew Dio Sr", "Senior"),
+            ("Mar", "Omar"),
+            ("Mar Low", "Marlow"),
+            ("Mar Low Sr", "Senior"),
         ]);
         assert_eq!(
-            apply("DREW  dio srx and drew  DIOX", &t),
-            "DROdio srx and Andrew  DIOX"
+            apply("MAR  low srx and mar  LOWX", &t),
+            "Marlow srx and Omar  LOWX"
         );
     }
 
@@ -308,8 +308,8 @@ mod tests {
     fn starts_empty_and_saves_what_is_edited() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(load(d.path()).unwrap(), vec![]);
-        let saved = save(d.path(), rows(&[(" Drodeo ", " DROdio "), ("", "x")])).unwrap();
-        assert_eq!(saved, rows(&[("Drodeo", "DROdio")]));
+        let saved = save(d.path(), rows(&[(" Marlo ", " Marlow "), ("", "x")])).unwrap();
+        assert_eq!(saved, rows(&[("Marlo", "Marlow")]));
         assert_eq!(load(d.path()).unwrap(), saved);
         save(d.path(), vec![]).unwrap();
         assert_eq!(load(d.path()).unwrap(), vec![]);
@@ -334,15 +334,15 @@ mod tests {
     fn the_live_table_follows_edits_and_keeps_the_last_good_one() {
         let d = tempfile::tempdir().unwrap();
         let mut live = Live::new(d.path());
-        assert_eq!(live.apply("Drodeo"), "Drodeo");
-        save(d.path(), rows(&[("Drodeo", "DROdio")])).unwrap();
+        assert_eq!(live.apply("Marlo"), "Marlo");
+        save(d.path(), rows(&[("Marlo", "Marlow")])).unwrap();
         touch(d.path(), 5);
-        assert_eq!(live.apply("Drodeo's yolk"), "DROdio's yolk");
+        assert_eq!(live.apply("Marlo's yolk"), "Marlow's yolk");
         std::fs::write(d.path().join(FILE), "{not json").unwrap();
         touch(d.path(), 10);
-        assert_eq!(live.apply("Drodeo"), "DROdio");
+        assert_eq!(live.apply("Marlo"), "Marlow");
         // Moved aside by Settings: no file means no replacements.
         std::fs::remove_file(d.path().join(FILE)).unwrap();
-        assert_eq!(live.apply("Drodeo"), "Drodeo");
+        assert_eq!(live.apply("Marlo"), "Marlo");
     }
 }
