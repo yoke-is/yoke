@@ -35,6 +35,7 @@ pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calendar;
 pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
@@ -135,6 +136,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod remote_signin;
+pub mod repair_context;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
@@ -234,6 +236,7 @@ const HOST_ONLY: &[&str] = &[
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "deploy_inspect",
     "deploy_merged_count",
@@ -271,6 +274,7 @@ const HOST_ONLY: &[&str] = &[
     "presence_retry",
     "presence_set",
     "presence_state",
+    "product_link_email",
     "product_link_make",
     "product_link_remove",
     "product_links",
@@ -712,6 +716,8 @@ const GUEST_SAFE: &[&str] = &[
     "notify",
     "open_in_app",
     "open_url",
+    // Opens an event in this person's own calendar app, whatever their role.
+    "calendar_open",
     "page_preview_open",
     "report_preview",
     "report_send",
@@ -1379,7 +1385,7 @@ async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
 }
 
 /// As `expected_user`, refused once someone else is signed in: write to a member of the group
-/// (`to`, a handle), or answer in conversation `conversation`.
+/// (`to`, a handle), or answer in conversation `conversation`, which `to` replaces once it's gone.
 #[tauri::command]
 async fn support_dm_send(
     expected_user: String,
@@ -1389,12 +1395,9 @@ async fn support_dm_send(
 ) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user, support_dm::SITE)?;
-        match (conversation, to) {
-            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
-            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
-            (None, None) => Err("Pick who to write to.".into()),
-        }
-        .map_err(auth::AuthError::Account)
+        let to = to.as_deref();
+        support_dm::send(support_dm::SITE, &token, conversation, to, &message)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -3028,7 +3031,45 @@ async fn product_link_make(b: State<'_, Bridge>, id: String, name: String) -> R<
     .await
 }
 
-/// Take back a link, with the access it gave: the undo for `product_link_make`.
+/// Invite `email` to open a private product, `name`: a message with a link of its own opens in this
+/// Mac's mail app, for the person to send.
+#[tauri::command]
+async fn product_link_email(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    name: String,
+    email: String,
+) -> R<()> {
+    let stop = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        let open = |to: &str, subject: &str, body: &str| {
+            // Stopped while the link was being made: the mail app doesn't open either.
+            if stop.is_stopped() {
+                return Err("Everything is stopped.".into());
+            }
+            links::open_mail(to, subject, body)
+                .map_err(|_| "Couldn't open your mail app. Use Secret link instead.".into())
+        };
+        product_links::email(
+            b.store(),
+            &base,
+            &token,
+            &id,
+            &name,
+            &email,
+            deployer(),
+            open,
+        )
+        .map_err(failed)
+    })
+    .await
+}
+
+/// Take back a link, with the access it gave: the undo for `product_link_make` and
+/// `product_link_email`.
 #[tauri::command]
 async fn product_link_remove(b: State<'_, Bridge>, id: String, link: String) -> R<()> {
     blocking(&b, move |b| {
@@ -3258,7 +3299,8 @@ async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: 
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), or that they
+/// are from a newer Kitchen than that Mac's (`agents_newer`) or an older one (`agents_older`), each
 /// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
@@ -3278,6 +3320,15 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         kitchen_revive::Down::NotRunning(problem) => UiError {
             kind: "not_running".into(),
             message: problem,
+        },
+        kitchen_revive::Down::Version { newer, said } => UiError {
+            kind: if newer {
+                "agents_newer"
+            } else {
+                "agents_older"
+            }
+            .into(),
+            message: said,
         },
     }
 }
@@ -3913,8 +3964,14 @@ async fn change_channel<T: Send + 'static>(
     .await
 }
 
+/// A removed channel being added back: who had joined it, or everyone when absent, as in `Channel`.
+#[derive(serde::Deserialize)]
+struct Back {
+    joined: Option<Vec<String>>,
+}
+
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
-/// absent). Logged; `channel_remove` is its undo.
+/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that.
 #[tauri::command]
 async fn channel_add(
     app: tauri::AppHandle,
@@ -3923,9 +3980,23 @@ async fn channel_add(
     name: String,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
+    back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (channel, view) = project_channels::add(dir, id, server, &name, agents, people, by)?;
+        let (channel, view) = match back {
+            None => project_channels::add(dir, id, server, &name, agents, people, by)?,
+            Some(Back { joined }) => {
+                let was = channels::Channel {
+                    id: String::new(),
+                    name,
+                    at: 0,
+                    agents,
+                    people,
+                    joined,
+                };
+                project_channels::put_back(dir, id, server, was, by)?
+            }
+        };
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -3989,14 +4060,33 @@ async fn thread_rename(
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     id: String,
     channel: String,
 ) -> R<serde_json::Value> {
-    change_channel(app, &b, id, move |dir, id, server, by| {
-        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+    let rooms = Arc::clone(r.inner());
+    change_channel(app, &b, id, move |_, id, server, by| {
+        let (view, removed) = rooms.remove_channel(id, server, &channel, by)?;
         let mut answer = serde_json::json!(view);
         answer["removed"] = serde_json::json!(removed);
         Ok(answer)
+    })
+    .await
+}
+
+/// `channels_list`, asking the project's server first when it moved to one: the window reads a
+/// `channel` this way before removing it, so Undo adds back what was removed.
+#[tauri::command]
+async fn channels_latest(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
+        Ok(project_channels::latest(
+            dir,
+            &id,
+            server.as_deref(),
+            &channel,
+        )?)
     })
     .await
 }
@@ -4588,6 +4678,22 @@ async fn open_url(url: String) -> R<()> {
             message: e.to_string(),
         })?
         .map_err(UiError::from)
+}
+
+/// Open an event an agent suggested in this person's own calendar app, which asks before adding it.
+#[tauri::command]
+async fn calendar_open(text: String) -> R<()> {
+    // one-shot: writes one small file and opens it
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::env::temp_dir().join("yoke-events");
+        calendar::open_event(&dir, &text, links::open_file).map(|_| ())
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(UiError::from)
 }
 
 #[tauri::command]
@@ -5716,11 +5822,13 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
     .await
 }
 
-/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+/// Download the pinned Knightwatch CLI into Yoke's data folder and add Yoke's tmux when reviews would
+/// find none, then check setup again.
 #[tauri::command]
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
-        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        knightwatch_setup::install_tools(b.store().dir(), &|| setup::install(b, "tmux"))
+            .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
@@ -9983,8 +10091,13 @@ async fn agent_instructions(
 /// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
 /// an agent's owner sets how freely it takes others' requests. One recorded under an earlier
 /// account of theirs is their own when the usage-limit mover counts it so (`owners::stamp_mine`).
-fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
-    let me = owners::current(b);
+/// `me` is `owners::current`: with no account when nobody is signed in, `None` when it can't tell.
+fn own_agent(
+    b: &bridge::KitchenBridge,
+    me: Option<owners::Who>,
+    id: &str,
+    cook: &str,
+) -> bridge::Result<()> {
     let mut st = bridge::KitchenStatus {
         awaiting_release: None,
         kitchen_id: String::new(),
@@ -10007,8 +10120,14 @@ fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<
     if mine {
         Ok(())
     } else {
+        let log_in = match me {
+            Some(me) if me.user_id.is_none() && owner.user_id.is_some() => {
+                "Log in to Yoke to change this. "
+            }
+            _ => "",
+        };
         Err(bridge::BridgeError::Refused(format!(
-            "Only {}, whose agent {cook} is, can change its autonomy.",
+            "{log_in}Only {}, whose agent {cook} is, can change its autonomy.",
             owner.name
         )))
     }
@@ -10042,7 +10161,7 @@ async fn agent_autonomy_set(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -10069,7 +10188,7 @@ async fn agent_autonomy_undo(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -11307,7 +11426,8 @@ pub fn run() {
             *last = error;
         })
     };
-    // Agents read Here/Away from `~/.yoke/presence.json` on their own Mac; its own loop, so an
+    // Agents read Here/Away, and whose PRs may merge as the host's own do, from
+    // `~/.yoke/presence.json` on their own Mac; its own loop, so an
     // asleep Mac's SSH timeout never delays an Away copy.
     let presence_for_agents = {
         let (b, p) = (Arc::clone(&bridge), Arc::clone(&presence));
@@ -11324,26 +11444,15 @@ pub fn run() {
             if host_work_paused(&s, &g) {
                 return;
             }
-            let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
-            {
-                (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
-                _ => return,
-            };
-            let json = presence::for_agents(&snap);
-            let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
-            let outcomes = copies.publish(
-                &json,
-                hosts.iter().copied(),
-                std::time::Instant::now,
-                go,
-                |h, j| b.publish_presence(h, j),
-            );
+            let Some((hosts, outcomes)) = b.publish_for_agents(&p, &copies, go) else {
+                return;
+            };
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
                 let done = b.keep_busy_is_current(h)
                     || scripts
-                        .get(*h)
+                        .get(h)
                         .is_some_and(|(ok, at)| !*ok && at.elapsed() < presence::AGENT_RETRY);
                 if done || !go() {
                     continue;
@@ -11357,7 +11466,7 @@ pub fn run() {
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
-            logged.retain(|h, _| hosts.contains(&h.as_str()));
+            logged.retain(|h, _| hosts.contains(h));
             for (host, outcome) in outcomes {
                 match outcome {
                     Ok(()) => {
@@ -11652,6 +11761,7 @@ pub fn run() {
             products,
             product_thumbnail,
             product_links,
+            product_link_email,
             product_link_make,
             product_link_remove,
             starter_ci_state,
@@ -11777,6 +11887,7 @@ pub fn run() {
             urgent_keep,
             urgent_undo,
             reading_retry,
+            channels_latest,
             channels_list,
             message_timing_read,
             channel_add,
@@ -11804,6 +11915,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            calendar_open,
             pull_request,
             pull_request_stage,
             ship_board,
@@ -12184,7 +12296,8 @@ mod tests {
         use crate::owners::{claim, hired, tests::SIGNED_IN, Who};
         let rig = crate::bridge::tests::Rig::new();
         let store = rig.bridge.store();
-        let may = |cook: &str| match super::own_agent(&rig.bridge, "p", cook) {
+        let who = || crate::owners::current(&rig.bridge);
+        let may = |cook: &str| match super::own_agent(&rig.bridge, who(), "p", cook) {
             Ok(()) => true,
             Err(e) => {
                 assert!(e.to_string().contains("can change its autonomy"), "{e}");
@@ -12264,6 +12377,18 @@ mod tests {
         }
         assert!(may("this-mac") && !may("other-mac"));
         assert!(!may("now") && !may("named"));
+
+        // Only then does the refusal say to log in, and only where an account is what's missing.
+        let refused = |me: Option<Who>, cook: &str| {
+            let e = super::own_agent(&rig.bridge, me, "p", cook).unwrap_err();
+            e.to_string()
+        };
+        let only = "Only DROdio, whose agent now is, can change its autonomy.";
+        let log_in = format!("Log in to Yoke to change this. {only}");
+        assert_eq!(refused(who(), "now"), log_in);
+        assert!(refused(who(), "other-mac").starts_with("Only Someone else,"));
+        assert_eq!(refused(Some(account("user_ana")), "now"), only);
+        assert_eq!(refused(None, "now"), only, "a sign-in that can't be read");
     }
 
     #[test]
@@ -12687,9 +12812,12 @@ mod tests {
         let sent = sent_to_relay(&d.request());
         assert_eq!(sent["visibility"], "anyone");
         let plain = opened_with(link.lines().next().unwrap(), &sent);
+        // All the relay can read. The sealed bytes, opened above, can spell a short name by chance.
+        let mut card = sent.clone();
+        card.as_object_mut().unwrap().remove("sealed");
         for (what, shown) in [
             ("the item", plain.to_string()),
-            ("the card", sent.to_string()),
+            ("the card", card.to_string()),
         ] {
             let low = shown.to_lowercase();
             for name in ["dana", "whitfield", "marcus", "oyelaran"] {
@@ -12706,8 +12834,8 @@ mod tests {
             "the lead and a renamed agent, as shown"
         );
         assert!(
-            sent.to_string().contains("said yes"),
-            "the card has its words: {sent}"
+            card.to_string().contains("said yes"),
+            "the card has its words: {card}"
         );
     }
 
@@ -12867,6 +12995,7 @@ mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         crate::sketch_history::put(root.path(), "p", keep, b"\x89PNG\r\n\x1a\n", 1).unwrap();
         let dir = crate::sketch_history::kept_in(root.path(), "p");
@@ -13604,8 +13733,12 @@ mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": turns})
         };
         // Every message was read before anything was deleted, so nothing is new to send.
-        let turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"];
-        let kept = serde_json::json!({"turn_ids": turns, "moments": [
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("m2");
+        let mut turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"]
+            .map(String::from)
+            .to_vec();
+        turns.extend(edit_turns.clone());
+        let mut kept = serde_json::json!({"turn_ids": turns, "moments": [
             find("deleted", &["sent-m1"]),
             find("standing", &["sent-m2"]),
             find("both", &["sent-m2", "sent-m1"]),
@@ -13617,6 +13750,8 @@ mod tests {
             {"action": 1, "moment": "deleted-and-dismissed", "dismissed": true, "actor": "AD", "at": 2},
             {"action": 2, "moment": "dismissed", "dismissed": true, "actor": "AD", "at": 2},
         ]}});
+        let finds = kept["moments"].as_array_mut().unwrap();
+        finds.extend(edit_turns.iter().map(|t| find(t, &[t])));
         let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
         std::fs::create_dir_all(ana.join("memory")).unwrap();
         std::fs::write(ana.join(format!("memory/{}.json", p.id)), kept.to_string()).unwrap();
@@ -13639,6 +13774,7 @@ mod tests {
             sent("h1", Some("h")),
             sent("h2", Some("h")),
         ]);
+        threads.add_from_server(&p.id, &edits).unwrap();
         let shown = |ai_off: bool| {
             let mut config = crate::store::Config::default();
             config.set_sparkle(&p.id, true);
@@ -13668,7 +13804,7 @@ mod tests {
             let feedback: Vec<String> = feedback.into_iter().map(|f| f.moment).collect();
             (moments, feedback)
         };
-        assert_eq!(shown(false).0.len(), 7, "nothing is deleted yet");
+        assert_eq!(shown(false).0.len(), 17, "nothing is deleted yet");
         let gone =
             |id: &str| serde_json::json!({"type": "cancelled", "id": id, "at": 6, "deleted": true});
         // Cancelled only, a message still shows in the chat.
@@ -13679,9 +13815,12 @@ mod tests {
             gone("h2"),
             serde_json::json!({"type": "cancelled", "id": "m2", "at": 6}),
         ]);
+        threads.add_from_server(&p.id, &edit_deletes).unwrap();
         for ai_off in [false, true] {
             let (moments, feedback) = shown(ai_off);
-            assert_eq!(moments, ["standing", "one-send-left", "dismissed"]);
+            let left = ["standing", "one-send-left", "dismissed"];
+            let edits_left = ["reply-m2-b.md", "posted-b", "reply-m2-b2.md", "posted-b2"];
+            assert_eq!(moments, [&left[..], &edits_left].concat());
             assert_eq!(feedback, ["dismissed"]);
         }
     }

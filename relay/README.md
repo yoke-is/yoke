@@ -66,6 +66,14 @@ staging Worker. Until then that run skips with a notice and staging is deployed 
 Production is never deployed from CI.
 A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
+Both deploy scripts first compare the names of the Worker secrets set on that relay (`wrangler secret list`,
+which never returns a value) with [secrets.json](secrets.json), and stop before deploying when one the
+relay requires there is missing or the names can't be read. **A PR that needs a new Worker secret adds it to
+`secrets.json`**: `required` names the relays that must have it before that code goes live (`staging`,
+`production`, or `[]` for an optional one), and `without` says what is lost otherwise. Staging
+deploys itself on merge, so set the secret there before merging. A secret moved to a plain variable leaves
+`required`, since the check sees only secrets.
+
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
 deploy from there couldn't reach the production Worker: not signed in to Cloudflare, no
@@ -760,6 +768,9 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
+**Who has left.** `GET /members` also answers `former`, each `{id, name}` of someone not in `members` whose name the log's
+`member` events hold, so that what they wrote can say who wrote it.
+
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
@@ -1126,7 +1137,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1406,7 +1418,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
@@ -1415,6 +1427,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
@@ -1422,7 +1436,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
    joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
-   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   out; a project they had been taken out of, or left with no device chain of theirs in it,
+   can drop off the list the next time their projects are listed (`GET /api/projects`), and then its log
+   keeps their name, which `GET /members` still gives as `former`; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
@@ -1479,9 +1495,12 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Those tries are limited per person
-(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
-other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

@@ -1415,6 +1415,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
@@ -1563,6 +1564,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
@@ -1730,6 +1732,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_write",
     "beads_list",
+    "calendar_open",
     "canvas_load",
     "canvas_picture",
     "canvas_save",
@@ -4185,7 +4188,12 @@ esac"#).unwrap();
         for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
-        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+        for cmd in [
+            "product_links",
+            "product_link_email",
+            "product_link_make",
+            "product_link_remove",
+        ] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
