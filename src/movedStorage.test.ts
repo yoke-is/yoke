@@ -255,9 +255,9 @@ function sources(dir: string): string[] {
 const keysIn = (source: string) => [...source.matchAll(/["'`](yoke\.(?!is\b)[\w.-]+)/g)].map((m) => m[1]);
 
 /** Those of `keys` that nobody has said about whether they hold a project's words. */
+const unlisted = (keys: string[]) => [...new Set(keys)].filter((k) => !HELD.includes(k) && !Object.hasOwn(NO_WORDS, k)).sort();
 /** Listed above before the code that saves them is here. */
 const COMING = ["yoke.web.live"];
-const unlisted = (keys: string[]) => [...new Set(keys)].filter((k) => !HELD.includes(k) && !Object.hasOwn(NO_WORDS, k)).sort();
 
 describe("every name the window saves under", () => {
   const all = sources("src").map((path) => ({ path, text: readFileSync(path, "utf8") }));
