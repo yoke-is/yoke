@@ -38,14 +38,16 @@ async function start() {
   const { chatView } = await import("./chatView");
   const { threadPanel } = await import("./threadPanel");
   const { setThread, dropThread, openThread } = await import("../threadOpen");
+  const { keepingFocus } = await import("../dom");
   chat.threads.set("p", events as never);
   let beside = "";
-  const draw = () => {
+  // As the app draws: a first read can answer at any time and ask for a redraw, which takes the focus off the page.
+  const draw = () => keepingFocus(() => {
     const on = app.state.projects.find((x) => x.id === app.state.selected)! as never;
     const main = chatView(on);
     const panel = threadPanel(on, beside);
     document.body.replaceChildren(...[main, panel].filter((x) => x !== null));
-  };
+  });
   app.render.mockImplementation(draw);
   draw();
   const to = async (root: string | null) => {
@@ -799,11 +801,15 @@ describe("the thread panel", () => {
     await vi.waitFor(() => expect([box().placeholder, box().getAttribute("contenteditable")]).toEqual([expect.stringContaining("in this thread"), expect.not.stringMatching("false")]));
     write("Half a reply");
     const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
+    // One more redraw, as a slow first read asks for, right after the box takes the focus.
+    const redrawn = vi.fn(() => queueMicrotask(() => app.render()));
+    box().addEventListener("focus", redrawn, { once: true });
     general().click();
     await flush();
     expect(document.querySelector(".thread-panel")).toBeNull();
     // The box takes the focus once its switch from the thread's draft has ended.
     await vi.waitFor(() => expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]));
+    expect(redrawn).toHaveBeenCalled();
     write("Something new");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await vi.waitFor(() => expect(sends()).toHaveLength(1));
