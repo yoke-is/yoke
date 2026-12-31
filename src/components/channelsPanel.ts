@@ -690,7 +690,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
@@ -698,6 +698,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ...section(false),
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+  nav.addEventListener("wheel", turnSideways, { passive: false });
+  return nav;
+}
+
+/** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
+ *  turns up and down moves it along. At either end the wheel is left alone. */
+export function turnSideways(e: WheelEvent) {
+  const list = e.currentTarget as HTMLElement;
+  if (e.deltaX || !e.deltaY || e.ctrlKey || list.scrollWidth <= list.clientWidth || list.scrollHeight > list.clientHeight + 1) return;
+  const from = list.scrollLeft;
+  list.scrollLeft += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  if (list.scrollLeft !== from) e.preventDefault();
 }
 
 /** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel

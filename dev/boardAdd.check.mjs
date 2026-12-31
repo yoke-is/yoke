@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
+// Read in one step: the Board may redraw between finding an element and measuring it.
+const focused = (page, name) => page.evaluate((name) => document.activeElement?.closest('.board-filters') && document.activeElement.getAttribute('aria-label') === name && document.activeElement.tagName, name);
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   for (const [size, width] of [['wide', 1440], ['narrow', 760], ['phone', 375]]) {
@@ -28,12 +30,15 @@ try {
       await page.keyboard.press('Enter');
       const title = bar.getByRole('textbox', { name: `New ${kind}` });
       await title.waitFor();
-      assert.ok(await title.evaluate((el) => el === document.activeElement), 'the title has the focus');
-      const form = await bar.locator('.new-item').boundingBox();
+      assert.equal(await focused(page, `New ${kind}`), 'INPUT', 'the title has the focus');
+      const form = await page.evaluate(() => {
+        const { x, width } = document.querySelector('.board-filters .new-item').getBoundingClientRect();
+        return { x, width };
+      });
       assert.ok(form.x >= 0 && form.x + form.width <= width, `the form fits (${form.x}..${form.x + form.width} of ${width})`);
       await page.keyboard.press('Escape');
       assert.equal(await bar.locator('.new-item').count(), 0, 'Escape closes it');
-      assert.ok(await button.evaluate((el) => el === document.activeElement), 'and gives the focus back');
+      assert.equal(await focused(page, `New ${kind}`), 'BUTTON', 'and gives the focus back');
       await page.keyboard.press('Enter');
       await page.keyboard.type(words);
       await page.screenshot({ path: `${out}/board-add-${kind}-${size}-${tag}.png` });
@@ -42,10 +47,25 @@ try {
       await page.locator('.drawer').waitFor();
       await page.screenshot({ path: `${out}/board-added-${kind}-${size}-${tag}.png` });
     }
-    const row = await bar.boundingBox();
-    const last = await bar.locator('.add-item').last().boundingBox();
-    console.log(size, { rowRight: Math.round(row.x + row.width), buttonsRight: Math.round(last.x + last.width) });
-    assert.ok(Math.abs(row.x + row.width - (last.x + last.width)) < 2, 'the buttons end the row');
+    // A message about the open card redraws the Board under a half-typed title: the next words still go in it.
+    await bar.getByRole('button', { name: 'New task', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Water');
+    await page.evaluate(async () => {
+      document.querySelector('.new-item-title').dataset.old = '';
+      const { state } = await import('/src/app.ts');
+      window.__agentPosts(state.selected, `Working on ${document.querySelector('.drawer').dataset.card} now`);
+    });
+    await page.locator('.new-item-title:not([data-old])').waitFor();
+    await page.keyboard.type(' the plants');
+    assert.equal(await bar.locator('.new-item-title').inputValue(), 'Water the plants', 'typing goes on in the form');
+    await page.keyboard.press('Escape');
+    const { row, last } = await page.evaluate(() => {
+      const right = (el) => el.getBoundingClientRect().right;
+      return { row: right(document.querySelector('.board-filters')), last: right([...document.querySelectorAll('.board-filters .add-item')].at(-1)) };
+    });
+    console.log(size, { rowRight: Math.round(row), buttonsRight: Math.round(last) });
+    assert.ok(Math.abs(row - last) < 2, 'the buttons end the row');
     assert.deepEqual(errors, []);
     await context.close();
   }

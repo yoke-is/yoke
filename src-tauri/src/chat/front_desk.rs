@@ -70,11 +70,14 @@ enum Outcome {
 }
 
 fn record_path(b: &KitchenBridge, id: &str, extension: &str) -> Result<PathBuf> {
+    record_in(b.store().dir(), id, extension)
+}
+
+fn record_in(app_dir: &std::path::Path, id: &str, extension: &str) -> Result<PathBuf> {
     let id = id
         .parse::<ulid::Ulid>()
         .map_err(|_| BridgeError::Invalid("Invalid front desk message id.".into()))?;
-    Ok(b.store()
-        .dir()
+    Ok(app_dir
         .join("front-desk")
         .join(format!("{id}.{extension}.json")))
 }
@@ -475,11 +478,38 @@ pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
+    Ok(given_on(b.store().dir(), id)?.map(|(helper, _, _)| helper))
+}
+
+/// The agent message `id` was handed on to, by name, with its ticket and when, once its swarm
+/// took it.
+pub(super) fn given_on(
+    app_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<(String, String, u64)>> {
+    let Ok(path) = record_in(app_dir, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(
+        read_json::<Dispatch>(&path)?.and_then(|dispatch| match dispatch.outcome {
+            Outcome::Queued { ticket } => Some((dispatch.helper, ticket, dispatch.at)),
+            _ => None,
+        }),
+    )
+}
+
+/// The agent that has message `id`'s work now, if it was handed on in `project`: the helper, or
+/// whoever a usage limit has moved its ticket to since.
+pub(super) fn helper_now(b: &KitchenBridge, project: &str, id: &str) -> Result<Option<String>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);
     };
     Ok(read_json::<Dispatch>(&path)?.and_then(|dispatch| {
-        matches!(dispatch.outcome, Outcome::Queued { .. }).then_some(dispatch.helper)
+        let Outcome::Queued { ticket } = &dispatch.outcome else {
+            return None;
+        };
+        let moved = crate::limit_move::ticket_route(b.store(), project, ticket);
+        Some(moved.map_or(dispatch.helper, |route| route.cook))
     }))
 }
 
@@ -1597,7 +1627,7 @@ mod tests {
         owed
     }
 
-    const NAME_LINE: &str = "<!-- yoke:thread-name Checkout page crash -->";
+    const NAME_LINE: &str = "<!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->";
 
     /// The one ticket in `lead` asks it to act on the findings in `file` and answer the person.
     fn asked_to_follow_up(lead: &[String], id: &str, file: &str, answer: &str) {
@@ -1944,6 +1974,50 @@ mod tests {
             dispatch.receipt(&p),
             "Concierge passed this to @researcher-1."
         );
+    }
+
+    #[test]
+    fn a_cancel_names_the_agent_a_usage_limit_moved_the_researchers_work_to() {
+        for moved in [false, true] {
+            let r = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                {"name":"sous","role":"sous","state":"idle","queued":0},
+                {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+            ]}"#,
+            );
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            let Event::Sent { id, .. } = t
+                .send(&r.bridge, &p.id, &p, "Why did the build fail?")
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask");
+            };
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            let record = record_path(&r.bridge, &id, "handoff").unwrap();
+            let given = read_json::<Dispatch>(&record).unwrap().unwrap();
+            let Outcome::Queued { ticket } = given.outcome else {
+                panic!("the researcher has it");
+            };
+            if moved {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: "after-the-move".into(),
+                    cook: "fern".into(),
+                    at: now_ms(),
+                };
+                crate::limit_move::record_ticket_move(r.bridge.store(), &p.id, &ticket, route)
+                    .unwrap();
+            }
+            t.cancel(&r.bridge, &p.id, &id).unwrap();
+            let calls = r.calls();
+            let notice = &calls.iter().rfind(|c| c[0] == "ticket").unwrap().join(" ");
+            let has_it = if moved { "fern" } else { "researcher-1" };
+            assert!(
+                notice.contains(&format!("Tell {has_it} to drop it")),
+                "{notice}"
+            );
+        }
     }
 
     #[test]
