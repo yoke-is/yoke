@@ -27,6 +27,8 @@ export interface ChannelsView {
   host_only?: Record<string, number>;
   /** The names the host gave threads, by the message each hangs from. */
   threads?: Record<string, string>;
+  /** The channels with earlier messages Yoke can't tell the people of, on the host's Mac. */
+  unsure?: string[];
 }
 
 /** A project before its channels are read: General alone. */
@@ -49,7 +51,7 @@ export function readChannels(x: unknown): ChannelsView | null {
   const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
   const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
   const hosts = Object.entries(v.host_only ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
-  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}), ...(Object.keys(threads).length ? { threads } : {}) };
+  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}), ...(Object.keys(threads).length ? { threads } : {}), ...(Array.isArray(v.unsure) ? { unsure: v.unsure } : {}) };
 }
 
 /** Why the host alone sees an answer to `message` that came at `at`; null when others may see it too. */
@@ -157,7 +159,7 @@ export function guestChannels(
   return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
-const HOST_HERE = "host";
+export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
 export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {

@@ -39,8 +39,8 @@ pub(super) struct Asked {
     person: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel: Option<String>,
-    /// Which time that channel was private when this was written, if its writer said it was
-    /// (`HostRoom::written_in`).
+    /// Which time that channel was private when this was written: what its writer said
+    /// (`HostRoom::written_in`), else the time it was private when the host's app took it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spell: Option<usize>,
     at: u64,
@@ -68,8 +68,9 @@ impl HostRoom {
         self.ask_written(author, sender, to, text, context, channel, None, sous)
     }
 
-    /// `ask_owner_agent`, for a message written the `spell` time `channel` was private, if it was:
-    /// it stays that time's people's, and goes only if its sender and the agent's person are two.
+    /// `ask_owner_agent`, for a message written the `spell` time `channel` was private, or when its
+    /// writer didn't say, the time it is private now, if it is: it stays that time's
+    /// people's, and goes only if its sender and the agent's person are two.
     #[allow(clippy::too_many_arguments)]
     fn ask_written(
         &mut self,
@@ -110,6 +111,13 @@ impl HostRoom {
                 self.name_of(&to.member)
             ));
         }
+        let spell = match spell {
+            Some(nth) => Some(nth),
+            None => self.private_now(channel).map_err(|e| {
+                eprintln!("yoke: a message to an Owner's agent waits on the channels: {e}");
+                CHANNELS_UNREAD
+            })?,
+        };
         if let Some(why) = self.ask_refusal(sender, &to.member, channel, spell) {
             return Err(why.into());
         }
@@ -118,7 +126,7 @@ impl HostRoom {
         }
         // Placed first, as `channels::send_placed` says: the room must never find it unplaced.
         let (dir, project) = (&self.store_dir, &self.room.project);
-        let id = crate::channels::place_held(dir, project, channel, Some(spell.is_some()), spell)
+        let id = crate::channels::place_held(dir, project, channel, spell.is_some(), spell)
             .map_err(|e| {
                 eprintln!("yoke: a message to an Owner's agent couldn't be placed: {e}");
                 CHANNELS_UNREAD
@@ -325,7 +333,11 @@ impl HostRoom {
         let Asked { ask, person, .. } = &self.room.asked[at];
         let agent = &ask.agent;
         let (role, text) = match state {
-            AskState::Working => ("note", format!("{agent} has this and will answer here.")),
+            // Also while their Mac asks them to confirm it, or another message is ahead of it.
+            AskState::Working => (
+                "note",
+                format!("{person}'s Mac has this for {agent}. The answer comes here."),
+            ),
             AskState::Answered { text } => ("bot", text.clone()),
             AskState::Waiting => (
                 "note",
@@ -385,6 +397,11 @@ impl HostRoom {
                         at += 1;
                         continue;
                     }
+                    // It was sent when it was taken, so the refusal's "it didn't go" isn't true here.
+                    Some(WRITTEN_PRIVATE) => Some(format!(
+                        "this may have been written while its channel was private for other people \
+                         than now, so Yoke ended it. {person}'s Yoke may have it already."
+                    )),
                     why => why.map(str::to_string),
                 }
             };

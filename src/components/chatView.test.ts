@@ -54,6 +54,17 @@ describe("what only the host sees", () => {
   });
 });
 
+it("shows an agent's answer without the STATUS: DONE line it ends with", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [p];
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "Show the total", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "The total shows.\n\nSTATUS: DONE" },
+  ]);
+  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body')!.textContent).toBe("The total shows.");
+});
+
 describe("a message to an Owner's own agent", () => {
   it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
     const { chat } = await import("../chat");
@@ -66,9 +77,9 @@ describe("a message to an Owner's own agent", () => {
     };
     const asked = line("me", 1, "@finch check the page");
     const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
-    const has = line("note", 3, "finch has this and will answer here.");
+    const has = line("note", 3, "Dana's Mac has this for finch. The answer comes here.");
     expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
-    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has)).toEqual(["Dana's Mac has this for finch. The answer comes here."]);
     expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
   });
 });
@@ -256,7 +267,7 @@ describe("a message Yoke says wasn't picked up", () => {
     const wait = (id = "m1") => chatView(p as never).querySelector(`.working[data-for="${id}"]`)!.textContent;
     // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
     chat.threads.set("p", [sent]);
-    expect(wait()).toMatch(/^Concierge has it and is busy, /);
+    expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
     chat.threads.set("p", [sent, note]);
     expect(wait()).toMatch(/^Waiting for Concierge, \d/);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
@@ -272,7 +283,7 @@ describe("a message Yoke says wasn't picked up", () => {
     const m3 = { ...sent, id: "m3", at: Date.now() + 3, text: "Now the footer" } as const;
     chat.threads.set("p", [sent, progress, m2, m2Done, m3]);
     expect([...chatView(p as never).querySelectorAll<HTMLElement>(".working")].map((w) => w.dataset.for)).toEqual(["m1", "m3"]);
-    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Concierge has it and is busy, /);
+    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Waiting for Concierge, who is busy, /);
     // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
     for (const state of ["idle", "blocked"]) {
       app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
@@ -426,7 +437,7 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said, step("saved"))).not.toContain("Why now?");
     expect(text(said, step("saved"), step("refused"))).toContain("Not sent to Concierge.Ask again");
     // While it goes again, and when that may or may not have worked.
-    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?Sending to Concierge");
+    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?ReceivedSending to Concierge");
     expect(text(said, step("saved"), step("refused"), step("unconfirmed", 2))).toContain("Why now?");
     const again = [step("queued", 2), { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" }];
     expect(text(said, step("saved"), step("refused"), ...again)).toContain("Why now?");
@@ -479,11 +490,11 @@ describe("a message that is saved before it is sent", () => {
     };
     expect(line(step("saved"))).toBe("Sending to Concierge");
     expect(line(step("saved"), step("sending"))).toBe("Sending to Concierge");
-    expect(line(step("saved"), step("sending"), step("queued"))).toBe("Concierge has it and is busy");
-    expect(line(step("saved"), step("refused"))).toBe("Not sent to Concierge.Ask again");
-    expect(line(step("saved"), step("refused"), step("queued", 2))).toBe("Concierge has it and is busy");
+    expect(line(step("saved"), step("sending"), step("queued"))).toBe("Waiting for Concierge, who is busy");
+    expect(line(step("saved"), step("refused"))).toBe("Not sent to Concierge.Ask againCancel");
+    expect(line(step("saved"), step("refused"), step("queued", 2))).toBe("Waiting for Concierge, who is busy");
     // One sent before steps were kept.
-    expect(line()).toBe("Concierge has it and is busy");
+    expect(line()).toBe("Waiting for Concierge, who is busy");
   });
 });
 
@@ -547,15 +558,15 @@ describe("a host's message to a lead that is mid-turn", () => {
     // Read after the send: the swarm's count of tickets behind the lead's turn holds this one.
     readAt(now);
     app.state.status = lead("busy", 1);
-    expect(line()).toBe("Concierge has it, busy with 1 ticket waiting");
+    expect(line()).toBe("Waiting for Concierge, who is busy with 1 ticket waiting");
     app.state.status = lead("busy", 3);
-    expect(line()).toBe("Concierge has it, busy with 3 tickets waiting");
+    expect(line()).toBe("Waiting for Concierge, who is busy with 3 tickets waiting");
     app.state.status = lead("busy", 0);
-    expect(line()).toBe("Concierge has it and is busy");
+    expect(line()).toBe("Waiting for Concierge, who is busy");
     // A read from before the send doesn't count this message yet, so it says nothing about the queue.
     readAt(now - 5_000);
     app.state.status = lead("busy", 1);
-    expect(line()).toBe("Concierge has it and is busy");
+    expect(line()).toBe("Waiting for Concierge, who is busy");
     // An idle lead hasn't got to it: no line says it has it.
     readAt(now);
     app.state.status = lead("idle", 1);
@@ -573,7 +584,7 @@ describe("the line under a waiting message", () => {
   const words = ["none", "progress", "picked up", "not picked up", "cut short", "past", "past cut"] as const;
   type Word = (typeof words)[number];
   const all = (line: string) => Object.fromEntries(words.map((w) => [w, line])) as Record<Word, string>;
-  const [plain, busy, pick, on, has] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it", "X has it and is busy"];
+  const [plain, busy, pick, on] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it"];
   const idle = { none: pick, progress: plain, "picked up": plain, "not picked up": pick, "cut short": plain, past: pick, "past cut": pick };
   const queued = "Queued behind DROdio's message";
   const grid: Record<string, Record<string, Record<Word, string>>> = {
@@ -581,7 +592,7 @@ describe("the line under a waiting message", () => {
     lead: {
       unknown: all(plain),
       gone: all(plain),
-      busy: { none: has, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: has, "past cut": plain },
+      busy: { none: busy, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: busy, "past cut": plain },
       idle,
       blocked: idle,
     },
@@ -1096,6 +1107,22 @@ it("keeps project facts as the click left them when a redraw comes before the br
 });
 
 describe("a project with an empty chat", () => {
+  it("shows no examples to ask where there is no Concierge to ask", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { resetClosedBanners } = await import("./bannerClose");
+    resetClosedBanners();
+    const alone = { ...p, id: "alone", kitchen: { host: "local", name: "no-swarm:alone" } };
+    app.state.projects = [alone];
+    app.state.role = "host";
+    chat.threads.set(alone.id, []);
+    const start = () => chatView(alone as never).querySelector(".chat-start")!;
+    expect([start().querySelector("h2")!.textContent, start().querySelector(".chat-guide")]).toEqual(["Say something to the people here", null]);
+    // With agents of its own it has them.
+    alone.kitchen.name = "alone";
+    expect(start().querySelector(".chat-guide")).not.toBeNull();
+  });
+
   it("starts with what the Concierge does and examples that fill the message box, until hidden for good", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
