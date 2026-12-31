@@ -7557,10 +7557,12 @@ impl HostRoom {
                     if let Some(key) = crate::front_facts::key_of(&e) {
                         note_heard(&mut self.room.heard, &spell.channel.id, &readers, key);
                     }
-                    let missed: BTreeSet<String> = (spell.meant.iter())
-                        .filter(|m| self.owed(m) && !readers.contains(**m))
-                        .map(|m| m.to_string())
-                        .collect();
+                    let mut missed: BTreeSet<String> =
+                        spell.meant.iter().map(|m| m.to_string()).collect();
+                    if spell.everyones {
+                        missed.extend(self.room.members.iter().map(|m| m.id.clone()));
+                    }
+                    missed.retain(|m| self.owed(m) && !readers.contains(m));
                     if !missed.is_empty() {
                         self.room.missed.insert(from + i, missed);
                     }

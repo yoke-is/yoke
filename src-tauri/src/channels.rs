@@ -183,9 +183,10 @@ struct Private {
     /// The lists of people it had before that one in the time it is private now.
     #[serde(default, skip_serializing_if = "Earlier::is_empty")]
     earlier: Earlier,
-    /// The channel's messages the host deleted, in a `Written` that has read the thread.
+    /// The channel's messages the host deleted, each with where in the thread its first line is, in
+    /// a `Written` that has read the thread.
     #[serde(skip)]
-    deleted: BTreeSet<String>,
+    deleted: BTreeMap<String, usize>,
 }
 
 /// The lists of people a channel had in one time it was private, before the last of them.
@@ -373,13 +374,14 @@ impl Private {
         };
     }
 
-    /// Everyone it was for from when `e`, line `at` of the thread, was written in the `nth` time it
-    /// was private, until that time ended, or until now. Those added after `e` could read it then.
-    fn meant(&self, nth: usize, at: usize, e: &crate::chat::Event) -> BTreeSet<&str> {
+    /// Everyone it was for from when line `at` of the thread, the words of `message` if it is any's,
+    /// was written in the `nth` time it was private, until that time ended, or until now. Those
+    /// added after it could read it then.
+    fn meant(&self, nth: usize, at: usize, message: Option<&str>) -> BTreeSet<&str> {
         let Some(earlier) = self.earlier(nth) else {
             return BTreeSet::new();
         };
-        let list = (says(e).and_then(|m| earlier.late.get(m)).copied())
+        let list = (message.and_then(|m| earlier.late.get(m)).copied())
             .unwrap_or_else(|| earlier.before.iter().filter(|(to, _)| *to <= at).count());
         self.people_from(nth, list)
     }
@@ -650,6 +652,9 @@ pub struct Spell<'a> {
     /// Everyone it was for from when the line asked about was written until it was over, or until
     /// now: some may have been taken out since.
     pub meant: BTreeSet<&'a str>,
+    /// Whether the line deletes a message that was everyone's: whoever isn't in the channel now is
+    /// owed it once they may read the channel again.
+    pub everyones: bool,
 }
 
 impl<'a> Spell<'a> {
@@ -672,7 +677,7 @@ impl Written {
             }
             _ => says(e),
         };
-        message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains(m)))
+        message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains_key(m)))
     }
 
     /// With the messages of the whole thread `events` that were written in private, so what
@@ -682,16 +687,17 @@ impl Written {
         if self.0.is_empty() {
             return self;
         }
-        let mut seen = BTreeSet::new();
+        let mut firsts = BTreeMap::new();
         for (at, e) in events.iter().enumerate() {
             let Some(m) = message_of(e) else { continue };
             let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
                 continue;
             };
+            let first = *firsts.entry(m).or_insert(at);
             if matches!(e, crate::chat::Event::Cancelled { deleted: true, .. }) {
-                p.deleted.insert(m.into());
+                p.deleted.insert(m.into(), first);
             }
-            if seen.insert(m) && p.wrote(m).is_none() {
+            if first == at && p.wrote(m).is_none() {
                 if let Some(nth) = p.spanned(at) {
                     p.note(nth, m.into());
                 }
@@ -713,6 +719,7 @@ impl Written {
             people,
             over: false,
             meant: people.iter().map(String::as_str).collect(),
+            everyones: false,
         })
     }
 
@@ -729,6 +736,7 @@ impl Written {
             people: p.people(nth),
             over: c.people.is_none() || nth != p.ended.len(),
             meant: p.people(nth).iter().map(String::as_str).collect(),
+            everyones: false,
         })
     }
 }
@@ -1672,6 +1680,7 @@ pub fn threads_shared(
                         people,
                         over,
                         meant,
+                        everyones: false,
                     };
                     spell.readers().contains(member)
                 })
@@ -1801,7 +1810,9 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
 
 /// The time its channel was private that `e`, line `at` of the thread, belongs to, whose people
 /// alone may read it: the one its message was written in, else the one it was written in itself.
-/// None when it is everyone's. Needs a `written` that has been `through` the thread.
+/// The deletion of a message, which holds only its id, is for all that message was for, whoever the
+/// channel is for by then. None when it is everyone's. Needs a `written` that has been `through`
+/// the thread.
 pub fn private_at<'a>(
     view: &'a View,
     written: &'a Written,
@@ -1809,7 +1820,16 @@ pub fn private_at<'a>(
     e: &crate::chat::Event,
 ) -> Option<Spell<'a>> {
     let channel = added_of(view, e)?;
+    let noted = written.0.get(&channel.id);
+    // Of a deletion, where its message is in the thread.
+    let deletes = match e {
+        crate::chat::Event::Cancelled {
+            id, deleted: true, ..
+        } => noted.and_then(|p| Some((id.as_str(), *p.deleted.get(id)?))),
+        _ => None,
+    };
     let of = |p: &'a Private| {
+        let at = deletes.map_or(at, |(_, first)| first);
         let nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
         Some(Spell {
             channel,
@@ -1820,12 +1840,18 @@ pub fn private_at<'a>(
             // Deleted, it goes to no one who was taken out before they were sent it.
             meant: match written.deleted(e) {
                 true => p.people(nth).iter().map(String::as_str).collect(),
-                false => p.meant(nth, at, e),
+                false => p.meant(nth, at, deletes.map(|(m, _)| m).or(says(e))),
             },
+            everyones: false,
         })
     };
-    let noted = written.0.get(&channel.id).and_then(of);
-    noted.or_else(|| written.now(channel))
+    noted.and_then(of).or_else(|| {
+        let now = written.now(channel)?;
+        Some(Spell {
+            everyones: deletes.is_some(),
+            ..now
+        })
+    })
 }
 
 /// The message `e` is the words of; none for an answer to one, a change of one, or Yoke's note
