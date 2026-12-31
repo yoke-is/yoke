@@ -234,6 +234,22 @@ it("keeps a member's device chain through a leave, and ends it at a removal", as
   expect(await count()).toEqual([0, 0]);
 });
 
+it("deleting an account takes the person out of a project whose creator deleted theirs first, once their list has dropped it", async () => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const held = (table: string) => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id IN (?, ?) ORDER BY id`, ada.user, bo.user).toArray().map((r) => r.id));
+  const remove = async (who: Someone, erases: string[]) => (await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env)).status;
+  expect(await remove(p.host, [p.room])).toBe(204);
+  expect((await list(ada)).projects).toEqual([]);
+  expect((await list(ada)).projects, "nor the next time").toEqual([]);
+  expect([await held("members"), await held("people")]).toEqual([[ada.user, bo.user], [ada.user, bo.user]]);
+  expect(await remove(ada, [])).toBe(204);
+  expect([await held("members"), await held("people")]).toEqual([[bo.user], [bo.user]]);
+});
+
 it("deleting an account ends the device chain kept in a room the person left, once their list has dropped it", async () => {
   const p = await project();
   const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
@@ -247,6 +263,8 @@ it("deleting an account ends the device chain kept in a room the person left, on
   }
   for (const who of [ada, cy]) {
     expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+    // As if they came in with no name: the log keeps none, so Ada's chain alone is left of them.
+    await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", who.user));
     expect((await list(who)).projects).toEqual([]);
     expect(await directory(who).notedProjects(), "off the list, so it isn't asked again").toEqual([]);
   }
@@ -258,6 +276,21 @@ it("deleting an account ends the device chain kept in a room the person left, on
   expect(await held("device_chain")).toEqual([bo.user]);
   expect(await held("chain_revocations")).toEqual([bo.user]);
   expect(await directory(ada).joinedRooms()).toEqual([]);
+});
+
+it.each(["left", "were removed from"])("deleting an account clears someone's name from the log of a project they %s, once their list has dropped it", async (how) => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const named = () => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ ref: string }>("SELECT DISTINCT ref FROM events WHERE kind = 'member' AND json_extract(data, '$.name') IS NOT NULL").toArray().map((r) => r.ref).filter((id) => id === ada.user || id === bo.user).sort());
+  for (const who of [ada, bo]) expect((how === "left" ? await p.api(who, "POST", "/leave") : await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  for (const time of ["first", "second"]) expect((await list(ada)).projects, time).toEqual([]);
+  expect(await named()).toEqual([ada.user, bo.user]);
+  const gone = await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${ada.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases: [] }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env);
+  expect(gone.status).toBe(204);
+  expect(await named(), "nobody else's").toEqual([bo.user]);
 });
 
 it("lets a member leave, and the creator not", async () => {
@@ -396,6 +429,43 @@ it("ends the invites to someone who comes in another way, so the creator doesn't
   for (const who of [ada, bo, cy, eli]) expect((await list(who)).invites, who.user).toEqual([]);
   // The invite that would have raised them is gone: each keeps the role they came in at.
   for (const who of [ada, cy]) expect((await p.api(who, "POST", "/join")).body, who.user).toEqual({ error: "not_invited" });
+});
+
+it("ends the invites to every address Clerk verified of someone who comes in another way, one that can't take an invite too", async () => {
+  const p = await project();
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  const waiting = async () => (await p.api(p.host, "GET", "/invites")).body.invites.map((i: { email: string }) => i.email).sort();
+  const link = async (who: Someone, reusable: boolean) => {
+    const { secret } = (await p.rooms("POST", "/invites", { role: "viewer", ...(reusable && { reusable }) })).body;
+    return call(who, "POST", `/api/rooms/${p.room}/redeem`, { invite: secret });
+  };
+  const ways: [string, (who: Someone) => Promise<{ body: Msg }>][] = [
+    ["ada", (who) => link(who, true)],
+    ["bo", (who) => p.api(who, "POST", "/join", { domain: "ibm.com" })],
+    ["cy", async (who) => {
+      expect((await link(who, false)).body).toMatchObject({ admitted: false });
+      // Not in yet, so the creator still sees the invite.
+      expect(await waiting()).toEqual(["cy@unproved.example", "cy@work.example"]);
+      return p.api(p.host, "POST", `/members/${who.user}/admit`);
+    }],
+  ];
+  for (const [name, comeIn] of ways) {
+    const who = await person(name);
+    addresses.set(who.user, [
+      { id: "ibm", email_address: `${name}@ibm.com`, verification: { status: "verified", strategy: "email_code" } },
+      { id: "work", email_address: `${name}@work.example`, verification: { status: "verified", strategy: "oauth_microsoft" } },
+      { id: "unproved", email_address: `${name}@unproved.example`, verification: { status: "unverified", strategy: "email_code" } },
+    ]);
+    await p.invite(`${name}@work.example`, "owner");
+    await p.invite(`${name}@unproved.example`, "owner");
+    expect((await p.api(who, "POST", "/join")).body, name).toEqual({ error: "not_invited" });
+    await comeIn(who);
+    expect((await list(who)).projects, name).toMatchObject([{ role: "viewer", admitted: true }]);
+    // One Clerk hasn't verified is still for whoever proves it is theirs.
+    expect(await waiting(), name).toEqual([`${name}@unproved.example`]);
+    await p.api(p.host, "DELETE", `/invites/${(await p.api(p.host, "GET", "/invites")).body.invites[0].id}`);
+    expect(await waiting(), name).toEqual([]);
+  }
 });
 
 it("still lets someone waiting for Admit after a single-use link take the invite to their address", async () => {

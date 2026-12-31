@@ -11,7 +11,6 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 vi.mock("./inboxView", () => ({ inboxBadge: () => 0, inboxUnreadCount: () => 0, mentionCounts: vi.fn(() => new Map()), hasAgentTalk: () => false, unreadCount: () => 0 }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
-vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => Object.assign(document.createElement("div"), { className: "account" }) }));
 const help = vi.hoisted(() => ({ openHelp: vi.fn() }));
@@ -54,7 +53,10 @@ it("opens Help through the sidebar's own navigation, which closes the narrow win
   expect(help.openHelp).toHaveBeenCalledOnce();
 });
 
-it("stays when the sidebar is folded to icons, named in its tooltip", () => {
+it("stays at the foot when the sidebar is folded to icons, named in its tooltip", () => {
   panes.folded = true;
-  expect(helpRow(sidebar())[0].title).toBe("Help");
+  const [row] = helpRow(sidebar());
+  expect(row.title).toBe("Help");
+  expect(row.previousElementSibling?.textContent).toBe("Memory");
+  expect(row.nextElementSibling?.className).toBe("account");
 });

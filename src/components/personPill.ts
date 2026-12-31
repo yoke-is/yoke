@@ -1,5 +1,5 @@
-// A person's name as a pill: pressing it opens their side panel (personPanel.ts), and pressing it
-// again closes it.
+// A person's name as a pill, and their picture beside it: pressing either opens their side panel
+// (personPanel.ts), and pressing it again closes it.
 
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -10,16 +10,33 @@ import { mayWrite } from "../dmLogic";
 import type { Author } from "../thread";
 import { factsIn, personPanelOpen, togglePersonPanel } from "./personPanel";
 
+/** Who each pill stands for: its own attributes hold no name, and not everyone has an id. */
+const stands = new WeakMap<Element, { p: Project; who: Author }>();
+/** The project and person a pill opens the panel of. */
+export const personOf = (pill: Element) => stands.get(pill);
+
 export function personPill(p: Project, who: Author): HTMLElement {
   const facts = factsIn(p, who);
   const pill = pressesPanel(button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill"), p, who);
-  pill.setAttribute("title", `About ${facts.name}`);
+  // Not a `title`: its tooltip would show over their card (personCard.ts).
+  pill.setAttribute("aria-description", `About ${facts.name}`);
   return pill;
+}
+
+/** `face`, the picture beside `who`'s name on a message, pressing as the name does. Screen readers and
+ *  Tab still pass it by: the name next to it says who it is and does the same. */
+export function personFace(p: Project, who: Author, face: HTMLElement): HTMLElement {
+  face.classList.add("person-face");
+  // What tells a press on a control from one on the message around it.
+  face.setAttribute("role", "button");
+  face.addEventListener("click", () => togglePersonPanel(p, who));
+  return face;
 }
 
 /** Marks `pill` as opening `who`'s side panel: whether it is open now, and who it is for, so
  *  [`repaintPersonPills`] can say again on a kept message. */
 export function pressesPanel(pill: HTMLElement, p: Project, who: Author): HTMLElement {
+  stands.set(pill, { p, who });
   pill.dataset.personRole = who.role;
   if (who.id) pill.dataset.personId = who.id;
   pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));

@@ -1,4 +1,5 @@
 import { call, render, setView, showNotice, state } from "../app";
+import { used } from "../called";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
@@ -12,20 +13,25 @@ import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../
 import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
-import type { Project, UiError } from "../logic";
+import { peopleOnly, type Project, type UiError } from "../logic";
 import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
+import { listedOwnerAgents } from "./ownerAgents";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { memoryChip, showInChat } from "./chatView";
+import { memoryChip } from "./chatView";
+import { showTaskMessage } from "./taskMessage";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
+import { taskSession } from "./taskSession";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
-import "./projectRegistry.css";
+import "./projectDialog.css";
+import { taskAsksVersion } from "../taskAsks";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -33,8 +39,9 @@ import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync,
  *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
+  const asks = taskAsksVersion(id);
   const news = noteBeads(id, beads, read);
-  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
+  if (changed || asks !== taskAsksVersion(id) || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -67,13 +74,16 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
+  const noAgents = () => peopleOnly(p, state.status.get(p.id));
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
-  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
+    noAgents,
     server: () => {
       const s = onServer(p.id);
       return s && { leases: s.leases ?? {}, write: !!joinedIn(p.id)?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
+    epicDeploy: (epic) => epicDeployFor(p, epic),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
@@ -81,21 +91,24 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
+    session: (b) => taskSession(p, b),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      if (!(await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId()))) return chat.sendError.get(p.id) ?? "Not sent.";
+      used("message_sent");
+      return null;
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
-    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
+    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showTaskMessage(p, key)),
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
+  }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }
 
 const syncing = new Set<string>();
@@ -131,10 +144,10 @@ export function syncButton(p: Project) {
   };
   const start = () => {
     if (tracker !== "beads") return void sync();
-    const dialog = h("dialog", { class: "project-registry", "aria-label": label },
+    const dialog = h("dialog", { class: "project-dialog", "aria-label": label },
       h("h2", {}, "Sync with GitHub Issues?"),
       h("p", {}, `Beads will import GitHub issues and publish local tasks from ${p.name} to its configured GitHub repository. Anyone with access to that repository can read those issues.`),
-      h("div", { class:"registry-actions" },
+      h("div", { class:"project-dialog-actions" },
         button("Cancel", () => dialog.close()),
         button("Sync with GitHub", () => { dialog.close(); void sync(); }, "primary")));
     dialog.addEventListener("close", () => dialog.remove());

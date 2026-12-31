@@ -16,6 +16,11 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
+/// A project with work waiting that others were hired ahead of this many times, for each other
+/// project waiting there, goes next, however much more active they are, so none waits forever.
+/// Each pick passes over every other project, so a limit that didn't grow with them would have
+/// someone always due, and the places would just go round.
+const MOST_PASSED_OVER: u32 = 3;
 /// The kitchen role of the agents a project's lead hands research questions to.
 pub(crate) const RESEARCHER: &str = "researcher";
 const MAX_RESEARCHERS: usize = 6;
@@ -107,6 +112,9 @@ pub struct State {
     idle_since: BTreeMap<String, i64>,
     #[serde(default)]
     changed: BTreeMap<String, i64>,
+    /// How many build agents went to other projects on its Mac while each project's work waited.
+    #[serde(default)]
+    passed_over: BTreeMap<String, u32>,
     #[serde(default)]
     observed: i64,
 }
@@ -114,7 +122,10 @@ pub struct State {
 #[derive(Clone)]
 pub(crate) struct Pool {
     project: Project,
+    /// Tasks an agent could start; none in a project too quiet for background work.
     ready: usize,
+    /// How active the person has been in the project (`crate::activity`).
+    activity: f64,
     work_known: bool,
     /// Whether this pass may change the reviewer pool. Their work is the tickets queued on them.
     reviews_known: bool,
@@ -478,6 +489,55 @@ fn can_make_build_room(host: &Host) -> bool {
         && host.pools.iter().any(Pool::needs_builder)
 }
 
+/// The project whose waiting work gets `h`'s next free place: one passed over too often, else the
+/// one the person has been most active in, then the one with the most work waiting.
+fn next_build<'a>(state: &State, h: &'a Host) -> Option<&'a Pool> {
+    let waiting = h.pools.iter().filter(|p| p.needs_builder()).count();
+    let limit = MOST_PASSED_OVER * waiting.saturating_sub(1).max(1) as u32;
+    let passed = |p: &Pool| {
+        let n = state.passed_over.get(&p.project.id).copied().unwrap_or(0);
+        if n >= limit {
+            n
+        } else {
+            0
+        }
+    };
+    h.pools.iter().filter(|p| p.needs_builder()).max_by(|a, b| {
+        passed(a)
+            .cmp(&passed(b))
+            .then(a.activity.total_cmp(&b.activity))
+            .then(a.unmet_builds().cmp(&b.unmet_builds()))
+    })
+}
+
+/// `chosen` was picked for `h`'s next place: every other project there with work waiting was
+/// passed over once more. Counted on the pick, so a hire that keeps failing still lets the
+/// others have their turn.
+fn pass_over(state: &mut State, h: &Host, chosen: &str) {
+    for p in &h.pools {
+        let id = &p.project.id;
+        // Work that couldn't be read this time may still be waiting.
+        if !p.work_known {
+            continue;
+        }
+        if id != chosen && p.unmet_builds() > 0 {
+            *state.passed_over.entry(id.clone()).or_default() += 1;
+        } else {
+            state.passed_over.remove(id);
+        }
+    }
+}
+
+/// How many of a project's `ready` tasks staffing works on: none where the person has been quiet
+/// for a week, unless Keep improving is on there. A message from them there ends the quiet.
+fn staffable(ready: usize, quiet: bool, improving: bool) -> usize {
+    if quiet && !improving {
+        0
+    } else {
+        ready
+    }
+}
+
 fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Change {
     let (codex, claude) = if reviewer {
         p.agents
@@ -641,11 +701,7 @@ fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Cha
                 }
             }
         }
-        let build = h
-            .pools
-            .iter()
-            .filter(|p| p.needs_builder())
-            .max_by_key(|p| p.unmet_builds());
+        let build = next_build(state, h);
         // Shrink only our own agents, after a sustained idle interval. Low CPU alone never adds staff.
         let make_build_room = can_make_build_room(h);
         for p in &h.pools {
@@ -709,6 +765,7 @@ fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Cha
             else {
                 continue;
             };
+            pass_over(state, h, &p.project.id);
             return Some(hire_change(p, h, name.into(), false, now));
         }
 
@@ -1365,6 +1422,17 @@ impl Live<'_> {
                     };
                     let reviewer_staffing_enabled = !self.b.config().no_ai_enabled;
                     let reviews_known = full && reviewer_staffing_enabled && only_host.is_none();
+                    let now = crate::chat::now_ms();
+                    // An unreadable log ranks the project last; it never stops its work.
+                    let activity = crate::activity::read(self.b.store().dir(), &p.id, now)
+                        .unwrap_or_else(|e| {
+                            crate::applog::write(&format!(
+                                "Automatic staffing could not read activity in {}: {e}",
+                                p.name
+                            ));
+                            Default::default()
+                        });
+                    let work = work.map(|n| staffable(n, activity.quiet, p.improving));
                     let needs_runtime = work.is_some_and(|n| n > 0)
                         || (reviews_known && ReviewLoad::read(&roster.agents).needs_reviewer())
                         || needs_researcher(&roster.agents);
@@ -1375,6 +1443,7 @@ impl Live<'_> {
                         holding,
                         project: p.clone(),
                         ready: work.unwrap_or(0),
+                        activity: activity.score,
                         work_known: work.is_some(),
                         reviews_known,
                         reviewer_staffing_enabled,
@@ -1476,7 +1545,17 @@ impl World for Live<'_> {
                 },
                 ..Default::default()
             };
-            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
+            let account = hire_login(&c.backend, p.is_local(), || {
+                let stop = crate::stop::Stop::load(self.b.store().dir());
+                let mover = crate::limit_move::Live {
+                    b: self.b,
+                    stop: &stop,
+                    threads: None,
+                };
+                crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
+            });
+            let on = account.as_deref();
+            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, on, &profile)
                 .map_err(action_error)?
             {
                 crate::agents::Hire::Hired => {}
@@ -1492,7 +1571,7 @@ impl World for Live<'_> {
                 crate::owners::current(self.b),
             )
             .is_err();
-            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, on).is_err();
             let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
                 owners
                     .projects
@@ -1608,9 +1687,11 @@ impl Live<'_> {
         if is_kept(self.b.store().dir(), &p.id, &c.name).map_err(|e| e.to_string())? {
             return Err("That agent is kept".into());
         }
-        // Kitchen checks for active and queued work again immediately before the
-        // command. A separate Kitchen client can still enqueue during that gap.
-        crate::agents::clock_out(self.b, p, &c.name, false).map_err(action_error)?;
+        crate::agents::check_idle(self.b, p, &c.name).map_err(action_error)?;
+        let held = || self.paused() || may_be_kept(self.b.store().dir(), &p.id, &c.name);
+        if !crate::agents::clock_out_idle(self.b, p, &c.name, &held).map_err(action_error)? {
+            return Err("That agent isn't idle or is kept, or staffing is paused".into());
+        }
         Ok(Some(Applied {
             owner_since: None,
             follow_up: crate::owners::retired(self.b.store(), &p.id, &c.name).is_err(),
@@ -1618,8 +1699,27 @@ impl Live<'_> {
     }
 }
 
+/// The saved login a new agent starts on: for a Claude agent on this Mac, the one `pick` names
+/// ([`crate::limit_move::login_for_new_agent`]); `None`, this Mac's own login, for any other.
+/// Saved logins are for agents on this Mac, and Codex agents all use this Mac's Codex login.
+fn hire_login(backend: &str, local: bool, pick: impl FnOnce() -> Option<String>) -> Option<String> {
+    (backend == "claude" && local).then(pick).flatten()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_claude_agent_on_this_mac_starts_on_a_saved_login() {
+        let pick = || Some("spare".to_string());
+        assert_eq!(
+            super::hire_login("claude", true, pick).as_deref(),
+            Some("spare")
+        );
+        assert_eq!(super::hire_login("codex", true, pick), None);
+        assert_eq!(super::hire_login("claude", false, pick), None);
+        assert_eq!(super::hire_login("claude", true, || None), None);
+    }
+
     use super::*;
 
     #[test]
@@ -2183,6 +2283,130 @@ mod tests {
         }
     }
     #[test]
+    fn a_stop_or_keep_after_an_older_kitchen_refused_the_idle_check_keeps_the_agent() {
+        for (keep, stop) in [(false, true), (true, false), (false, false)] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let owner = crate::owners::current(&rig.bridge);
+            crate::owners::hired(rig.bridge.store(), &p.id, "Atlas", owner).unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let kept = State {
+                kept: BTreeSet::from([format!("{}:Atlas", p.id)]),
+                ..State::default()
+            };
+            store::write_json(&rig.dir.path().join("kept.json"), &kept).unwrap();
+            let asked = rig.dir.path().join("asked");
+            let press = if keep {
+                let from = rig.dir.path().join("kept.json");
+                format!("cp '{}' '{}'; ", from.display(), dir.join(FILE).display())
+            } else {
+                String::new()
+            };
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) : > '{}'; {press}echo "ERR_USAGE error: unexpected argument '--idle-only' found" >&2; exit 1 ;; esac ;;"#,
+                asked.display()
+            ));
+            let paused = || stop && asked.exists();
+            let live = Live {
+                b: &rig.bridge,
+                paused: &paused,
+            };
+            let applied = live.apply(&Change {
+                project: p.id.clone(),
+                host: "box".into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: false,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            });
+            assert!(asked.exists(), "the idle check was asked for");
+            let tries = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            if keep || stop {
+                assert!(matches!(applied, Err(ApplyError::Refused(_))));
+                assert_eq!(tries, 1);
+            } else {
+                assert!(applied.is_ok());
+                assert_eq!(tries, 2);
+            }
+        }
+    }
+    #[test]
+    fn a_late_idle_only_refusal_leaves_the_agent_managed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        std::fs::write(
+            rig.dir.path().join("clock-out-refused"),
+            "Warning from the remote shell\nERR_KITCHEN not_idle: cook Atlas is not idle or has unfinished work\n",
+        )
+        .unwrap();
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let mut s = State {
+            enabled: true,
+            ..State::default()
+        };
+        s.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+        r.save(&s).unwrap();
+        let world = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let retired = r.apply_in(&world, &mut s, c.clone(), true, None).unwrap();
+        assert!(!retired);
+        assert!(!r
+            .apply_in(&world, &mut s, Change { at: c.at + 60, ..c }, true, None)
+            .unwrap());
+        assert!(r.state().unwrap().pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        let calls = rig.calls();
+        assert_eq!(
+            calls.iter().filter(|args| args[0] == "clock-out").count(),
+            1
+        );
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "Atlas"
+            ]
+        );
+    }
+    #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {
         struct Waiting {
             began: std::sync::mpsc::Sender<()>,
@@ -2581,6 +2805,38 @@ mod tests {
             ]));
     }
     #[test]
+    fn a_projects_ready_work_and_rank_follow_the_hosts_activity_there() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let task = r#"[{"id":"r-1","status":"open","issue_type":"task"}]"#;
+        let answer = format!("case \"$1\" in\n  ready|list) echo '{task}' ;;\n  instructions)");
+        std::fs::write(&path, script.replacen(needle, &answer, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let pool = || {
+            let hosts = live.hosts(None, true).unwrap();
+            let pool = &hosts[0].pools[0];
+            (pool.ready, pool.activity)
+        };
+        let now = crate::chat::now_ms();
+        let acted =
+            |at| crate::audit::host_changed_task(rig.bridge.store().dir(), &p.id, "r-1", at);
+        assert_eq!(pool(), (1, 0.0), "no log yet is not quiet");
+        acted(now - 8 * 24 * 60 * 60 * 1000);
+        let (ready, old) = pool();
+        assert_eq!(ready, 0, "nothing from the host in a week");
+        acted(now);
+        let (ready, new) = pool();
+        assert_eq!(ready, 1);
+        assert!(new > old + 0.9, "{old} then {new}");
+    }
+    #[test]
     fn a_failed_confirmation_audit_cannot_erase_a_confirmed_hire() {
         struct BrokenAudit(PathBuf);
         impl World for BrokenAudit {
@@ -2717,6 +2973,7 @@ mod tests {
                 improving: false,
             },
             ready,
+            activity: 0.0,
             work_known: true,
             reviews_known: false,
             reviewer_staffing_enabled: true,
@@ -3452,6 +3709,82 @@ mod tests {
         h.pools[0].agents.push(agent("Finch", "codex"));
         assert!(pick(&mut s, &[h], 100).is_none());
     }
+    /// The projects the next `n` build agents go to on `h`, each one busy once hired, with a
+    /// place free for only one more each time.
+    fn places(s: &mut State, h: &mut Host, n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                h.capacity = h.count + 1;
+                let c = pick(s, &[h.clone_for_test()], i as i64 * COOLDOWN).unwrap();
+                assert!(c.hire && !c.reviewer, "{c:?}");
+                h.count += 1;
+                c.project
+            })
+            .collect()
+    }
+    #[test]
+    fn the_last_free_place_goes_where_the_person_is_active_not_to_the_longest_list() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 2), pool("long", 40)];
+        h.pools[0].activity = 1.5;
+        h.pools[1].activity = 0.5;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["busy"]);
+        h.pools[1].activity = 2.0;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["long"]);
+        // Equally active: the longer list, as before.
+        h.pools[1].activity = 1.5;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["long"]);
+    }
+    #[test]
+    fn a_less_active_project_is_passed_over_three_times_at_most() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 100), pool("calm", 100)];
+        h.pools[0].activity = 50.0;
+        let mut s = State::default();
+        let got = places(&mut s, &mut h, 8);
+        let expected = ["busy", "busy", "busy", "calm"];
+        assert_eq!(got, [expected, expected].concat());
+        // Its turn is kept only while it has work waiting.
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "busy"]);
+        h.pools[1].ready = 0;
+        assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
+        h.pools[1].ready = 100;
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "busy"]);
+        // A failed read of its work doesn't lose its place in the turns.
+        (h.pools[1].ready, h.pools[1].work_known) = (0, false);
+        assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
+        (h.pools[1].ready, h.pools[1].work_known) = (100, true);
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "calm"]);
+    }
+    #[test]
+    fn with_four_projects_waiting_the_most_active_still_gets_most_places() {
+        let mut h = host();
+        h.pools = ["a", "b", "c", "d"].map(|id| pool(id, 100)).into();
+        for (p, activity) in h.pools.iter_mut().zip([50.0, 3.0, 2.0, 1.0]) {
+            p.activity = activity;
+        }
+        let got = places(&mut State::default(), &mut h, 32).concat();
+        assert_eq!(got, "aaaaaaaaabcdaaaaaaabcdaaaaaaabcd");
+    }
+    #[test]
+    fn activity_never_adds_past_the_macs_room_or_stops_a_working_agent() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 9), pool("calm", 9)];
+        h.pools[0].activity = 50.0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[1]);
+        h.pools[1].agents[0].state = "busy".into();
+        h.count = h.capacity;
+        for minute in 0..60 {
+            assert_eq!(pick(&mut s, &[h.clone_for_test()], minute * 60), None);
+        }
+    }
+    #[test]
+    fn a_quiet_project_starts_no_background_work_unless_it_keeps_improving() {
+        assert_eq!(staffable(5, false, false), 5);
+        assert_eq!(staffable(5, true, false), 0);
+        assert_eq!(staffable(5, true, true), 5);
+    }
     impl Host {
         fn clone_for_test(&self) -> Self {
             Self {
@@ -3675,6 +4008,10 @@ mod tests {
         very_high.labels.push("risk:very-high".into());
         let mut access = bead("access");
         access.labels.push("needs-access".into());
+        let mut human = bead("human");
+        human.labels.push("human-only".into());
+        let mut ticket = bead("ticket");
+        ticket.labels.push("ticket".into());
         let mut idea = bead("idea");
         idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
@@ -3686,7 +4023,9 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, access, idea, epic, assigned, blocked]),
+            ready(&[
+                good, needs, retro, very_high, access, human, ticket, idea, epic, assigned, blocked
+            ]),
             1
         );
         // A task under an epic held for one reading waits with it.

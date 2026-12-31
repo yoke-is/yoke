@@ -1,123 +1,157 @@
 {
-  "version": "0.1.36",
-  "source": "12e53bb3c3d10449253a053226467a9807fdbb8b",
+  "version": "0.1.56",
+  "source": "ed839d5c0dd9c104dc57a8a82a0a48dd6a188ecc",
   "images": [
     {
-      "id": "threads-list",
-      "file": "threads-list.png",
-      "alt": "The Threads list, with threads from General and #launch, the newest reply first",
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
       "steps": [
         {
-          "text": "Threads sits above your channels.",
-          "x": 26.3,
-          "y": 18.3
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 31.6
         },
         {
-          "text": "Each row shows its channel, the first message and the newest reply. Click one to open it.",
-          "x": 55.7,
-          "y": 29.8
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 34,
+          "y": 55.4
         }
       ]
     },
     {
-      "id": "emoji-picker",
-      "file": "emoji-picker.png",
-      "alt": "The emoji picker open over the message box",
+      "id": "search-filters",
+      "file": "search-filters.png",
+      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
       "steps": [
         {
-          "text": "Press the smiley to pick an emoji.",
-          "x": 70.1,
-          "y": 87.7
+          "text": "Combine these filters to narrow the loaded chat history.",
+          "x": 37.2,
+          "y": 10.6
         },
         {
-          "text": "Search by name. In the message box, a colon and a name does the same.",
-          "x": 57.8,
-          "y": 29.2
+          "text": "Search with words or use a modifier such as is:thread.",
+          "x": 40.2,
+          "y": 4.5
         }
       ]
     },
     {
-      "id": "camera-bubble",
-      "file": "camera-bubble.png",
-      "alt": "A screen video recording part of the chat, with a round camera bubble in its corner",
+      "id": "project-without-agents",
+      "file": "project-without-agents.png",
+      "alt": "A new project without agents, ready for messages and inviting someone with agents",
       "steps": [
         {
-          "text": "Your camera shows in a round bubble in the video.",
-          "x": 43,
-          "y": 68.7
+          "text": "Write to the people in the project without setting up agents.",
+          "x": 54.2,
+          "y": 77.5
         },
         {
-          "text": "Turn Camera off or on while you record.",
-          "x": 31.6,
-          "y": 10.2
+          "text": "Invite someone who can bring their own agents.",
+          "x": 90.3,
+          "y": 43.2
         }
       ]
     },
     {
-      "id": "help-sidebar",
-      "file": "help-sidebar.png",
-      "alt": "Help at the foot of the sidebar, with its greeting in the chat",
+      "id": "support-inbox",
+      "file": "support-inbox.png",
+      "alt": "The Inbox lists support tickets, including an answer ready to open",
       "steps": [
         {
-          "text": "Help is now at the foot of the sidebar.",
-          "x": 4,
-          "y": 88.2
+          "text": "New support updates appear here.",
+          "x": 9.9,
+          "y": 40.4
         },
         {
-          "text": "Click it and ask your question in the chat.",
-          "x": 53,
-          "y": 59.3
+          "text": "Press a ticket to read it in your browser.",
+          "x": 52.1,
+          "y": 46.9
         }
       ]
     },
     {
-      "id": "own-agent-message",
-      "file": "own-agent-message.png",
-      "alt": "A message to finch, an agent Sam added from their own Mac, waiting for Sam to approve it",
+      "id": "ask-worked",
+      "file": "ask-worked.png",
+      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
       "steps": [
         {
-          "text": "Type @ and the agent’s name. The box says whose agent it goes to.",
-          "x": 44.5,
-          "y": 74.4
+          "text": "Yoke asks once the work from your message is out.",
+          "x": 51.4,
+          "y": 49.9
         },
         {
-          "text": "Under a message you sent, see whether it waits for approval.",
-          "x": 51.5,
-          "y": 39
+          "text": "Answer Works, or explain what is still wrong with Not yet.",
+          "x": 90.2,
+          "y": 49.9
         }
       ]
     },
     {
-      "id": "dark-theme",
-      "file": "dark-theme.png",
-      "alt": "Settings in the dark theme, at Appearance, with System, Light and Dark",
+      "id": "urgent-tasks",
+      "file": "urgent-tasks.png",
+      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
       "steps": [
         {
-          "text": "Pick Dark or Light here.",
-          "x": 52.3,
-          "y": 53.6
+          "text": "Each row says why this task was offered.",
+          "x": 50,
+          "y": 51.7
         },
         {
-          "text": "System follows your Mac, and changes when it does.",
-          "x": 41.9,
-          "y": 53.6
+          "text": "Nothing is lowered until you press this.",
+          "x": 11.8,
+          "y": 71
         }
       ]
     },
     {
-      "id": "copy-logs",
-      "file": "copy-logs.png",
-      "alt": "The Copy logs dialog, showing the cleaned log",
+      "id": "sketch-group",
+      "file": "sketch-group.png",
+      "alt": "A sketch with a group selected and the individual recipients checked below it",
       "steps": [
         {
-          "text": "Read exactly what gets copied. Private details read [hidden].",
-          "x": 50.1,
-          "y": 64.7
+          "text": "Pick a group to select its people.",
+          "x": 27,
+          "y": 79.7
         },
         {
-          "text": "Copy it, then paste it to your coding agent.",
-          "x": 64.9,
-          "y": 91.4
+          "text": "Check who will get a DM, and untick anyone you like.",
+          "x": 50,
+          "y": 82.7
+        }
+      ]
+    },
+    {
+      "id": "viewer-channels",
+      "file": "viewer-channels.png",
+      "alt": "A Viewer reading a public channel, with Join available beside its name",
+      "steps": [
+        {
+          "text": "Choose a public channel to read its messages.",
+          "x": 24.5,
+          "y": 47.6
+        },
+        {
+          "text": "Viewers can join or leave a public channel.",
+          "x": 30.9,
+          "y": 47.5
+        }
+      ]
+    },
+    {
+      "id": "build-disk-space",
+      "file": "build-disk-space.png",
+      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
+      "steps": [
+        {
+          "text": "Cleanup runs only at the autonomy levels described here.",
+          "x": 47.2,
+          "y": 39.3
+        },
+        {
+          "text": "Check when build output was cleared and what was kept.",
+          "x": 50,
+          "y": 67
         }
       ]
     }

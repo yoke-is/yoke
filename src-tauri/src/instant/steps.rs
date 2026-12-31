@@ -10,7 +10,7 @@ use std::io;
 use super::files::Place;
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
-    Waiting, Why,
+    Waiting, Why, GIVEN_ON,
 };
 use super::scope::{Act, Approved, Counted, Hold, Refusal, Scope, Verdict, LEAD};
 
@@ -23,6 +23,9 @@ pub const TAKEN_QUIET: u64 = 15 * 60_000;
 /// Attempts at one message before a person is needed: an agent whose turns keep ending without
 /// an answer isn't asked for ever.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// How long after a person last asked for it a message is still sent. Later, what it asks for may
+/// be done or no longer wanted, so the person says.
+pub const SEND_WITHIN: u64 = 24 * 60 * 60_000;
 
 /// How asking for a ticket went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,8 @@ pub trait Hands {
     fn ask_lead(&mut self, record: &Record) -> Sent;
     /// Whether the lead is working on the answer it was asked for.
     fn lead_turn(&mut self, id: &str) -> Turn;
+    /// The agent that the message's agent gave it on to by itself, outside this record.
+    fn given_on(&mut self) -> io::Result<Option<Target>>;
     /// Tell an agent to stop, naming the message and attempt. Asked again only after
     /// `NotDelivered`, which is also the answer while everything is stopped.
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent;
@@ -114,6 +119,10 @@ pub trait Hands {
 pub enum Line {
     Answer,
     Handoff(Target),
+    /// It chose one that can't have the message, so this one gets it.
+    Instead(Target),
+    /// No first line the instructions allow.
+    Unusable,
 }
 
 /// Where the message stands with `authorize`, for the steps after a handoff is saved.
@@ -148,7 +157,9 @@ impl Record {
             reached: false,
             last_turn: false,
             attention: false,
+            had: false,
             asked_again_at: 0,
+            asked_at: None,
             leftovers: Vec::new(),
         }
     }
@@ -163,6 +174,7 @@ impl Record {
         h: &mut dyn Hands,
     ) -> io::Result<Record> {
         let mut r = Record::new(id, scope, target, settled);
+        r.asked_at = Some(h.now());
         h.save(&r)?;
         let to = r.target.name.clone();
         match h.authorize(&r, &to, Act::Infer) {
@@ -198,9 +210,22 @@ impl Record {
         if changed {
             h.save(self)?;
         }
+        self.go_on_without_session(h)
+    }
+
+    /// Whether a front-line session still has to decide, or to finish the reply.
+    pub fn waits_on_session(&self) -> bool {
+        match self.decision.state {
+            DecisionState::Open => true,
+            DecisionState::Made => self.unanswered_reply(),
+            DecisionState::Held | DecisionState::Refused => false,
+        }
+    }
+
+    /// The session on the message is gone, or said nothing for too long: Yoke does its part.
+    pub fn go_on_without_session(&mut self, h: &mut dyn Hands) -> io::Result<()> {
         match self.decision.state {
             DecisionState::Open => self.decide(h),
-            // The session that was writing it is gone.
             DecisionState::Made if self.unanswered_reply() => self.winner_failed(h),
             _ => Ok(()),
         }
@@ -213,20 +238,29 @@ impl Record {
 
     // ---- The decision
 
-    /// `session`'s decision line. False: another was first, so its output is thrown away.
+    /// `session`'s decision line. False: its output is thrown away, because another was first or
+    /// the line is unusable, in which case Yoke decides.
     pub fn line(&mut self, session: &str, line: Line, h: &mut dyn Hands) -> io::Result<bool> {
         if self.decision.state != DecisionState::Open {
             return Ok(false);
         }
-        let to = match line {
-            // A target the person named always gets the message itself.
-            Line::Answer if !self.settled => None,
-            Line::Answer => Some(self.target.clone()),
-            Line::Handoff(_) if self.settled => Some(self.target.clone()),
-            // An invited person's words go to the lead, whatever a model says.
-            Line::Handoff(_) if self.scope.guest().is_some() => Some(h.lead()),
-            Line::Handoff(to) => Some(to),
+        let chose = match &line {
+            Line::Handoff(to) => Some(to.name.clone()),
+            _ => None,
         };
+        let to = match line {
+            Line::Unusable => return self.decide(h).map(|()| false),
+            // A target Yoke settled always gets the message itself.
+            Line::Answer if !self.settled => None,
+            _ if self.settled => Some(self.target.clone()),
+            // An invited person's words go to the lead, whatever a model says.
+            _ if self.scope.guest().is_some() => Some(h.lead()),
+            Line::Handoff(to) | Line::Instead(to) => Some(to),
+            Line::Answer => None,
+        };
+        let changed = to
+            .as_ref()
+            .is_some_and(|to| chose.as_ref() != Some(&to.name));
         self.decision = Decision {
             state: DecisionState::Made,
             by: Some(session.into()),
@@ -236,9 +270,14 @@ impl Record {
             }),
         };
         if let Some(to) = to {
-            self.attempt(to);
+            self.attempt(to, h.now());
         }
         h.save(self)?;
+        // Its words are about another target than the real one, so none of them are shown.
+        if changed && self.publish(session, h)? {
+            self.reply.text = Some(passing_line(&self.current_target()));
+            h.save(self)?;
+        }
         Ok(true)
     }
 
@@ -287,7 +326,7 @@ impl Record {
         };
         self.waiting = None;
         self.reply.text = Some(passing_line(&to.name));
-        self.attempt(to);
+        self.attempt(to, h.now());
         h.save(self)
     }
 
@@ -327,10 +366,15 @@ impl Record {
         if !self.publish(session, h)? {
             return Ok(());
         }
+        // Before `can_show`, so nothing is judged by a mark that then goes.
+        let text = crate::reply_review::without_attention_markers(text);
+        if !super::said::can_show(&text) {
+            return self.winner_failed(h);
+        }
         // The model wrote about the target it chose; if another has it by now, say who.
         let moved = self.handoff.as_ref().filter(|a| a.n > 1);
         self.reply.written = moved.is_none();
-        self.reply.text = Some(moved.map_or(text.into(), |a| passing_line(&a.to.name)));
+        self.reply.text = Some(moved.map_or(text, |a| passing_line(&a.to.name)));
         h.save(self)
     }
 
@@ -362,7 +406,7 @@ impl Record {
         }
         if self.handoff.is_none() {
             self.decision.choice = Some(Choice::Handoff);
-            self.attempt(self.target.clone());
+            self.attempt(self.target.clone(), h.now());
         }
         self.reply.text = Some(passing_line(&self.current_target()));
         h.save(self)
@@ -397,7 +441,7 @@ impl Record {
                 match self.state() {
                     None => {
                         self.decision.choice = Some(Choice::Handoff);
-                        self.attempt(lead);
+                        self.attempt(lead, h.now());
                         h.save(self)?;
                     }
                     Some(State::Saved | State::Queued | State::Unconfirmed | State::Refused) => {
@@ -538,6 +582,10 @@ impl Record {
 
     /// End the handoff. The same save lists what is left to do.
     fn end(&mut self, why: Why, h: &mut dyn Hands) -> io::Result<()> {
+        let given_on = match why {
+            Why::Unanswered => None,
+            Why::Cancelled | Why::Denied => h.given_on()?,
+        };
         if let Some(a) = self.handoff.as_mut() {
             let tell = match a.state.is_out() && why != Why::Unanswered {
                 true => Tell::Due,
@@ -562,6 +610,11 @@ impl Record {
                     tell: Tell::Due,
                 });
             }
+            self.leftovers.extend(given_on.map(|to| Leftover {
+                n: GIVEN_ON,
+                to,
+                tell: Tell::Due,
+            }));
         }
         self.waiting = None;
         self.attention = false;
@@ -584,17 +637,22 @@ impl Record {
     // ---- Moving on
 
     /// A new attempt, unsent. What `authorize` says of its target is asked before it goes.
-    fn attempt(&mut self, to: Target) {
+    fn attempt(&mut self, to: Target, now: u64) {
         let n = self.handoff.as_ref().map_or(1, |a| a.n + 1);
         self.handoff = Some(Handoff {
             n,
-            to,
             state: State::Saved,
+            at: Some(now),
+            slot: to.researcher.then(crate::store::new_id),
+            to,
             ticket: None,
+            sent_at: None,
+            reminded: None,
             steered: false,
             taken_at: None,
             next: None,
             lead_asked: None,
+            lead_ticket: None,
             why: None,
         });
     }
@@ -637,6 +695,7 @@ impl Record {
             }
             State::FindingsIn => {
                 a.lead_asked = None;
+                a.lead_ticket = None;
                 true
             }
             State::Withdrawn => true,
@@ -646,8 +705,9 @@ impl Record {
         if asked || self.attention {
             self.attention = false;
             self.asked_again_at = n;
-            h.save(self)?;
         }
+        self.asked_at = Some(h.now());
+        h.save(self)?;
         Ok(asked)
     }
 
@@ -803,9 +863,25 @@ impl Record {
         }
     }
 
+    /// No copy is out, and it is too long since a person asked for it to send one.
+    fn is_too_late(&self, now: u64) -> bool {
+        let approved = self.approval.as_ref().map(|a| a.at);
+        let asked = self.asked_at.max(approved);
+        matches!(self.state(), Some(State::Saved | State::Withdrawn))
+            && !self.last_turn
+            && asked.is_some_and(|at| now.saturating_sub(at) >= SEND_WITHIN)
+    }
+
     /// The next step of the handoff.
     fn follow(&mut self, h: &mut dyn Hands) -> io::Result<()> {
         if self.state().is_none_or(State::is_final) {
+            return Ok(());
+        }
+        if self.is_too_late(h.now()) {
+            if !self.attention {
+                self.attention = true;
+                h.save(self)?;
+            }
             return Ok(());
         }
         let stands = self.stands(h)?;
@@ -827,6 +903,7 @@ impl Record {
     }
 
     fn to(&mut self, state: State, h: &mut dyn Hands) -> io::Result<()> {
+        self.had |= state == State::Taken;
         if let Some(a) = self.handoff.as_mut() {
             a.go(state)?;
         }
@@ -896,6 +973,7 @@ impl Record {
             Sent::Ticket(id) => {
                 if let Some(a) = self.handoff.as_mut() {
                     a.ticket = Some(id);
+                    a.sent_at = Some(h.now());
                 }
                 State::Queued
             }
@@ -935,7 +1013,7 @@ impl Record {
             tell: Tell::No,
         });
         let next = a.next.clone().unwrap_or_else(|| h.lead());
-        self.attempt(next);
+        self.attempt(next, h.now());
         h.save(self)
     }
 
@@ -1115,7 +1193,13 @@ impl Record {
             self.lead_asked(Some(now));
             h.save(self)?;
             match h.ask_lead(self) {
-                Sent::Ticket(_) | Sent::Unknown => {}
+                Sent::Ticket(ticket) => {
+                    if let Some(a) = self.handoff.as_mut() {
+                        a.lead_ticket = Some(ticket);
+                    }
+                    h.save(self)?;
+                }
+                Sent::Unknown => {}
                 Sent::NotDelivered => {
                     self.lead_asked(None);
                     h.save(self)?;
@@ -1144,6 +1228,7 @@ impl Record {
     fn lead_asked(&mut self, at: Option<u64>) {
         if let Some(a) = self.handoff.as_mut() {
             a.lead_asked = at;
+            a.lead_ticket = None;
         }
     }
 

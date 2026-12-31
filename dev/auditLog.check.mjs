@@ -31,12 +31,16 @@ try {
     await button.click();
   };
 
+  // The asserts on `rows` below call the mock's Marlow and Tamsin by their earlier names.
+  const earlier = (row) => row.replaceAll('Marlow', 'DROdio').replaceAll('Tamsin', 'Megan');
   for (const [query, shot] of [['', 'audit-log'], ['?audit=broken', 'audit-log-broken']]) {
     const { page, errors, facts } = await open(query);
     await openAudit(facts);
     const dialog = page.locator('.dialog .audit-log');
     await dialog.locator('.audit-row').first().waitFor({ timeout: 15000 });
-    const rows = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    const shown = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    assert.doesNotMatch(shown.join(' '), /DROdio|Megan/, 'the sample log shows made-up names');
+    const rows = shown.map(earlier);
     console.log(shot, rows);
     assert.equal(rows.length, 6);
     assert.match(rows[0], /Approved automatically: dragon is on YOLO/);
@@ -44,7 +48,9 @@ try {
     assert.match(rows[1], /Denied by DROdio/);
     assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by DROdio/);
-    assert.match(rows[4], /By Megan · Agent dragon \(DROdio's agent\) · Accountable: DROdio/);
+    assert.match(rows[4], /By Megan · Rdragon \(DROdio's agent\) · ADROdio/);
+    const letters = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('.audit-who .arci')].map((x) => x.textContent).join('')));
+    assert.deepEqual(letters, Array(6).fill('RA'), 'each entry marks its agent and its Accountable person');
     assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
     const alert = await dialog.locator('[role="alert"]').count();

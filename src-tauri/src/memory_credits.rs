@@ -51,7 +51,7 @@ fn request(
 ) -> Result<serde_json::Value, String> {
     // Reuse the credit reader's trusted-origin validation before obtaining a token.
     let url = crate::ai::endpoint_for(base, path)?;
-    let token = token().map_err(|_| UNAVAILABLE.to_string())?;
+    let token = token(base).map_err(|e| crate::relay::token_refusal(e, UNAVAILABLE))?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(if path.ends_with("/settle") {
             10
@@ -63,7 +63,13 @@ fn request(
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "operation": operation, "seconds": seconds }))
-        .map_err(|_| UNAVAILABLE.to_string())?;
+        .map_err(|e| {
+            if crate::ai::refused_for_email(e) {
+                crate::ai::VERIFY_EMAIL.to_string()
+            } else {
+                UNAVAILABLE.to_string()
+            }
+        })?;
     if response.status() != 200 {
         return Err(UNAVAILABLE.into());
     }
@@ -320,7 +326,7 @@ mod tests {
         );
         let funded = Funded {
             base: String::new(),
-            token: std::sync::Arc::new(|| Err("unused".into())),
+            token: std::sync::Arc::new(|_| Err("unused".into())),
             http: Http::new("test-only-credential".into()),
             allowance: Allowance {
                 operation: "unused".into(),
@@ -422,7 +428,7 @@ mod tests {
     }
 
     fn signed_in() -> Token {
-        std::sync::Arc::new(|| Ok("test-token".into()))
+        std::sync::Arc::new(|_| Ok("test-token".into()))
     }
 
     fn own_key_used(status: &'static str, body: &'static str) -> bool {
@@ -505,6 +511,21 @@ mod tests {
             credential(refused(), &on, || Err("Keychain read failed (-25293)".into())),
             Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read from the Keychain.") && !message.contains("-25293")
         ));
+    }
+
+    #[test]
+    fn an_account_with_no_verified_email_address_says_so() {
+        for (body, want) in [
+            (
+                r#"{"error":"verified_email_required"}"#,
+                crate::ai::VERIFY_EMAIL,
+            ),
+            (r#"{"error":"memory_unavailable"}"#, UNAVAILABLE),
+        ] {
+            let (base, _) = relay_answering("409 Conflict", body);
+            let funded = Funded::authorize_at(base, signed_in(), 10, &|| true);
+            assert!(matches!(funded, Err(message) if message == want));
+        }
     }
 
     #[test]

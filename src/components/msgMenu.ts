@@ -1,7 +1,7 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
 import { Ellipsis, Library, Trash2 } from "lucide";
 import { call } from "../app";
-import { button, focusKeyed, h } from "../dom";
+import { button, focusKeyed, h, pressKeepsFocus } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
@@ -27,6 +27,10 @@ export interface MessageMenuReference {
 export interface MessageMenuDelete {
   allowed: () => boolean;
   run: () => void;
+  /** Set when no agent has the message to answer. */
+  noAgent?: boolean;
+  /** What it says when it takes the message back rather than deleting it, and what that does. */
+  cancels?: { label: string; title: string };
 }
 
 export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
@@ -46,22 +50,23 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     copyId.setAttribute("role", "menuitem");
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
-  const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
   // A redraw that replaces the menu hands focus to the same control in the new one.
   const focusKey = reference && `msg-menu ${reference.inPanel ? "thread " : ""}${reference.key}`;
-  if (focusKey) focusKeyed(summary, focusKey);
+  const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
+  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
+  pressKeepsFocus(items);
+  if (focusKey) focusKeyed(summary, focusKey);
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
-    if (!menu.open) return;
+    if (!menu.open) return void again.delete(menu);
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
-        const del = button([icon(Trash2, 14), "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
+        const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = remove.cancels?.title ?? `Deletes this message for everyone in the project${remove.noAgent ? "" : ", and stops the agent answering it"}.`;
         items.prepend(del);
       }
       if (addToLibrary) {
@@ -75,6 +80,8 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (del && remove) del.hidden = !remove.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
     if (focusKey) for (const b of items.querySelectorAll<HTMLButtonElement>("button")) focusKeyed(b, `${focusKey} ${b.getAttribute("aria-label") ?? b.textContent}`, focusKey);
+    // From its button, focus goes in with the menu, unless a redraw opened it again.
+    if (!again.has(menu) && document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
@@ -92,9 +99,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   return menu;
 }
 
+/** The menus a redraw opened again, until they close. */
+const again = new WeakSet<HTMLDetailsElement>();
+
 /** Open the menu that a redraw put in an open one's place, filled in at once: the browser's own
  *  toggle event comes after the redraw has given focus back, when the item that had it isn't there yet. */
 export function openAgain(menu: HTMLDetailsElement) {
+  again.add(menu);
   menu.open = true;
   menu.dispatchEvent(new Event("toggle"));
 }
