@@ -1128,9 +1128,13 @@ function forgetBrowserRoom(room: string, why?: string | null, link?: string) {
     inAdd = false;
   }
   // Over another project it waits in the Join form, with its reason; a link already there stays.
-  if (link && !linkField().value.trim()) {
+  const waiting = linkField().value.trim();
+  if (link && !waiting) {
     linkField().value = link;
     joinError = why ?? null;
+  } else if (link && waiting !== link) {
+    const name = state.projects.find((p) => p.id === room)?.name ?? "the other project";
+    toast(`You haven't joined ${name}. Add your name to your account, then open its invite again.`);
   }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetCardDrafts(room);

@@ -350,4 +350,9 @@ it.each(["by link", "by email"])("leaves another project's waiting invite in the
   choice.click();
   expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link);
   expect(document.querySelector(".web-start-join .error")).toBeNull();
+  // A third invite finds the box taken: the person is told to open it again, as nothing keeps it.
+  const third = "c".repeat(32);
+  heard.get("guest-forgotten")!({ payload: { room: third, why: NAME_NEEDED, link: `https://relay-staging.yoke.is/join/${third}#k=fixture&i=three` } });
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link);
+  expect(document.querySelector(".toast")?.textContent).toContain("You haven't joined the other project. Add your name to your account, then open its invite again.");
 });
