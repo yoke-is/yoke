@@ -1,48 +1,157 @@
 {
-  "version": "0.1.44",
-  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
+  "version": "0.1.56",
+  "source": "ed839d5c0dd9c104dc57a8a82a0a48dd6a188ecc",
   "images": [
     {
-      "id": "task-layers",
-      "file": "task-layers.png",
-      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
       "steps": [
         {
-          "text": "The title has a line of its own, with what the task says under it.",
-          "x": 70.2,
-          "y": 9.7
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 31.6
         },
         {
-          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
-          "x": 88.7,
-          "y": 19.3
-        },
-        {
-          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
-          "x": 88.7,
-          "y": 51.2
-        },
-        {
-          "text": "The chat runs under both.",
-          "x": 58.4,
-          "y": 73.5
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 34,
+          "y": 55.4
         }
       ]
     },
     {
-      "id": "inbox-card",
-      "file": "inbox-card.png",
-      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "id": "search-filters",
+      "file": "search-filters.png",
+      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
       "steps": [
         {
-          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
-          "x": 26.3,
-          "y": 35
+          "text": "Combine these filters to narrow the loaded chat history.",
+          "x": 37.2,
+          "y": 10.6
         },
         {
-          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
-          "x": 20.2,
-          "y": 83.5
+          "text": "Search with words or use a modifier such as is:thread.",
+          "x": 40.2,
+          "y": 4.5
+        }
+      ]
+    },
+    {
+      "id": "project-without-agents",
+      "file": "project-without-agents.png",
+      "alt": "A new project without agents, ready for messages and inviting someone with agents",
+      "steps": [
+        {
+          "text": "Write to the people in the project without setting up agents.",
+          "x": 54.2,
+          "y": 77.5
+        },
+        {
+          "text": "Invite someone who can bring their own agents.",
+          "x": 90.3,
+          "y": 43.2
+        }
+      ]
+    },
+    {
+      "id": "support-inbox",
+      "file": "support-inbox.png",
+      "alt": "The Inbox lists support tickets, including an answer ready to open",
+      "steps": [
+        {
+          "text": "New support updates appear here.",
+          "x": 9.9,
+          "y": 40.4
+        },
+        {
+          "text": "Press a ticket to read it in your browser.",
+          "x": 52.1,
+          "y": 46.9
+        }
+      ]
+    },
+    {
+      "id": "ask-worked",
+      "file": "ask-worked.png",
+      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
+      "steps": [
+        {
+          "text": "Yoke asks once the work from your message is out.",
+          "x": 51.4,
+          "y": 49.9
+        },
+        {
+          "text": "Answer Works, or explain what is still wrong with Not yet.",
+          "x": 90.2,
+          "y": 49.9
+        }
+      ]
+    },
+    {
+      "id": "urgent-tasks",
+      "file": "urgent-tasks.png",
+      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
+      "steps": [
+        {
+          "text": "Each row says why this task was offered.",
+          "x": 50,
+          "y": 51.7
+        },
+        {
+          "text": "Nothing is lowered until you press this.",
+          "x": 11.8,
+          "y": 71
+        }
+      ]
+    },
+    {
+      "id": "sketch-group",
+      "file": "sketch-group.png",
+      "alt": "A sketch with a group selected and the individual recipients checked below it",
+      "steps": [
+        {
+          "text": "Pick a group to select its people.",
+          "x": 27,
+          "y": 79.7
+        },
+        {
+          "text": "Check who will get a DM, and untick anyone you like.",
+          "x": 50,
+          "y": 82.7
+        }
+      ]
+    },
+    {
+      "id": "viewer-channels",
+      "file": "viewer-channels.png",
+      "alt": "A Viewer reading a public channel, with Join available beside its name",
+      "steps": [
+        {
+          "text": "Choose a public channel to read its messages.",
+          "x": 24.5,
+          "y": 47.6
+        },
+        {
+          "text": "Viewers can join or leave a public channel.",
+          "x": 30.9,
+          "y": 47.5
+        }
+      ]
+    },
+    {
+      "id": "build-disk-space",
+      "file": "build-disk-space.png",
+      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
+      "steps": [
+        {
+          "text": "Cleanup runs only at the autonomy levels described here.",
+          "x": 47.2,
+          "y": 39.3
+        },
+        {
+          "text": "Check when build output was cleared and what was kept.",
+          "x": 50,
+          "y": 67
         }
       ]
     }

@@ -1,7 +1,7 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import { BASE, call, mockClerk, person, project, type Msg, type Someone } from "./projectFixture";
-import { connect, nodeKey, pair, upgrade, type Key } from "./nodeFixture";
+import { connect, holdVerify, kept, SIGN_IN_MS, nodeKey, pair, upgrade, type Key } from "./nodeFixture";
 import { dataConnecting, dataName, PART_BYTES, RECHECK_MS, type NodeData, type NodeDataEnv } from "../src/nodeData";
 
 beforeEach(mockClerk);
@@ -156,16 +156,38 @@ it("keeps a data connection whose key is still accepted when it checks again", a
   expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
 });
 
-it("wakes for the earliest sign-in deadline, not the latest", async () => {
+it("closes a connection that never signs in, having stored nothing, and keeps one that did", async () => {
   const ana = await person("ana");
-  const { node } = await paired(ana);
-  const alarm = () => runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
-  await unanswered(ana.user, node);
-  const first = await alarm();
-  expect(first).not.toBeNull();
-  await scheduler.wait(20);
-  await unanswered(ana.user, node);
-  expect(await alarm()).toBe(first);
+  const { k, node } = await paired(ana);
+  // Of someone else's making: this node's id under a person who has none.
+  const stranger = await unanswered("user_nobody", node);
+  expect(await kept(dataObject("user_nobody", node))).toEqual({ tables: [], alarm: null });
+  const conn = await data(ana.user, node, k);
+  await conn.until("hello");
+  expect(await stranger.closed).toBe(4001);
+  expect(await kept(dataObject("user_nobody", node))).toEqual({ tables: [], alarm: null });
+  await scheduler.wait(SIGN_IN_MS);
+  conn.ws.send(new Uint8Array(10));
+  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
+});
+
+it("isn't let in with a key revoked while its signature was being checked", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  const message = dataConnecting(BASE, ana.user, node, "nonce");
+  const sig = await k.sign(message);
+  const hub = env.NODES.get(env.NODES.idFromName(ana.user));
+  expect(await hub.admits(node, message, sig)).toBe(true);
+  const held = holdVerify();
+  try {
+    const admitted = hub.admits(node, message, sig);
+    await held.asked();
+    expect((await call(ana, "DELETE", `/api/nodes/${node}`)).status).toBe(200);
+    held.release();
+    expect(await admitted).toBe(false);
+  } finally {
+    held.release();
+  }
 });
 
 it("refuses a user id too long to be one before it reaches a Durable Object", async () => {
