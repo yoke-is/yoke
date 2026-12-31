@@ -1428,8 +1428,17 @@ impl KitchenBridge {
         self.no_guest()?;
         // No address is tried after one where the script started: it would run twice.
         let mut attempt = |address: &str, alias: Option<&str>, timeout: Duration| {
-            let mut out = attempt(address, alias, timeout)?;
             let mark = format!("{SCRIPT_STARTED}\n");
+            let mut out = attempt(address, alias, timeout).map_err(|e| match e {
+                // Its words end with what was on stderr, trimmed, so the marker's line end can be gone.
+                BridgeError::Timeout(said) => {
+                    let said = said.replacen(&mark, "", 1);
+                    let bare = said.strip_suffix(SCRIPT_STARTED).map(str::trim_end);
+                    let bare = bare.map(|s| s.strip_suffix(':').unwrap_or(s).to_string());
+                    BridgeError::Timeout(bare.unwrap_or(said))
+                }
+                e => e,
+            })?;
             if let Some((before, after)) = out.stderr.split_once(&mark) {
                 out.stderr = format!("{before}{after}");
                 if out.code == Some(SSH_UNREACHABLE) {
@@ -6422,6 +6431,39 @@ exec /bin/sh -s
         let (runs, out) = run(&rig, "true");
         assert_eq!(runs, "ran\n");
         assert!(out.is_ok(), "{out:?}");
+    }
+
+    #[test]
+    fn a_call_that_timed_out_after_its_script_started_says_so_without_the_marker() {
+        let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+        let short = Duration::from_secs(3);
+        let out = rig.bridge.ssh("mini", "sleep 20\n", short).map(|_| ());
+        let Err(BridgeError::Timeout(said)) = out else {
+            panic!("{out:?}")
+        };
+        // How many seconds it had left differs from run to run.
+        let after = said.strip_prefix("mini.tail1.ts.net: timed out after ");
+        let secs = after.and_then(|s| s.strip_suffix('s'));
+        assert!(secs.is_some_and(|s| s.parse::<u64>().is_ok()), "{said}");
+        for (stderr, said) in [
+            ("", ""),
+            ("yoke-bridge-script-started\n", ""),
+            ("yoke-bridge-script-started\nbd: locked\n", ": bd: locked"),
+            ("motd\nyoke-bridge-script-started\n", ": motd"),
+            (
+                "motd\nyoke-bridge-script-started\nbd: locked\n",
+                ": motd\nbd: locked",
+            ),
+        ] {
+            let out = rig.bridge.ssh_resolving("mini", short, &mut |_, _, _| {
+                let (after, stderr) = (short, stderr.into());
+                Err(exec_error("mini", ExecError::Timeout { after, stderr }))
+            });
+            let Err(BridgeError::Timeout(out)) = out else {
+                panic!("{stderr}: {out:?}")
+            };
+            assert_eq!(out, format!("mini: timed out after 3s{said}"));
+        }
     }
 
     #[test]
