@@ -9,6 +9,7 @@ mod activity;
 pub mod adapters;
 mod addressed;
 pub mod agent_autonomy;
+pub mod agent_mac;
 pub mod agent_models;
 mod agent_restart;
 pub mod agent_sessions;
