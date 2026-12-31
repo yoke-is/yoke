@@ -2,7 +2,7 @@
 // its root as `data-yoke-context` (JSON), so a selection over the window can
 // tell the chief of staff what was selected without reading pixels.
 
-import { kitchenLabel, type AgentState, type Project } from "./logic";
+import { kitchenLabel, withoutAgents, type AgentState, type Project } from "./logic";
 
 export type View = "chat" | "live" | "board" | "library" | "memory" | "deploy" | "shipped" | "catchup";
 
@@ -27,7 +27,7 @@ export function projectContext(p: Project, selected: boolean): YokeContext {
     id: p.id,
     name: p.name,
     host: p.kitchen.host,
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     folder: p.folder,
     selected,
   };
