@@ -1681,6 +1681,10 @@ describe("removing a channel from its settings", () => {
       back.click();
       await flush();
       expect([...ran("channel_people"), ...ran("channel_agents")]).toEqual([]);
+      // Nor does the save start and say it was refused.
+      drawBoth();
+      expect(find(".channel-settings-save")!.textContent).toBe("Save");
+      expect(document.querySelector(".channel-settings-panel .channel-error")).toBeNull();
       held.answer();
       await flush();
     } finally {
@@ -2014,6 +2018,175 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_remove")).toEqual([]);
     expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("The server can't be reached.");
     expect(remove()!.disabled).toBe(false);
+  });
+
+  /** `cmd` answers as `how` does, given what it would have, until the returned function is called. */
+  const answering = (cmd: string, how: (said: () => Promise<unknown>) => unknown) => {
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (c, a) => (c === cmd ? how(() => real(c, a)) : real(c, a)));
+    return () => void app.call.mockImplementation(real);
+  };
+  const notes = () => [...document.querySelectorAll(".channel-removed")].map((l) => l.textContent);
+  const lost = { kind: "maybe_made", message: "Yoke couldn't check whether the change was made." };
+
+  it("says who a private channel came back without, until another channel is chosen", async () => {
+    await start();
+    await press(remove());
+    const done = answering("channel_add", async (said) => ({ ...(await said() as object), left: ["Rio", "Eve"] }));
+    try {
+      await press(undo());
+    } finally {
+      done();
+    }
+    expect(shown()).toContain("ideas");
+    expect(notes()).toEqual(["ideas is back without Rio and Eve, who left the project."]);
+    expect(document.querySelector(".channel-error")).toBeNull();
+    panel.choose("p", launch.id);
+    drawBoth();
+    expect(notes()).toEqual([]);
+  });
+
+  it("offers Undo of a removal whose answer was lost only once the channel is seen gone", async () => {
+    await start();
+    const done = answering("channel_remove", async () => { throw lost; });
+    try {
+      await press(remove());
+    } finally {
+      done();
+    }
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe(lost.message);
+    expect(undo()).toBeNull();
+    saved = { ...saved, channels: [general, launch] };
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect(notes()).toEqual(["Removed ideas. Undo"]);
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m1"], back: {} }]);
+  });
+
+  it("offers no Undo of a removal that was refused, once someone else removes the channel", async () => {
+    await start();
+    const done = answering("channel_remove", async () => { throw { kind: "refused", message: "No." }; });
+    try {
+      await press(remove());
+    } finally {
+      done();
+    }
+    saved = { ...saved, channels: [general, launch] };
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    expect(notes()).toEqual([]);
+  });
+
+  it("offers Undo of a settings change whose answer was lost, back to what the channel had", async () => {
+    await start();
+    set(".channel-every", true);
+    const done = answering("channel_agents", async () => { throw lost; });
+    try {
+      await press(find(".channel-settings-save"));
+    } finally {
+      done();
+    }
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe(lost.message);
+    app.call.mockClear();
+    await press(find(".channel-agents-undo"));
+    expect(ran("channel_agents")).toEqual([{ id: "p", channel: ideas.id, agents: ["ana"] }]);
+  });
+
+  it("sets a change back once however often Undo change is pressed", async () => {
+    await start();
+    set(".channel-every", true);
+    await saveAndReopen();
+    app.call.mockClear();
+    const held = hold("channel_agents");
+    try {
+      const b = find(".channel-agents-undo")!;
+      b.click();
+      b.click();
+      await flush();
+      expect(ran("channel_agents")).toHaveLength(1);
+      held.answer();
+      await flush();
+    } finally {
+      held.real();
+    }
+  });
+
+  it("still says why an Undo was refused when a save closes the settings after it", async () => {
+    await start();
+    set(".channel-every", true);
+    await saveAndReopen();
+    // The Undo is refused only once the save that was pressed after it is under way.
+    let refuse = () => {};
+    let first = true;
+    const agents = answering("channel_agents", async (said) => {
+      if (!first) return said();
+      first = false;
+      await new Promise<void>((go) => { refuse = go; });
+      throw { kind: "refused", message: "No connection." };
+    });
+    const people = hold("channel_people");
+    try {
+      find(".channel-agents-undo")!.click();
+      find(".channel-access-public")!.click();
+      drawBoth();
+      find(".channel-settings-save")!.click();
+      await flush();
+      refuse();
+      await flush();
+      people.answer();
+      await flush();
+    } finally {
+      people.real();
+      agents();
+    }
+    drawBoth();
+    expect(find(".channel-settings-panel")).toBeNull();
+    expect(document.querySelector(".channel-error")?.textContent).toBe("ideas: No connection.");
+  });
+
+  it("leaves another channel's open settings, and what was chosen there, when Undo adds one back", async () => {
+    await start();
+    await press(remove());
+    panel.openChannelSettings("p", launch.id);
+    drawBoth();
+    find(".channel-access-private")!.click();
+    drawBoth();
+    await press(undo());
+    expect(shown()).toContain("ideas");
+    expect(find(".channel-settings-panel")?.getAttribute("aria-label")).toBe("launch settings");
+    expect(find(".channel-access-private")!.getAttribute("aria-pressed")).toBe("true");
+    expect(panel.currentChannel("p")).toBe(launch.id);
+  });
+
+  it("reads the channels again when a change is answered during a read, even with an answer it can't read", async () => {
+    await start();
+    // Pressed only once the read below has begun, which still has the channel.
+    const before = saved;
+    let answer = () => {};
+    let reads = 0;
+    const list = answering("channels_list", async (said) => {
+      if (reads++) return said();
+      await new Promise<void>((go) => { answer = go; });
+      return before;
+    });
+    const unread = answering("channel_remove", async (said) => ({ removed: (await said() as { removed: unknown }).removed }));
+    try {
+      told({ payload: "p" });
+      await flush();
+      remove()!.click();
+      await flush();
+      answer();
+      await flush();
+    } finally {
+      unread();
+      list();
+    }
+    drawBoth();
+    expect(reads).toBe(2);
+    expect(shown()).toEqual(["General", "launch"]);
   });
 
   it("adds it back once however often Undo is pressed", async () => {

@@ -71,6 +71,9 @@ pub enum BridgeError {
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
     /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
+    /// A project's server was asked for a change and it can't be told whether it was made; worded
+    /// for the person.
+    MaybeMade(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -84,7 +87,9 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Invalid(d) => write!(f, "{d}"),
             BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
-            BridgeError::Refused(d) | BridgeError::Changed(d) => write!(f, "{d}"),
+            BridgeError::Refused(d) | BridgeError::Changed(d) | BridgeError::MaybeMade(d) => {
+                write!(f, "{d}")
+            }
             BridgeError::Unconfirmed(d) => write!(f, "not confirmed: {d}"),
         }
     }

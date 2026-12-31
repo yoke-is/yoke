@@ -3936,8 +3936,9 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
-/// Runs `change` on a channel of project `id` with the project's server, when it moved to one, and
-/// the host's name. The window reads the channels again when a change that failed left them changed.
+/// Runs `change` on a channel of project `id`, or a read of them that may settle one, with the
+/// project's server, when it moved to one, and the host's name. The window reads the channels again
+/// when a change that failed left them changed.
 async fn change_channel<T: Send + 'static>(
     app: tauri::AppHandle,
     b: &State<'_, Bridge>,
@@ -3971,7 +3972,8 @@ struct Back {
 }
 
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
-/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that.
+/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that: `left` then
+/// names those it was for who have left the project, whom it comes back without.
 #[tauri::command]
 async fn channel_add(
     app: tauri::AppHandle,
@@ -3983,8 +3985,12 @@ async fn channel_add(
     back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (channel, view) = match back {
-            None => project_channels::add(dir, id, server, &name, agents, people, by)?,
+        let (channel, view, left) = match back {
+            None => {
+                let (channel, view) =
+                    project_channels::add(dir, id, server, &name, agents, people, by)?;
+                (channel, view, Vec::new())
+            }
             Some(Back { joined }) => {
                 let was = channels::Channel {
                     id: String::new(),
@@ -3997,7 +4003,7 @@ async fn channel_add(
                 project_channels::put_back(dir, id, server, was, by)?
             }
         };
-        Ok(serde_json::json!({ "channel": channel, "view": view }))
+        Ok(serde_json::json!({ "channel": channel, "view": view, "left": left }))
     })
     .await
 }
@@ -4077,16 +4083,14 @@ async fn channel_remove(
 /// `channels_list`, asking the project's server first when it moved to one: the window reads a
 /// `channel` this way before removing it, so Undo adds back what was removed.
 #[tauri::command]
-async fn channels_latest(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
-    blocking(&b, move |b| {
-        let dir = b.store().dir();
-        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
-        Ok(project_channels::latest(
-            dir,
-            &id,
-            server.as_deref(),
-            &channel,
-        )?)
+async fn channels_latest(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+) -> R<channels::View> {
+    change_channel(app, &b, id, move |dir, id, server, _| {
+        project_channels::latest(dir, id, server, &channel)
     })
     .await
 }

@@ -1,6 +1,7 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
 // them (`GuestView.channels`), and can't change them, only join and leave the public ones.
+import { andList } from "../addAgent";
 import { settingsUnderTask } from "../settingsFront";
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
@@ -114,6 +115,11 @@ const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
+/** Said once a removed private channel is back without some of its people, until another channel is chosen. */
+const backWithout = new Map<string, string>();
+/** Whether the project's server was asked for the change and may have made it: its answer was lost, and
+ *  its channels couldn't be read after. */
+const maybeMade = (e: unknown) => (e as UiError | null)?.kind === "maybe_made";
 
 /** Each joined project's channels, worked out once per answer from the backend. */
 const guests = new Map<string, { of: GuestView; shared: ReturnType<typeof guestChannels> }>();
@@ -495,6 +501,7 @@ export function showChannel(project: string, channel: string) {
 export function choose(project: string, channel: string, words = project) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
+  backWithout.delete(project);
   chosen.set(project, channel);
   if (written.has(words) || (words === project && unplaced.attached(project))) written.set(words, [channel]);
   if (words === project) unplaced.place(project, channel);
@@ -561,8 +568,10 @@ async function removeChannel(project: string, channel: Channel) {
   if (inUse(channel.id)) return;
   goingOut.add(channel.id);
   problems.delete(project);
+  backWithout.delete(project);
   if (settings) delete settings.error;
   render();
+  let last = channel;
   try {
     // From its server when the project moved to one: another Owner may have changed who is in it.
     const latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
@@ -573,6 +582,7 @@ async function removeChannel(project: string, channel: Channel) {
       problems.set(project, `${channel.name} was already removed.`);
       return;
     }
+    last = now ?? channel;
     const answer = await call<{ removed: Channel }>("channel_remove", { id: project, channel: channel.id });
     // As it was when it was removed: someone else may have changed it since the button was drawn.
     keepRemoved(project, answer.removed);
@@ -580,6 +590,8 @@ async function removeChannel(project: string, channel: Channel) {
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
+    // Its Undo shows once a read finds the channel gone.
+    if (maybeMade(e)) keepRemoved(project, last);
     const why = (e as UiError | null)?.message ?? "Couldn't remove it.";
     if (settings?.project === project && settings.channel === channel.id) settings.error = why;
     else problems.set(project, `${channel.name}: ${why}`);
@@ -594,13 +606,16 @@ async function removeChannel(project: string, channel: Channel) {
 async function putBack(project: string, was: Channel) {
   if (!removed.get(project)?.includes(was)) return;
   problems.delete(project);
+  backWithout.delete(project);
   forgetRemoved(project, was);
   render();
   try {
-    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
+    const r = await call<{ channel: Channel; view: unknown; left?: string[] }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
     settle(project, readChannels(r.view));
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
-    moveTo(project, r.channel.id);
+    if (r.left?.length) backWithout.set(project, `${was.name} is back without ${andList(r.left)}, who left the project.`);
+    // Moving there closes another channel's settings, with what was chosen in them and not saved.
+    if (settings?.project !== project) moveTo(project, r.channel.id);
   } catch (e) {
     keepRemoved(project, was);
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't add it back.");
@@ -643,6 +658,10 @@ export async function renameThread(project: string, root: string, name: string):
 /** The same choice: both every one, or the same ids in any order. */
 const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
 
+/** Whether changing `part` from `before` to `list` made a channel private on the project's server, where
+ *  it stays so: there is no way back to offer. */
+const staysPrivate = (project: string, part: Part, before: string[] | null, list: string[] | null) => part === "people" && !before && !!list && moved(project);
+
 /** Make `channel` hold the agents, or be for the people, in `list` (every one when null). A save's
  *  change goes `into` its others, which it offers as one Undo once it has finished, and a refusal is
  *  the save's to show. With no `into` it sets back the last change, which has no Undo of its own. */
@@ -658,11 +677,10 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   try {
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => change(channel, -1));
     settle(project, readChannels(r.view));
-    // Made private on the project's server, it stays so: there is no way back to offer.
-    const stays = part === "people" && !r.before && !!list && moved(project);
-    if (stays) changed.delete(project);
+    if (staysPrivate(project, part, r.before ?? null, list)) changed.delete(project);
     else into?.parts.push({ part, before: r.before ?? null });
   } catch (e) {
+    if (maybeMade(e) && !staysPrivate(project, part, now, list)) into?.parts.push({ part, before: now });
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
     if (into) return why;
     refused(project, channel, why);
@@ -676,18 +694,25 @@ async function setPart(project: string, channel: string, part: Part, list: strin
 /** Set back each part of the project's last change, the latest first. One that is refused keeps its
  *  Undo, with the parts before it. */
 async function undoChange(project: string, last: Change) {
+  if (undoing.has(last)) return;
+  undoing.add(last);
   delete settings?.error;
-  for (let i = last.parts.length - 1; i >= 0; i--) {
-    const { part, before } = last.parts[i];
-    if (await setPart(project, last.channel, part, before)) {
-      last.parts.splice(i + 1);
-      render();
-      return;
+  try {
+    for (let i = last.parts.length - 1; i >= 0; i--) {
+      const { part, before } = last.parts[i];
+      if (await setPart(project, last.channel, part, before)) {
+        last.parts.splice(i + 1);
+        return;
+      }
     }
+    if (changed.get(project) === last) changed.delete(project);
+  } finally {
+    undoing.delete(last);
+    render();
   }
-  if (changed.get(project) === last) changed.delete(project);
-  render();
 }
+/** The changes being set back now. */
+const undoing = new Set<Change>();
 
 /** The joins and leaves the host's app hasn't answered yet, as `project/channel`. */
 const joining = new Set<string>();
@@ -815,6 +840,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
     dmSection(p.id),
     ...section(false),
+    backWithout.has(p.id) ? h("p", { class: "channel-removed", role: "status" }, backWithout.get(p.id)!) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
   nav.addEventListener("wheel", turnSideways, { passive: false });
@@ -1055,7 +1081,11 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
         if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
-      if (settings === now) shutSettings();
+      if (settings === now) {
+        // An Undo refused meanwhile was said in the panel.
+        if (now.error) problems.set(p.id, `${channel.name}: ${now.error}`);
+        shutSettings();
+      }
     } catch (e) {
       console.warn("channel settings save failed", e);
       fail("Couldn't save the channel's settings.");
