@@ -7,12 +7,21 @@ use crate::store::{Project, LOCAL};
 use std::io::ErrorKind;
 use std::time::Duration;
 
+// Why a message didn't go, in Yoke's own words: nothing here quotes the other Mac, so the sending
+// agent can be told each of them (`undelivered_why` in `chat/agent.rs`).
+pub(crate) const STOPPED: &str = "Yoke is stopped. The message was not delivered.";
+pub(crate) const UNKNOWN_PROMPT: &str =
+    "The remote agent is blocked and its prompt is not recognized. Message not delivered.";
+pub(crate) const NEEDS_REVIEW: &str =
+    "The remote choice needs your review. Nothing was pressed or delivered.";
+pub(crate) const PROMPT_CHANGED: &str =
+    "The remote prompt changed. Nothing was pressed or delivered.";
+pub(crate) const PROMPT_STAYED: &str = "The remote prompt did not clear. Message not delivered.";
+
 pub(crate) fn running(b: &KitchenBridge) -> Result<()> {
     match std::fs::metadata(b.store().dir().join(crate::stop::FILE)) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        _ => Err(BridgeError::Invalid(
-            "Yoke is stopped. The message was not delivered.".into(),
-        )),
+        _ => Err(BridgeError::Invalid(STOPPED.into())),
     }
 }
 
@@ -85,6 +94,16 @@ fn refusal(p: &crate::asks::Prompt) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Whether `cook` is on another Mac and stopped at a prompt, where a message to it would have
+/// [`prepare`] press or say something. An error when its screen can't be read. Presses nothing itself.
+pub(crate) fn at_prompt(b: &KitchenBridge, p: &Project, cook: &str) -> Result<bool> {
+    if p.kitchen.host == LOCAL {
+        return Ok(false);
+    }
+    let screen = crate::agents::peek(b, p, cook, false)?;
+    Ok(screen.state == "blocked" || crate::asks::prompt(&screen.lines).is_some())
+}
+
 /// Returns true only when a prompt was actually declined and then disappeared.
 /// A changed prompt, an unreadable screen or a failed keypress prevents delivery.
 pub(crate) fn prepare(
@@ -101,14 +120,12 @@ pub(crate) fn prepare(
     let screen = crate::agents::peek(b, p, cook, false)?;
     let Some(prompt) = crate::asks::prompt(&screen.lines) else {
         if screen.state == "blocked" {
-            return Err(BridgeError::Invalid("The remote agent is blocked and its prompt is not recognized. Message not delivered.".into()));
+            return Err(BridgeError::Invalid(UNKNOWN_PROMPT.into()));
         }
         return Ok(false);
     };
     let Some(deny) = refusal(&prompt) else {
-        return Err(BridgeError::Invalid(
-            "The remote choice needs your review. Nothing was pressed or delivered.".into(),
-        ));
+        return Err(BridgeError::Invalid(NEEDS_REVIEW.into()));
     };
     note(
         threads,
@@ -118,10 +135,8 @@ pub(crate) fn prepare(
         "Remote agent is waiting on a permission prompt. Checking the refusal option.",
     )?;
     let current = crate::agents::peek(b, p, cook, false)?;
-    if crate::asks::prompt(&current.lines).as_ref() != Some(&prompt) {
-        return Err(BridgeError::Invalid(
-            "The remote prompt changed. Nothing was pressed or delivered.".into(),
-        ));
+    if !crate::asks::prompt(&current.lines).is_some_and(|now| prompt.is_still(&now)) {
+        return Err(BridgeError::Invalid(PROMPT_CHANGED.into()));
     }
     running(b)?;
     let k = b.kitchen_of(p)?;
@@ -156,7 +171,5 @@ pub(crate) fn prepare(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(BridgeError::Invalid(
-        "The remote prompt did not clear. Message not delivered.".into(),
-    ))
+    Err(BridgeError::Invalid(PROMPT_STAYED.into()))
 }

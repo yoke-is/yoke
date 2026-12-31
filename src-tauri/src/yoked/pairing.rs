@@ -38,6 +38,10 @@ pub struct Paired {
     pub server: String,
     pub user: String,
     pub node: String,
+    /// Made anew by each `node.paired`, so pairing again with the same server is told from the
+    /// pairing before. Not signed: changing it only makes the node connect and send output again.
+    #[serde(default)]
+    pub id: String,
 }
 
 impl Paired {
@@ -61,6 +65,16 @@ impl Paired {
         serde_json::from_str::<Paired>(&text)
             .ok()
             .filter(|p| p.check().is_ok())
+    }
+
+    /// Whether this Mac's node keeps a pairing, read without the node: `None` when the file is
+    /// there but can't be read. Like [`Paired::unverified`], it proves nothing to send a token on.
+    pub fn kept(dir: &Path) -> Option<bool> {
+        match std::fs::metadata(Paired::path(dir)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+            Ok(_) => Paired::unverified(dir).map(|_| true),
+        }
     }
 
     /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
@@ -238,7 +252,7 @@ pub fn pair(
     }
     let hardware = hardware()?;
     confirm.confirm(&format!(
-        "pair this Mac with your Yoke account on {host}, so it can run your agents"
+        "pair this Mac with your Yoke account on {host}, so it receives the projects it hosts there and can send its agents' output and which tasks they're on"
     ))?;
     let machine = machine_id(&hardware, user);
     let sig = key.sign(&pairing(user, nonce, &machine, key.public()));
@@ -276,10 +290,15 @@ pub fn paired(
     if p.node != key.id() {
         return Err("that node id isn't this node's key".into());
     }
+    p.id = ulid::Ulid::new().to_string();
     p.save(dir, key)
         .map_err(|e| format!("couldn't save the pairing: {e}"))?;
     Ok(p)
 }
+
+/// What Unpair says when this Mac's node is paired with someone else's account.
+pub const PAIRED_TO_ANOTHER: &str =
+    "This Mac is paired with another Yoke account. Sign in with that account to unpair it.";
 
 /// `node.unpaired`: forget the server; the connection closes.
 pub fn unpaired(dir: &Path) -> Result<(), String> {
@@ -341,6 +360,17 @@ mod tests {
         // Each pairing asks again: one confirm never stands for the next.
         pair(&key, &yes, &uuid, &p).unwrap();
         assert_eq!(yes.asked(), 2);
+    }
+
+    #[test]
+    fn a_kept_pairing_is_yes_no_or_cant_tell() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Paired::kept(dir.path()), Some(false));
+        let saved = r#"{"server":"https://yoke.is","user":"user_abc","node":"n-0123456789abcdef"}"#;
+        std::fs::write(Paired::path(dir.path()), saved).unwrap();
+        assert_eq!(Paired::kept(dir.path()), Some(true));
+        std::fs::write(Paired::path(dir.path()), "{").unwrap();
+        assert_eq!(Paired::kept(dir.path()), None);
     }
 
     #[test]

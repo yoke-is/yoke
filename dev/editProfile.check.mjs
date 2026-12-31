@@ -2,8 +2,8 @@
 // the name and photo a person sets show in their account row, and people's photos show in the
 // project header, on the card of someone waiting to join, in the Share dialog, on the People page
 // and in an Owner guest's list. A guest sees the host's name and photo in that list and on the
-// host's messages. A phone's sideways picture comes out upright, square and without the rest of
-// its file.
+// host's messages, and the initial of someone with no photo on theirs. A phone's sideways picture
+// comes out upright, square and without the rest of its file.
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
@@ -42,7 +42,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
         configurable: true,
         get: () => real && (async (cmd, ...rest) => {
           const got = await real(cmd, ...rest);
-          return cmd === 'auth_person' && got ? { ...got, name: '', email: 'drodio@example.com' } : got;
+          return cmd === 'auth_person' && got ? { ...got, name: '', email: 'marlow@example.com' } : got;
         }),
         set: (f) => { real = f; },
       });
@@ -77,7 +77,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     };
 
     await open('signedin=1&noname=1&members=5');
-    assert.equal(await row.textContent(), 'Ddrodio');
+    assert.equal(await row.textContent(), 'Mmarlow');
     const header = page.locator('.app-bar .member-avatars');
     await header.waitFor();
     const waiting = page.locator('.agent-prompt').filter({ hasText: 'Wren Ito is waiting to join' });
@@ -97,7 +97,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await dialog.waitFor();
       await menu.waitFor({ state: 'detached' });
       const name = dialog.getByRole('textbox', { name: 'Name' });
-      assert.equal(await name.inputValue(), 'drodio');
+      assert.equal(await name.inputValue(), 'marlow');
       assert.equal(await name.evaluate((el) => el === document.activeElement), true, 'the name is ready to type over');
       assert.equal(await dialog.getByRole('button', { name: 'Remove photo' }).count(), 0);
       await shot('3-dialog');
@@ -134,7 +134,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(!made.file.includes(PLACE), 'what the phone wrote beside the picture stays here');
       assert.ok(made.file.length < 1024 * 1024);
 
-      await name.fill('DROdio');
+      await name.fill('Marlow');
       const portrait = await page.evaluate(() => {
         const c = document.createElement('canvas');
         c.width = 900; c.height = 600;
@@ -149,14 +149,14 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       const last = await face.getAttribute('src');
       await file.setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(portrait, 'base64') });
       await page.waitForFunction((src) => { const f = document.querySelector('.edit-profile .avatar > .face'); return f && f.src !== src; }, last);
-      assert.equal(await name.inputValue(), 'DROdio', 'choosing a picture keeps what is typed');
+      assert.equal(await name.inputValue(), 'Marlow', 'choosing a picture keeps what is typed');
       await shot('4-dialog-filled');
       // Nothing is saved until Save.
-      assert.equal(await row.textContent(), 'Ddrodio');
+      assert.equal(await row.textContent(), 'Mmarlow');
       await name.press('Enter');
       await dialog.getByRole('button', { name: 'Saving…' }).waitFor();
       await dialog.waitFor({ state: 'detached' });
-      assert.equal(await row.textContent(), 'DROdio');
+      assert.equal(await row.textContent(), 'Marlow');
       await row.locator('.face').waitFor();
       assert.equal(await row.evaluate((el) => el === document.activeElement), true, 'focus goes back to the row');
       await shot('5-window-saved');
@@ -174,7 +174,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await dialog.getByRole('button', { name: 'Remove photo' }).click();
       await dialog.getByRole('button', { name: 'Save' }).click();
       await dialog.waitFor({ state: 'detached' });
-      assert.equal(await row.textContent(), 'DDROdio');
+      assert.equal(await row.textContent(), 'MMarlow');
     } else {
       await page.keyboard.press('Escape');
     }
@@ -205,6 +205,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([
         ...said('01MSGHOST', 0, 'Can we ship the new invite email today?', { name: 'Dan Rodio', role: 'host' }, 'Yes. It passed review, and goes out with the next release.'),
         ...said('01MSGANA', 8, 'Please add the German version too.', { id: 'user_ana', name: 'Ana', role: 'guest' }, 'Added. It is in the same release.'),
+        ...said('01MSGKIM', 16, 'Is the French one next?', { id: 'user_kim', name: 'Kim Lee', role: 'guest' }, 'Yes, next week.'),
       ]));
     });
     await open('signedin=1&mode=guest&access=owner');
@@ -213,14 +214,31 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     const facts = page.locator('.facts');
     if (!before) {
       await round(facts, 2);
-      assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner · runs this project$/);
+      assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /Marlow · Owner · runs this project$/);
       const hosts = page.locator('.thread [data-msg="01MSGHOST"] .who');
-      assert.match(await hosts.textContent(), /^DROdioowner, /);
+      assert.match(await hosts.textContent(), /^Marlowowner, /);
       await round(hosts, 1);
-      assert.equal(await page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar').count(), 0);
+      // Ana has no photo, so her message carries her initial.
+      const ana = page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar');
+      assert.deepEqual(await ana.allTextContents(), ['A']);
+      assert.equal(await ana.locator('.face').count(), 0);
     }
     await shot('9-owner-guest', facts);
     await shot('10-guest-chat', page.locator('main.chat'));
+
+    // Another invited person's photo is on their messages for an Owner, who is given the project's
+    // people, without opening that list; a Collaborator isn't, so sees their initials.
+    const kims = page.locator('.thread [data-msg="01MSGKIM"] .who .member-avatar');
+    await open('signedin=1&mode=guest&access=owner');
+    await kims.waitFor();
+    if (!before) await kims.locator('.face').waitFor();
+    await shot('11-owner-guest-chat', page.locator('main.chat'));
+    await open('signedin=1&mode=guest&access=collaborator');
+    await kims.waitFor();
+    await page.waitForTimeout(1500); // Longer than the mock takes to give an Owner the list and photo.
+    assert.equal(await kims.textContent(), 'KL');
+    assert.equal(await kims.locator('.face').count(), 0);
+    await shot('12-collaborator-guest-chat', page.locator('main.chat'));
 
     assert.deepEqual(errors, []);
     console.log(`${engine} (${tag}): OK`);

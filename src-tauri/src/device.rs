@@ -296,6 +296,16 @@ pub struct CounterBody {
     pub host: String,
 }
 
+impl CounterBody {
+    /// The device it adds to a chain, by member and device id.
+    pub(crate) fn added(&self) -> Option<(String, String)> {
+        match &self.counted {
+            Counted::Add { device, .. } => Some((self.member.clone(), device.id())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Countersign {
     pub body: CounterBody,
@@ -310,6 +320,32 @@ fn sign_countersign(host: &DeviceKey, body: CounterBody) -> Countersign {
 }
 
 impl Countersign {
+    fn unsigned(body: CounterBody) -> Countersign {
+        Countersign {
+            body,
+            sig: String::new(),
+        }
+    }
+
+    pub(crate) fn is_signed(&self) -> bool {
+        !self.sig.is_empty()
+    }
+
+    /// An addition as the relay's `/chain` takes it from the host: the added device's row, with
+    /// this countersignature's body, base64url of its JSON, as its statement. None for anything
+    /// else, which `/chain` has no row for.
+    pub fn wire(&self) -> Option<serde_json::Value> {
+        let (member, device) = self.body.added()?;
+        Some(serde_json::json!({
+            "member": member,
+            "device": device,
+            "statement": B64.encode(Countersign::bytes(&self.body)),
+            "signature": self.sig,
+            "signer": self.body.host,
+            "revoked": null,
+        }))
+    }
+
     fn bytes(b: &CounterBody) -> Vec<u8> {
         serde_json::to_vec(b).expect("a countersignature serializes")
     }
@@ -337,8 +373,8 @@ pub enum Refusal {
     NotPending,
     /// A key that doesn't decode, which no device has.
     BadKey,
-    /// The host declined this revocation; delivered again, it changes nothing.
-    Declined,
+    /// The host countersigned it before, and a later change to a device it names took its place.
+    Settled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +406,15 @@ struct Pending {
 struct Logged {
     statement: Option<String>,
     counted: Counted,
+    /// Its countersignature's number, in the room's current generation.
+    #[serde(default)]
+    number: u64,
+}
+
+impl Logged {
+    fn revokes(&self, id: &str) -> bool {
+        matches!(&self.counted, Counted::Revoke { revoked, .. } if revoked.iter().any(|r| r == id))
+    }
 }
 
 /// One member's chain in a room, as the host's room file keeps it.
@@ -378,34 +423,12 @@ pub struct MemberChain {
     pub chain: String,
     pub devices: BTreeMap<String, Record>,
     pending: Vec<Pending>,
-    /// Revocations the host declined, by hash: delivered again, they change nothing.
-    #[serde(default)]
-    declined: BTreeSet<String>,
-    /// What was countersigned, in order, so a new host key can countersign it again.
+    /// What was countersigned, in order, so a new host key can countersign it again, and so can
+    /// this one when a statement is delivered again.
     log: Vec<Logged>,
 }
 
 impl MemberChain {
-    /// Every device reached by following recorded additions down from `from`, through revoked
-    /// devices too, that isn't itself revoked (§11).
-    fn live_subtree(&self, from: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = BTreeSet::from([from.to_string()]);
-        let mut next = vec![from.to_string()];
-        while let Some(at) = next.pop() {
-            for (id, r) in &self.devices {
-                if r.added_by.as_deref() == Some(at.as_str()) && seen.insert(id.clone()) {
-                    next.push(id.clone());
-                    if r.revoked.is_none() {
-                        out.push(id.clone());
-                    }
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
     /// The waiting revocation of device `id`, if there is one.
     fn pending_on(&self, id: &str) -> Option<usize> {
         self.pending.iter().position(
@@ -493,29 +516,140 @@ impl HostChains {
         counted: Counted,
     ) -> Countersign {
         let number = self.number();
-        let mc = self.members.get_mut(member).expect("a member with a chain");
-        mc.log.push(Logged {
-            statement: statement.clone(),
-            counted: counted.clone(),
-        });
-        let body = CounterBody {
-            room: self.room.clone(),
-            member: member.into(),
-            chain: mc.chain.clone(),
-            generation: self.generation,
-            number,
+        let l = Logged {
             statement,
             counted,
-            host: host.public().sign,
+            number,
         };
+        let body = self.body_of(host, member, &l);
+        let mc = self.members.get_mut(member).expect("a member with a chain");
+        mc.log.push(l);
         if self.gate.staging {
             self.gate.staged.push(body.clone());
-            return Countersign {
-                body,
-                sig: String::new(),
-            };
+            return Countersign::unsigned(body);
         }
         sign_countersign(host, body)
+    }
+
+    fn body_of(&self, host: &DeviceKey, member: &str, l: &Logged) -> CounterBody {
+        CounterBody {
+            room: self.room.clone(),
+            member: member.into(),
+            chain: self.members[member].chain.clone(),
+            generation: self.generation,
+            number: l.number,
+            statement: l.statement.clone(),
+            counted: l.counted.clone(),
+            host: host.public().sign,
+        }
+    }
+
+    /// The device that added `id`, None for one the host admitted itself. While an admission waits
+    /// for the Keychain nothing rests on it, so the addition from before it still answers, also of
+    /// a device revoked in between.
+    fn adder<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a str> {
+        let counted = mc.log.iter().rev().filter(|l| !self.waits(l.number));
+        let added = counted.filter_map(|l| match &l.counted {
+            Counted::Add { device, added_by } if device.id() == id => Some(added_by),
+            _ => None,
+        });
+        let recorded = || mc.devices.get(id).map(|r| &r.added_by);
+        added.into_iter().next().or_else(recorded)?.as_deref()
+    }
+
+    /// Every device reached by following recorded additions down from `from`, through revoked
+    /// devices too, that isn't itself revoked (§11).
+    fn live_subtree(&self, mc: &MemberChain, from: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::from([from.to_string()]);
+        let mut next = vec![from.to_string()];
+        while let Some(at) = next.pop() {
+            for (id, r) in &mc.devices {
+                if self.adder(mc, id) == Some(at.as_str()) && seen.insert(id.clone()) {
+                    next.push(id.clone());
+                    if r.revoked.is_none() {
+                        out.push(id.clone());
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The countersignature `s` got before, for a device that sends it again because the first was
+    /// lost on the way: unsigned while it waits for the Keychain, and refused once a device it added
+    /// was revoked, even if that is back since, or every one it revoked was admitted again.
+    fn counted_before(
+        &mut self,
+        host: &DeviceKey,
+        s: &Statement,
+    ) -> Option<Result<Countersign, Refusal>> {
+        let mc = self.members.get(&s.body.member)?;
+        let hash = s.hash();
+        let at = (mc.log.iter()).rposition(|l| l.statement.as_deref() == Some(hash.as_str()))?;
+        let (l, since) = (&mc.log[at], &mc.log[at + 1..]);
+        let stands = match &l.counted {
+            Counted::Add { device, .. } => !since.iter().any(|l| l.revokes(&device.id())),
+            Counted::Revoke { .. } => {
+                let again = self.revocation_again(host, &s.body.member, at);
+                return Some(again.ok_or(Refusal::Settled));
+            }
+            Counted::Decline { .. } => true,
+        };
+        if !stands {
+            return Some(Err(Refusal::Settled));
+        }
+        Some(Ok(self.counted_again(host, &s.body.member, at)))
+    }
+
+    /// The countersignature at `at` in `member`'s log, once more.
+    fn counted_again(&mut self, host: &DeviceKey, member: &str, at: usize) -> Countersign {
+        let l = &self.members[member].log[at];
+        let body = self.body_of(host, member, l);
+        // Staged by this same change, it waits for this change's own Keychain write.
+        if self.waits(l.number) || self.gate.staged.contains(&body) {
+            return Countersign::unsigned(body);
+        }
+        if self.gate.staging {
+            if !self.gate.again.contains(&body) {
+                self.gate.again.push(body.clone());
+            }
+            return Countersign::unsigned(body);
+        }
+        sign_countersign(host, body)
+    }
+
+    /// The revocation at `at` in `member`'s log, once more. When some of its devices were let back
+    /// in since, a new countersignature names only the others: a member's device never takes back
+    /// one it was told is revoked. None when all of them are back.
+    fn revocation_again(
+        &mut self,
+        host: &DeviceKey,
+        member: &str,
+        at: usize,
+    ) -> Option<Countersign> {
+        let mc = &self.members[member];
+        let l = &mc.log[at];
+        let Counted::Revoke { revoked, kept } = &l.counted else {
+            return None;
+        };
+        // One whose readmission still waits for the Keychain isn't back yet.
+        if (revoked.iter()).all(|id| self.released_addition(mc, id).is_none()) {
+            return Some(self.counted_again(host, member, at));
+        }
+        // But a new revocation would come after that readmission and undo it, so it isn't named.
+        let is_revoked = |id: &&String| mc.devices.get(*id).is_some_and(|r| r.revoked.is_some());
+        let still: Vec<String> = revoked.iter().filter(is_revoked).cloned().collect();
+        if still.is_empty() {
+            return None;
+        }
+        let (statement, kept) = (l.statement.clone(), kept.clone());
+        let counted = Counted::Revoke {
+            revoked: still,
+            kept,
+        };
+        Some(self.countersign(host, member, statement, counted))
     }
 
     /// The member's chain id, made when their first device is admitted.
@@ -544,7 +678,6 @@ impl HostChains {
                 chain: B64.encode(random::<16>()),
                 devices: BTreeMap::new(),
                 pending: Vec::new(),
-                declined: BTreeSet::new(),
                 log: Vec::new(),
             });
         mc.devices.insert(
@@ -575,9 +708,11 @@ impl HostChains {
     /// one under a new chain id.
     pub fn remove_member(&mut self, member: &str) {
         self.members.remove(member);
+        self.drop_unsigned(|b| b.member == member);
     }
 
-    /// Check and store a statement a device sent, in the order the host receives it.
+    /// Check and store a statement a device sent, in the order the host receives it. One the host
+    /// already countersigned stores nothing and gets that countersignature again.
     pub fn accept(&mut self, host: &DeviceKey, s: Statement) -> Result<Accepted, Refusal> {
         if s.body.room != self.room {
             return Err(Refusal::WrongRoom);
@@ -601,10 +736,15 @@ impl HostChains {
         if !s.verify(&r.public) {
             return Err(Refusal::BadSignature);
         }
-        if r.revoked.is_some() {
+        let (revoked, countersigned) = (r.revoked.is_some(), r.countersigned);
+        if let Some(before) = self.counted_before(host, &s) {
+            return before.map(Accepted::Countersigned);
+        }
+        let mc = &self.members[&member];
+        if revoked {
             return Err(Refusal::SignerRevoked);
         }
-        if !r.countersigned {
+        if !countersigned {
             return Err(Refusal::UnknownSigner);
         }
         if let Some(at) = mc.pending_on(&signer) {
@@ -689,9 +829,6 @@ impl HostChains {
         };
         let mc = self.members.get(&s.body.member).ok_or(Refusal::NoChain)?;
         let hash = s.hash();
-        if mc.declined.contains(&hash) {
-            return Err(Refusal::Declined);
-        }
         if let Some(p) = mc.pending.iter().find(|p| p.statement.hash() == hash) {
             return Ok(Accepted::NeedsConfirmation(self.decision(p)));
         }
@@ -711,7 +848,9 @@ impl HostChains {
         self.countersign_revocation(host, &s, None)
     }
 
-    /// The host's own revocation of one of `member`'s devices, keeping `keep` of its subtree.
+    /// The host's own revocation of one of `member`'s devices, keeping `keep` of its subtree. For
+    /// a device already revoked, with nothing more to revoke, the countersignature that did it once
+    /// more: the first may never have reached the member's devices.
     pub fn host_revoke(
         &mut self,
         host: &DeviceKey,
@@ -721,7 +860,13 @@ impl HostChains {
         now: u64,
     ) -> Result<Countersign, Refusal> {
         let mc = self.members.get(member).ok_or(Refusal::NoChain)?;
-        let listed = mc.live_subtree(target);
+        let listed = self.live_subtree(mc, target);
+        let gone = mc.devices.get(target).is_some_and(|r| r.revoked.is_some());
+        if gone && listed.iter().all(|id| keep.contains(id)) {
+            if let Some(at) = mc.log.iter().rposition(|l| l.revokes(target)) {
+                return (self.revocation_again(host, member, at)).ok_or(Refusal::UnknownTarget);
+            }
+        }
         let body = Body {
             room: self.room.clone(),
             member: member.into(),
@@ -735,7 +880,7 @@ impl HostChains {
         };
         match self.accept(host, Statement::by_host(host, body))? {
             Accepted::Countersigned(c) => Ok(c),
-            _ => unreachable!("the host's own revocation needs no confirmation"),
+            _ => unreachable!("the owner's own revocation needs no confirmation"),
         }
     }
 
@@ -746,15 +891,15 @@ impl HostChains {
         };
         Decision {
             revocation: p.statement.clone(),
-            subtree: mc
-                .live_subtree(target)
+            subtree: self
+                .live_subtree(mc, target)
                 .into_iter()
                 .map(|id| {
                     let r = &mc.devices[&id];
                     SubtreeRow {
                         name: r.name.clone(),
                         added_at: r.added_at,
-                        added_by: r.added_by.clone(),
+                        added_by: self.adder(mc, &id).map(Into::into),
                         after_removal: r.held,
                         id,
                     }
@@ -799,7 +944,7 @@ impl HostChains {
         else {
             return Err(Refusal::NotPending);
         };
-        let live = mc.live_subtree(target);
+        let live = self.live_subtree(mc, target);
         let by_itself = s.signer_id() == Some(target.as_str());
         let plain = by_itself && keep.is_empty() && listed.is_empty() && live.is_empty();
         let Some(confirmed) =
@@ -841,6 +986,10 @@ impl HostChains {
         mc.pending.retain(|p| {
             !matches!(&p.statement.body.claim, Claim::Revoke { target, .. } if revoked.contains(target))
         });
+        // Nor is an addition of one of these countersigned after its revocation.
+        self.drop_unsigned(|b| {
+            b.member == member && b.added().is_some_and(|(_, id)| revoked.contains(&id))
+        });
         let counted = Counted::Revoke {
             revoked,
             kept: stays,
@@ -871,7 +1020,6 @@ impl HostChains {
         };
         let target = target.clone();
         let p = mc.pending.remove(at);
-        mc.declined.insert(hash.clone());
         let declined = Counted::Decline {
             target,
             revocation: hash.clone(),
@@ -1015,6 +1163,12 @@ impl MemberView {
 
     /// A revocation one of this member's trusted devices signed: it holds here at once.
     pub fn note_revocation(&mut self, s: &Statement) -> bool {
+        let heeded = s.signer_id().is_some_and(|id| self.accepts_from(id));
+        heeded && self.note_chain_revocation(s)
+    }
+
+    /// [`MemberView::note_revocation`], also when a revocation of its signer waits for the host.
+    pub fn note_chain_revocation(&mut self, s: &Statement) -> bool {
         let (Some(signer), Claim::Revoke { target, keep, .. }) = (s.signer_id(), &s.body.claim)
         else {
             return false;
@@ -1028,7 +1182,6 @@ impl MemberView {
             && s.body.room == self.room
             && s.body.member == self.member
             && s.body.chain == self.chain
-            && self.accepts_from(signer)
             && self.trusted.get(signer).is_some_and(|k| s.verify(k));
         if ok {
             self.refused.insert(hash, target.clone());
@@ -1046,13 +1199,21 @@ impl MemberView {
         self.trusted.get(id).filter(|_| self.accepts_from(id))
     }
 
+    /// Whether `id` is revoked in this chain, or a trusted device's revocation of it waits for
+    /// the host.
+    pub fn refuses(&self, id: &str) -> bool {
+        self.revoked.contains(id) || self.refused.values().any(|t| t == id)
+    }
+
     /// Whether this device takes statements signed by `id`.
     pub fn accepts_from(&self, id: &str) -> bool {
         self.trusts(id) && !self.refused.values().any(|t| t == id)
     }
 }
 
+pub mod code;
 pub mod epochs;
+pub mod link;
 pub mod numbers;
 
 #[cfg(test)]

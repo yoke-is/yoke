@@ -2,13 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p" as string | null, projects: [] as unknown[], mode: { kind: "settings" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), state: { role: "host", joined: [] as unknown[], selected: "p" as string | null, projects: [] as unknown[], mode: { kind: "settings" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => (app.state.selected === project.id ? project : undefined), ...app }));
 vi.mock("./composer", () => ({ parkComposer: async () => {}, unparkComposer: async (_t: unknown, release: () => Promise<void>) => release() }));
 const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 vi.mock("../voice/composer", () => ({
-  createVoiceComposer: () => ({ el: document.createElement("div"), focus: () => {}, destroy: () => {}, controller: { noteRoomConversation: () => {}, release: async () => {} } }),
+  createVoiceComposer: () => ({ el: document.createElement("div"), focus: () => {}, destroy: () => {}, controller: { noteRoomConversation: () => {}, release: async () => "" } }),
 }));
 const toasted = vi.fn();
 vi.mock("./toast", () => ({ toast: (...a: unknown[]) => toasted(...a) }));
@@ -56,6 +56,11 @@ describe("the ? help icon", () => {
     expect(ask.querySelector("metadata")?.innerHTML).toContain("Permission is hereby granted");
     expect(ask.getAttribute("aria-label")).toBe("Ask about the autonomy level");
     expect(ask.hidden).toBe(false);
+  });
+
+  it("adds no text to the name it sits beside", async () => {
+    const { control } = await setup();
+    expect(control.querySelector("span")!.textContent).toBe("Autonomy level");
   });
 
   it("boxes its own control for half a second, then asks the Concierge about it in the Ask window", async () => {

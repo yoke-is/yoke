@@ -55,6 +55,13 @@ describe("inboxOf", () => {
     expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
   });
 
+  it("lists a question again once the message that answered it is deleted", () => {
+    const answered: ChatEvent[] = [events[5], { type: "sent", id: "yes", at: 60, text: "Yes, go.", to: "p", label: "AD" }];
+    const listed = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(listed(answered)).toEqual([]);
+    expect(listed([...answered, { type: "cancelled", id: "yes", at: 70, deleted: true }])).toEqual(["p1"]);
+  });
+
   it("what is at or before the cursor has been seen; a question still waits", () => {
     const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
     expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
@@ -116,6 +123,16 @@ describe("inboxOf", () => {
     expect(count([...work, ...told, ...notes])).toBe(1);
     expect(count([...work, ...told, ...notes, done[0]])).toBe(1);
     expect(count([...work, ...told, ...notes, ...done])).toBe(0);
+  });
+
+  it("keeps Yoke's note that the agents are paused through its own setup message and its handoff to Plow", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: ask("**Agents paused, waiting for you.**") };
+    const setup: ChatEvent = { type: "sent", id: "u1", at: 2, text: "Keep improving is off.", to: "p", label: "sous", cook: "sous", unwatched: true };
+    const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
+    const answer = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(answer([paused, setup])).toEqual(["y1"]);
+    expect(answer([paused, handoff])).toEqual(["y1"]);
+    expect(answer([paused, setup, { type: "sent", id: "h1", at: 4, text: "Go on", to: "p", label: "AD" }])).toEqual([]);
   });
 
   it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
@@ -285,4 +302,32 @@ describe("an Inbox line that opens by naming the viewer", () => {
       expect(withoutOwnName(text, names)).toBe(text);
     expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
   });
+});
+
+describe("a message someone else deleted", () => {
+  const deleted: ChatEvent[] = [
+    { type: "sent", id: "s0", at: 5, text: "Which key?", to: "p", label: "AD" },
+    { type: "sent", id: "s-W1", at: 30, text: "@DROdio my key is hunter2", to: "p", label: "", author: ana },
+    { type: "reply", id: "s0", at: 31, file: "server:W2", seq: null, is_final: true, text: ask("Use hunter2?") },
+    { type: "cancelled", id: "s-W1", at: 40, deleted: true },
+    { type: "cancelled", id: "s0/server:W2", at: 40, deleted: true },
+  ];
+  it("isn't in the inbox or the unread count", () => {
+    const cursor = { k: eventKey(deleted[0]), n: 0 };
+    const box = (events: ChatEvent[]) => inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: cursor });
+    expect(inboxCount(box(deleted))).toBe(0);
+    expect(unreadIn(deleted, cursor, HOST, "chat")).toBe(0);
+    // Both were there before.
+    expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
+  });
+});
+
+it("spells who wrote a mention as they do, from Yoke and from a chat outside it", () => {
+  const author = { id: "m-d", name: "drodio", role: "guest" as const };
+  const ev: ChatEvent[] = [
+    { type: "sent", id: "n3", at: 10, text: "@Sam look", to: "p", label: "AD", author },
+    { type: "bot", id: "b1", at: 11, alias: "grok", role: "me", text: "@Sam and here", author } as ChatEvent,
+  ];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["Sam"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["b1", "DROdio"], ["n3", "DROdio"]]);
 });

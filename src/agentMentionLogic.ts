@@ -4,10 +4,11 @@
 
 import { agentName, kindOf, type KindKey } from "./agentLogic";
 import type { AgentState, Project } from "./logic";
-import { mentionKey, type Mentionable } from "./thread";
+import { isOwnerAgentMention } from "./ownerAgentsLogic";
+import { mentionKey, type ChatEvent, type Mentionable } from "./thread";
 
 export interface MentionedAgent {
-  /** The project whose agent it is; empty for a Plow chat's agent. */
+  /** The project whose agent it is; empty for a Plow chat's agent or an Owner's own. */
   project: string;
   /** Its roster entry, when its project's roster is read; null when it isn't, or for a Plow agent. */
   agent: AgentState | null;
@@ -36,6 +37,7 @@ export function mentionedAgent(here: Project, written: string, world: MentionWor
   if (own) return own;
   const key = mentionKey(typed);
   const hit = world.known.find((k) => mentionKey(k.handle) === key && !("person" in k) && !("group" in k));
+  if (hit && isOwnerAgentMention(hit)) return { project: "", agent: null, name: hit.handle, kind: kindOf(hit.owned.runtime)?.key ?? null };
   if (hit?.project) {
     const project = world.projects.find((p) => p.id === hit.project);
     if (!project) return null;
@@ -67,4 +69,27 @@ function inRoster(p: Project, typed: string, world: MentionWorld): MentionedAgen
 
 function found(p: Project, agent: AgentState, world: MentionWorld): MentionedAgent {
   return { project: p.id, agent, name: agentName(p, agent, world.aliases(p.id)), kind: kindOf(agent.backend)?.key ?? null };
+}
+
+/** The agent of `project` that `e` shows there was: one a ticket or a person's message went to, a
+ *  report came from, or the roster gained or lost. Who sent a ticket isn't always an agent. */
+function agentIn(e: ChatEvent, project: string): string | undefined {
+  if (e.type === "sent" || e.type === "steered" || e.type === "interrupted") return e.to === project ? e.cook : undefined;
+  if (e.type !== "agent_chat" || !e.activity) return undefined;
+  const end = e.activity === "report" ? e.from : e.to;
+  return end.project === project ? end.name : undefined;
+}
+
+const seen = new WeakMap<readonly ChatEvent[], { length: number; names: Set<string> }>();
+/** Every agent `events`, `project`'s thread, shows it has had, those that have left included. */
+export function seenAgents(project: string, events: readonly ChatEvent[]): ReadonlySet<string> {
+  const held = seen.get(events);
+  if (held?.length === events.length) return held.names;
+  const names = new Set<string>();
+  for (const e of events) {
+    const name = agentIn(e, project);
+    if (name) names.add(name);
+  }
+  seen.set(events, { length: events.length, names });
+  return names;
 }

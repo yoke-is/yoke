@@ -57,6 +57,15 @@ impl Session {
         Vec::new()
     }
 
+    /// The lines that bring it down to `to` now, or None when it can't be lowered in place: its
+    /// runtime can't, or it takes no more lines, so the caller stops it.
+    pub fn lower(&mut self, to: super::Access) -> Option<Vec<String>> {
+        if self.broken {
+            return None;
+        }
+        self.protocol.lower(to)
+    }
+
     /// The answer to tool call `id`.
     pub fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
         if self.broken {

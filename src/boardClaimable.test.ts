@@ -17,6 +17,8 @@ const tasks = [
   bead("retro", { labels: ["retro"] }),
   bead("access", { labels: ["needs-access"] }),
   bead("needs-you", { labels: ["needs-you"] }),
+  bead("human-only", { labels: ["human-only"] }),
+  bead("ticket", { labels: ["ticket"] }),
   bead("question", { labels: ["discussion"] }),
   bead("blocked", { status: "blocked" }),
   bead("waits", { dependencies: [{ issue_id: "waits", depends_on_id: "free", type: "blocks" }] as never }),
@@ -33,6 +35,10 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
   expect(backlog).not.toEqual(expect.arrayContaining(["needs-you"]));
   expect(backlog).toContain("epic");
   expect(tasks.filter((b) => claimableNow(b, byId)).map((b) => b.id)).toEqual(["free", "also-free"]);
+});
+
+it("never counts an idea as claimable, whatever else it is labelled", () => {
+  expect(claimableNow(bead("idea", { labels: ["yoke:idea"] }), byId)).toBe(false);
 });
 
 it("leaves out the same labels as the claim command", () => {
@@ -111,8 +117,10 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
-  // Eight tasks, and the epic with no tasks yet, which the claimable count leaves out.
-  expect(lane.querySelector("h3 span")?.textContent).toBe("1 epic, 8 tasks");
+  // Its tooltip names support tickets, which the count leaves out.
+  expect(lane.querySelector<HTMLElement>(".lane-claimable")?.title).toContain("with no open child task, not a support ticket, and not kept for you");
+  // Ten tasks, and the epic with no tasks yet, which the claimable count leaves out.
+  expect(lane.querySelector("h3 span")?.textContent).toBe("1 epic, 10 tasks");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");

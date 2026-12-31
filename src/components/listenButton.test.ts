@@ -150,7 +150,7 @@ describe("listenButton", () => {
   });
 
   it("keeps a refusal's notice when the chat redraws and rebuilds the button", async () => {
-    const { listenButton } = await load(ON);
+    const { listenButton, redrawListen } = await load(ON);
     answer(ON, { status: "no_credits" });
     const header = document.createElement("div");
     document.body.append(header);
@@ -162,8 +162,25 @@ describe("listenButton", () => {
     // A render builds the header row anew: the button exists before it is on the page.
     const again = listenButton("p:t#0", () => body("Hello."))!;
     header.replaceChildren(again);
-    await flush();
+    redrawListen(header);
     expect(again.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
+  });
+
+  it("a button built ahead of its place on the page is brought up to date once there", async () => {
+    const { listenButton, redrawListen } = await load(ON);
+    const header = document.createElement("div");
+    document.body.append(header);
+    header.append(listenButton("p:t#0", () => body("Hello."))!);
+    const ahead = document.createElement("div");
+    ahead.append(listenButton("p:t#0", () => body("Hello."))!);
+    answer(ON, { status: "no_credits" });
+    header.querySelector("button")!.click();
+    await flush();
+    await flush();
+    expect(ahead.querySelector(".listen-notice")).toBeNull();
+    header.replaceWith(ahead);
+    redrawListen(ahead);
+    expect(ahead.querySelector(".listen-notice")?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
   });
 
   it("a speech failure partway through a charged reply shows the play-failed notice", async () => {
@@ -283,6 +300,18 @@ describe("listenButton", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     expect(document.querySelector(".listen-notice")).toBeNull();
+  });
+
+  it("asks for a verified email address when the account has none", async () => {
+    const { listenButton } = await load(ON);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? ON : cmd === "tts_charge" ? { status: "verify_email" } : null));
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(wrap);
+    wrap.click();
+    await flush();
+    await flush();
+    expect(spoken()).toEqual([]);
+    expect(wrap.nextElementSibling?.textContent).toBe("To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.");
   });
 
   it("gives the voice menus a preview, which stops a reading and then speaks the fixed line", async () => {

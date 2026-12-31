@@ -129,9 +129,13 @@ pub struct Machine {
 /// The default of [`Machine::stop_grace_secs`].
 pub const STOP_GRACE_SECS: u64 = 5;
 
-/// Why `agent.stop` fails: some of the agent's processes outlived the stop. The app shows it after
-/// "NAME didn't stop: ", so it reads as the rest of that sentence.
-pub const STILL_RUNNING: &str = "some of its processes are still running.";
+/// Why `agent.stop` fails: some of the agent's processes outlived the stop, or this Mac's couldn't
+/// be listed to tell. The app shows it after "NAME didn't stop: ", so it reads as the rest of that
+/// sentence.
+pub const STILL_RUNNING: &str = "some of its processes may still be running.";
+
+/// [`STILL_RUNNING`] as a node from an older Yoke says it.
+pub const STILL_RUNNING_BEFORE: &str = "some of its processes are still running.";
 
 impl Machine {
     /// `Ok(None)` when there is no `machine.json`.
@@ -147,7 +151,7 @@ impl Machine {
     }
 }
 
-/// One control message: exactly one of `request`, `response`, `event` or `ping` names it, and
+/// One control message: exactly one of `request`, `response`, `part`, `event` or `ping` names it, and
 /// the rest of the object is its body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -161,6 +165,12 @@ pub enum Message {
     Response {
         id: String,
         ok: bool,
+        body: Map<String, Value>,
+    },
+    /// `{"part": "<id>", "kind": "...", ...}`: something of the response to come, for the
+    /// connection that sent the request alone. It is kept nowhere.
+    Part {
+        id: String,
         body: Map<String, Value>,
     },
     /// `{"event": <seq>, "kind": "...", ...}`
@@ -182,6 +192,13 @@ impl Message {
         Message::Response {
             id: id.into(),
             ok: true,
+            body: object(body),
+        }
+    }
+
+    pub fn part(id: &str, body: Value) -> Message {
+        Message::Part {
+            id: id.into(),
             body: object(body),
         }
     }
@@ -208,6 +225,7 @@ impl Message {
                 b.insert("ok".into(), (*ok).into());
                 (("response", Value::from(id.clone())), b)
             }
+            Message::Part { id, body } => (("part", Value::from(id.clone())), body.clone()),
             Message::Event { seq, body } => (("event", Value::from(*seq)), body.clone()),
             Message::Ping => (("ping", Value::from(0)), Map::new()),
         };
@@ -246,6 +264,12 @@ impl Message {
                 body: m,
             });
         }
+        if let Some(id) = m.remove("part") {
+            return Ok(Message::Part {
+                id: id_of(id)?,
+                body: m,
+            });
+        }
         if let Some(seq) = m.remove("event") {
             let seq = seq.as_u64().ok_or("an event's number is a whole number")?;
             return Ok(Message::Event { seq, body: m });
@@ -253,7 +277,7 @@ impl Message {
         if m.contains_key("ping") {
             return Ok(Message::Ping);
         }
-        Err("a message is a request, a response, an event or a ping".into())
+        Err("a message is a request, a response, a part of one, an event or a ping".into())
     }
 }
 
@@ -377,6 +401,12 @@ mod tests {
         );
         let ev = Message::parse(r#"{"event": 813, "kind": "reply"}"#).unwrap();
         assert!(matches!(ev, Message::Event { seq: 813, .. }));
+        let part = Message::part("a3", json!({"kind": "delta", "text": "Hi"}));
+        assert_eq!(
+            part.to_value(),
+            json!({"part": "a3", "kind": "delta", "text": "Hi"})
+        );
+        assert_eq!(Message::parse(&part.to_line()).unwrap(), part);
         assert_eq!(Message::parse(r#"{"ping": 1}"#).unwrap(), Message::Ping);
         assert!(Message::parse(r#"{"request": "a b", "method": "x"}"#).is_err());
         assert!(Message::parse(r#"{"method": "x"}"#).is_err());

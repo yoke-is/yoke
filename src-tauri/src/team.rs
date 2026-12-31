@@ -51,19 +51,24 @@ pub fn offer(b: &KitchenBridge, id: &str) -> Result<bool> {
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(false);
     };
+    if p.without_agents() {
+        return Ok(false);
+    }
     // Kitchens that can't be listed only lose the "runs in another folder" signal.
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
     Ok(shares_kitchen(p, &projects, &kitchens))
 }
 
 /// Move project `id` to its own kitchen: the one running in its folder, or a new one
-/// there, with beads if the folder has none. Logged, so it can be undone.
+/// there, with beads if the folder has none. Logged, so it can be undone: one made without
+/// agents goes back to having none.
 pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let _guard = b.swarm_lock();
     give_own_swarm(b, id)
 }
 
-fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
+/// `give_own_team` for a caller that holds the swarm lock.
+pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let projects = b.store().load_projects()?.unwrap_or_default();
     let p = projects
         .iter()
@@ -71,7 +76,7 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         .cloned()
         .ok_or_else(|| BridgeError::Invalid("that project isn't in Yoke".into()))?;
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
-    if !shares_kitchen(&p, &projects, &kitchens) {
+    if !p.without_agents() && !shares_kitchen(&p, &projects, &kitchens) {
         return Err(BridgeError::Invalid(format!(
             "{} already has its own swarm.",
             p.name
@@ -93,10 +98,7 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
             p.name, o.name
         )));
     }
-    let after = KitchenRef {
-        host: p.kitchen.host.clone(),
-        name: k.name.clone(),
-    };
+    let after = crate::setup::attached_route(b, &p.kitchen.host, &k)?;
     let after_ref = after.clone();
     let moved = b
         .store()
@@ -107,7 +109,10 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         p.name,
         p.folder,
         beads.words(),
-        sharer(&p, &projects)
+        match p.without_agents() {
+            true => "none".to_string(),
+            false => sharer(&p, &projects),
+        }
     );
     // Logged, or not done: a move with no Undo is put back.
     log(
@@ -195,6 +200,12 @@ pub fn prepare_host_swarms(
                 return Ok(());
             }
             let mut project = b.store().get_project(&id)?;
+            // Its agents start only when the person asks (`give_own_team`).
+            if project.without_agents() {
+                b.swarm_pending(&id, false);
+                ready.push(project);
+                return Ok(());
+            }
             let listed = hosts
                 .entry(project.kitchen.host.clone())
                 .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
@@ -489,7 +500,15 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
-        (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
+        (ActionKind::Added, _) => {
+            // Undo doesn't ask, so it never takes away a Library item or a past sketch.
+            if let Some(what) = crate::project_forget::held(b, &a.project)? {
+                return Err(BridgeError::Invalid(format!(
+                    "It has {what}, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+                )));
+            }
+            crate::project_forget::remove_unasked(b, &a.project)?
+        }
         (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
@@ -867,6 +886,65 @@ mod tests {
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
+    }
+
+    #[test]
+    fn undoing_an_add_turns_its_memory_off_and_clears_what_remove_would() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed(&rig.bridge, "yoke", true);
+        seed_sketch(&rig.bridge, "yoke");
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        undo(&rig.bridge, &a.id).unwrap();
+        assert_forgotten(&rig.bridge, &p.id);
+        assert_kept(&rig.bridge, "yoke", true);
+        // Its preview sites are taken down as Remove's are: the request waits until it's done.
+        let pending = rig.bridge.store().pending_preview_cleanup().unwrap();
+        assert_eq!(
+            pending.get(&p.id).map(String::as_str),
+            Some(crate::relay::base().as_str()),
+            "{pending:?}"
+        );
+        assert!(!pending.contains_key("yoke"), "{pending:?}");
+    }
+
+    #[test]
+    fn undoing_an_add_whose_library_has_items_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, true);
+        seed_sketch(&rig.bridge, &p.id);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "It has items in its Library and past sketches, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, true);
+        // Still offered, for once the Library is emptied.
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
+    }
+
+    #[test]
+    fn undoing_an_add_that_has_past_sketches_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed_sketch(&rig.bridge, &p.id);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "It has past sketches, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, false);
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
     }
 }
 

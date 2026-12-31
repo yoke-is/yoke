@@ -30,9 +30,13 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
+/// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down: the
+/// node stops the agent rather than let it go on with more than its level allows.
+pub const LOWER_REFUSED: &str = "Its permissions couldn't be lowered";
+
 /// What an agent may do without asking. No one is there to answer a permission prompt, so what
-/// would ask is refused.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// would ask is refused. Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     /// Read and run what needs no approval: no edits, and no command that would ask.
     #[default]
@@ -60,6 +64,29 @@ pub struct Want<'a> {
     /// The tools the caller answers for this agent, over the agent's own stdin and stdout
     /// ([`Event::Call`], [`Live::answer`]). A runtime that can't carry them leaves them out.
     pub tools: &'a [Tool],
+    /// Only a conversation: none of the runtime's own tools, and nothing read from `folder`, so
+    /// no project's instructions either, nor a file a message names. [`Want::tools`] still go
+    /// with it.
+    pub bare: bool,
+    /// The system prompt, in place of the runtime's own. A resumed conversation goes on under
+    /// this one, whatever it began with.
+    pub system: Option<&'a str>,
+    /// Whether what it says also comes as it is written ([`Event::Delta`]).
+    pub partial: bool,
+    /// Whether the runtime keeps no copy of the conversation, which then can't be resumed.
+    pub unsaved: bool,
+    /// The login it runs on; None for whichever one the caller's own environment gives it.
+    pub login: Option<&'a Login>,
+}
+
+/// One login of the person's, fixed for as long as the process runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Login {
+    /// What the runtime's own command line is added to; empty when it is started directly.
+    pub command: Vec<String>,
+    pub set: BTreeMap<String, String>,
+    /// Inherited variables that could choose another login.
+    pub clear: Vec<String>,
 }
 
 /// A tool the caller offers an agent and answers itself.
@@ -83,12 +110,41 @@ pub struct Launch {
     pub env_remove: Vec<String>,
 }
 
+impl Launch {
+    /// This launch on `login`.
+    pub fn on(mut self, login: Option<&Login>) -> Launch {
+        let Some(login) = login else {
+            return self;
+        };
+        if let Some((first, rest)) = login.command.split_first() {
+            let program = std::mem::replace(&mut self.program, first.clone());
+            let args = std::mem::take(&mut self.args);
+            self.args = rest.iter().cloned().chain([program]).chain(args).collect();
+        }
+        self.env_remove.extend(login.clear.iter().cloned());
+        self.env.extend(login.set.clone());
+        self
+    }
+
+    /// The command that starts it. What it takes out of the environment goes first, so a variable
+    /// it also sets stays set.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        for var in &self.env_remove {
+            command.env_remove(var);
+        }
+        command.args(&self.args).envs(&self.env);
+        command
+    }
+}
+
 pub trait Adapter: Send + Sync {
     /// The runtime's name, which is also its program's.
     fn name(&self) -> &'static str;
     /// Whether the runtime is installed and signed in, using `path` to find it.
     fn check(&self, path: &str) -> Result<(), String>;
     /// The launch for `want`, writing any files it needs into `dir`, the agent's own folder.
+    /// Refuses, naming each one, what `want` asks for that this runtime can't do.
     fn launch(&self, dir: &Path, want: &Want) -> Result<Launch, String>;
     /// The conversation with the process that launch starts.
     fn protocol(&self, want: &Want) -> Box<dyn Protocol>;
@@ -110,6 +166,12 @@ pub trait Protocol: Send {
     fn interrupt(&mut self) -> Vec<String>;
     /// One line of its stdout. A line that means nothing here is an empty step.
     fn read(&mut self, line: &str) -> Step;
+    /// The lines that bring it down to `to` now, its running turn included; None when this runtime
+    /// can't lower a running agent in place, so the caller stops it instead.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let _ = to;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +188,10 @@ pub enum Event {
     /// It takes messages now.
     Ready,
     TurnStarted,
+    /// The next piece of what it is saying, when [`Want::partial`] asks for it. The whole of it
+    /// follows as [`Event::Text`], which replaces the pieces: an answer cut off and begun again
+    /// sends its pieces again.
+    Delta(String),
     /// Something it said during a turn.
     Text(String),
     /// Something it wanted to do and wasn't allowed to. No one is there to ask.

@@ -40,7 +40,8 @@ pub fn current(store: &Path) -> Result<(PathBuf, LocalUser), String> {
     current_for(store, crate::auth::local_user())
 }
 
-fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), String> {
+/// `current`, for `who`.
+pub fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), String> {
     let dir = match &who {
         LocalUser::SignedOut => root(store, None)?,
         LocalUser::Known(user) => root(store, Some(user))?,

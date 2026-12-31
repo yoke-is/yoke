@@ -7,13 +7,14 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render } from "../app";
-import { h } from "../dom";
+import { focusKeyed, h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
-import type { Project } from "../logic";
+import { plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
 import type { CodeAction } from "./markdownView";
+import { darkNow, THEME_CHANGED } from "../theme";
 import { isTalkKey } from "../voice/talkKey";
 
 type TermEvent = { kind: "output"; id: number; data: string } | { kind: "exit"; id: number; code: number | null };
@@ -82,13 +83,11 @@ function deliver(e: TermEvent) {
   }
 }
 
-const THEME = {
-  background: "#ffffff",
-  foreground: "#15140f",
-  cursor: "#15140f",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#ffe3a3",
-};
+const LIGHT = { background: "#ffffff", foreground: "#15140f", cursor: "#15140f", cursorAccent: "#ffffff", selectionBackground: "#ffe3a3" };
+const DARK = { background: "#181715", foreground: "#efece4", cursor: "#efece4", cursorAccent: "#181715", selectionBackground: "#6b5520" };
+const termTheme = () => (darkNow() ? DARK : LIGHT);
+
+window.addEventListener(THEME_CHANGED, () => drawer.tabs.forEach((t) => { t.term.options.theme = termTheme(); }));
 
 function newTab(p: Project): Tab {
   const term = new Terminal({
@@ -98,7 +97,7 @@ function newTab(p: Project): Tab {
     cursorBlink: false,
     macOptionIsMeta: true,
     scrollback: 5000,
-    theme: THEME,
+    theme: termTheme(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -153,7 +152,7 @@ async function start(tab: Tab) {
   } catch (err) {
     if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
-    tab.term.write(`\x1b[2mCouldn't start your shell: ${(err as { message?: string }).message ?? String(err)}\x1b[0m\r\n`);
+    tab.term.write(`\x1b[2mCouldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}\x1b[0m\r\n`);
   } finally {
     tab.markStarted();
   }
@@ -308,6 +307,11 @@ export function runButton(p: Project, block: string): HTMLButtonElement {
   return b;
 }
 
+/** The focus key of the composer's terminal icon, which opens the drawer and gets focus back as it goes. */
+const ICON = "terminal-icon";
+/** What gets focus as the drawer goes: that icon, or in Threads with no message box, its first filter. */
+const HANDS_TO = [ICON, "threads-pick:Unread"];
+
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
 export function terminalIcon(project: () => Project | null): HTMLButtonElement {
   const b = iconButton(SquareTerminal, "Terminal", () => {
@@ -315,13 +319,37 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
     if (p) toggleTerminal(p);
   }, "vc-tool");
   b.setAttribute("aria-pressed", "false");
-  return b;
+  return focusKeyed(b, ICON);
 }
 
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
 export function syncTerminalIcon(b: HTMLElement, p: Project) {
   b.hidden = isGuestIn(p.id);
   b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
+}
+
+/** Draw the drawer `px` high. Its height as drawn: the chat column holds it lower when the message
+ *  box or the thread above it needs the room. */
+function size(el: HTMLElement, px: number): number {
+  const want = clampHeight(px, window.innerHeight);
+  el.style.height = `${want}px`;
+  return Math.round(el.getBoundingClientRect().height) || want;
+}
+
+/** Resize from `was`, the height on screen, to `px`. Where nothing moves, because the chat holds the
+ *  drawer there, it keeps `picked`, the height to go back to once there is room. */
+function resize(el: HTMLElement, px: number, was: number, picked: number) {
+  const drawn = size(el, px);
+  drawer.height = drawn === was ? picked : drawn;
+  size(el, drawer.height);
+  sayHeight(el);
+}
+
+/** The grip's height for a screen reader, as drawn: read once the drawer is on the page. */
+function sayHeight(el: HTMLElement) {
+  const now = Math.round(el.getBoundingClientRect().height) || clampHeight(drawer.height, window.innerHeight);
+  const range = { now, min: clampHeight(0, window.innerHeight), max: clampHeight(Infinity, window.innerHeight) };
+  for (const [k, v] of Object.entries(range)) el.querySelector(".term-grip")!.setAttribute(`aria-value${k}`, String(v));
 }
 
 let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement; note: HTMLElement } | null = null;
@@ -332,24 +360,35 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   built ??= build();
   // Each draw moves the drawer into the new chat view, which takes the keyboard away from the
   // shell before the window could note where it was: give it back after.
-  const typing = built.el.contains(document.activeElement);
-  built.el.style.height = `${clampHeight(drawer.height, window.innerHeight)}px`;
+  const typing = built.body.contains(document.activeElement);
+  size(built.el, drawer.height);
   built.note.textContent = drawer.note;
   built.tabs.replaceChildren(
     ...drawer.tabs.map((t, i) => {
       const current = i === drawer.active;
-      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", "aria-selected": String(current), title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", id: `term-tab-${i}`, "aria-controls": `term-panel-${i}`, "aria-selected": String(current), tabindex: current ? "0" : "-1", title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      focusKeyed(pick, `term-tab:${i}`);
       pick.addEventListener("click", () => show(i));
-      return h("div", { class: `term-tab${current ? " on" : ""}` }, pick, iconButton(X, `Close ${t.title}`, () => closeTab(i), "term-tab-x"));
+      return h("div", { class: `term-tab${current ? " on" : ""}`, role: "none" }, pick, focusKeyed(iconButton(X, `Close ${t.title}`, () => {
+        // On to the shell shown next, as its button goes.
+        drawer.focus = true;
+        closeTab(i);
+      }, "term-tab-x"), `term-close:${i}`, ...HANDS_TO));
     }),
-    iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"),
+    focusKeyed(iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"), "term-new"),
   );
   const hosts = drawer.tabs.map((t) => t.host);
   if (hosts.length !== built.body.children.length || hosts.some((x, i) => built!.body.children[i] !== x)) built.body.replaceChildren(...hosts);
-  drawer.tabs.forEach((t, i) => (t.host.hidden = i !== drawer.active));
+  drawer.tabs.forEach((t, i) => {
+    t.host.hidden = i !== drawer.active;
+    t.host.id = `term-panel-${i}`;
+    t.host.setAttribute("role", "tabpanel");
+    t.host.setAttribute("aria-labelledby", `term-tab-${i}`);
+  });
   const tab = drawer.tabs[drawer.active];
   queueMicrotask(() => {
     if (!tab.host.isConnected) return;
+    sayHeight(built!.el);
     if (!tab.mounted) void start(tab);
     else tab.fit.fit();
     if (drawer.focus || typing) tab.term.focus();
@@ -361,45 +400,50 @@ export function terminalDrawer(p: Project): HTMLElement | null {
 function build() {
   const tabs = h("div", { class: "term-tabs", role: "tablist", "aria-label": "Terminal tabs" });
   const note = h("span", { class: "term-note", role: "status" });
-  const hide = iconButton(ChevronDown, "Hide the terminal", () => {
+  const hide = focusKeyed(iconButton(ChevronDown, "Hide the terminal", () => {
     drawer.open = false;
     render();
-  }, "term-hide");
+  }, "term-hide"), "term-hide", ...HANDS_TO);
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
-  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
+  const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);
+  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, head, body);
   // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), and the talk key (Fn←, ⌥→) is one too:
   // neither is ever Push to talk.
   el.addEventListener("keydown", (e) => {
     if (e.key === "Meta" || isTalkKey(e)) e.stopPropagation();
   });
-  grip.addEventListener("pointerdown", (down) => {
-    if (down.button !== 0) return;
+  // The bar drags as well as its thin top edge; its buttons keep their own presses.
+  const drag = (down: PointerEvent) => {
+    if (down.button !== 0 || (down.target as Element).closest("button")) return;
     down.preventDefault();
-    const [y0, h0] = [down.clientY, el.getBoundingClientRect().height];
-    grip.setPointerCapture?.(down.pointerId);
+    const [y0, picked, was] = [down.clientY, drawer.height, size(el, drawer.height)];
+    // Captured, so a release outside the window still arrives. Listened for on the window: a
+    // render mid-drag moves the drawer, which ends the capture.
+    (down.currentTarget as HTMLElement).setPointerCapture?.(down.pointerId);
     document.body.classList.add("resizing-rows");
-    const move = (e: PointerEvent) => {
-      drawer.height = clampHeight(h0 + (y0 - e.clientY), window.innerHeight);
-      el.style.height = `${drawer.height}px`;
-    };
-    const up = () => {
+    const move = (e: PointerEvent) => resize(el, was + (y0 - e.clientY), was, picked);
+    const ends = ["pointerup", "pointercancel", "blur"] as const;
+    const end = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      for (const t of ends) window.removeEventListener(t, end);
       document.body.classList.remove("resizing-rows");
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  });
+    for (const t of ends) window.addEventListener(t, end);
+  };
+  grip.addEventListener("pointerdown", drag);
+  head.addEventListener("pointerdown", drag);
   grip.addEventListener("keydown", (e) => {
     const step = e.key === "ArrowUp" ? 24 : e.key === "ArrowDown" ? -24 : 0;
     if (!step) return;
     e.preventDefault();
-    drawer.height = clampHeight(drawer.height + step, window.innerHeight);
-    el.style.height = `${drawer.height}px`;
+    const was = size(el, drawer.height);
+    resize(el, was + step, was, drawer.height);
   });
   // Refit the shown tab whenever the drawer changes size (the window, the grip, the panes).
   new ResizeObserver(() => {
+    if (el.isConnected) sayHeight(el);
     const t = drawer.tabs[drawer.active];
     if (t?.mounted && t.host.isConnected) t.fit.fit();
   }).observe(body);

@@ -100,7 +100,7 @@ pub fn stamp(ms: u64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {:02}:{:02} UTC", m / 60, m % 60)
 }
 
-fn parse_stamp(s: &str) -> Option<u64> {
+pub(crate) fn parse_stamp(s: &str) -> Option<u64> {
     let s = s.strip_suffix(" UTC")?;
     let (date, time) = s.split_once(' ')?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
@@ -127,7 +127,7 @@ pub(crate) fn civil(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -147,13 +147,13 @@ mod tests {
     #[test]
     fn a_trailer_reads_back_as_who_when_and_which_message() {
         let s = Said {
-            by: "DROdio".into(),
+            by: "Marlow".into(),
             at: AT,
             message: Some("01JX9".into()),
         };
         assert_eq!(
             s.trailer(),
-            " (said by DROdio, 2026-12-13 01:20 UTC, yoke message 01JX9)"
+            " (said by Marlow, 2026-12-13 01:20 UTC, yoke message 01JX9)"
         );
         let text = format!("Deploy without waiting.{}", s.trailer());
         assert_eq!(split(&text), ("Deploy without waiting.", Some(s)));

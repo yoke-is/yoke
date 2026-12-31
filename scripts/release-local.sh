@@ -21,14 +21,16 @@
 #
 # Steps: build and sign (Tauri), check the signature, notarize and staple the app, then
 # remake the DMG around the stapled app (Tauri's DMG holds the app as it was before
-# stapling, which a Mac offline at first launch can't check), sign, notarize and staple the
-# DMG, check Gatekeeper accepts both and the app inside the DMG carries its ticket, then make
-# the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
+# stapling, which a Mac offline at first launch can't check), give it the window that shows
+# Yoke beside Applications (scripts/dmg_window.py), sign, notarize and staple the DMG, check
+# Gatekeeper accepts both and the app inside the DMG carries its ticket, then make the
+# auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -112,6 +114,16 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
+# Where the app sends anonymous usage (src-tauri/src/usage.rs). Without it the app counts and sends
+# none. It holds no PostHog key: yoke.is adds that.
+[ -n "${YOKE_EVENTS_URL:-}" ] || YOKE_EVENTS_URL="$(repo_var YOKE_EVENTS_URL)"
+export YOKE_EVENTS_URL
+case "$YOKE_EVENTS_URL" in
+  '') echo "release-local: WARNING: no YOKE_EVENTS_URL (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  https://?*) ;;
+  *) echo "release-local: YOKE_EVENTS_URL isn't an https:// address" >&2; exit 1 ;;
+esac
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""
@@ -148,7 +160,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
@@ -156,7 +168,7 @@ echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
 # script does with the notary credentials chosen above. CI=true makes Tauri's DMG script skip the
-# Finder layout step, which needs Automation permission for Finder.
+# Finder layout step, which needs Automation permission for Finder; scripts/dmg_window.py does it below.
 env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -214,6 +226,7 @@ rm -f "$dmg"
   --app-drop-link 480 170 --window-size 660 400 --hide-extension "$app_name" --volicon ../dmg/icon.icns \
   --skip-jenkins "$dmg_name" "$app_name")
 mv "$(dirname "$app")/$dmg_name" "$dmg"
+python3 -I scripts/dmg_window.py "$dmg"
 codesign --force --sign "$identity" --timestamp "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 
@@ -252,14 +265,23 @@ else
   notes_file="${notes:-docs/releases/$tag.md}"
   q() { printf '%q' "$1"; }
   echo "To publish it, from this checkout (publishing, the last step, can't be undone):"
-  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file")"
-  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber"
-  echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file") -R yoke-is/yoke"
+  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber -R yoke-is/yoke"
+  echo "  gh release view $tag --json assets -q '.assets[].name' -R yoke-is/yoke"
+  echo "That lists the assets: the versioned DMG, Yoke.dmg, latest.json, the .app.tar.gz and its .sig."
   echo "The release email shows this release's banners and demo stills only if yoke.is has them when it"
-  echo "goes out. Export them into a yoke-is/yoke-site checkout, then merge that PR and let it deploy:"
+  echo "goes out. yoke.is ships from yoke-is/yoke-website. Export them into a checkout of it and open a PR there:"
   # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
   echo '  python3 scripts/check-ui.py --timeout 600 -- sh -c '\''YOKE_APP_DIR="$PWD" YOKE_APP_URL="$YOKE_MOCK_URL" PLAYWRIGHT_MODULE="$PWD/node_modules/playwright-core/index.mjs" node "$@"'\'' sh' \
-    "YOKE_SITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+    "YOKE_WEBSITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+  echo "In the same PR, list each pictured item of $tag in yoke-website's src/release-changes.js, with the changes"
+  echo "it covers or an empty list (tools/release-visuals.md there says how). Its Test run fails until you do."
+  echo "Merge it. Once yoke-website's Test run has passed on main's tip, deploy that tip, all 40 characters,"
+  echo "with yoke-is/yoke-site's Deploy workflow (it refuses any other commit):"
+  # shellcheck disable=SC2016 # run by the person, who pastes it
+  echo '  sha="$(gh api repos/yoke-is/yoke-website/commits/main -q .sha)" && [ -n "$sha" ] && gh workflow run deploy.yml -R yoke-is/yoke-site -f sha="$sha"'
+  echo "Watch that run until it succeeds; yoke.is/deployed-sha.txt then names the commit:"
+  echo "  gh run list -R yoke-is/yoke-site -w deploy.yml -L 1"
   echo "Publish. This does nothing until yoke.is serves the export made from this commit:"
-  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false"
+  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false -R yoke-is/yoke"
 fi

@@ -10,11 +10,11 @@ const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
 const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
 function fake(devices = [PHONE], paired = devices.length > 0) {
-  const state = { devices, paired, testServer: false, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
+  const state = { devices, paired, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "phone_devices") {
       if (state.failList) throw { kind: "failed", message: "offline" };
-      return { paired: state.paired, devices: state.devices, error: state.listError, test_server: state.testServer };
+      return { paired: state.paired, devices: state.devices, error: state.listError };
     }
     if (cmd === "phone_pair") {
       state.pairs++;
@@ -25,7 +25,6 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
       if (state.failUnpair) throw { kind: "failed", message: "The pairing couldn't be forgotten." };
       state.devices = [];
       state.paired = false;
-      state.testServer = false;
       return null;
     }
     throw new Error(cmd);
@@ -51,50 +50,6 @@ afterEach(() => {
 });
 
 describe("Your phone", () => {
-  it("keeps a test-server pairing when unpairing fails, and shows none when the new code fails", async () => {
-    const { call, state } = fake();
-    state.testServer = true;
-    state.failUnpair = true;
-    const el = mount(call);
-    await flush();
-    pairButton(el).click();
-    await flush();
-    expect(call.mock.calls.some(([c]) => c === "phone_pair")).toBe(false);
-    expect([pairButton(el).textContent, !!unpairAll(el)]).toEqual(["Pair again on the live server", true]);
-    // Unpaired, then the new code fails: nothing is shown as paired.
-    state.failUnpair = false;
-    call.mockImplementation(async (cmd: string) => {
-      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
-      if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
-      return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
-    });
-    pairButton(el).click();
-    await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
-  });
-
-  it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
-    const { call, state } = fake();
-    state.testServer = true;
-    const el = mount(call);
-    await flush();
-    expect(el.querySelector(".notice")?.textContent).toContain("paired through Yoke's test server");
-    expect(pairButton(el).textContent).toBe("Pair again on the live server");
-    pairButton(el).click();
-    await flush();
-    // The old room is forgotten before the new code is made, so the code is on the live server.
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_unpair", "phone_pair"]);
-    expect(el.querySelector("img.phone-qr")).not.toBeNull();
-    expect(el.textContent).not.toContain("test server");
-    // Paired on the live server, Pair iPhone makes a code and unpairs nothing.
-    vi.advanceTimersByTime(SHOW_MS);
-    await flush();
-    call.mockClear();
-    pairButton(el).click();
-    await flush();
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
-  });
-
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
     const { call } = fake([]);
     const el = mount(call);
@@ -105,6 +60,8 @@ describe("Your phone", () => {
     expect(decodeURIComponent(img.src)).toBe(`data:image/svg+xml;charset=utf-8,${SVG}`);
     expect(el.querySelector("svg, script")).toBeNull();
     expect(el.innerHTML).not.toContain("secret-room-key");
+    // The iPhone's Camera app reads the code too, but only Yoke's own scanner pairs with it.
+    expect(el.querySelector(".phone-pair")!.textContent).toMatch(/tap Scan the code.*the Camera app can't pair/);
   });
 
   it("makes one code however often Pair is clicked while it's being made", async () => {
@@ -180,11 +137,11 @@ describe("Your phone", () => {
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
     expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
-    state.listError = "couldn't reach the relay";
+    state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach Yoke's server");
     expect(unpairAll(el)).toBeDefined();
   });
 

@@ -36,17 +36,17 @@ fn sink(t0: Instant) -> engine::Sink {
 fn prepare(
     t0: Instant,
 ) -> Result<(model::ModelPaths, Arc<yoke_lib::voice::transcribe::Decoder>), String> {
-    let last = std::sync::Mutex::new((model::Stage::Download, 0u64));
+    let last = std::sync::Mutex::new(0u64);
     let progress = |p: model::Progress| {
         let mut l = last.lock().unwrap();
-        // One line per stage change or per 5%.
+        // One line per 5%.
         let step = (p.total / 20).max(1);
-        if l.0 != p.stage || p.done / step != l.1 / step || p.done == p.total {
-            *l = (p.stage, p.done);
+        if p.done / step != *l / step || p.done == p.total {
+            *l = p.done;
             line(
                 t0,
                 "model-progress",
-                serde_json::json!({ "stage": p.stage.as_str(), "done": p.done, "total": p.total }),
+                serde_json::json!({ "done": p.done, "total": p.total }),
             );
         }
     };

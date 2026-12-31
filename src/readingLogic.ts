@@ -2,8 +2,12 @@
  *  `<!-- yoke:one-reading bead=task-x a=msg-<id> b=msg-<id> -->`, and labels the bead `one-reading`
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
+import { withoutImessageMark } from "./imessageLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import type { Column } from "./boardLogic";
-import { HOST, markerLines, type Author, type ChatEvent } from "./thread";
+import { readOnce } from "./readOnce";
+import { spelled } from "./spelledName";
+import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
 export const ONE_READING = "one-reading";
@@ -17,7 +21,7 @@ export interface ReadingMarker {
 }
 
 const MARKER = /^<!--\s*yoke:one-reading(?:\s+([\s\S]*?))?\s*-->$/;
-const MESSAGE = /^msg-([0-7][0-9A-HJKMNP-TV-Z]{25})$/;
+const MESSAGE = new RegExp(`^msg-(${MESSAGE_ID})$`);
 
 /** The text's marker: undefined when it has none, null when it has one Yoke can't read (a field
  *  missing or misspelt, the same message twice, or two markers). */
@@ -110,8 +114,8 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
     if (answer.waits === "notice") return stopped ? "Agents are told after Resume." : "The Concierge hasn't been told yet.";
     return done;
   };
-  if (!answer.undone) return `${answer.by} chose ${choice}. ${told("The Concierge was told.")}`;
-  return [`${answer.undone[0]} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
+  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`;
+  return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 
 /** Why `choice` can't be given on this card, if it can't. */
@@ -138,7 +142,7 @@ function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "po
 /** The person's message `id` in the thread: what they sent, in their words. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
-  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: sent.text } : { id, found: false };
+  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
 }
 
 /**
@@ -155,7 +159,7 @@ export function readingCard(text: string, turnId: string, at: number, events: re
   const answer = answers.filter((x) => x.bead === bead && x.a === marker.a && x.b === marker.b && x.at >= at).at(-1) ?? null;
   // The Concierge settles the card once told of an answer; taking that answer back opens it again.
   const since = answer?.undone?.[1] ?? 0;
-  const resolved = events.some((e) => agentsWord(e) && e.at >= since && markerLines(e.text).includes(`<!-- yoke:resolved msg-${turnId} -->`));
+  const resolved = events.some((e) => agentsWord(e) && e.at >= since && resolves(e, e.text).includes(turnId));
   return {
     message: turnId,
     at,
@@ -178,7 +182,7 @@ export function readingsIn(events: readonly ChatEvent[], beads: Pick<BeadFacts, 
   for (const e of events) {
     if (!agentsWord(e)) continue;
     if (e.type === "reply" && (sentTo.get(e.id) ?? project) !== project) continue;
-    const marker = readingMarker(e.text);
+    const marker = readOnce(e, e.text, "reading", readingMarker);
     const bead = marker && markedBead(marker.bead, beads);
     if (bead) out.add(bead);
   }

@@ -4,7 +4,7 @@ import type { ViewerActions } from "./attachmentViewer";
 import { copyPng } from "./imageClipboard";
 
 /** Copy the image itself, or save it where the person chooses in the file picker. */
-export function pngViewerActions(name: string, chat: ViewerActions["chat"], requiresAnnotationToChat = false): ViewerActions {
+export function pngViewerActions(name: string, chat: ViewerActions["chat"], requiresAnnotationToChat = false, video?: ViewerActions["video"]): ViewerActions {
   return {
     async copy(picture) { await copyPng(pngBase64(picture)); },
     async download(picture) {
@@ -12,5 +12,6 @@ export function pngViewerActions(name: string, chat: ViewerActions["chat"], requ
     },
     chat,
     requiresAnnotationToChat,
+    video,
   };
 }

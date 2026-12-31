@@ -15,7 +15,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
   await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();
@@ -58,6 +58,12 @@ try {
   await maybe.locator('.node-agent-row-stop').click();
   await maybe.filter({ hasText: 'Stopped' }).waitFor();
   await page.locator('.node-agents').screenshot({ path: `${out}/7-stopped.png` });
+
+  // A node that died can't list its agents, and they can outlive it.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?nodeagents=failed`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('.node-agents', { hasText: "can't be read now" }).waitFor();
+  await page.locator('.node-agents').screenshot({ path: `${out}/8-unread.png` });
 
   assert.deepEqual(errors, []);
   console.log('node agent check: ok');

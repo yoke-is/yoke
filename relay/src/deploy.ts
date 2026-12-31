@@ -1,7 +1,8 @@
 import { verifyToken } from "./clerk";
+import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
-import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
+import { DEPLOY_ACCESS, PREVIEW_ACCESS_WORKER, type DeployAccess } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
 import { jsonWithin } from "./body";
 
@@ -125,7 +126,7 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+export const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
 const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
 
 type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
@@ -607,16 +608,16 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
 
   const name = await scriptName(person.user, project);
   try {
-    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    const account = await creditAccount(env, person);
     if (action === "/access") {
       if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
       if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
       const readBody = await jsonWithin<{ access?: unknown; room?: unknown }>(request);
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
-      if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
+      if (!body || !DEPLOY_ACCESS.includes(body.access as DeployAccess) || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
       const meter = await meterFor();
-      const result = await meter.changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
+      const result = await meter.changeAccess(person.user, body.access as DeployAccess, body.room as string | undefined);
       if (!result.ok) return json({ error: "not_project_owner" }, 403);
       if (body.access === "public" && result.before !== "public") {
         const url = await meter.previewUrl();
@@ -767,6 +768,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (await meter.access() === "public") await scanAfter(ctx, scanPreview(env, url));
     return json({ url }, 200);
   } catch (e) {
+    const unverified = noVerifiedEmail(e);
+    if (unverified) return unverified;
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
     return json({ error: "cloudflare_failed" }, 502);
   }

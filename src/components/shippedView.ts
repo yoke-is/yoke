@@ -3,6 +3,7 @@ import { call, render, setView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { spelled } from "../spelledName";
 import { askPublic } from "./askPublic";
 import { icon } from "./icons";
 import { productPeople, readLinks, type People } from "./productPeople";
@@ -99,7 +100,8 @@ function goTo(pr: Product, s: Shelf) {
   void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
 
-function builder(name: string | null): HTMLElement | null {
+function builder(recorded: string | null): HTMLElement | null {
+  const name = spelled(recorded ?? "");
   return name ? h("span", { class: "shipped-by" }, h("span", { class: "member-avatar", role: "img", "aria-label": name, title: name }, initials(name)), name) : null;
 }
 
@@ -198,7 +200,7 @@ export function shippedView(p: Project): HTMLElement {
   let body: HTMLElement;
   if (shelf.error && !list.length) body = h("p", { class: "shipped-note", role: "alert" }, shelf.error);
   else if (!list.length && shelf.loading) body = h("ul", { class: "shipped-grid", "aria-busy": "true" }, h("li", { class: "shipped-tile loading" }, h("div", { class: "shipped-thumb none" }), h("p", {}, "Checking…")));
-  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Deploy", () => setView("deploy"), "link"), " puts it out.");
+  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Ship", () => setView("deploy"), "link"), " puts it out.");
   else body = h("div", {},
     shelf.error ? h("p", { class: "shipped-note", role: "alert" }, shelf.error) : null,
     h("ul", { class: "shipped-grid", ...(shelf.loading ? { "aria-busy": "true" } : {}) }, ...list.map((pr) => tile(pr, shelf, now))));

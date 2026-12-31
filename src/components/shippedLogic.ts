@@ -8,6 +8,8 @@ export interface Product {
   url: string;
   /** Who can open it, as the relay answers; null when it can't say. */
   visibility: "public" | "private" | null;
+  /** A private one that, of the project's people, only its owner and Admins can open. */
+  admins_only?: boolean;
   /** Whether that can be changed now: an older or paused preview has to be deployed again first. */
   can_switch: boolean;
   state: "live" | "paused" | "down" | "unknown";
@@ -50,7 +52,7 @@ export function accessLine(p: Product, links?: ProductLink[] | null): string {
     case "public": return "Anyone with the link";
     case "private":
       if (links === undefined) return "Checking…";
-      return `Signed-in project members${links === null ? ", and anyone you gave a link" : links.length ? ", and anyone who used a link below" : ""}`;
+      return `${p.admins_only ? "The project's owner and signed-in Admins" : "Signed-in project members"}${links === null ? ", and anyone you gave a link" : links.length ? ", and anyone who used a link below" : ""}`;
     default: return "Couldn't be read";
   }
 }
