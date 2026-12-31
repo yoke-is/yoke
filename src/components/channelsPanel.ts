@@ -11,7 +11,7 @@ import { isGuestIn, joinedIn as joinedProject } from "../role";
 import { heldIn } from "../room";
 import type { ChatEvent } from "../thread";
 import { HOST_ONLY } from "../imessageLogic";
-import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
+import { Settings, Lock, Hash, Pin, Users } from "lucide";
 import { closeThreadList, dropThread, heldAt, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
@@ -739,8 +739,8 @@ export interface PinnedMessage { id: string; channel: string; about: string; sho
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
  *  joins and leaves the public ones: adding a channel or group and changing one are the host's.
- *  `newChat` opens New chat, for someone who can start one. `pins` are the messages they pinned. */
-export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, newChat?: () => void, pins: readonly PinnedMessage[] = []): HTMLElement {
+ *  `pins` are the messages they pinned. */
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, pins: readonly PinnedMessage[] = []): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -807,9 +807,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
       ...(removed.get(p.id) ?? []).filter((was) => !!was.people === group).map((was) => removedLine(p.id, was)),
     ];
   };
-  const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
   const nav = h("nav", { class: "channels", "aria-label": "Channels" },
-    compose,
     threadsRow(p.id, listed, unreadThreads),
     pinSection(p.id, pins),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),

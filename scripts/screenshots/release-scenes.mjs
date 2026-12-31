@@ -2810,7 +2810,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      await page.locator('nav.channels').getByRole('button', { name: 'New chat' }).click();
+      await page.locator('.build-bar').getByRole('button', { name: 'New chat' }).click();
       const dialog = page.getByRole('dialog', { name: 'New chat' });
       for (const who of ['Sam Ortiz', 'Priya Nair']) await dialog.getByLabel(who, { exact: true }).check();
       await dialog.getByRole('textbox', { name: 'Message' }).fill('The new pricing page is live. What do you think?');

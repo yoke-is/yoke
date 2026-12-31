@@ -522,7 +522,7 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > .group-list { order: 1; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: none; flex-wrap: nowrap; }
@@ -546,7 +546,7 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) > .thread { contain: size; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: none; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > .group-list { order: 1; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; flex-wrap: nowrap; }
@@ -564,10 +564,10 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .thread-pin[hidden] { display: none; }
 .thread-pin[aria-pressed="true"] .icon { fill: currentColor; }
 .channel-hash > .icon { vertical-align: -2px; }
-.new-chat { display: flex; align-items: center; gap: 5px; margin: 0 0 8px auto; padding: 4px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.new-chat { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: 6px; height: var(--sub-h); margin-left: auto; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
 .new-chat:hover { background: var(--side-hover); }
-.compact-guest .new-chat { margin-bottom: 4px; }
-@media (pointer: coarse) { .compact-guest .new-chat { min-height: 44px; } }
+/* Beside Catch up in a narrow chat, the icon alone: the bar has no room for the words. */
+main.chat.narrow > .build-bar > .catch-up-back ~ .new-chat > span { display: none; }
 .new-chat-dialog form { display: grid; gap: 10px; }
 .new-chat-dialog :is(.new-chat-find, textarea) { box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; resize: vertical; }
 .new-chat-list { max-height: 240px; overflow: auto; }
@@ -1222,6 +1222,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
    and a mark when a Mac's agents can't be read. */
 .agents-panel-open { align-items: center; gap: 6px; }
 .build-bar > .agents-panel-open { margin-left: auto; }
+.build-bar > .new-chat + .agents-panel-open { margin-left: 0; }
 .agents-panel-open .agent-counts { font-size: 11px; }
 .agents-unread-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 /* A narrow guest window opens and closes its Agents pane from the bar, so the panel has no fold there. */

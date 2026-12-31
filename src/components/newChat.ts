@@ -1,16 +1,19 @@
-// New chat, opened from the top of the sidebar: pick a channel, a group, or one or several people,
+// New chat, opened from Discuss's bar: pick a channel, a group, or one or several people,
 // and write the message. Several people each get it as a direct message of their own.
 import { used } from "../called";
 import { chat, sendMessage } from "../chat";
 import { dmLists, openDm, refreshDms, sendDmTo } from "../dm";
-import { focusAgain, h } from "../dom";
+import { button, focusAgain, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
 import { sendKeyHint, sendsNow } from "../sendKey";
-import { channelsOf, showChannel } from "./channelsPanel";
+import { viewing } from "./attachments";
+import { icon } from "./icons";
+import { channelsOf, hasChannels, showChannel } from "./channelsPanel";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
 import { dmPeople } from "../sketchDm";
+import { SquarePen } from "lucide";
 
 type Kind = "channel" | "group" | "person";
 export interface Recipient {
@@ -36,6 +39,16 @@ export function picked(now: readonly Recipient[], r: Recipient, on: boolean): Re
 
 /** What was written in each project's New chat and not sent, so closing it loses nothing. */
 const drafts = new Map<string, string>();
+
+/** Opens New chat. Null for a Viewer, who can't write in a channel or start a direct message, and
+ *  for someone invited whose channels haven't come. */
+export function newChatButton(p: Project): HTMLElement | null {
+  if (viewing(p.id) || !hasChannels(p.id)) return null;
+  const b = focusKeyed(button([icon(SquarePen, 14), h("span", {}, "New chat")], () => void openNewChat(p), "new-chat"), `new-chat:${p.id}`);
+  b.title = "New chat";
+  b.setAttribute("aria-label", "New chat");
+  return b;
+}
 
 export async function openNewChat(p: Project): Promise<void> {
   const from = document.activeElement as HTMLElement | null;

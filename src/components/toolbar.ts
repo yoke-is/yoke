@@ -13,6 +13,7 @@ import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
 import { inlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { projectView, showChat } from "./projectView";
+import { newChatButton } from "./newChat";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
@@ -198,7 +199,7 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
+/** The bar under the app bar: Chat | Sketch and New chat on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
@@ -214,7 +215,8 @@ export function buildBar(p: Project): HTMLElement {
   return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
-      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
+      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null),
+    newChatButton(p));
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */

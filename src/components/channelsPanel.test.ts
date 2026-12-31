@@ -536,7 +536,7 @@ describe("the Channels panel", () => {
 
 describe("groups", () => {
   const ana = [{ id: "m1", label: "Ana" }];
-  const drawFor = (people: typeof ana, newChat?: () => void) => document.body.replaceChildren(panel.channelsPanel({ id: "g" } as never, [], new Set(), [], people, new Set(), 0, newChat));
+  const drawFor = (people: typeof ana) => document.body.replaceChildren(panel.channelsPanel({ id: "g" } as never, [], new Set(), [], people));
   const press = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
 
   it("are made with a name and at least one person, and listed under Groups", async () => {
@@ -565,14 +565,6 @@ describe("groups", () => {
     expect([...document.querySelectorAll(".group-list .channel-name")].map((n) => n.textContent)).toContain("Engineering");
   });
 
-  it("New chat shows only for someone who can start one", () => {
-    const open = vi.fn();
-    drawFor(ana);
-    expect(document.querySelector(".new-chat")).toBeNull();
-    drawFor(ana, open);
-    press(".new-chat");
-    expect(open).toHaveBeenCalledOnce();
-  });
 });
 
 describe("an invited person's Channels panel", () => {
