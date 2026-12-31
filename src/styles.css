@@ -107,7 +107,7 @@ input, select { font: inherit; color: inherit; }
   .compact-guest { --sub-bar-h: 61px; }
   .compact-guest .sub-bar { --sub-h: 48px; }
   .compact-guest .app-bar :is(.modes button, .page-invite, .bar-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
-  .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
+  .compact-guest :is(.sub-seg button, .new-chat) { min-width: 44px; justify-content: center; }
   .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row, .channel-join, .channel-leave) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
@@ -564,7 +564,9 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .thread-pin[hidden] { display: none; }
 .thread-pin[aria-pressed="true"] .icon { fill: currentColor; }
 .channel-hash > .icon { vertical-align: -2px; }
-.new-chat { box-sizing: border-box; flex: none; display: flex; align-items: center; gap: 6px; height: var(--sub-h); margin-left: auto; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
+/* Above the agents panel, whose --panel-reach strip lies unseen over the bar's end and would take presses there;
+   below the panes' drag handles and what is laid over the chat. */
+.new-chat { z-index: 1; box-sizing: border-box; flex: none; display: flex; align-items: center; gap: 6px; height: var(--sub-h); margin-left: auto; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
 .new-chat:hover { background: var(--side-hover); }
 /* Beside Catch up in a narrow chat, the icon alone: the bar has no room for the words. */
 main.chat.narrow > .build-bar > .catch-up-back ~ .new-chat > span { display: none; }

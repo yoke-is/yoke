@@ -1,6 +1,9 @@
 // python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR
 // New chat ends Discuss's bar, just left of the Agents panel or the button that opens it, in
 // Chromium and WebKit, light and dark, down to a phone, and takes focus back when it closes.
+// A mouse press anywhere on it opens it, its right edge included, where the open Agents panel reaches
+// unseen over the chat: also in a sketch. A thread or a task laid over the chat covers it
+// whole, or, with the panel folded, leaves the whole of it in reach.
 // Groups: made under Threads with a name and people, and offered by @. New chat writes to a group,
 // and to two people as a direct message each. In a narrow window too.
 import assert from 'node:assert/strict';
@@ -67,6 +70,63 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
           await dialog.waitFor({ state: 'detached' });
           assert.equal(await focused(), 'new-chat', `${at}: focus goes back to New chat`);
         }
+        // Where a press at each point lands, then a real one 2px from the right edge.
+        const edge = async (when) => {
+          const under = await page.evaluate(() => {
+            const button = document.querySelector('.new-chat'), r = button.getBoundingClientRect(), y = r.top + r.height / 2;
+            const xs = []; for (let x = Math.ceil(r.left) + 1; x < r.right - 1; x++) xs.push(x);
+            return { missed: xs.filter((x) => !button.contains(document.elementFromPoint(x, y))).length, x: r.right - 2, y };
+          });
+          assert.equal(under.missed, 0, `${at}: ${under.missed}px of New chat take no press ${when}`);
+          await page.mouse.click(under.x, under.y);
+          await dialog.waitFor({ timeout: 3_000 }).catch(() => assert.fail(`${at}: a press near its right edge opens nothing ${when}`));
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'detached' });
+        };
+        const covered = (by, when) => compose.evaluate((b, by) => {
+          const r = b.getBoundingClientRect();
+          return [r.left + 2, r.right - 2].every((x) => document.elementFromPoint(x, r.top + r.height / 2)?.closest(by));
+        }, by).then((is) => assert.ok(is, `${at}: New chat shows through ${when}`));
+        await edge('in the chat');
+        if (width !== 390) {
+          await page.locator('.build-bar').getByRole('button', { name: 'Sketch' }).click();
+          const sketch = page.locator('.inline-sketch');
+          await sketch.locator('canvas').first().waitFor();
+          // It opens over the whole window, New chat included; made small, it leaves New chat in reach.
+          await covered('.inline-sketch', 'a sketch');
+          await sketch.locator('.sketch-expand').click();
+          await page.locator('.inline-sketch:not(.expanded)').waitFor();
+          await edge('in a sketch');
+          await page.locator('.build-bar').getByRole('button', { name: 'Chat', exact: true }).click();
+          await page.locator('.composer-wrap.sketching').waitFor({ state: 'detached' });
+          await page.evaluate(async () => {
+            const [{ openChatTask }, { selectedProject }] = await Promise.all([import('/src/components/chatTaskPanel.ts'), import('/src/app.ts')]);
+            openChatTask(selectedProject().id, 'yoke-7k2.4', null);
+          });
+          const task = page.locator('.window > .task-panel .drawer');
+          await task.waitFor();
+          await (fold ? edge('above a task') : covered('.task-panel', 'a task'));
+          await task.locator('button[aria-label^="Close"]').first().click();
+          await task.waitFor({ state: 'detached' });
+          await page.locator('.thread .msg').first().hover();
+          await page.locator('.thread .msg').first().getByRole('button', { name: 'Reply in thread' }).click();
+          const thread = page.locator('.window > .thread-panel');
+          await thread.waitFor();
+          await (fold ? edge('above a thread') : covered('.thread-panel', 'a thread'));
+          await page.screenshot({ path: join(output, `new-chat-thread-${engine}-${colorScheme}-${name}${tag}.png`) });
+          await thread.locator('.side-panel-close').click();
+          await thread.waitFor({ state: 'detached' });
+        } else {
+          // The way back to Catch up leaves room for the icon alone.
+          const size = await page.evaluate(() => {
+            const button = document.querySelector('.new-chat');
+            button.querySelector('span').style.display = 'none';
+            const r = button.getBoundingClientRect();
+            button.querySelector('span').style.display = '';
+            return [r.width, r.height];
+          });
+          assert.ok(size.every((n) => n >= 44), `${at}: the icon alone is big enough for a finger (${size})`);
+        }
         if (width === 760) {
           // Come from Catch up, the way back to it is in the bar as well.
           await page.evaluate(async () => (await import('/src/app.ts')).setView('catchup'));
@@ -75,6 +135,7 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
           await page.screenshot({ path: join(output, `new-chat-catch-up-${engine}-${colorScheme}-${name}${tag}.png`) });
           const c = await bar();
           assert.ok(c.fits && c.button.left > c.tabs.right, `${at}: it fits beside Catch up (${JSON.stringify(c)})`);
+          await edge('beside Catch up');
         }
       }
       await page.close();
