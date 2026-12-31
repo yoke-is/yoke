@@ -806,6 +806,7 @@ fn a_task_whose_agent_a_stop_left_running_says_the_node_ended_it() {
     for (why, outcome) in [
         (crate::yoked::contract::STILL_RUNNING, "cancelled"),
         (agents::UNLISTED, "already_finished"),
+        (agents::UNPROVEN, "unconfirmed"),
     ] {
         let d = tempfile::tempdir().unwrap();
         let (mut w, id, a, ping) = waiting(d.path(), || 1);
@@ -815,7 +816,12 @@ fn a_task_whose_agent_a_stop_left_running_says_the_node_ended_it() {
         assert!(w.due_to_end(&|_| true).is_empty(), "another agent's Stop");
         w.keep_ending("a1", why);
         assert_eq!(w.due_to_end(&|_| true), [(id.clone(), "a1".to_string())]);
-        let said = w.ended(&id, (State::Done, "already_finished".into()));
+        // Another Stop would tell no more after the last, so it needs none.
+        let how = match why {
+            agents::UNPROVEN => (State::Failed, why.into()),
+            _ => (State::Done, "already_finished".into()),
+        };
+        let said = w.ended(&id, how);
         assert_eq!(said.unwrap()["outcome"], outcome);
     }
 }
@@ -1053,6 +1059,9 @@ fn unreadable_work_ends_every_agent_that_may_hold_some() {
     fs::write(home.path().join("yoked").join(work::WORK_FILE), "{half").unwrap();
     // Started once more before any agent was ended: it still counts as unread.
     drop(work::Work::open(&home.path().join("yoked")).unwrap());
+    // Its Stop can't tell what has its pid, which holds nothing up.
+    let _survivor = EndSession(survivor_as(home.path(), "t-unread").0);
+    without_a_start(home.path(), "t-unread");
     let n = agent_node(home.path());
     let _end = EndAgents(n.shared.clone());
     fs::write(home.path().join("bin/claude"), ASKER).unwrap();
@@ -1069,6 +1078,8 @@ fn unreadable_work_ends_every_agent_that_may_hold_some() {
     let t = std::thread::spawn(move || work::work_loop(&s, &q));
     by_room.ends();
     by_app.ends();
+    let saved = || fs::read_to_string(n.dir.join(work::WORK_FILE)).unwrap();
+    wait_for("each one's turn", &|| saved().contains("\"unread\":false"));
     quit.store(true, Ordering::SeqCst);
     t.join().unwrap();
     assert!(lead.runs(), "a Concierge takes no task");
@@ -1078,7 +1089,7 @@ fn unreadable_work_ends_every_agent_that_may_hold_some() {
         .map(|e| e["agent"].clone())
         .collect();
     named.sort_by_key(Value::to_string);
-    assert_eq!(named, ["a1", "b1"]);
+    assert_eq!(named, ["a1", "b1", "t-unread"]);
 }
 
 #[test]

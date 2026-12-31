@@ -12,7 +12,7 @@
 //! lease and the task come from the server; what an agent may open or run stays what it was
 //! started with.
 
-use super::agents::{Agent, Life, Outcome};
+use super::agents::{Agent, Life, Outcome, UNPROVEN};
 use super::contract::{valid_id, IDS_KEPT_DAYS, STILL_RUNNING};
 use super::done::State;
 use super::log::now_secs;
@@ -884,7 +884,8 @@ impl Work {
     pub(super) fn ended(&mut self, id: &str, (state, text): (State, String)) -> Option<Value> {
         let h = self.held.get_mut(id)?;
         h.ending = false;
-        if state != State::Done {
+        // One that can't tell what runs from another program's is over: another try can't either.
+        if state != State::Done && text != UNPROVEN {
             h.caught |= text == STILL_RUNNING;
             h.again = Some(Instant::now() + END_AGAIN);
             return None;
@@ -952,8 +953,8 @@ pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
             let (sh, tx) = (shared.clone(), tx.clone());
             // one-shot: one try at ending one agent.
             std::thread::spawn(move || {
-                let ended = super::stop_agent(&sh, &id).0 == State::Done;
-                let _ = tx.send((id, ended));
+                let (state, why) = super::stop_agent(&sh, &id);
+                let _ = tx.send((id, state == State::Done || why == UNPROVEN));
             });
         }
         if left == 0 {

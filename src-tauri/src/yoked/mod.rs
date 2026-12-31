@@ -494,6 +494,7 @@ fn unconfirmed_stop(stopped: State, name: &str) -> Option<String> {
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
+        s.agents.find_start(id, false);
         let found = s.agents.get(id).cloned();
         // Its start isn't saved yet: it starts nothing, whatever the person then answers.
         if found.is_none() && s.cancel_start(id) {
@@ -871,6 +872,7 @@ fn stop_again(shared: &Arc<Shared>, id: String, sp: agents::Spawned) {
         let mut sp = sp;
         loop {
             std::thread::sleep(STOP_AGAIN);
+            shared.lock().agents.find_start(&id, true);
             // One can find nothing, as when a listing leaves the agent out, while it still runs. Its
             // own process is reaped only after a Stop that didn't fail: until then no other can be
             // given its pid.

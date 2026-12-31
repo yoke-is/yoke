@@ -534,6 +534,25 @@ impl Agents {
         self.listed
     }
 
+    /// Save when agent `id`'s own process started, if that couldn't be read when its pid was saved:
+    /// only once its session is known to be its own, as it is while something in it carries its tag,
+    /// or while its process, `unreaped`, keeps the pid from being given out again.
+    pub fn find_start(&mut self, id: &str, unreaped: bool) {
+        let lacks = |a: &&mut Agent| a.started.is_none() && a.pid.is_some() && !a.earlier_boot();
+        let Some(a) = self.by_id.get_mut(id).filter(lacks) else {
+            return;
+        };
+        let mut procs = (self.listed)().unwrap_or_default();
+        let all_read = tree::fill_in(&mut procs, tree::info);
+        let mut own = (procs.iter()).filter(|p| Some(p.sid) == a.pid && !tree::zombie(p.pid));
+        if unreaped || own.any(|p| p.tag() == Some(a.tag())) {
+            let leader = procs.iter().find(|p| Some(p.pid) == a.pid);
+            // One that has ended had an earlier start than any process given its pid since.
+            a.started = leader.map(|p| p.start).or(all_read.then_some(0));
+            let _ = self.save();
+        }
+    }
+
     /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
     /// reads the agents as saved, not by [`Agents::list`], which takes a listing of its own.
     pub fn idle(&self) -> bool {
@@ -1330,6 +1349,11 @@ pub const UNREAD: &str =
 pub const UNREAD_LEFT: &str =
     "Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.";
 
+/// Why a Stop fails for an agent saved with no start time, when what runs under its old pid shows
+/// no sign of being the agent's. Another try would find the same.
+pub const UNPROVEN: &str =
+    "Stop ended nothing: the node couldn't tell whether what runs under the agent's old process number is the agent or another program.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
@@ -1350,7 +1374,7 @@ pub(super) fn stop_listing(
 /// [`stop_listing`], with what the listing skipped read from `info`: the agent's own process, or
 /// any, for one that may not have started. Errs too, ending nothing, when nothing of the agent is
 /// found but its own process may still run ([`UNREAD`]), or something a running one started may
-/// ([`UNREAD_LEFT`]).
+/// ([`UNREAD_LEFT`]), or what runs under its pid can't be told from another program ([`UNPROVEN`]).
 pub(super) fn stop_reading(
     a: Option<&Agent>,
     grace: Duration,
@@ -1371,40 +1395,42 @@ pub(super) fn stop_reading(
     // With no listing every check below reads "nothing runs", which would answer
     // already_finished while the agent still runs.
     let mut procs = listed().ok_or(UNLISTED)?;
-    // A listing skips a process it couldn't read just then, so the agent's own is read again. With
-    // no start saved, nothing would tell it from another program given the same pid since. One read
-    // with no session is exiting, and hasn't ended yet.
+    // With no start saved, nothing but the tag tells the agent's processes from those of another
+    // program given the same pid since ([`Agents::find_start`]).
+    let known = a.started.is_some();
+    let mut all_read = known || tree::fill_in(&mut procs, &info);
+    // A listing skips a process it couldn't read just then, so the agent's own is read again. One
+    // read with no session is exiting, and hasn't ended yet.
     procs.retain(|p| p.pid != pid || p.sid >= 0);
     let mut skipped = !procs.iter().any(|p| p.pid == pid);
     if skipped {
-        if let Some(p) = info(pid).filter(|p| a.started.is_some() && p.sid >= 0) {
+        if let Some(p) = info(pid).filter(|p| known && p.sid >= 0) {
             procs.push(p);
             skipped = false;
         }
     }
-    if a.life == Life::Running && a.leads(&procs) {
+    if a.life == Life::Running && known && a.leads(&procs) {
         return Ok((Outcome::Cancelled, tree::end_own(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
     // Once it isn't, what was started for the agent is ended from one of those processes, never
     // from the old pid, whose process and session are someone else's now.
-    let root = if a.session_runs(&procs) {
+    let root = if known && a.session_runs(&procs) {
         Some(pid)
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
-    // The listing may have skipped what the agent left. With no start saved, a session with the old
-    // pid read only now may be another program's, so only the tag tells then.
-    let mut all_read = true;
+    // The listing may have skipped what the agent left.
     let root = root.or_else(|| {
         all_read = tree::fill_in(&mut procs, &info);
-        if a.started.is_some() && a.session_runs(&procs) {
+        if known && a.session_runs(&procs) {
             Some(pid)
         } else {
             tagged_root(&procs, a.tag()).map(|p| p.pid)
         }
     });
+    let unproven = !known && root != Some(pid) && a.session_runs(&procs);
     // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
     // signalled, and the agent isn't said to have ended.
     let unsure =
@@ -1412,8 +1438,10 @@ pub(super) fn stop_reading(
     let Some(root) = root else {
         return if unsure {
             Err(UNREAD)
-        } else if a.life == Life::Running && !all_read {
+        } else if (a.life == Life::Running || !known) && !all_read {
             Err(UNREAD_LEFT)
+        } else if unproven {
+            Err(UNPROVEN)
         } else {
             Ok((Outcome::AlreadyFinished, true))
         };
@@ -1429,7 +1457,8 @@ pub(super) fn stop_reading(
     let end = if own { tree::end_own } else { tree::end };
     let ended = end(root, Some(a.tag()), grace);
     // Ending the rest may have found its own process by its tag, or it may have ended meanwhile.
-    Ok((outcome, ended && !(unsure && a.leader_may_run_by(&info))))
+    let unsure = unsure && a.leader_may_run_by(&info) || unproven || !known && !all_read;
+    Ok((outcome, ended && !unsure))
 }
 
 /// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own

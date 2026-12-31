@@ -6167,23 +6167,29 @@ fn an_agent_stopped_while_it_starts_is_ended_whole_once_processes_can_be_listed(
 
 #[test]
 fn what_an_agent_stopped_while_it_starts_left_is_ended_though_its_own_process_ended_first() {
-    let home = tempfile::tempdir().unwrap();
-    let n = agent_node(home.path());
-    let _end = EndAgents(n.shared.clone());
-    let work = home.path().join("work");
-    let root = stopped_unlisted_while_starting(&n, &work);
-    let _end_child = Kill(pid_in(&work.join("setsid.pid")));
-    // In the agent's own session.
-    let left = pid_in(&work.join("bg.pid"));
-    let _end_left = Kill(left);
-    drop(Kill(root));
-    // Longer than the node waits between Stops.
-    std::thread::sleep(super::STOP_AGAIN * 2);
-    assert!(super::tree::running(left));
-    assert_eq!(life_saved(&n), Some(Life::Running), "its row lost its Stop");
-    n.shared.lock().agents.set_listing(super::tree::listed);
-    wait_for("what it left to end", &|| !super::tree::running(left));
-    wait_for("its stop", &|| life_saved(&n) == Some(Life::Stopped));
+    for no_start in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        let root = stopped_unlisted_while_starting(&n, &work);
+        let _end_child = Kill(pid_in(&work.join("setsid.pid")));
+        // In the agent's own session.
+        let left = pid_in(&work.join("bg.pid"));
+        let _end_left = Kill(left);
+        drop(Kill(root));
+        // Longer than the node waits between Stops.
+        std::thread::sleep(super::STOP_AGAIN * 2);
+        assert!(super::tree::running(left));
+        assert_eq!(life_saved(&n), Some(Life::Running), "its row lost its Stop");
+        if no_start {
+            without_a_start(home.path(), "a1");
+            n.shared.lock().agents = super::agents::Agents::open(&n.dir).unwrap();
+        }
+        n.shared.lock().agents.set_listing(super::tree::listed);
+        wait_for("what it left to end", &|| !super::tree::running(left));
+        wait_for("its stop", &|| life_saved(&n) == Some(Life::Stopped));
+    }
 }
 
 #[test]
@@ -7558,6 +7564,7 @@ fn a_stop_that_couldnt_list_before_the_kill_keeps_the_agents_own_session_for_the
         } else if case == "no start" {
             without_a_start(home.path(), id);
             after = Agents::open(&home.path().join("yoked")).unwrap();
+            after.find_start(id, false);
         }
         // Enough listings to ask it to end, and none after that.
         LISTINGS.set(2);
@@ -7586,17 +7593,57 @@ fn without_a_start(home: &Path, id: &str) {
 
 #[test]
 fn a_stop_never_ends_a_skipped_process_that_may_not_be_the_agents() {
-    use super::agents::{self, Agents};
+    use super::agents::{self, Agents, Life};
+    use super::tree::{info, listed, running};
     let home = tempfile::tempdir().unwrap();
     let id = "t-skipped-no-start";
-    let (pid, _) = survivor_as(home.path(), id);
+    // Nothing in the session with its pid carries its tag.
+    let (pid, tag) = survivor_as(home.path(), id);
     let _end = EndSession(pid);
     without_a_start(home.path(), id);
-    let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let grace = Duration::from_millis(500);
-    let got = agents::stop_listing(after.get(id), grace, listed_only_this);
-    assert_eq!(got, Err(agents::UNREAD));
-    assert!(super::tree::running(pid));
+    let mut after = Agents::open(&home.path().join("yoked")).unwrap();
+    let (all, skipping): (fn() -> _, fn() -> _) = (listed, listed_only_this);
+    for (life, listed, read, why) in [
+        (Life::Running, skipping, true, agents::UNPROVEN),
+        (Life::Running, all, true, agents::UNPROVEN),
+        (Life::Exited, all, true, agents::UNPROVEN),
+        (Life::Exited, skipping, false, agents::UNREAD_LEFT),
+    ] {
+        after.set(id, life, None, None).unwrap();
+        after.find_start(id, false);
+        let mut own = tagged_sleep(home.path(), &tag);
+        let read = |p| info(p).filter(|p| read || p.sid != pid);
+        let stop = || agents::stop_reading(after.get(id), Duration::ZERO, listed, read);
+        let said_ended = stop().unwrap().1;
+        let left = own.try_wait().unwrap().is_none();
+        let _ = (own.kill(), own.wait());
+        // What carries its tag ends, and the rest isn't said to have.
+        assert_eq!((said_ended, left), (false, false));
+        assert_eq!((stop(), running(pid)), (Err(why), true));
+    }
+}
+
+#[test]
+fn a_stop_with_no_start_saved_ends_a_session_that_holds_the_agents_tag() {
+    use super::tree::{own_id, running, tag_of};
+    let home = tempfile::tempdir().unwrap();
+    let id = &own_id("t-wrapped");
+    own_sleep(home.path());
+    // Its own process has no tag to read, as a wrapper's hasn't, and what it runs has.
+    let script = format!("YOKE_AGENT={id} ./own-sleep 60 &\necho $! > tagged\nsleep 60\n");
+    let pid = survivor(home.path(), &script);
+    let _end = EndSession(pid);
+    let tagged = pid_in(&home.path().join("tagged"));
+    wait_for("its tag", &|| tag_of(tagged).is_some());
+    unconfirmed(home.path(), id, Some(id));
+    let dir = home.path().join("yoked");
+    let mut saved = super::agents::Agents::open(&dir).unwrap();
+    saved.set(id, Life::Running, Some(pid), None).unwrap();
+    without_a_start(home.path(), id);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(listed_only_this);
+    assert_eq!(super::stop_agent(&n.shared, id).1, "cancelled");
+    assert!(!running(pid) && !running(tagged));
 }
 
 #[test]
