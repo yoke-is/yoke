@@ -2135,6 +2135,42 @@ describe("removing a channel from its settings", () => {
     expect(find(".channel-people-undo")).toBeNull();
   });
 
+  it.each([["once", 1], ["every time", 3]] as const)("asks for the channels again when a newer read came %s before that answer, so Undo never lets back in someone taken out", async (_, times) => {
+    await start();
+    let asks = 0;
+    const latest = answering("channels_latest", async (said) => {
+      const older = await said();
+      if (asks++ >= times) return older;
+      // Another Owner takes m1 out, and a read shows it before this older answer comes.
+      saved = { ...saved, channels: [general, launch, { ...ideas, people: ["m2"], at: 4 + asks }] as typeof saved.channels };
+      told({ payload: "p" });
+      await flush();
+      return older;
+    });
+    const done = answering("channel_remove", async () => { throw lost; });
+    try {
+      remove()!.click();
+      for (let i = 0; i < 4; i++) await flush();
+    } finally {
+      done();
+      latest();
+    }
+    drawBoth();
+    const why = document.querySelector(".channel-settings-panel .channel-error")?.textContent;
+    if (times === 3) {
+      expect([asks, ran("channel_remove").length]).toEqual([3, 0]);
+      expect(why).toBe("The project's channels kept changing, so nothing was removed. Try again.");
+      return;
+    }
+    expect([asks, why]).toEqual([2, lost.message]);
+    saved = { ...saved, channels: [general, launch] };
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
+  });
+
   it("follows a channel whose first removal's answer was lost past a second one that was refused", async () => {
     await start();
     const refusals: unknown[] = [lost, { kind: "refused", message: "No." }];

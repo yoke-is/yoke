@@ -579,7 +579,15 @@ async function removeChannel(project: string, channel: Channel) {
   render();
   try {
     // From its server when the project moved to one: another Owner may have changed who is in it.
-    const latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
+    // Asked again when another read came meanwhile: either of the two may be the older one, and Undo
+    // could then let back in someone taken out.
+    let latest: ChannelsView | null = null;
+    let version: number | undefined;
+    for (let tries = 0; !tries || versions.get(project) !== version; tries++) {
+      if (tries === 3) throw { kind: "changed", message: "The project's channels kept changing, so nothing was removed. Try again." };
+      version = versions.get(project);
+      latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
+    }
     settle(project, latest);
     const now = latest?.channels.find((c) => c.id === channel.id);
     if (latest && !now) {
