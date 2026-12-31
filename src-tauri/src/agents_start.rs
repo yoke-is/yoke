@@ -460,7 +460,7 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
         !a.ready
             || a.blocked.is_some()
             || a.paused.is_some()
-            || matches!(a.state.as_str(), "starting" | "exited")
+            || matches!(a.state.as_str(), "starting" | "paused" | "exited")
     }) {
         return Ok(false);
     }
@@ -949,6 +949,7 @@ mod tests {
     state=exited; [ -e "$root/up" ] && state=idle
     if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
+    if [ -r "$root/plain-status" ]; then cat "$root/plain-status"; exit 0; fi
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
@@ -1532,6 +1533,22 @@ echo "Connection to box closed by remote host." >&2; exit 255
             assert!(hand_out(&f.b, &f.stop, &f.id).unwrap());
             assert_eq!(f.leads(), 1);
             assert_eq!(f.asked("start-delivery"), 1);
+        }
+    }
+
+    #[test]
+    fn handing_out_waits_for_a_plain_pause_to_clear() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("up");
+            fs::write(f.dir.path().join("plain-status"), r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"paused","ready":true}],"delivery":{"awaiting_release":"a1"}}"#).unwrap();
+            assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 0, "{host}");
+            f.unset("plain-status");
+            assert!(hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 1, "{host}");
+            assert_eq!(f.asked("resume-only"), 0, "{host}");
+            assert_eq!(f.leads(), 0, "{host}");
         }
     }
 

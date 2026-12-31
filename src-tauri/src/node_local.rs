@@ -483,7 +483,8 @@ fn install_with(
 
 /// `yoked uninstall`: unload the node's launchd agent and remove it and the node's binary,
 /// unless an agent runs on it. The node's files (its pairing and project logs) stay. One that died
-/// can't say whether an agent it started still runs, so it is removed and the answer says that.
+/// can't say whether an agent it started still runs, so it is removed and the answer says that,
+/// as does the error when it can't be removed.
 pub fn uninstall(home: &Path) -> Result<String, String> {
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     uninstall_with(home, Path::new("/bin/launchctl"))
@@ -513,19 +514,22 @@ fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
             "launchd didn't stop this Mac's node, so it wasn't removed and still runs.".into(),
         );
     }
-    for f in [plist_of(home), contract::binary(home)] {
+    let (plist, binary) = (plist_of(home), contract::binary(home));
+    // `died` goes by the launchd agent, so a dead node's goes last: a run after one that failed
+    // still warns. A node stopped here ran no agent, so its launchd agent goes first.
+    let (files, may_run) = if died {
+        ([binary, plist], " The node wasn't running, so it couldn't say which agents it had started: some may still be running.")
+    } else {
+        ([plist, binary], "")
+    };
+    for f in files {
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("couldn't remove {}: {e}", f.display()))
+                return Err(format!("couldn't remove {}: {e}.{may_run}", f.display()))
             }
             _ => {}
         }
     }
-    let may_run = if died {
-        " It had stopped by itself, so it couldn't say which agents it had started: some may still be running."
-    } else {
-        ""
-    };
     Ok(format!(
         "Removed this Mac's node; its files in {} stay.{may_run}",
         dir.display()
@@ -2032,6 +2036,17 @@ mod tests {
             ensure_from(self.home.path(), &self.bundled, &self.launchctl, wait)
         }
 
+        /// `ask` until it has the node replaced. While a process of this Mac runs and can't be read
+        /// (one slow to exit, say), it may be the unconfirmed agent, so an ask then rightly leaves
+        /// the node alone; the app asks again every minute.
+        fn until_replaced(&self, ask: impl Fn()) {
+            until(|| {
+                ask();
+                self.did() != (String::new(), false)
+            });
+            assert_eq!(self.did(), (REPLACED.into(), true));
+        }
+
         /// What was asked of launchd, and whether the app's node is the one installed.
         fn did(&self) -> (String, bool) {
             let log = std::fs::read_to_string(self.home.path().join("log")).unwrap_or_default();
@@ -2081,14 +2096,12 @@ mod tests {
     fn an_older_node_no_agent_runs_on_is_replaced_at_launch_or_by_a_start() {
         let ended = json!([agent("exited", Some(1)), agent("unconfirmed", None)]);
         let mac = Mac::running("0.1.2", ended.clone());
-        assert!(mac.update());
-        assert_eq!(mac.did(), (REPLACED.into(), true));
+        mac.until_replaced(|| assert_eq!(mac.update(), mac.did().1));
         assert!(mac.update(), "the new one is current");
         assert_eq!(mac.did(), (REPLACED.into(), true));
 
         let mac = Mac::running("0.1.2", ended);
-        mac.ensure().unwrap();
-        assert_eq!(mac.did(), (REPLACED.into(), true));
+        mac.until_replaced(|| mac.ensure().unwrap());
     }
 
     #[test]
@@ -2614,12 +2627,34 @@ mod tests {
         let h = home.path();
         a_node_died(h);
         let nothing_loaded = Path::new("/usr/bin/false");
+        let warning = ". The node wasn't running, so it couldn't say which agents it had started: some may still be running.";
+        // A folder in the binary's place can't be removed as a file.
+        std::fs::create_dir_all(contract::binary(h)).unwrap();
+        for run in ["first", "second"] {
+            let e = uninstall_with(h, nothing_loaded).unwrap_err();
+            assert!(e.starts_with("couldn't remove "), "{run}: {e}");
+            assert!(e.ends_with(warning), "{run}: {e}");
+        }
+        std::fs::remove_dir(contract::binary(h)).unwrap();
         let said = uninstall_with(h, nothing_loaded).unwrap();
         assert!(said.starts_with("Removed this Mac's node"), "{said}");
-        assert!(said.ends_with("some may still be running."), "{said}");
+        assert!(said.ends_with(warning), "{said}");
         assert!(!plist_of(h).exists());
         let again = uninstall_with(h, nothing_loaded).unwrap();
         assert!(again.ends_with(" stay."), "uninstalled already: {again}");
+
+        // One that ran no agent when it was stopped isn't taken for a dead one by the next run.
+        let mac = Mac::running("0.1.2", json!([]));
+        let h = mac.home.path();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        std::fs::create_dir_all(contract::binary(h)).unwrap();
+        let e = uninstall_with(h, &mac.launchctl).unwrap_err();
+        assert!(
+            e.starts_with("couldn't remove ") && !e.contains("agents"),
+            "{e}"
+        );
+        assert!(!died(h));
     }
 
     #[test]
