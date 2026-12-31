@@ -56,6 +56,22 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("shows the front line's first word as a message, not as progress", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const reply = (file: string, text: string) => ({ type: "reply" as const, id: "m0", at: at + 1, file, seq: null, is_final: false, text });
+    chat.threads.set("p", [
+      { type: "sent", id: "m0", at, text: "Why is it slow?", to: "p", label: "Concierge", context: "[Selected] bar" },
+      reply("front-m0", "Passing it on."), reply("m0.1.md", "Looking."),
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] bar", () => {});
+    expect([...pop.el.querySelectorAll(".msg.progress")].map((m) => m.textContent)).toEqual([expect.stringContaining("Looking.")]);
+    expect(pop.el.textContent).toContain("Passing it on.");
+    await pop.close();
+  });
+
   it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
     const { chat } = await import("../chat");
     const { openPopover } = await import("./popover");
@@ -162,10 +178,15 @@ describe("selection popover", () => {
     expect(OPENING_QUESTION).toBe("Tell me about this.");
     vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
     expect(sent).not.toHaveBeenCalled();
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
+    expect(counted, "Yoke asked that by itself").toEqual([]);
+    await composerSend!("And who wrote it?");
+    expect(counted).toEqual(["message_sent"]);
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
     // Wide enough for the controls in one row, Auto-send included.

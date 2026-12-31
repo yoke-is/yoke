@@ -61,6 +61,7 @@ impl Adapter for Codex {
             (want.bare, "a bare session"),
             (want.system.is_some(), "a system prompt"),
             (want.partial, "partial text"),
+            (want.unsaved, "a conversation it doesn't save"),
         ]
         .into_iter()
         .filter_map(|(asked, what)| asked.then_some(what))
@@ -76,7 +77,8 @@ impl Adapter for Codex {
             args: vec!["app-server".into()],
             env_remove: OUTER_SESSION.iter().map(|v| v.to_string()).collect(),
             ..Launch::default()
-        })
+        }
+        .on(want.login))
     }
 
     fn protocol(&self, want: &Want) -> Box<dyn Protocol> {

@@ -14,7 +14,8 @@ import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } fr
 import { pastedAt, pastedWords } from "../richPasteLogic";
 import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
-import { isRemoteAgent, type Project } from "../logic";
+import { isRemoteAgent, peopleOnly, type Project } from "../logic";
+import { listedOwnerAgents } from "./ownerAgents";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -32,14 +33,16 @@ import { addressedCook } from "../thread";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
+import { used } from "../called";
 import { kindIcon } from "./kindIcon";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
@@ -51,6 +54,7 @@ import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choo
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { pointBoxTo } from "./activeOption";
 import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
@@ -631,14 +635,26 @@ function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
+/** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
+ *  but a reply goes to whoever was asked first. */
+function answeringWhom(p: Project): ReplyReference | null {
+  const ref = answering(p);
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
+  return ref && asked ? { ...ref, from: asked } : ref;
+}
+
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  // Here, what the message answers goes by who gets it.
+  const answering = answeringWhom;
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
-  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  // With no agent named, a message in a project on the server is to its people: it has no Concierge.
-  const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
+  const alone = peopleOnly(p, state.status.get(p.id));
+  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
+  // With no agent named, a message in a project on the server, or in one without agents, is to
+  // its people: it has no Concierge.
+  const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
   // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
   // be refused.
@@ -646,7 +662,7 @@ function label(b: Built, p: Project) {
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -772,16 +788,26 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
- *  the caret on it. */
-export function replyQuoting(p: Project, selected: string, id = "") {
-  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+/** Quote `selected`, from the message shown as `key`, at the end of what is drafted for it, then an
+ *  empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string, key = "") {
+  draftFor(p, key, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
 }
 
-/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
- *  go there. */
-function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+/** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
+ *  no thread, and go there. A draft about an agent's own words answers that agent. */
+function draftFor(p: Project, key: string, edit: (draft: string) => string) {
+  const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
+  if (!root) toChannel(p);
+  if (key) {
+    const about = sourceAt(chat.threads.get(p.id) ?? [], key);
+    const held = root ? heldAt(p.id, root) : p.id;
+    if (about && !about.source.startsWith("message|")) chooseReply(held, about);
+    // As a press of Reply does, this replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
+  }
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
     drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
@@ -790,7 +816,6 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
     if (built) aimBox(built);
     return;
   }
-  if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);
@@ -807,9 +832,20 @@ export function editAgain(p: Project, text: string): string | null {
   return null;
 }
 
+/** Put `text`, one of `examples`, in `p`'s box to change or send. It takes the place of another example
+ *  left as it was, and goes under anything the person wrote. */
+export function writeExample(p: Project, text: string, examples: string[]) {
+  draftFor(p, "", (draft) => {
+    const all = draft.trimEnd();
+    const left = examples.find((e) => all === e || all.endsWith(`\n\n${e}`));
+    const own = (left ? all.slice(0, -left.length) : all).trimEnd();
+    return own ? `${own}\n\n${text}` : text;
+  });
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
+  draftFor(p, key, (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {
@@ -830,16 +866,18 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
- *  whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread, and an agent's own words, which the message then
+ *  answers whoever else it names. A message with no thread is quoted in the channel, whose words already
+ *  drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || from === root) {
-      chooseReply(heldAt(p.id, root), ref);
-      if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
-    }
+    const held = heldAt(p.id, root);
+    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) chooseReply(held, ref);
+    // The press replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);
@@ -1002,6 +1040,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
       if (wordsOf) wroteIn(wordsOf, channel);
@@ -1147,6 +1186,7 @@ function build(): Built {
       if (ok) retries.delete(p.id);
       else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
+        used("message_sent");
         settled();
         sentWith(p.id, outgoing);
         if (chosen) clearReply(p.id, chosen);
@@ -1207,7 +1247,7 @@ function build(): Built {
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
-  const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
+  const list = h("div", { class: "mentions", id: "mention-menu", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
   emoji.attach(text, box);
   let rows: MenuRow[] = [];
@@ -1233,6 +1273,7 @@ function build(): Built {
     opened = new Set();
     openAt = -1;
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   }
   /** What a row is, so a redraw keeps the highlight on it. */
   function rowKey(row: MenuRow | undefined): string | undefined {
@@ -1293,7 +1334,12 @@ function build(): Built {
   }
   function markChoice() {
     const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options.forEach((li, i) => {
+      // Its place and what it is, so another row in that place is another one to a screen reader.
+      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
+      li.setAttribute("aria-selected", String(i === selected));
+    });
+    pointBoxTo(text, list, options[selected]);
     options[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
@@ -1348,6 +1394,8 @@ function build(): Built {
     }
   };
   text.addEventListener("input", () => suggest());
+  // Sent or replaced with the box still focused: the @ the menu was for is gone.
+  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   text.addEventListener("input", (e) => {
     const now = text.value;
     const p = current;
