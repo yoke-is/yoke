@@ -3101,8 +3101,10 @@ class Board {
     const writes = talk && this.links.discuss && this.links.mayDiscuss?.() !== false;
     const page = h("div", { class: "drawer idea-page", "data-card": id, "data-parts": [talk && "chat", writes && "box"].filter(Boolean).join(" ") },
       h("div", { class: "task-panel-content", "data-scroll-scope": `idea:${this.project.id}:${id}` },
-        h("div", { class: "task-meta" }, ...body),
-        talk ? h("div", { class: "task-chat" }, talk) : null,
+        talk ? h("div", { class: "task-top" }, this.placeSwitch()) : null,
+        h("div", { class: "task-scroll" },
+          h("div", { class: "task-meta" }, ...body),
+          talk ? h("div", { class: "task-chat" }, talk) : null),
         writes ? h("div", { class: "task-compose" }) : null));
     for (const text of page.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (m) => this.links.show(m));
     if (this.canvas) page.hidden = true;

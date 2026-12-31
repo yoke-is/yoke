@@ -226,6 +226,25 @@ it("keeps a half-written message when its page is dropped, and none once its pro
   expect(box(added).value).toBe("");
 });
 
+it("scrolls an idea's words and its discussion as one, open at the newest message", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 300 : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 900 : 0; });
+  try {
+    const el = page("p", "y-1");
+    await vi.waitFor(() => expect(el.querySelector(".task-scroll .task-chat .discussion-line")).not.toBeNull());
+    const scroller = el.querySelector<HTMLElement>(".task-scroll")!;
+    expect(scroller.querySelector(".task-meta .desc")?.textContent).toBe("Words of y-1");
+    expect(scroller.contains(box(el))).toBe(false);
+    await vi.waitFor(() => expect(scroller.scrollTop).toBe(900));
+    const places = el.querySelector<HTMLElement>(".task-places")!;
+    expect(places.hidden).toBe(false);
+    [...places.querySelectorAll("button")].find((b) => b.textContent === "Details")!.click();
+    expect(scroller.scrollTop).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
 it("doesn't take the Board's place for its scroll", () => {
   // The lanes go back to where they were only when the Board's scope comes onto the page.
   expect(page("p", "y-1").dataset.scrollScope).toBe("idea-page:p");

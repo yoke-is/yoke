@@ -92,12 +92,16 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const sketch = page.locator('.inline-sketch');
     await sketch.locator('canvas').first().waitFor();
     await sketch.getByLabel('Note').fill('Bigger button');
+    // Sketch opens over the whole window, these tabs included, so it is collapsed to reach them.
+    const collapse = () => sketch.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
+    await collapse();
     await tab('Ideas').click();
     assert.deepEqual(await pressed(), ['Ideas']);
     assert.equal(await add.isDisabled(), false, 'the drawing is still there to add');
     await tab('Sketch').click();
     assert.equal(await sketch.getByLabel('Note').inputValue(), 'Bigger button');
     assert.deepEqual(await pressed(), ['Sketch']);
+    await collapse();
     await tab('Ideas').click();
     await add.click();
     await page.locator('.canvas-status', { hasText: 'Saved in the project folder.' }).waitFor();
@@ -138,15 +142,27 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByRole('button', { name: '‹ Ideas' }).click();
     await page.locator('.idea-list').waitFor();
 
-    // Only the discussion scrolls: the message box stays at the foot of the page, in view.
+    // The idea's words and its discussion are one scroll: the message box stays at the foot of the page, in view.
     await page.setViewportSize({ width: 1280, height: 640 });
     const foot = await page.evaluate(() => {
       const at = (sel) => document.querySelector('.idea-board ' + sel).getBoundingClientRect();
-      return { box: at('.task-compose').bottom, chat: at('.task-chat').bottom, top: at('.task-compose').top, page: at('.drawer').bottom, window: innerHeight, scrolls: getComputedStyle(document.querySelector('.idea-board .task-chat')).overflowY };
+      return { box: at('.task-compose').bottom, list: at('.task-scroll').bottom, top: at('.task-compose').top, page: at('.drawer').bottom, window: innerHeight, scrolls: getComputedStyle(document.querySelector('.idea-board .task-scroll')).overflowY };
     });
-    assert.ok(foot.box <= foot.window && Math.abs(foot.box - foot.page) <= 1 && foot.chat <= foot.top + 1, JSON.stringify(foot));
+    assert.ok(foot.box <= foot.window && Math.abs(foot.box - foot.page) <= 1 && foot.list <= foot.top + 1, JSON.stringify(foot));
     assert.equal(foot.scrolls, 'auto');
+    // Too short for all of it, it opens at the newest message, with a way back to the idea's words.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await page.locator('.idea-row', { hasText: 'Video calls inside a project' }).click();
+    await page.locator('.idea-board .discussion-line', { hasText: 'Recording can wait.' }).waitFor();
+    const left = () => page.locator('.idea-board .task-scroll').evaluate((el) => [el.scrollTop, el.scrollHeight - el.clientHeight - el.scrollTop]);
+    const places = page.locator('.idea-board .task-places');
+    await places.waitFor();
+    assert.ok((await left())[0] > 0 && (await left())[1] <= 1, `at the newest message: ${await left()}`);
     await shot('short');
+    await places.getByRole('button', { name: 'Details' }).click();
+    assert.equal((await left())[0], 0);
+    await page.locator('.idea-row', { hasText: 'A weekly reel' }).click();
+    await page.locator('.idea-open h2', { hasText: 'A weekly reel of what shipped' }).waitFor();
 
     // In Speak, the box hears once it is used, and only while it can be seen.
     await page.setViewportSize({ width: 700, height: 800 });
