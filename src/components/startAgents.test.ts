@@ -195,3 +195,22 @@ it("a failed check says so, without blaming the version, and is asked again", as
     expect(buttons()[0]).toBe("Start agents");
   } finally { vi.useRealTimers(); }
 });
+
+it("File a ticket reports how the start went once one failed, and not before", async () => {
+  answers.report_preview = () => ({ version: "1", os: "", diagnostics: "" });
+  const asks = async () => {
+    press("File a ticket");
+    await vi.waitFor(() => expect(calls("report_preview").length).toBeGreaterThan(0));
+    const [[, args]] = calls("report_preview");
+    app.call.mockClear();
+    (await import("./reportProblem")).escapeReport();
+    return args;
+  };
+  expect(await asks()).toEqual({});
+  press("Start agents");
+  settle(refused("survivor_unknown"));
+  await vi.waitFor(() => expect(buttons()).toContain("Try again"));
+  expect(await asks()).toEqual({ repair: "p" });
+  app.state.status.set("p", { kind: "restart_failed", message: "ERR_KITCHEN" });
+  expect(await asks()).toEqual({ repair: "p" });
+});
