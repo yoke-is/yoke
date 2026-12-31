@@ -54,6 +54,9 @@ const BUSY_AGAIN: Duration = Duration::from_secs(2);
 /// Why Yoke itself refused a start, beside Kitchen's own codes.
 const DISK_FULL: &str = "disk_full";
 
+/// Kitchen's `version_unsupported` where its running supervisor is the older one.
+const SUPERVISOR_OLDER: &str = "supervisor_older";
+
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
@@ -457,7 +460,7 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
         !a.ready
             || a.blocked.is_some()
             || a.paused.is_some()
-            || matches!(a.state.as_str(), "starting" | "exited")
+            || matches!(a.state.as_str(), "starting" | "paused" | "exited")
     }) {
         return Ok(false);
     }
@@ -899,17 +902,19 @@ fn resume_only(b: &KitchenBridge, host: &str, id: &str) -> Started {
     }
 }
 
-/// `kitchen resume-only`'s answer, by its code and never by its wording.
+/// `kitchen resume-only`'s answer, by its code; only `supervisor_is_older` goes by its wording.
 fn read_answer(answer: &str) -> Started {
     let v: serde_json::Value = serde_json::from_str(answer).unwrap_or_default();
     let attempt = text(&v["attempt"]);
     match v["code"].as_str() {
         Some("resumed" | "already_running") => Started::Up { attempt },
         Some("starting" | "busy") => Started::Busy { attempt },
-        Some(code) => Started::Refused {
-            code: code.into(),
-            text: text(&v["text"]).unwrap_or_default(),
-        },
+        Some(code) => {
+            let text = text(&v["text"]).unwrap_or_default();
+            let older = crate::kitchen_revive::supervisor_is_older(&text);
+            let code = if older { SUPERVISOR_OLDER } else { code }.into();
+            Started::Refused { code, text }
+        }
         // It ran, and didn't say how it ended.
         None => Started::Unknown {
             problem: "Kitchen's answer couldn't be read.".into(),
@@ -944,6 +949,7 @@ mod tests {
     state=exited; [ -e "$root/up" ] && state=idle
     if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
+    if [ -r "$root/plain-status" ]; then cat "$root/plain-status"; exit 0; fi
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
@@ -1531,6 +1537,22 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
+    fn handing_out_waits_for_a_plain_pause_to_clear() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("up");
+            fs::write(f.dir.path().join("plain-status"), r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"paused","ready":true}],"delivery":{"awaiting_release":"a1"}}"#).unwrap();
+            assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 0, "{host}");
+            f.unset("plain-status");
+            assert!(hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 1, "{host}");
+            assert_eq!(f.asked("resume-only"), 0, "{host}");
+            assert_eq!(f.leads(), 0, "{host}");
+        }
+    }
+
+    #[test]
     fn cancelling_one_recovery_does_not_cancel_another_that_joined_it() {
         let f = Fake::on("local");
         f.set("slow-ls");
@@ -2098,6 +2120,19 @@ echo "Connection to box closed by remote host." >&2; exit 255
         assert_eq!(f.stop.suspend_started(&k, "i1"), Some(Outcome::Suspended));
         assert!(!f.has("up"));
         assert!(f.stop.state().kitchens[0].reopens());
+    }
+
+    #[test]
+    fn an_older_supervisor_is_not_called_a_newer_version() {
+        for (text, code) in [
+            ("A newer kitchen saved this one: its state.json uses format 17, and this build reads up to 16.", "version_unsupported"),
+            ("UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build, kitchen 0.1.0 (39)", SUPERVISOR_OLDER),
+            ("UNSUPPORTED: this kitchen doesn't know the request op \"resume-only\".", SUPERVISOR_OLDER),
+        ] {
+            let answer = serde_json::json!({"code": "version_unsupported", "text": text});
+            let (code, text) = (code.into(), text.into());
+            assert_eq!(read_answer(&answer.to_string()), Started::Refused { code, text });
+        }
     }
 
     #[test]

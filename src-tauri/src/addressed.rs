@@ -1,6 +1,7 @@
 //! Whether an agent's message is spoken to another agent, not to the person: "For Dragon: …",
 //! "@dune, …". What it asks is then not the person's to answer. src/addressedLogic.ts decides the
 //! same for this Mac's banners (test-fixtures/agent-addressed-posts.json).
+use crate::auth::Standing;
 use crate::bridge::KitchenBridge;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
@@ -44,6 +45,8 @@ pub struct Names {
     agents: HashSet<String>,
     /// The host's own names, as `name_key`s. They win over an agent's, so nothing asked of the host is missed.
     host: HashSet<String>,
+    /// The host's account name isn't known yet, so no message can be told to leave them out.
+    host_unknown: bool,
 }
 
 impl Names {
@@ -60,11 +63,13 @@ impl Names {
                 .flat_map(handles)
                 .map(|h| name_key(&h))
                 .collect(),
+            host_unknown: false,
         }
     }
 
     /// The names known on this Mac for `project`'s thread, read without asking any kitchen. A list
     /// that can't be read names no one: a message too many reaches the person, never one too few.
+    /// So none speaks to an agent alone either until the host's own account name is known.
     pub fn load(b: &KitchenBridge, project: &str) -> Self {
         let store = b.store();
         let projects = store.load_projects().ok().flatten().unwrap_or_default();
@@ -84,10 +89,21 @@ impl Names {
             .map(String::as_str);
         let leads = projects.iter().map(crate::chat::agent::chief);
         // The window mentions them by their signed-in name, agents by the Mac's.
-        let signed_in = crate::auth::last_known_person().map(|p| p.name);
         let author = b.host_author().name;
-        let host = [Some(author.as_str()), signed_in.as_deref()];
-        Self::new(host.into_iter().flatten(), leads, agents)
+        let standing = crate::auth::standing();
+        let signed_in = match &standing {
+            Standing::SignedIn(p) => Some(p.name.as_str()),
+            Standing::NotYet | Standing::SignedOut => None,
+        };
+        let host = [Some(author.as_str()), signed_in];
+        Self {
+            host_unknown: standing == Standing::NotYet,
+            ..Self::new(host.into_iter().flatten(), leads, agents)
+        }
+    }
+
+    pub fn host_unknown(&self) -> bool {
+        self.host_unknown
     }
 
     fn lead(&self, name: &str) -> bool {
@@ -118,8 +134,11 @@ impl Names {
     }
 
     /// Whether `words`, without Yoke's markers, code or quotes, open by speaking to an agent and
-    /// not to the host too, and @-mention the host nowhere.
+    /// not to the host too, and @-mention the host nowhere. Never while the host isn't known.
     pub fn speaks_to_agent(&self, words: &str) -> bool {
+        if self.host_unknown {
+            return false;
+        }
         static RE: OnceLock<[Regex; 6]> = OnceLock::new();
         let [before, by_name, by_handle, mention, and, stop] = RE.get_or_init(|| {
             const HANDLE: &str = r"@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)";

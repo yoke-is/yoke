@@ -14,7 +14,7 @@ use std::time::Duration;
 /// The kitchen this Yoke is tested with, and the only one it installs: never the newest that day.
 /// To move it, change the version and both checksums to those in that release's `SHA256SUMS`, and
 /// put that file and its signature in `tests/fixtures`, where a test checks them against each other.
-const KITCHEN_VERSION: &str = "0.1.0-39";
+pub(crate) const KITCHEN_VERSION: &str = "0.1.0-39";
 const KITCHEN_SHA256: [(&str, &str); 2] = [
     (
         "kitchen-darwin-arm64",
@@ -95,7 +95,7 @@ pub(crate) fn runtime_here() -> bool {
 }
 
 /// The tmux inside Yoke.app, beside the app's own binary.
-fn bundled_tmux() -> Option<PathBuf> {
+pub(crate) fn bundled_tmux() -> Option<PathBuf> {
     found(std::env::current_exe().ok()?.parent()?.join("tmux"))
 }
 

@@ -55,6 +55,17 @@ async function run(engine, width) {
     await chat.locator('[data-msg="tall#0"]').waitFor();
     assert.equal(await page.locator('main.chat.narrow').count(), width < 1000 ? 1 : 0, `${name}: the narrow chat`);
 
+    /** Waits for a message's actions to show, however late this machine draws them; never is a failure. */
+    const mustShow = async (list, key, when) => {
+      let r;
+      for (const end = Date.now() + 3000; ;) {
+        r = await list.evaluate(shows, key).catch((e) => e.message);
+        if (r.lit && r.press && r.inView) return;
+        if (Date.now() > end) break;
+        await page.waitForTimeout(50);
+      }
+      failed.push(`${name}, ${when}: ${JSON.stringify(r)}`);
+    };
     /** `messages` of the list, each pointed at from outside the list. */
     const pointAt = async (list, when) => {
       await page.waitForTimeout(500);
@@ -62,9 +73,7 @@ async function run(engine, width) {
       assert.ok(messages.some((m) => m.cut), `${name}, ${when}: a message has its top out of view (${JSON.stringify(messages)})`);
       for (const m of messages) {
         await page.mouse.move(m.x, m.y);
-        await page.waitForTimeout(250);
-        const r = await list.evaluate(shows, m.key).catch((e) => e.message);
-        if (!r.lit || !r.press || !r.inView) failed.push(`${name}, ${when}: ${m.key}${m.cut ? ', its top out of view' : ''}: ${JSON.stringify(r)}`);
+        await mustShow(list, m.key, `${when}: ${m.key}${m.cut ? ', its top out of view' : ''}`);
       }
     };
     /** Wheel up `px`, and on until a message's top is out of view, wherever this machine's font puts it. */
@@ -99,8 +108,7 @@ async function run(engine, width) {
     await arrives(1);
     await chat.locator('[data-msg="new1#0"]').waitFor({ state: 'attached' });
     await page.waitForTimeout(300);
-    const r = await chat.evaluate(shows, 'tall#0');
-    if (!r.lit || !r.press || !r.inView) failed.push(`${name}, as a message arrives: ${JSON.stringify(r)}`);
+    await mustShow(chat, 'tall#0', 'as a message arrives');
     await page.mouse.move(4, 4);
     await arrives(2);
     await chat.locator('[data-msg="new2#0"]').waitFor({ state: 'attached' });
@@ -113,8 +121,7 @@ async function run(engine, width) {
     for (const px of [-60, 60]) {
       for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, px); await page.waitForTimeout(16); }
       await page.waitForTimeout(500);
-      const r = await chat.evaluate(shows, 'tall#0');
-      if (!r.lit || !r.press || !r.inView) failed.push(`${name}, scrolled ${px < 0 ? 'up' : 'down'} under a still pointer: ${JSON.stringify(r)}`);
+      await mustShow(chat, 'tall#0', `scrolled ${px < 0 ? 'up' : 'down'} under a still pointer`);
     }
 
     await chat.evaluate((t) => { t.scrollTop -= t.querySelector('[data-msg="tall#0"]').getBoundingClientRect().height; });
@@ -131,7 +138,7 @@ async function run(engine, width) {
     const place = () => first.locator(':scope > .who > .who-tools').evaluate((t) => t.getBoundingClientRect().top - t.closest('.thread-list').getBoundingClientRect().top);
     const [rest, m] = [await place(), await first.boundingBox()];
     await page.mouse.move(m.x + m.width / 2, m.y + m.height / 2);
-    await page.waitForTimeout(250);
+    await mustShow(thread, 'ask', 'at the top of a thread');
     if (rest >= 0 && await place() !== rest) failed.push(`${name}: actions in view moved from ${rest} to ${await place()}`);
     ranAtRest += rest >= 0 && rest < 24 ? 1 : 0;
     await thread.evaluate((t) => { t.scrollTop = t.scrollHeight; });
