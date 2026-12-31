@@ -1718,6 +1718,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
+    // A session's question is over once everything is stopped, and its change checks Stop itself.
+    "repair_answer",
+    "repair_asks",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "accountable_history",
     "accountable_list",
@@ -1807,6 +1810,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_plow_chats",
     "log_copy_text",
     "progress_pictures",
+    // The Owner's own setting and links, in files on this Mac: they read and start nothing.
+    "project_link_add",
+    "project_link_remove",
+    "project_links",
+    "project_links_set",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",

@@ -2,7 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
-import { sendsNow } from "../sendKey";
+import { composing, sendsNow } from "../sendKey";
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
@@ -1404,7 +1404,13 @@ function build(): Built {
   vc.el.addEventListener(
     "keydown",
     (e) => {
-      if (e.target !== text || e.isComposing) return;
+      if (e.target !== text) return;
+      if (composing(e)) {
+        // The handlers above and in the box know such a key by `isComposing`; the one that ends a word,
+        // which WebKit sends without it, would close the thread or take the pill away.
+        if (!e.isComposing) e.stopPropagation();
+        return;
+      }
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       const enter = e.key === "Enter" && !e.shiftKey;
