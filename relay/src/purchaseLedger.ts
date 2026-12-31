@@ -152,6 +152,8 @@ export class PurchaseLedger {
     if (row.grant_receipt) return this.receipt<GrantReceipt>(row.grant_receipt);
     if (row.full_refund) return fail("order_refunded");
     if (this.held(input.order)) return fail("billing_hold");
+    if (this.sql.exec("SELECT 1 FROM purchase_orders WHERE full_refund IS NOT NULL AND refund_receipt IS NULL AND refund_blocked = 0 LIMIT 1").toArray().length)
+      return fail("billing_recovery_pending");
     const balance = this.balance();
     if (!integer(refundable) || !integer(balance) || refundable > Number.MAX_SAFE_INTEGER - balance
       || input.credit_units > Number.MAX_SAFE_INTEGER - balance - refundable) return fail("unsafe_balance");

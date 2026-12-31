@@ -51,6 +51,8 @@ Retry returns that original operation and units with `duplicate:true`, including
 after refund. Conflicting facts are refused before any write. Receipt, immutable
 order and the existing journal change commit together. Safe-integer headroom
 includes outstanding Memory and speech refunds, not only current balance.
+New grants return retryable `billing_recovery_pending` while any full refund awaits
+its first settlement/shortfall decision; receipt replay remains available.
 
 `purchaseOrder(order)` returns null when unknown, otherwise the immutable fields,
 `session` and `payment_intent` (null before binding), `credited_units`,

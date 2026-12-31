@@ -269,6 +269,31 @@ describe("recoverable billing holds", () => {
     expect(await p.reversePurchase(refund())).toMatchObject({ ok: true, reversed_units: 0, duplicate: true });
   });
 
+  it.each(["speech", "Memory"])("refuses a later grant while a refund waits for %s recovery", async (reservation) => {
+    const p = await prepared();
+    const receipt = await p.applyPurchase(purchase());
+    expect(receipt.ok).toBe(true);
+    expect((await p.debit({ operation: "spent", amount_units: 900_000_000, feature: "test" })).ok).toBe(true);
+    if (reservation === "speech") expect(await p.reserveSpeech(id(30), "clip", 20, 20, 10)).toBeNull();
+    else {
+      expect(await p.authorizeMemory("user_test", id(30), 20)).toMatchObject({ seconds: 20 });
+      used++; failClose = true;
+    }
+    expect(await p.reversePurchase(refund())).toEqual({ ok: false, error: "billing_recovery_pending" });
+    expect((await p.account()).problem).toBe("billing_hold");
+    expect((await p.createPurchaseOrder(order(2))).ok).toBe(true);
+    expect(await p.applyPurchase(purchase(2))).toEqual({ ok: false, error: "billing_recovery_pending" });
+    expect((await p.purchaseOrder(id(2))).credited_units).toBe(0);
+    expect(await p.applyPurchase(purchase())).toEqual({ ...receipt, duplicate: true });
+    if (reservation === "speech") await p.finishSpeech("clip", true, 20);
+    else failClose = false;
+    expect(await p.reversePurchase(refund())).toEqual({ ok: false, error: "billing_hold" });
+    expect((await p.applyPurchase(purchase(2))).ok).toBe(true);
+    expect(await p.reversePurchase(refund())).toEqual({ ok: false, error: "billing_hold" });
+    expect((await p.account()).balance_units).toBe(reservation === "speech" ? 1_100_000_000 : 1_099_950_000);
+    expect((await p.account()).problem).toBe("billing_hold");
+  });
+
   it("reconciles an active Memory reservation before reversing and retains recovery on provider failure", async () => {
     const p = await prepared(1, true); await p.applyPurchase(purchase());
     await p.authorizeMemory("user_test", id(30), 20);
