@@ -1,20 +1,21 @@
-// Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownerOffers.check.mjs OUT_DIR
+// Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownerOffers.check.mjs OUT_DIR [webkit]
 // An admitted Owner's own window lists the agents their Yoke offered to the project, under them:
 // one waiting for the host's Approve and one in the project, each with Withdraw, and one the host
 // removed, with Offer again. Withdraw waits for the host's Yoke before it says the agent is out (and keeps
 // waiting while that Yoke is away), and Offer again, its undo, puts it back without asking anyone;
 // only the one the host removed waits for the host's Approve. Each press says on the agent's own row
 // that it is under way and how it ended, a refusal's reason included, in sight of someone reading the
-// newest messages.
+// newest messages, and after an Add or a refusal the keyboard's place stays on that row.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
 await mkdir(output, { recursive: true });
-const tag = process.env.SHOT_TAG ?? 'after';
+const engine = process.argv[3] ?? 'chromium';
+const tag = `${process.env.SHOT_TAG ?? 'after'}${engine === 'webkit' ? '-webkit' : ''}`;
 // The mock redraws the panel as its agents change, which can detach an element mid-shot.
 const shot = async (locator, name) => {
   for (let i = 0; ; i++) {
@@ -32,7 +33,7 @@ const urlWith = (myagents, more = {}) => {
   return u.href;
 };
 const WITHDRAWING = "Withdrawing it: waiting for Marlow's Yoke to take it out";
-const browser = await chromium.launch({ headless: true });
+const browser = await { chromium, webkit }[engine].launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
   page.setDefaultTimeout(10_000);
@@ -98,7 +99,8 @@ try {
   };
   let kestrel = await open({});
   await shot(kestrel, 'owner-offer-unclaimed');
-  await kestrel.getByRole('button', { name: 'Add', exact: true }).click();
+  // By keyboard: WebKit gives a clicked button no focus to keep.
+  await kestrel.getByRole('button', { name: 'Add', exact: true }).press('Enter');
   await kestrel.getByRole('button', { name: 'Adding…' }).waitFor();
   await kestrel.getByText('Added. It can take messages now.').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Withdraw', 'Tab goes on from the row');
@@ -108,7 +110,7 @@ try {
   const why = 'Everything is stopped. Resume, then try again.';
   for (const verb of ['Add', 'Withdraw']) {
     kestrel = await open({ offersfail: why });
-    await kestrel.getByRole('button', { name: verb, exact: true }).click();
+    await kestrel.getByRole('button', { name: verb, exact: true }).press('Enter');
     const said = kestrel.getByText(`Couldn't ${verb.toLowerCase()} kestrel: ${why}`);
     await said.waitFor();
     const seen = await said.evaluate((el) => {
