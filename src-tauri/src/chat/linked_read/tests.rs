@@ -306,6 +306,9 @@ fn only_what_names_open_messages_alone_crosses_and_the_rest_reads_as_not_there()
         "msg-01OPEN1 and https://yoke.is/m/p/01PRIV1",
         "msg-01OPEN1 and 01PRIV1.1.md",
         "msg-01OPEN1 and thread-01PRIV1",
+        "msg-01OPEN1 and msg%2d01NEVER",
+        "msg-01OPEN1 and yoke.is%2Fm%2Fp%2F01PRIV1",
+        "msg-01OPEN1 and 01PR\u{200b}IV1",
     ];
     let make = |mark: &str, names: &[&str]| {
         let each = names.iter().enumerate();
@@ -370,6 +373,61 @@ fn what_is_hidden_cant_be_found_by_searching_for_it() {
     let words = desk.read("p-1");
     let hidden = "> p-1 (ask [hidden], P2)\n> Call [hidden]\n> Or [hidden]";
     assert!(words.contains(hidden), "{words}");
+}
+
+#[test]
+fn a_memory_whose_name_spells_out_what_its_words_hide_stays_out() {
+    // Saved without a name, so bd makes each one's of its first eight words.
+    let texts = [
+        "Zqxv shipped on 2026-12-31 at 10:00, call (415) 555-0134",
+        "Zqxv sam.ito@example.com gets the invoice",
+        "Zqxv invoices for the northern office: samuel.ito@example.com",
+        "Zqxv goes to 12 Main Street, Springfield, IL 62701",
+        "Zqxv call Sam at (415) 555-0134",
+    ];
+    let said = |w: &str| format!("{w} (said by Sam, 2026-12-01 10:00 UTC, yoke message 01OPEN1)");
+    let texts = texts.map(said);
+    let made: Vec<_> = texts.iter().map(|t| ["remember", t.as_str()]).collect();
+    let made: Vec<_> = made.iter().map(|m| &m[..]).collect();
+    let Some((_dir, bd)) = crate::project_tasks::tests::tracker_with(&made) else {
+        return;
+    };
+    let out = bd.run(&["memories", "--json"], None).unwrap();
+    let mut memories: Value = serde_json::from_str(&out).unwrap();
+    assert!(memories["zqxv-invoices-for-the-northern-office-samuel-ito"].is_string());
+    // Its words have changed since it was named.
+    memories["zqxv-415-555-0199"] = json!(said("Zqxv has no phone"));
+    memories["zqxv-file"] = json!(said("Zqxv is in call-415-555-0134-now.md"));
+    let desk = Desk::new();
+    desk.has("memories.json", memories);
+    let body = desk.body("memories", "search", "zqxv");
+    let words = desk.send("m.md", &body).unwrap();
+    let names: Vec<&str> = words.lines().filter(|l| l.starts_with("> zqxv")).collect();
+    assert_eq!(names, ["> zqxv-file", "> zqxv-shipped-on-2026-12-31-at-10"]);
+    assert!(words.contains("in call-[hidden]-now.md"), "{words}");
+}
+
+#[test]
+fn a_project_whose_record_of_channels_is_lost_or_an_older_copy_isnt_read() {
+    let desk = Desk::new();
+    let (dir, plans) = (desk.dir(), &desk.plans.id);
+    let record = dir.join(format!("channels/{plans}.json"));
+    desk.channel("Launch", None, "01PUBL1");
+    let older = fs::read(&record).unwrap();
+    desk.channel("Pay", Some(vec!["m1".into()]), "01PRIV1");
+    let (gone, _) = crate::channels::add(dir, plans, "Gone", None, None, "Dana").unwrap();
+    crate::channels::remove(dir, plans, &gone.id, "Dana").unwrap();
+    let whole = fs::read(&record).unwrap();
+    let ask = |name: &str| desk.send(name, &desk.body("tasks", "read", "p-1"));
+    assert!(ask("whole.md").unwrap().contains("> Plan"));
+    let cant = Err(format!("Nothing was read: {NO_ITEMS}.\n"));
+    fs::write(&record, older).unwrap();
+    assert_eq!(ask("older.md"), cant);
+    fs::remove_file(&record).unwrap();
+    assert_eq!(ask("lost.md"), cant);
+    fs::write(&record, whole).unwrap();
+    fs::remove_file(record.with_extension("jsonl")).unwrap();
+    assert_eq!(ask("no-log.md"), cant);
 }
 
 #[test]

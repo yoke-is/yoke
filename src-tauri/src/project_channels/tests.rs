@@ -137,6 +137,13 @@ fn what_others_do_to_channels_on_the_server_shows_here() {
     sync(d, &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(here(d).len(), 1);
 
+    // One added here isn't missed once someone else removed it.
+    let (own, _) = add(d, PROJECT, Some(&log), "Own", None, None, "Hana").unwrap();
+    web("DELETE", &format!("/channels/{}", own.id), json!({}));
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(here(d).len(), 1);
+    assert!(!channels::behind_log(d, PROJECT, &channels::view(d, PROJECT).unwrap()).unwrap());
+
     // Someone taken out of the project leaves its channels with no `channel` event of its own.
     log.channels.borrow_mut()[0]["people"] = json!([]);
     log.raw(json!({"at": 1, "by": "server", "kind": "member", "ref": "user_web", "data": {"role": null}}));

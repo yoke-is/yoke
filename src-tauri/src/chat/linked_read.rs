@@ -10,6 +10,7 @@
 use super::*;
 use crate::preamble::inline;
 use crate::project_links::{Kind, ProjectLinks, Refused};
+use crate::redact::{spans, Level, People};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -105,6 +106,9 @@ impl Open {
         // In this order, a message sent meanwhile is missing here rather than missing its channel.
         let events = threads.load(project)?;
         let view = crate::channels::view(dir, project)?;
+        if crate::channels::behind_log(dir, project, &view)? {
+            return Err(BridgeError::Failed("its channels are missing".into()));
+        }
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let ids = private_ids(&events);
         let past = |id: &str| crate::channels::past_unknown(dir, project, id);
@@ -138,6 +142,15 @@ impl Open {
     /// Whether `names` names a message, and each one it names is here and open. One whose bare id it
     /// holds, as a link or a file name does, must be open too, though it doesn't count as named.
     fn lets(&self, names: &str) -> bool {
+        // Also as a link opens it, and without the characters that show as nothing.
+        let read = (names.to_lowercase())
+            .replace(crate::redact::is_invisible, "")
+            .replace("%2d", "-")
+            .replace("%2f", "/");
+        self.lets_as_written(names) && self.lets_as_written(&read)
+    }
+
+    fn lets_as_written(&self, names: &str) -> bool {
         // "Yoke message" is also said of messages in general, and an id has a digit.
         static NAMED: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"msg[-_]([\w-]+)|yoke\s+message\s+([\w-]*[0-9][\w-]*)").unwrap()
@@ -159,11 +172,37 @@ impl Open {
 
 /// `text` as it crosses: secrets, emails, phones, addresses and the like hidden.
 fn shown(text: &str) -> String {
-    use crate::redact::{redact, Level, People, CLOSE, OPEN};
+    use crate::redact::{redact, CLOSE, OPEN};
     static HIDDEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("{OPEN}[^{CLOSE}]*{CLOSE}")).unwrap());
-    let text = redact(text, Level::Full, &People::default());
-    HIDDEN.replace_all(&text, "[hidden]").into_owned()
+    // Redaction takes a number joined to a word by `-` for part of an id, but in a name made from text
+    // it can be a phone.
+    static NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b[0-9][0-9-]{8,}[0-9]\b").unwrap());
+    let hide = |text: &str| {
+        let text = redact(text, Level::Full, &People::default());
+        HIDDEN.replace_all(&text, "[hidden]").into_owned()
+    };
+    let number = |c: &regex::Captures| hide(&c[0]);
+    NUMBER.replace_all(&hide(text), number).into_owned()
+}
+
+/// Whether the name `id` spells out something hidden in `names`, or its start where the name was cut
+/// short: bd makes a memory's name of its first words, in lower case and joined by hyphens.
+fn spells_hidden(id: &str, names: &str) -> bool {
+    let plain = |s: &str| {
+        s.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+            .to_lowercase()
+    };
+    let words = id.split_inclusive(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<String> = words.map(plain).collect();
+    let mut hidden = spans(names, Level::Full, &People::default()).into_iter();
+    hidden.any(|(at, _)| {
+        let hidden = plain(&names[at]);
+        let spelt =
+            |end: String| end.starts_with(&hidden) || end.len() > 2 && hidden.starts_with(&end);
+        !hidden.is_empty() && (0..words.len()).any(|i| spelt(words[i..].concat()))
+    })
 }
 
 /// `text` with each line marked, so none of it reads as Yoke's own words.
@@ -177,7 +216,8 @@ fn quoted(text: &str) -> String {
 fn find(items: Vec<Item>, ask: &Ask) -> (Vec<Item>, bool) {
     let clean = |item: Item| {
         // An id is needed whole, so an item whose id holds something to hide stays out.
-        (inline(&shown(&item.id)) == item.id).then(|| Item {
+        let whole = inline(&shown(&item.id)) == item.id && !spells_hidden(&item.id, &item.names);
+        whole.then(|| Item {
             about: inline(&shown(&item.about)),
             title: shown(&item.title),
             text: shown(&item.text),

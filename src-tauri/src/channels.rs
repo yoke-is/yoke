@@ -1335,6 +1335,11 @@ pub(crate) fn take(
     for c in saved.channels.iter().filter(|c| lost.contains(&c.id)) {
         log_add_again(dir, project, c);
     }
+    // One being removed from here is logged by that.
+    let logs = |c: &&Channel| gone.contains(&c.id) && !Removing::has(dir, project, &c.id);
+    for c in before.channels.iter().filter(logs) {
+        log_removed(dir, project, c, "Yoke");
+    }
     Ok(if lost.is_empty() {
         Took::All
     } else {
@@ -2166,6 +2171,29 @@ pub fn always_private(dir: &Path, project: &str, channel: &str, held_at: Option<
                 || unsure.is_some_and(|by| held_at.is_none_or(|at| at <= by))
         })
     })
+}
+
+/// Whether the record `view` was read from is lost, or an older copy: its log has a channel that was
+/// added and not removed, and that it doesn't know, or it has channels and there is no log. Where a
+/// message was written isn't known then.
+pub(crate) fn behind_log(dir: &Path, project: &str, view: &View) -> Result<bool> {
+    let log = match std::fs::read_to_string(file(dir, project)?.with_extension("jsonl")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(view.channels.len() > 1),
+        log => log?,
+    };
+    let mut lost = BTreeSet::new();
+    for l in (log.lines()).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        let id = l["channel"].as_str().unwrap_or_default().to_string();
+        match l["action"].as_str() {
+            Some("channel_add") => _ = lost.insert(id),
+            Some("channel_remove") => _ = lost.remove(&id),
+            _ => {}
+        }
+    }
+    // One gone with its messages still placed in it takes only those along.
+    let known = (view.channels.iter().map(|c| &c.id)).chain(view.placed.values());
+    known.for_each(|id| _ = lost.remove(id));
+    Ok(!lost.is_empty())
 }
 
 /// Forget the project's channels, and their log, with the project.
