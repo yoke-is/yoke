@@ -202,7 +202,7 @@ describe("accountsSection", () => {
   it("renders each account's meter, warning and actions from accounts_list", async () => {
     const list: AccountView[] = [
       { ...base, meter: { windows: [{ name: "5h", used_percent: 89.9, resets_at: 2_000 }], plan: null, as_of: 900, source: "status line" } },
-      { ...base, id: "w", label: "Work", dir: "/a/w", tap: false, warning: "This folder now logs in as x@y.z, not me@example.com." },
+      { ...base, id: "w", label: "Work", dir: "/a/w", tap: false, warning: "This account is now signed in as x@y.z, not me@example.com. If that's right, press Use x@y.z." },
     ];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
     const el = accountsSection(call, () => 1_000_000);
@@ -397,7 +397,7 @@ describe("accountsSection", () => {
   });
 
   it("accepts a folder's new login from its warning", async () => {
-    const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
+    const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This account is now signed in as x@y.z, not me@example.com. If that's right, press Use x@y.z." }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
     const el = accountsSection(call, () => 1_000_000);
     await vi.waitFor(() => expect(el.querySelector(".warn")).not.toBeNull());

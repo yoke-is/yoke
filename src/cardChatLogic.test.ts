@@ -38,6 +38,11 @@ describe("card chat context", () => {
 });
 
 describe("card conversation", () => {
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const lines = cardLines([turn("a", "that's the one", undefined, [reply("a#0", "<!-- yoke:room-conversation -->"), reply("a#1", "Shipped.")])]);
+    expect(lines.map((l) => l.key)).toEqual(["a", "a#1"]);
+  });
+
   const ctx = encodeCardChat({ card: "ask:p1:m1", about: "Otter asks" });
   const other = encodeCardChat({ card: "task:p1:t2", about: "A task" });
   const turns = [

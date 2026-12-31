@@ -44,4 +44,4 @@ a double-click or the + and − buttons, and drag or scroll with two fingers to 
 
 Memory receives an image placeholder, never image bytes. Shared room messages
 still have their existing 190 kB frame limit: a larger message shares an image
-notice instead of an incomplete data URL; its full images remain on the host Mac.
+notice instead of an incomplete data URL; its full images remain on the Owner’s Mac.

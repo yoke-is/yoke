@@ -779,10 +779,13 @@ pub fn from_event(e: &Event) -> Fact {
             id,
             at,
             resent,
+            ticket,
+            retry,
             author,
-            ..
         } => {
-            let how = if *resent {
+            let how = if *retry == Some(crate::chat::FROM_LIST) && ticket.is_none() {
+                "may have sent a message again"
+            } else if *resent {
                 "sent a message again"
             } else {
                 "reminded an agent of a message"
@@ -1324,6 +1327,24 @@ mod tests {
             ("bot", "DROdio", Some("bot:b1"))
         );
         assert_eq!(e.output.as_deref(), Some(hash("hello").as_str()));
+    }
+
+    #[test]
+    fn a_message_the_waiting_list_sent_again_is_entered_as_sure_only_when_it_was() {
+        let entered = |more: serde_json::Value| {
+            let mut line = serde_json::json!({"type": "asked_again", "id": "m1", "at": 1, "resent": true,
+                "author": {"name": "Yoke", "role": "notice"}});
+            (line.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            from_event(&events(&[line])[0]).action
+        };
+        let sure = "Yoke sent a message again";
+        assert_eq!(
+            entered(serde_json::json!({"retry": 0, "ticket": "t2"})),
+            sure
+        );
+        assert_eq!(entered(serde_json::json!({"retry": 1})), sure);
+        let unsure = "Yoke may have sent a message again";
+        assert_eq!(entered(serde_json::json!({"retry": 0})), unsure);
     }
 
     #[test]
