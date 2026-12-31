@@ -633,9 +633,9 @@ function removePart(project: string, channel: Channel): HTMLElement {
 /** The name the host gave the thread under message `root`, as far as this person may see it. */
 export const threadNamed = (project: string, root: string): string => known(project)?.threads?.[root] ?? "";
 
-/** Name the thread under `root` (blank: as its answers name it). The name the host had given it before. */
-export async function renameThread(project: string, root: string, name: string): Promise<string> {
-  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
+/** Name the thread under `root` (blank: as its answers name it). The name the host had given it before, which `undo` sets back. */
+export async function renameThread(project: string, root: string, name: string, undo: boolean): Promise<string> {
+  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name, undo });
   take(project, readChannels(r.view));
   return r.before ?? "";
 }

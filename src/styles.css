@@ -538,6 +538,8 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
    top whenever a redraw replaces the messages. */
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* Room for the first-chat guide's heading and first example under the list, which scrolls. */
+.window:not(.compact-guest) > main.chat.narrow .thread-box:has(.chat-guide) > .channels { max-height: 22vh; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
@@ -1362,6 +1364,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start .actions { gap: 10px; margin-top: 6px; }
 .chat-guide { display: grid; gap: 10px; max-width: 560px; }
 .chat-guide-try { display: flex; align-items: center; gap: 8px; }
+.chat-guide p { text-wrap: pretty; }
 .chat-guide ul { display: grid; gap: 6px; justify-items: start; margin: 0 0 6px; padding: 0; list-style: none; }
 .chat-example { padding: 6px 10px; border-radius: var(--radius-control); background: var(--side); color: var(--ink); font: inherit; text-align: left; }
 .chat-example:hover { background: var(--side-sel); }
