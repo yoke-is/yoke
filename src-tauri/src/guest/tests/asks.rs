@@ -1199,16 +1199,17 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
     let (both, kim) = (vec!["m1".to_string(), "m2".into()], vec!["m2".to_string()]);
     let sam = vec!["m1".to_string()];
     // Who the channel was for when Kim wrote, who it is for since it was opened, whether Kim's Yoke
-    // noted which time it was, and whether the message goes.
+    // noted which time it was (none: it says nothing at all), and whether the message goes.
     for (first, then, noted, goes) in [
-        (&both, None, true, true),
-        (&both, None, false, true),
-        (&both, Some(&both), true, true),
-        (&both, Some(&both), false, false),
-        (&kim, None, false, false),
-        (&sam, None, true, false),
+        (&both, None, Some(true), true),
+        (&both, None, Some(false), true),
+        (&both, Some(&both), Some(true), true),
+        (&both, Some(&both), Some(false), false),
+        (&kim, None, Some(false), false),
+        (&sam, None, Some(true), false),
+        (&both, None, None, false),
     ] {
-        let case = format!("first {first:?}, then {then:?}, noted {noted}");
+        let case = format!("first {first:?}, then {then:?}, noted {noted:?}");
         let mut t = Two::new();
         let host = t.d.path().join("host");
         let (c, _) =
@@ -1218,8 +1219,11 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
         t.deliver(handed);
         let key =
             (t.g.lock().unwrap().j.channel_keys.get(&c.id)).map(|k| k.last().unwrap().clone());
-        let to = crate::room::to_people(key.as_deref().filter(|_| noted));
-        assert_eq!(to.contains(':'), noted, "{case}");
+        let to = noted.map(|noted| {
+            let to = crate::room::to_people(key.as_deref().filter(|_| noted));
+            assert_eq!(to.contains(':'), noted, "{case}");
+            to
+        });
         for people in [None, then.cloned()] {
             crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
         }
@@ -1249,7 +1253,8 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
         let said: Ack = serde_json::from_value(said["ack"].clone()).unwrap();
         let view = crate::channels::view(&host, "P").unwrap();
         if !goes {
-            let error = crate::room::WRITTEN_PRIVATE.to_string();
+            let why = noted.map_or(crate::room::SEND_AGAIN, |_| crate::room::WRITTEN_PRIVATE);
+            let error = why.to_string();
             assert_eq!(said, Ack::Refused { error }, "{case}");
             assert!(t.thread().is_empty() && view.placed.is_empty(), "{case}");
             assert_eq!(out.len(), 1, "{case}: nothing goes to the agent");

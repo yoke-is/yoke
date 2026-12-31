@@ -11,7 +11,7 @@ import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
 import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/wire';
-import { LONGEST_TO, toPeople } from './channels';
+import { LONGEST_TO, TO_CHANNEL_OPEN, toPeople } from './channels';
 
 const HOST_ASK_TIMEOUT = 20_000;
 const HOST_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
@@ -30,7 +30,7 @@ const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
 function encodeSend({ text, context, cook, agent, channel, to }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel, to: to || undefined }));
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel, to: to === '' ? TO_CHANNEL_OPEN : to }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {

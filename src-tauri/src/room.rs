@@ -721,6 +721,10 @@ pub struct Room {
     /// `HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
+    /// Who was asked to send a message again since a channel was private (`HostRoom::ask_again`), by
+    /// which time that was (`spell_id`), and when they last were, in ms since the epoch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    asked_again: BTreeMap<String, BTreeMap<String, u64>>,
     /// Lines of the thread shared while their private channel was no longer for some of those they
     /// were written for, by place, and who those are: each goes again once they may read it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1448,6 +1452,11 @@ pub trait Members {
 /// There because a host's Yoke that doesn't know this ignores `to`, where it would refuse a
 /// message with a new field.
 const TO_CHANNEL_PEOPLE: &str = "channel_people";
+/// A `send` body's `to` when its channel was open to everyone as it was written.
+pub const TO_CHANNEL_OPEN: &str = "channel_open";
+/// How long after someone was asked to send a message again (`HostRoom::ask_again`) the next one is
+/// refused too, in ms, so that messages sent together get one answer.
+const ASK_AGAIN_FOR: u64 = 10_000;
 
 /// The `to` of a message written in a private channel, whose newest key its writer had was `key`:
 /// each time a channel is private has its own keys, so it tells the host which time that was. Only
@@ -1888,6 +1897,10 @@ const NOT_IN_PROJECT: &str = "You aren't in this project any more.";
 /// host can't tell who may read it, or its writer isn't one of them.
 pub const WRITTEN_PRIVATE: &str =
     "This may have been written while its channel was private for other people than now, so it didn't go. Send it again if everyone in the channel may read it.";
+/// For a message that doesn't say whether its channel was private as it was written, when it was
+/// before (`HostRoom::ask_again`).
+pub const SEND_AGAIN: &str =
+    "This may have been written while its channel was private, so it didn't go. If everyone in the channel may read it, wait 10 seconds and send it again.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 /// Why the host turns down joining or leaving a channel from anyone it hasn't let in.
@@ -2197,6 +2210,14 @@ impl HostRoom {
             .unwrap();
         (h.me, h.dm_relay, h.channel_relay) = (self.me.clone(), self.dm_relay, self.channel_relay);
         h
+    }
+
+    /// As if `ms` went by since anyone was asked to send a message again; when the last was.
+    #[cfg(test)]
+    pub(crate) fn asked_ago(&mut self, ms: u64) -> Option<u64> {
+        let all = self.room.asked_again.values_mut();
+        let all = all.flat_map(|asked| asked.values_mut());
+        all.map(|at| std::mem::replace(at, *at - ms)).max()
     }
 
     /// As when a Yoke that kept no record of what was private had `channel` private before.
@@ -2723,13 +2744,15 @@ impl HostRoom {
                     (Some(s), Some(until)) => s <= until,
                     _ => true,
                 };
-                self.on_send(
-                    from,
-                    f.body.as_deref().unwrap_or(""),
-                    backlog,
-                    sous,
-                    members,
-                )
+                let began = crate::chat::now_ms();
+                let body = f.body.as_deref().unwrap_or("");
+                let out = self.on_send(from, body, backlog, sous, members);
+                // The time one takes to go doesn't count for those that came with it.
+                let took = crate::chat::now_ms().saturating_sub(began);
+                for at in (self.room.asked_again.values_mut()).flat_map(|a| a.values_mut()) {
+                    *at += took;
+                }
+                out
             }
             SHARE_REPLY if from != HOST && from != RELAY && !from.is_empty() => {
                 self.on_share_reply(from, f.body.as_deref().unwrap_or(""), sous, members)
@@ -2949,7 +2972,7 @@ impl HostRoom {
             _author: None,
         };
         // Only what was kept matters: an answer's frame would reach nobody waiting for it.
-        self.take_send(from, &id, msg, sous, members);
+        self.take_send(from, &id, msg, false, sous, members);
         Vec::new()
     }
 
@@ -3134,21 +3157,24 @@ impl HostRoom {
                 )]
             }
         };
-        self.take_send(member, &id, msg, sous, members)
+        let kept = backlog && self.backlog_until.is_some();
+        self.take_send(member, &id, msg, kept, sous, members)
     }
 
-    /// A member's message, opened: to the agents now, or held for Admit or the host's Hold.
+    /// A member's message, opened: to the agents now, or held for Admit or the host's Hold. `kept`:
+    /// the relay kept it while this Yoke was away.
     fn take_send(
         &mut self,
         member: &str,
         id: &str,
         msg: GuestSend,
+        kept: bool,
         sous: &dyn Sous,
         members: &dyn Members,
     ) -> Vec<Frame> {
         let id = id.to_string();
         if let Some(to) = &msg.agent {
-            return self.take_owner_ask(member, &id, to, &msg, sous);
+            return self.take_owner_ask(member, &id, to, &msg, kept, sous);
         }
         if msg.canvas.is_some() && sous.without_agents() {
             let error = NO_AGENTS_HERE.into();
@@ -3199,7 +3225,16 @@ impl HostRoom {
         let (dir, project) = (&self.store_dir, &self.room.project);
         held.private_list = (held.channel.as_deref().zip(held.spell))
             .and_then(|(c, nth)| crate::channels::list_now(dir, project, c, nth));
-        let m = match self.gate(&held, sous, members) {
+        let gated = self.gate(&held, sous, members);
+        let (told, channel) = (msg.to.as_ref(), held.channel.as_deref());
+        // One that waits is asked for too, as it goes once they are let in.
+        if matches!(gated, Ok(_) | Err(Shut::Unchecked | Shut::Waiting))
+            && self.ask_again(member, &id, told, channel, kept, sous)
+        {
+            let error = SEND_AGAIN.into();
+            return vec![self.finish(member, &id, Ack::Refused { error })];
+        }
+        let m = match gated {
             Ok(m) => m,
             Err(Shut::Unchecked) => {
                 self.room.held.push(held);
@@ -3493,6 +3528,46 @@ impl HostRoom {
             })
         };
         Some(nth.unwrap_or(crate::channels::UNKNOWN))
+    }
+
+    /// Whether `member` is to send this again, as their app doesn't say if its channel was private
+    /// when they wrote it, and it was before, for them too. Asked once for each such time, and for
+    /// what comes right after, or is `kept` (`take_send`) that day.
+    fn ask_again(
+        &mut self,
+        member: &str,
+        id: &str,
+        to: Option<&serde_json::Value>,
+        channel: Option<&str>,
+        kept: bool,
+        sous: &dyn Sous,
+    ) -> bool {
+        let to = to.and_then(|to| to.as_str());
+        if to.is_some_and(|to| to == TO_CHANNEL_OPEN || to.starts_with(TO_CHANNEL_PEOPLE)) {
+            return false;
+        }
+        // In the thread already when Yoke quit: `went_as` answers it.
+        let going = (self.room.going.iter()).find(|g| g.member == member && g.id == id);
+        if going.is_some_and(|g| sous.fate(&g.message).is_some()) {
+            return false;
+        }
+        let Some(channel) = channel else {
+            return false;
+        };
+        let (dir, project, keys) = (&self.store_dir, &self.room.project, &self.room.channel_keys);
+        let keyed = |nth| keys.contains_key(&spell_id(channel, nth));
+        let Some(nth) = crate::channels::last_private(dir, project, channel, member, keyed) else {
+            return false;
+        };
+        let now = crate::chat::now_ms();
+        let asked = self.room.asked_again.entry(spell_id(channel, nth));
+        let asked = asked.or_default();
+        let ago = asked.get(member).map_or(0, |at| now.abs_diff(*at));
+        if ago >= ASK_AGAIN_FOR {
+            return kept && ago < owner_asks::RELAY_KEEPS_MS;
+        }
+        asked.insert(member.into(), now);
+        true
     }
 
     /// Which time the channel `h` names is private now, if it is and that can be read.
@@ -7805,11 +7880,12 @@ impl HostRoom {
         spells: BTreeMap<(String, usize), SpellReaders>,
         events: &[Event],
     ) -> Vec<Frame> {
-        (self.room.channel_keys).retain(|id, _| {
-            view.channels
-                .iter()
-                .any(|c| Some(&*c.id) == id.split('@').next())
-        });
+        let there = |id: &String| {
+            let id = id.split('@').next();
+            view.channels.iter().any(|c| Some(&*c.id) == id)
+        };
+        self.room.channel_keys.retain(|id, _| there(id));
+        self.room.asked_again.retain(|id, _| there(id));
         let private: Vec<(String, String, SpellReaders)> = (spells.into_iter())
             .map(|((channel, nth), mut going)| {
                 going.people.retain(|p| self.let_in(p));
@@ -9197,6 +9273,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         name_sent: None,
         channel_keys: BTreeMap::new(),
+        asked_again: BTreeMap::new(),
         missed: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),

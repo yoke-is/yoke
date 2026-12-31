@@ -198,6 +198,9 @@ struct Earlier {
     /// how many lists came before that one; `UNKNOWN` for those the last is for alone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     late: BTreeMap<String, usize>,
+    /// Those `forget_earlier` took out of its lists, which only `last_private` reads.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    gone: BTreeSet<String>,
 }
 
 /// One time a channel was private, over now.
@@ -224,7 +227,7 @@ struct Ended {
 
 impl Earlier {
     fn is_empty(&self) -> bool {
-        self.before.is_empty() && self.late.is_empty()
+        self.before.is_empty() && self.late.is_empty() && self.gone.is_empty()
     }
 }
 
@@ -585,6 +588,7 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
                 p.past(keyed.get(&c.id).copied().unwrap_or(0));
                 // Nor are its people among those this time was for before.
                 p.people.clone_from(people);
+                p.earlier.gone.clear();
             }
             if &p.people != people {
                 let placed = before.placed.iter().filter(|(_, id)| *id == &c.id);
@@ -1557,26 +1561,31 @@ pub fn forget_earlier(dir: &Path, project: &str, member: &str) -> Result<()> {
     let mut saved = load(dir, project)?;
     let mut found = false;
     // A list left empty stays: `late` counts them.
-    let mut forget = |people: &mut Vec<String>| {
+    let mut forget = |people: &mut Vec<String>, gone: &mut BTreeSet<String>| {
         let had = people.len();
         people.retain(|p| p != member);
-        found |= people.len() < had;
+        if people.len() < had {
+            gone.insert(member.into());
+            found = true;
+        }
     };
     for (id, p) in &mut saved.private {
         let private = (saved.channels.iter()).any(|c| &c.id == id && c.people.is_some());
         // Open with that not noted yet, its last list is an earlier one too.
         if !private {
-            forget(&mut p.people);
+            forget(&mut p.people, &mut p.earlier.gone);
         }
         for e in &mut p.ended {
             // Emptied, it isn't one that was only allowed for (`allowed_for`).
             if e.to == 0 && (e.people.iter().flatten()).any(|m| m == member) {
                 e.earlier.before.push((0, Vec::new()));
             }
-            e.people.iter_mut().for_each(&mut forget);
-            (e.earlier.before.iter_mut()).for_each(|(_, people)| forget(people));
+            let Earlier { before, gone, .. } = &mut e.earlier;
+            let lists = before.iter_mut().map(|(_, people)| people);
+            lists.chain(&mut e.people).for_each(|l| forget(l, gone));
         }
-        (p.earlier.before.iter_mut()).for_each(|(_, people)| forget(people));
+        let Earlier { before, gone, .. } = &mut p.earlier;
+        (before.iter_mut()).for_each(|(_, people)| forget(people, gone));
     }
     match found {
         true => save(dir, project, &saved),
@@ -2119,6 +2128,31 @@ pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Opti
     let written = written(dir, project).ok()?;
     let p = written.0.get(channel)?;
     (p.only()).or((!keyed && p.last() == 1 && p.ended[0].allowed_for()).then_some(1))
+}
+
+/// The last time `channel` was private, of those over, that `member` was in, or may have been as
+/// who it was for isn't known, if they can read the channel now. `keyed`: whether a time has keys, so
+/// it wasn't only allowed for by `save`.
+pub fn last_private(
+    dir: &Path,
+    project: &str,
+    channel: &str,
+    member: &str,
+    keyed: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let view = view(dir, project).ok()?;
+    (view.channels.iter()).find(|c| c.id == channel && c.open_to(member))?;
+    let written = written(dir, project).ok()?;
+    let ended = &written.0.get(channel)?.ended;
+    (0..ended.len()).rev().find(|nth| {
+        let e = &ended[*nth];
+        let lists = (e.earlier.before.iter().map(|(_, list)| list)).chain(&e.people);
+        let mut people = lists.flatten().chain(&e.earlier.gone).peekable();
+        match people.peek() {
+            Some(_) if e.unsure.is_none() => people.any(|p| p == member),
+            _ => !e.allowed_for() || keyed(*nth),
+        }
+    })
 }
 
 /// When `channel` was last made private, by its log.
@@ -2849,6 +2883,7 @@ mod tests {
         let earlier = || Earlier {
             before: vec![(1, sam(&["m3"])), (2, sam(&[]))],
             late: BTreeMap::from([("late".to_string(), 1)]),
+            gone: BTreeSet::new(),
         };
         let private = || Private {
             since: Some(9),
@@ -2885,6 +2920,27 @@ mod tests {
         let l = &saved.private[&launch.id];
         let lists = (l.ended.iter().filter_map(|e| e.people.as_ref())).chain([&l.people]);
         assert!(lists.flatten().all(|m| m != "m1"));
+    }
+
+    #[test]
+    fn someone_who_left_is_still_known_to_have_been_in_that_private_time_and_no_later_one() {
+        let d = tempfile::tempdir().unwrap();
+        let both = Some(vec!["m1".to_string(), "m2".into()]);
+        let (c, _) = add(d.path(), "p1", "Plans", None, both, "Ana").unwrap();
+        let line = [serde_json::from_str(r#"{"type":"cancelled","id":"s1","at":0}"#).unwrap()];
+        (crate::chat::Threads::new(d.path()).add_from_server("p1", &line)).unwrap();
+        let last = || {
+            let last = |m| last_private(d.path(), "p1", &c.id, m, |_| true);
+            ["m1", "m2", "m3"].map(last)
+        };
+        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
+        forget_earlier(d.path(), "p1", "m1").unwrap();
+        for people in [Some(vec!["m2".to_string()]), None] {
+            set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
+        }
+        assert_eq!(last(), [Some(0), Some(1), None]);
+        forget_earlier(d.path(), "p1", "m2").unwrap();
+        assert_eq!(last(), [Some(0), Some(1), None]);
     }
 
     #[test]
