@@ -54,7 +54,8 @@ only when all of this holds:
   whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
-  goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
+  goes; a word that looks like a task they don't have keeps the worktree, unless it is an everyday one
+  such as `feature-flag` or `bug-free`, from the list `WORDS` in the script; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
