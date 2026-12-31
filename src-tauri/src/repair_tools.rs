@@ -328,8 +328,7 @@ enum Program {
 
 fn claude_here() -> Program {
     let path = std::env::var("PATH").unwrap_or_default();
-    let found = crate::setup::claude()
-        .or_else(|| crate::account_signin::resolve("claude", &path).map(PathBuf::from));
+    let found = crate::setup::claude().or_else(|| crate::account_signin::resolve("claude", &path));
     found.map_or(Program::Missing, |exe| {
         Program::Here(crate::accounts::claude_version_of(&exe))
     })
