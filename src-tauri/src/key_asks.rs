@@ -3,13 +3,15 @@
 //! `key-asks.json`, seven days from their last change. A file that can't be read is set aside as
 //! `key-asks.json.unreadable`, and asks start empty.
 
+use crate::chat::NAME_MAX;
+use crate::redact::is_invisible;
+use crate::secrets;
 use crate::site_deploy::{self, project_of};
 use crate::store::{new_id, read_json, write_json, Project, Store};
 use crate::worker_deploy;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 const FILE: &str = "key-asks.json";
 const ASIDE: &str = "key-asks.json.unreadable";
@@ -58,6 +60,8 @@ pub struct Ask {
     pub state: State,
     /// When it came into `state`.
     pub since: u64,
+    /// How many times its product had been taken down by then: once more ends it.
+    taken_down: usize,
     /// The state the agent was last told of.
     #[serde(default)]
     told: Option<State>,
@@ -76,7 +80,8 @@ pub struct New {
 /// Why an ask wasn't taken. None of these depends on a saved key, or an agent could guess one.
 #[derive(Debug)]
 pub enum Refused {
-    /// The key's name isn't one code can read, or `service` or `why` is too long.
+    /// The key's name isn't one code can read, or is a key itself, or a text is too long. The words
+    /// for this never repeat what was asked: it may hold the key.
     Form,
     NotHere,
     NoSuchApp,
@@ -99,12 +104,16 @@ impl From<io::Error> for Refused {
 /// Keep an ask, or say why not. A refused one leaves nothing behind.
 pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
     let long = |text: &str, max| text.chars().count() > max;
-    if !worker_deploy::identifier(&new.key) || long(&new.service, 40) || long(&new.why, 200) {
+    let named = worker_deploy::identifier(&new.key) && !secrets::key_as_name(&new.key);
+    let too_long = long(&new.from, NAME_MAX) || long(&new.service, 40) || long(&new.why, 200);
+    if !named || too_long {
         return Err(Refused::Form);
     }
     // Asked under the lock `forget_project` takes, so an ask never outlives its project.
     let _changing = changing();
     let project = here(store, &new.project)?.ok_or(Refused::NotHere)?;
+    // Counted first: a take-down from here on ends the ask.
+    let taken_down = site_deploy::taken_down(store)?;
     let (preview, product) = match &new.app {
         None => (project.id.clone(), None),
         Some(app) => site_deploy::named(store, &project.id)?
@@ -148,9 +157,10 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
 
     let ask = Ask {
         id: new_id(),
+        taken_down: taken_down.get(&preview).copied().unwrap_or(0),
         preview,
         key: new.key,
-        from: new.from,
+        from: tidy(&new.from),
         service: tidy(&new.service),
         why: tidy(&new.why),
         at: now,
@@ -210,10 +220,11 @@ pub fn forget_project(store: &Store, project: &str) -> io::Result<()> {
 /// miss one: seven days in one state, its product taken down, its project gone from this Mac.
 fn waiting(store: &Store, ask: &Ask, now: u64) -> io::Result<bool> {
     let project = project_of(&ask.preview);
+    let times = || site_deploy::taken_down(store).map(|t| t.get(&ask.preview).copied());
     Ok(matches!(ask.state, State::Open | State::Saved)
         && within(ask.since, KEPT, now)
         && here(store, project)?.is_some()
-        && (ask.preview == project || !site_deploy::taken_down_since(store, &ask.preview, ask.at)?))
+        && (ask.preview == project || times()?.unwrap_or(0) == ask.taken_down))
 }
 
 /// Whether less than `time` has passed since `then`.
@@ -247,18 +258,31 @@ fn save(store: &Store, mut all: Vec<Ask>, now: u64) -> io::Result<()> {
     write_json(&store.dir().join(FILE), &all)
 }
 
-/// `text` as one line without its control, format and private-use characters, which could hide or
-/// reorder words, and with what looks like a key hidden. Such a character can split a key, or part
-/// it from the word before, so the text is read as written and then from each of them on.
+/// `text` as one line without its invisible characters, which could hide or reorder words, and with
+/// what looks like a key hidden. Such a character can split a key, or part it from the word beside
+/// it, so the text is read as written, and without them, whole and from each of them on, and what any
+/// reading finds is hidden at once: the word beside a key too, when the two read as one.
 fn tidy(text: &str) -> String {
-    static UNSEEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
-    let written = crate::secrets::redact_strict(text);
-    let pieces: Vec<&str> = UNSEEN.split(&written).collect();
-    let seen = pieces.iter().rev().fold(String::new(), |rest, piece| {
-        crate::secrets::redact_strict(&format!("{piece}{rest}"))
-    });
-    seen.split_whitespace().collect::<Vec<_>>().join(" ")
+    let (mut seen, mut at, mut starts) = (String::new(), Vec::new(), vec![0]);
+    for c in text.chars() {
+        let from = seen.len();
+        if is_invisible(c) && !c.is_whitespace() {
+            at.extend(std::iter::repeat_n(from, c.len_utf8()));
+            starts.push(from);
+        } else {
+            at.extend(from..from + c.len_utf8());
+            seen.push(c);
+        }
+    }
+    at.push(seen.len());
+    let written = secrets::strict_spans(text).into_iter();
+    let mut hide: Vec<_> = written.map(|r| at[r.start]..at[r.end]).collect();
+    for from in starts {
+        let found = secrets::strict_spans(&seen[from..]).into_iter();
+        hide.extend(found.map(|r| from + r.start..from + r.end));
+    }
+    let shown = secrets::marked(&seen, hide);
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -267,6 +291,8 @@ mod tests {
     use crate::site_deploy::{log_by, Named, Outcome, Who};
 
     const NOW: u64 = 1_800_000_000;
+    /// What follows the prefix of a made-up key.
+    const TAIL: &str = "4eC39HqLyjWDarjtT1zdp7dc";
 
     /// A Worker project `shop` on this Mac, a static one `page` and one on another Mac, `away`.
     fn setup() -> (tempfile::TempDir, Store) {
@@ -356,7 +382,7 @@ mod tests {
                 ask(&s, &kept.key, NOW + i),
                 Err(Refused::AlreadyAsked)
             ));
-            assert!(settle(&s, &kept.id, State::Open, State::Sent, NOW + i).unwrap());
+            assert!(settle(&s, &kept.id, State::Open, State::Sent, NOW + 60).unwrap());
         }
         let last = NOW + DAY - 1;
         let refused = ask(&s, "MORE", last);
@@ -415,7 +441,8 @@ mod tests {
         admin(&s, "deploy", NOW);
         add(&s, new("shop", "A", Some("Admin")), NOW + 1).unwrap();
         ask(&s, "B", NOW + 1).unwrap();
-        admin(&s, "take_down", NOW + 2);
+        // The clock was set back since.
+        admin(&s, "take_down", NOW - DAY);
         assert_eq!(keys(&s, NOW + 2), ["B"]);
         // Putting it back up doesn't bring the ask back.
         admin(&s, "deploy", NOW + 3);
@@ -437,13 +464,34 @@ mod tests {
         assert!(!settle(&s, &one.id, State::Open, State::Saved, NOW + 1).unwrap());
         assert!(!settle(&s, "gone", State::Open, State::Saved, NOW + 1).unwrap());
         assert_eq!(std::fs::read(d.path().join(FILE)).unwrap(), before);
+        // Not now, pressed as the key was saved, doesn't take the save back.
+        let two = ask(&s, "B", NOW).unwrap();
+        assert!(settle(&s, &two.id, State::Open, State::Saved, NOW).unwrap());
+        assert!(!settle(&s, &two.id, State::Open, State::Declined, NOW).unwrap());
+        assert_eq!(current(&s, "shop", NOW).unwrap()[0].state, State::Saved);
     }
 
     #[test]
     fn an_ask_is_refused_by_its_form_and_its_app() {
         let (d, s) = setup();
         let add = |new| add(&s, new, NOW);
-        assert!(matches!(ask(&s, "MY-KEY", NOW), Err(Refused::Form)));
+        for key in [
+            "MY-KEY",
+            &format!("sk_live_{TAIL}"),
+            &format!("ghp_{TAIL}"),
+            &format!("AKIA{}", TAIL[..16].to_uppercase()),
+            "a3f786850e387550fdab836ed7e6dc88",
+            "b4Rk9TqZ2wLmX7vNcP3sYhG8jD5fKa1eU6oVi0Bz",
+        ] {
+            let refused = ask(&s, key, NOW).unwrap_err();
+            assert!(matches!(refused, Refused::Form), "{key}");
+            assert!(!format!("{refused:?}").contains(key));
+        }
+        let from = New {
+            from: "F".repeat(41),
+            ..new("shop", "A", None)
+        };
+        assert!(matches!(add(from), Err(Refused::Form)));
         for (service, why) in [(41, 200), (40, 201)] {
             let long = New {
                 service: "s".repeat(service),
@@ -466,6 +514,12 @@ mod tests {
         assert!(matches!(add(admin_key()), Err(Refused::NoSuchApp)));
         assert!(!d.path().join(FILE).exists());
         admin(&s, "deploy", NOW);
+        for key in [
+            "NEXT_PUBLIC_GOOGLE_MAPS_JAVASCRIPT_API_KEY",
+            "GOOGLE_ASIA_NORTHEAST1_API_KEY",
+        ] {
+            add(new("shop", key, None)).unwrap();
+        }
         let longest = New {
             service: "s".repeat(40),
             why: "é".repeat(200),
@@ -476,7 +530,7 @@ mod tests {
 
     #[test]
     fn what_an_agent_wrote_becomes_one_line_with_no_key_or_hidden_character() {
-        let key = format!("sk_live_{}", "4eC39HqLyjWDarjtT1zdp7dc");
+        let key = format!("sk_live_{TAIL}");
         let hex = "3f786850e387550fdab836ed7e6dc881de23001b";
         let split = key.replace("live", "li\u{200B}ve");
         for text in [
@@ -489,11 +543,11 @@ mod tests {
             let shown = tidy(&text);
             let hidden = !shown.contains("4eC39Hq") && !shown.contains("3f7868");
             assert!(hidden, "{text:?} became {shown:?}");
-            assert!(shown.starts_with("Use") && shown.ends_with(" now"));
+            assert!(shown.ends_with(" now"), "{text:?} became {shown:?}");
         }
         for short in ["sk_live_4eC39HqLyj", "rk_live_\u{200B}4eC39HqLyj"] {
             let shown = tidy(&format!("It says \u{202E}{short} expired"));
-            assert_eq!(shown, format!("It says {} expired", crate::secrets::MARKER));
+            assert_eq!(shown, format!("It says {} expired", secrets::MARKER));
         }
         let words = "Payments fail: sk_live_ keys expired, see npm_package_version";
         assert_eq!(tidy(words), words);
@@ -503,13 +557,42 @@ mod tests {
         );
         let (_d, s) = setup();
         let kept = New {
+            from: key.clone(),
             service: "Str\u{202E}ipe".into(),
             why: key,
             ..new("shop", "A", None)
         };
         let kept = add(&s, kept, NOW).unwrap();
         assert_eq!(kept.service, "Stripe");
-        assert_eq!(kept.why, crate::secrets::MARKER);
+        assert_eq!([kept.from, kept.why], [secrets::MARKER; 2]);
+    }
+
+    #[test]
+    fn a_hidden_character_anywhere_in_a_key_leaves_nothing_of_it() {
+        for key in [
+            &format!("sk_live_{TAIL}"),
+            &format!("ghp_{TAIL}Q2wE5rTy"),
+            &format!("sk-ant-api03-{TAIL}"),
+            &format!("AKIA{}", TAIL[..16].to_uppercase()),
+            "3f786850e387550fdab836ed7e6dc881de23001b",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJl",
+        ] {
+            for hidden in "\u{200B}\u{AD}\u{2060}\u{FEFF}\u{7}\u{202E}\u{E000}\u{34F}\u{FE0F}\u{3164}\u{2800}\u{E0100}".chars() {
+                for at in 0..=key.len() {
+                    let (a, b) = key.split_at(at);
+                    let shown = tidy(&format!("It says {a}{hidden}{b} expired"));
+                    assert_eq!(shown, "It says [REDACTED SECRET] expired", "{hidden:?} at {at}");
+                    // Beside words that one of them parts from the key too.
+                    let shown = tidy(&format!("Use{hidden}{a}{hidden}{b}{hidden}is it"));
+                    let left = (0..key.len() - 3).filter(|i| shown.contains(&key[*i..i + 4]));
+                    assert_eq!(left.count(), 0, "{hidden:?} at {at}: {shown}");
+                }
+            }
+            // A terminal's code, whose letter is left once its escape is gone.
+            let (a, b) = key.split_at(key.len() / 2);
+            let shown = tidy(&format!("It says {a}\u{1B}[K{b} expired"));
+            assert_eq!(shown, "It says [REDACTED SECRET] expired");
+        }
     }
 
     #[test]

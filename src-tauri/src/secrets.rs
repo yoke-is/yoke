@@ -240,7 +240,7 @@ fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range
 
 /// `text` with each of `hide`, byte ranges of it in any order, as one [`MARKER`]. A part of what
 /// another one hid adds no second marker.
-fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
+pub(crate) fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
     hide.sort_by_key(|r| r.start);
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
@@ -262,9 +262,21 @@ pub fn redact(text: &str) -> String {
     marked(text, past_codes(text, |t| spans(t, false)))
 }
 
-/// [`redact`] with the strict screen of [`spans`], which knows a short key by more prefixes.
-pub fn redact_strict(text: &str) -> String {
-    marked(text, past_codes(text, |t| spans(t, true)))
+/// What [`redact`] would hide with the strict screen of [`spans`], which knows a short key by more
+/// prefixes: byte ranges of `text`, not sorted.
+pub(crate) fn strict_spans(text: &str) -> Vec<Range<usize>> {
+    past_codes(text, |t| spans(t, true))
+}
+
+/// Whether `name`, a name code can read, is a key itself. The strict screen alone would take a long
+/// name for one, and one with `ASIA_` in it, so what tells a key without a prefix is asked of each
+/// word of the name.
+pub(crate) fn key_as_name(name: &str) -> bool {
+    strict_prefixed(name)
+        || (prefixed(name) && name.contains(|c: char| c.is_ascii_lowercase()))
+        || name
+            .split('_')
+            .any(|word| suspicious(word) || strict_hex(word))
 }
 
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and

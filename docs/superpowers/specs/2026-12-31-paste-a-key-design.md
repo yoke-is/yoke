@@ -35,15 +35,15 @@ An outbox file, written under a temporary name and then renamed:
 
 | Field | Rule |
 |---|---|
-| `from` | An agent or connected session of this project (`agent::member`) |
-| `key` | A name the code can read (`worker_deploy::identifier`, at most 64 characters) |
+| `from` | An agent or connected session of this project (`agent::member`), at most 40 characters |
+| `key` | A name the code can read (`worker_deploy::identifier`, at most 64 characters), and not a key itself (`secrets::key_as_name`). The refusal doesn't repeat it |
 | `app` | Optional: a named product that is up, by its exact name (`site_deploy::named`). Without it, the project's own preview, whether or not it is up |
 | `service` | Up to 40 characters; a longer one is refused |
 | `why` | Up to 200 characters; a longer one is refused |
 
 An agent may ask without being told to. Any other field refuses the request (`deny_unknown_fields`), so nobody can add a `value`, a link or a command.
 
-`service` and `why` become one line, lose control characters and characters that reorder text, and pass through the strict screen, `secrets::redact_strict`, before they are kept. It also hides a short key that starts with `sk_live_` or `rk_live_`.
+`from`, `service` and `why` become one line, lose every invisible character, and pass through the strict screen, `secrets::strict_spans`, before they are kept. An invisible character can split a key, so the text is read both with and without them. It also hides a short key that starts with `sk_live_` or `rk_live_`.
 
 **Yoke refuses when:**
 
@@ -258,7 +258,8 @@ Sections 2 (rules and limits), 5 (states and time) and 7. New `src-tauri/src/key
 ```rust
 pub enum State { Open, Saved, Sent, Declined, Removed }
 pub struct Ask { pub id: String, pub preview: String, pub key: String, pub from: String,
-    pub service: String, pub why: String, pub at: u64, pub state: State, pub since: u64, told: Option<State> }
+    pub service: String, pub why: String, pub at: u64, pub state: State, pub since: u64,
+    taken_down: usize, told: Option<State> }
 pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused>;
 pub fn current(store: &Store, project: &str, now: u64) -> io::Result<Vec<Ask>>; // Open and Saved
 pub fn settle(store: &Store, id: &str, from: State, to: State, now: u64) -> io::Result<bool>;
