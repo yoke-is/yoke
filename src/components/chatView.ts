@@ -46,8 +46,8 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { accountHandles, peopleMentions } from "../people";
-import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { accountHandles, peopleMentions, wholeNames } from "../people";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -322,10 +322,6 @@ channelsFrom({
   },
 });
 showMessagesWith((project, key) => showInChat(project, key));
-
-/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
- *  message, but the chat shows the person. */
-const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
 
 /** `wholeNames(p)`, read once, when first needed: a long message asks for them at every run of its text. */
 function wholeNamesOnce(p: Project): () => PersonMention[] {
