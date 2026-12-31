@@ -138,6 +138,7 @@ mod remote_recovery;
 mod remote_recovery_tests;
 pub mod remote_signin;
 pub mod repair_context;
+pub mod repair_session;
 pub mod repair_tools;
 pub mod replacements;
 mod reply_pictures;
@@ -289,6 +290,10 @@ const HOST_ONLY: &[&str] = &[
     "pull_request_stage",
     "repair_answer",
     "repair_asks",
+    "repair_close",
+    "repair_offered",
+    "repair_open",
+    "repair_sessions",
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -3376,6 +3381,74 @@ async fn repair_asks(r: State<'_, Arc<repair_tools::Repairs>>) -> R<Vec<repair_t
 #[tauri::command]
 async fn repair_answer(r: State<'_, Arc<repair_tools::Repairs>>, id: String, yes: bool) -> R<bool> {
     Ok(r.answer(&id, yes))
+}
+
+type Repairing<'a> = State<'a, Arc<repair_session::Sessions>>;
+
+/// `f` with the repair sessions, off the main thread.
+async fn repairing<T: Send + 'static>(
+    s: Repairing<'_>,
+    f: impl FnOnce(Arc<repair_session::Sessions>) -> R<T> + Send + 'static,
+) -> R<T> {
+    let s = Arc::clone(s.inner());
+    // one-shot: one question or press in the window
+    tauri::async_runtime::spawn_blocking(move || f(s))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+}
+
+/// Whether Fix with Claude can be offered for a project's agents.
+#[tauri::command]
+async fn repair_offered(s: Repairing<'_>, id: String) -> R<bool> {
+    repairing(s, move |s| Ok(s.offered(&id))).await
+}
+
+/// Open Fix with Claude for a project's agents, in Terminal or in a terminal of the calling
+/// window, whose output arrives as `terminal://event`.
+#[tauri::command]
+async fn repair_open(
+    s: Repairing<'_>,
+    window: tauri::WebviewWindow,
+    id: String,
+    terminal: bool,
+    cols: u16,
+    rows: u16,
+) -> R<repair_session::Shown> {
+    let label = window.label().to_string();
+    let at = if terminal {
+        repair_session::At::Terminal
+    } else {
+        use tauri::Emitter;
+        let to = label.clone();
+        repair_session::At::Drawer {
+            window: label,
+            cols,
+            rows,
+            sink: Arc::new(move |e| drop(window.emit_to(to.as_str(), "terminal://event", e))),
+        }
+    };
+    repairing(s, move |s| {
+        s.open(&id, at).map_err(|message| UiError {
+            kind: "repair".into(),
+            message,
+        })
+    })
+    .await
+}
+
+/// End a repair session; false when it was over.
+#[tauri::command]
+async fn repair_close(s: Repairing<'_>, id: String) -> R<bool> {
+    repairing(s, move |s| Ok(s.close(&id))).await
+}
+
+/// The repair sessions that are open.
+#[tauri::command]
+async fn repair_sessions(s: Repairing<'_>) -> R<Vec<repair_session::Shown>> {
+    Ok(s.shown())
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
@@ -11892,6 +11965,16 @@ pub fn run() {
             let repairs = Arc::clone(app.state::<Arc<repair_tools::Repairs>>().inner());
             repairs.on_change(move || drop(told.emit("repair-asks", "")));
             repairs.follow(&stop);
+            let sessions = repair_session::Sessions::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(&stop),
+                repairs,
+                Arc::clone(app.state::<Arc<terminal::Terminals>>().inner()),
+            );
+            sessions.follow();
+            let told = app.clone();
+            sessions.on_change(move || drop(told.emit("repair-sessions", "")));
+            app.manage(sessions);
             let told = app.clone();
             app.state::<Arc<Threads>>()
                 .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));
@@ -12037,6 +12120,10 @@ pub fn run() {
             hand_out_work,
             repair_asks,
             repair_answer,
+            repair_offered,
+            repair_open,
+            repair_close,
+            repair_sessions,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -12455,15 +12542,24 @@ pub fn run() {
         // A window's terminals end with it.
         .on_window_event(move |w, e| {
             if let tauri::WindowEvent::Destroyed = e {
+                use tauri::Manager;
+                if let Some(s) = w.try_state::<Arc<repair_session::Sessions>>() {
+                    s.close_window(w.label());
+                }
                 closing.close_window(w.label());
             }
         })
         .build(context)
         .expect("error while running Yoke")
-        .run(move |_, event| {
+        .run(move |app, event| {
             // A review the CLI is running would outlive Yoke; it runs again at the next launch.
+            // So would Fix with Claude in Terminal.
             if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
                 quitting.quit();
+                if let Some(s) = app.try_state::<Arc<repair_session::Sessions>>() {
+                    s.close_all();
+                }
             }
         });
 }
@@ -16429,6 +16525,7 @@ mod tests {
             "bead_",
             "session_",
             "phone_",
+            "repair_",
         ];
         // A screenshot is of this Mac's own screen; a guest's travels inside their message.
         let own_screen = [

@@ -5,6 +5,7 @@ const app = vi.hoisted(() => ({ call: vi.fn(), refreshProject: vi.fn(async () =>
 vi.mock("../app", () => app);
 const said = vi.hoisted(() => vi.fn());
 vi.mock("./listenButton", () => ({ say: said }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 const p = { id: "p", name: "Chef", folder: "/work/chef", kitchen: { host: "local", name: "chef" } } as never;
 const down = { kind: "not_running", message: "ERR_KITCHEN not open" };
 
@@ -18,6 +19,7 @@ beforeEach(async () => {
   document.body.replaceChildren();
   for (const k of Object.keys(answers)) delete answers[k];
   answers.agents_can_start = () => true;
+  answers.repair_offered = () => false;
   answers.start_agents = () => new Promise((ok, no) => ([settle, refuse] = [ok, no]));
   app.call.mockReset().mockImplementation(async (cmd: string) => answers[cmd]?.());
   app.refreshProject.mockClear();
@@ -213,4 +215,54 @@ it("File a ticket reports how the start went once one failed, and not before", a
   expect(await asks()).toEqual({ repair: "p" });
   app.state.status.set("p", { kind: "restart_failed", message: "ERR_KITCHEN" });
   expect(await asks()).toEqual({ repair: "p" });
+});
+
+const primary = () => [...draw()!.querySelectorAll(".primary")].map((b) => b.textContent);
+/** Down, with a Claude Code on this Mac that passed its check. */
+const fixable = async () => {
+  answers.repair_offered = () => true;
+  (await import("./repairSession")).forgetOffer("p");
+  await vi.waitFor(() => expect(buttons()).toContain("Fix with Claude"));
+};
+
+it("offers Fix with Claude in Troubleshoot's place, and as the main button once a start didn't work", async () => {
+  await fixable();
+  expect(calls("repair_offered").at(-1)).toEqual(["repair_offered", { id: "p" }]);
+  expect(buttons()).toEqual(["Start agents", "Fix with Claude", "File a ticket"]);
+  expect(primary()).toEqual(["Start agents"]);
+  press("Start agents");
+  settle(refused("start_timed_out"));
+  await vi.waitFor(() => expect(buttons()).toEqual(["Fix with Claude", "Try again", "File a ticket"]));
+  expect(primary()).toEqual(["Fix with Claude"]);
+  // A cause with its own fix keeps that first.
+  press("Try again");
+  settle(refused("not_signed_in"));
+  await vi.waitFor(() => expect(buttons()).toEqual(["Sign in to Claude", "Try again", "Fix with Claude", "File a ticket"]));
+  expect(primary()).toEqual(["Sign in to Claude"]);
+});
+
+it("offers neither while Yoke still checks, and never for agents on another Mac", async () => {
+  answers.repair_offered = () => new Promise(() => {});
+  (await import("./repairSession")).forgetOffer("p");
+  await vi.waitFor(() => expect(buttons()).toEqual(["Start agents", "File a ticket"]));
+  const asked = calls("repair_offered").length;
+  const imac = { ...(p as object), id: "q", kitchen: { host: "imac", name: "chef" } } as never;
+  app.state.status.set("q", down);
+  const note = mod.chatRestart(imac)!;
+  expect(note.textContent).toContain("Troubleshoot in Claude Code");
+  expect(note.textContent).not.toContain("Fix with Claude");
+  expect(calls("repair_offered")).toHaveLength(asked);
+});
+
+it("says a session is open instead of offering a start, and that the agents are back by their own status", async () => {
+  const { watchRepairSessions } = await import("./repairSession");
+  answers.repair_sessions = () => [{ id: "s1", project: "p", place: "terminal" }];
+  watchRepairSessions();
+  await vi.waitFor(() => expect(buttons()).toEqual(["Close it"]));
+  expect(draw()!.textContent).toContain("Yoke won't start these agents until you say yes in Yoke");
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect(draw()!.textContent).toContain("Your agents are running again.");
+  expect(buttons()).toEqual(["Close"]);
+  press("Close");
+  expect(calls("repair_close")).toEqual([["repair_close", { id: "s1" }]]);
 });

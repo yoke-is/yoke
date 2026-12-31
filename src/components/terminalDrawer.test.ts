@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-const app = { call, render: vi.fn(), state: { role: "host" as string } };
+const showNotice = vi.fn();
+const app = { call, render: vi.fn(), showNotice, state: { role: "host" as string } };
 vi.mock("../app", () => app);
 
 // The shell's events, as the backend emits them.
@@ -535,5 +536,77 @@ describe("terminal drawer", () => {
     expect(icon.hidden).toBe(true);
     td.toggleTerminal(here as never);
     expect(td.terminalDrawer(here as never)).toBeNull();
+  });
+
+  describe("Fix with Claude", () => {
+    const names = () => [...document.querySelectorAll(".term-tab-name")].map((b) => b.textContent);
+    const asked = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
+    let session = 0;
+    beforeEach(() => {
+      session = 0;
+      showNotice.mockReset();
+      const shell = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: { terminal: boolean }) => {
+        if (cmd !== "repair_open") return shell(cmd, a);
+        return { id: `s${++session}`, project: "A", place: a.terminal ? "terminal" : { drawer: { terminal: 90 + session } } };
+      });
+    });
+    const move = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Open in Terminal instead")!;
+
+    it("runs in a tab of its own, never as a shell, and closing the tab closes the session", async () => {
+      td.openRepairTab(here as never);
+      await flush();
+      expect(opened()).toEqual([]);
+      expect(asked("repair_open")).toEqual([{ id: "A", terminal: false, cols: 100, rows: 20 }]);
+      expect(names()).toEqual(["Fix with Claude"]);
+      FakeTerminal.made[0].type("y");
+      await flush();
+      expect(writes()).toEqual([{ id: 91, data: "y" }]);
+      // Pressed again, it shows the one there is.
+      td.openRepairTab(here as never);
+      await flush();
+      expect(asked("repair_open")).toHaveLength(1);
+      document.querySelector<HTMLButtonElement>('[aria-label="Close Fix with Claude"]')!.click();
+      await flush();
+      expect(asked("repair_close")).toEqual([{ id: "s1" }]);
+      expect(asked("terminal_close")).toEqual([]);
+    });
+
+    it("never gets a command pasted into it", async () => {
+      td.openRepairTab(here as never);
+      await flush();
+      await td.runInTerminal(here as never, "make test");
+      expect(opened()).toHaveLength(1);
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      expect(FakeTerminal.made[1].pasted).toEqual(["make test"]);
+    });
+
+    it("moves to Terminal by ending the one here first, and says why when that can't open", async () => {
+      td.openRepairTab(here as never);
+      await flush();
+      move().click();
+      await flush();
+      const order = call.mock.calls.map(([c, a]) => [c, a]).filter(([c]) => String(c).startsWith("repair_"));
+      expect(order.slice(1)).toEqual([["repair_close", { id: "s1" }], ["repair_open", { id: "A", terminal: true, cols: 0, rows: 0 }]]);
+      expect(names()).toEqual([]);
+      const before = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: { terminal: boolean }) => {
+        if (cmd === "repair_open" && a.terminal) throw { kind: "repair", message: "Everything is stopped. Resume first." };
+        return before(cmd, a);
+      });
+      td.openRepairTab(here as never);
+      await flush();
+      move().click();
+      await flush();
+      expect(showNotice).toHaveBeenCalledWith("Everything is stopped. Resume first.");
+    });
+
+    it("says why it couldn't open, in Yoke's own words", async () => {
+      call.mockImplementation(async () => { throw { kind: "repair", message: "Fix with Claude is already open for these agents." }; });
+      td.openRepairTab(here as never);
+      await flush();
+      expect(FakeTerminal.made[0].written).toContain("Fix with Claude is already open for these agents.");
+      expect(move()).toBeUndefined();
+    });
   });
 });

@@ -411,6 +411,10 @@ pub fn on_down(
         // Resume's own start, or a person's, before its supervisor answers.
         return Down::Starting;
     }
+    if saved && !held && crate::repair_session::open_for(b, k) {
+        // Fix with Claude is looking at them. What is remembered stays for when it closes.
+        return Down::NotRunning(e.to_string());
+    }
     let booted_now = match &remembered {
         Some(s) if saved && !held && s.phase == Phase::Running => read_boot(b, &k.host),
         _ => None,

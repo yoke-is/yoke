@@ -1237,7 +1237,12 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     observeStop(false);
     app.state.status.set(id, { kind, message: "down" });
-    const open = [...agentsPanel(p as never).querySelectorAll<HTMLButtonElement>(`${at} button`)].find((b) => b.textContent === "Troubleshoot in Claude Code")!;
+    // It is there once Yoke knows that Fix with Claude can't run here.
+    const open = await vi.waitFor(() => {
+      const found = [...agentsPanel(p as never).querySelectorAll<HTMLButtonElement>(`${at} button`)].find((b) => b.textContent === "Troubleshoot in Claude Code");
+      expect(found).toBeDefined();
+      return found!;
+    });
     // By command: the panel's own reads call too, whenever they get to it.
     const was = app.call.getMockImplementation()!;
     app.call.mockImplementation((async (cmd: string, ...rest: never[]) => (cmd === "report_preview" ? { diagnostics: "Yoke 0.1.3" } : (was as (...a: unknown[]) => unknown)(cmd, ...rest))) as never);

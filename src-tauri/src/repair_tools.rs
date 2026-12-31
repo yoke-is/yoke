@@ -9,8 +9,6 @@
 //!   words of any error, are dropped: they can hold what the session isn't to see.
 //! - A tool that changes something waits for the person's press in Yoke's own window (`Repairs`),
 //!   and then checks the kitchen and Stop once more.
-//!
-//! Nothing starts a session yet.
 
 use crate::agents_start::{self, Progress, Started};
 use crate::bridge::KitchenBridge;
@@ -744,4 +742,4 @@ fn look(called: &str, path: &Path) -> Value {
 
 #[cfg(test)]
 #[path = "repair_tools_tests.rs"]
-mod tests;
+pub(crate) mod tests;

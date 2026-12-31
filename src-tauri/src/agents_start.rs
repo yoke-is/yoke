@@ -62,6 +62,9 @@ const SUPERVISOR_OLDER: &str = "supervisor_older";
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
+/// The code of a press while Fix with Claude is open for these agents: they start when it asks.
+const REPAIR_OPEN: &str = "repair_open";
+
 /// How a press ended.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -458,6 +461,13 @@ pub fn offered(b: &KitchenBridge, id: &str) -> crate::bridge::Result<bool> {
 /// and releases the work that waited once they are back. When that fails, the kitchen's status
 /// says it still waits.
 pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
+    let project = b.store().get_project(id);
+    if project.is_ok_and(|p| crate::repair_session::open_for(b, &p.kitchen)) {
+        return Started::Refused {
+            code: REPAIR_OPEN.into(),
+            text: String::new(),
+        };
+    }
     pressed(b, stop, id, None)
 }
 

@@ -136,6 +136,8 @@
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   repair=start|permissions|sign_in|install_claude|update_yoke  Fix with Claude asks for that press,
 //                       about the local project's agents
+//   fix=1|fails         with restart=off or failed: Fix with Claude is offered, and opens in the drawer or
+//                       says why it can't
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
 //                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
@@ -327,7 +329,7 @@ import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
 import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, rowAutonomy, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
-import { terminalMock } from "./mockTerminal";
+import { repairTerminal, terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
 import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
@@ -543,6 +545,9 @@ let shots = 0;
 const askedRepair = params.get("repair");
 let mockRepair: object | null = !askedRepair ? null
   : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
+/** `?fix=`: the open Fix with Claude sessions. */
+let mockSessions: { id: string; project: string; place: unknown }[] = [];
+let mockSessionsOpened = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 /** What `report` in src-tauri/src/repair_context.rs builds after a start refused with `code`. */
@@ -2901,6 +2906,22 @@ mockIPC(async (cmd, args) => {
       mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
       return { state: "up", attempt: "a1" };
     }
+    case "repair_offered":
+      return params.has("fix");
+    case "repair_sessions":
+      return mockSessions;
+    case "repair_open": {
+      if (params.get("fix") === "fails") throw { kind: "repair", message: "These agents are running or starting, so there is nothing to fix." };
+      const place = a.terminal ? "terminal" : { drawer: { terminal: repairTerminal(Number(a.cols), Number(a.rows)) } };
+      const session = { id: `s${++mockSessionsOpened}`, project: String(a.id), place };
+      mockSessions = [session];
+      setTimeout(() => void emit("repair-sessions", ""), 10);
+      return session;
+    }
+    case "repair_close":
+      mockSessions = mockSessions.filter((s) => s.id !== a.id);
+      setTimeout(() => void emit("repair-sessions", ""), 10);
+      return true;
     case "repair_asks":
       return mockRepair ? [mockRepair] : [];
     case "repair_answer":
