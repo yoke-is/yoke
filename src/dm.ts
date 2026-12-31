@@ -4,6 +4,7 @@ import { call, render, state } from "./app";
 import { chat } from "./chat";
 import { picturesOf, sameList, sameThread, withPictures, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
+import { projectPeople } from "./people";
 import { NO_NAME } from "./peopleMentionLogic";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
@@ -234,7 +235,9 @@ export function dmName(p: string, member: string): string {
   // The host sends the names of the people in a person's groups; an id or NO_NAME is no name.
   const now = isGuestIn(p) ? joinedIn(p)?.channels?.names?.[member]?.trim() : undefined;
   if (now && now !== member && now !== NO_NAME) return spelled(now);
-  // An invited person knows the others by the names on their messages.
+  // An invited person knows the others as the project's people, by their names now, or by those on their messages.
+  const known = project && isGuestIn(p) && projectPeople(project).find((x) => x.id === member)?.name?.trim();
+  if (known) return spelled(known);
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;

@@ -39,10 +39,10 @@ it('names the owner of a project whose agents never came, from a list read after
     const drawn = vi.fn();
     await f.bridge.listen('guest-changed', drawn);
     await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
-    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null }));
+    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toMatchObject({ name: 'DROdio', photo: null }));
     expect(drawn).toHaveBeenCalled();
     expect(await f.bridge.invoke('list_projects')).toMatchObject([{ id: room, kitchen: { host: "DROdio's Mac" } }]);
-    expect((await f.bridge.invoke<{ rooms: Seen[] }>('app_mode')).rooms[0].host).toEqual({ name: 'DROdio', photo: null });
+    expect((await f.bridge.invoke<{ rooms: Seen[] }>('app_mode')).rooms[0].host).toMatchObject({ name: 'DROdio', photo: null });
   } finally { f.close(); }
 });
 
@@ -54,7 +54,7 @@ it('names the owner when a join left pending is opened again by its link', async
     await f.bridge.invoke('list_projects');
     f.list();
     await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
-    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null }));
+    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toMatchObject({ name: 'DROdio', photo: null }));
   } finally { f.close(); }
 });
 
@@ -71,7 +71,7 @@ it('draws the name when the list comes too late to be waited for', async () => {
     expect((await f.bridge.invoke<Seen>('guest_view')).host).toBeNull();
     answer();
     await vi.waitFor(() => expect(drawn).toHaveBeenCalled());
-    expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null });
+    expect((await f.bridge.invoke<Seen>('guest_view')).host).toMatchObject({ name: 'DROdio', photo: null });
   } finally { vi.useRealTimers(); f.close(); }
 });
 
@@ -101,6 +101,6 @@ it("lists the owner once among the people, by the listed name, when their agents
     await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
     f.frame({ type: 'hello', host: 'h', member: 'me', admitted: true, access: 'owner' });
     f.frame({ type: 'beads', from: 'h', seq: 1, body: seal(key, 'host', 'beads', room, 'b1', new TextEncoder().encode(JSON.stringify({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices: ['Dana Mac', { id: 'm1', name: 'Kim' }], chosen: {} } }))) });
-    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ host: { name: 'DROdio' }, people: ['Kim'] }));
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ host: { name: 'DROdio' }, people: [{ id: 'm1', name: 'Kim' }] }));
   } finally { f.close(); }
 });
