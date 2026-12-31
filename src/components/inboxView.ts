@@ -278,7 +278,7 @@ const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
  *  among them, since a merge approval is listed under Merge approvals alone. One marked handled there
- *  has been dealt with, so it isn't. */
+ *  has been dealt with, so it isn't, unless a newer reviewed action points back to it. */
 export function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
   const all: Waiting[] = [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
