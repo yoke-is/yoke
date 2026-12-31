@@ -35,6 +35,7 @@ pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calendar;
 pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
@@ -712,6 +713,8 @@ const GUEST_SAFE: &[&str] = &[
     "notify",
     "open_in_app",
     "open_url",
+    // Opens an event in this person's own calendar app, whatever their role.
+    "calendar_open",
     "page_preview_open",
     "report_preview",
     "report_send",
@@ -4597,6 +4600,22 @@ async fn open_url(url: String) -> R<()> {
         .map_err(UiError::from)
 }
 
+/// Open an event an agent suggested in this person's own calendar app, which asks before adding it.
+#[tauri::command]
+async fn calendar_open(text: String) -> R<()> {
+    // one-shot: writes one small file and opens it
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::env::temp_dir().join("yoke-events");
+        calendar::open_event(&dir, &text, links::open_file).map(|_| ())
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(UiError::from)
+}
+
 #[tauri::command]
 async fn open_spoken_content() -> R<()> {
     // one-shot: opens System Settings at a fixed pane
@@ -5723,11 +5742,13 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
     .await
 }
 
-/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+/// Download the pinned Knightwatch CLI into Yoke's data folder and add Yoke's tmux when reviews would
+/// find none, then check setup again.
 #[tauri::command]
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
-        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        knightwatch_setup::install_tools(b.store().dir(), &|| setup::install(b, "tmux"))
+            .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
@@ -11793,6 +11814,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            calendar_open,
             pull_request,
             pull_request_stage,
             ship_board,
@@ -12856,6 +12878,7 @@ mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         crate::sketch_history::put(root.path(), "p", keep, b"\x89PNG\r\n\x1a\n", 1).unwrap();
         let dir = crate::sketch_history::kept_in(root.path(), "p");
@@ -13593,8 +13616,12 @@ mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": turns})
         };
         // Every message was read before anything was deleted, so nothing is new to send.
-        let turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"];
-        let kept = serde_json::json!({"turn_ids": turns, "moments": [
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("m2");
+        let mut turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"]
+            .map(String::from)
+            .to_vec();
+        turns.extend(edit_turns.clone());
+        let mut kept = serde_json::json!({"turn_ids": turns, "moments": [
             find("deleted", &["sent-m1"]),
             find("standing", &["sent-m2"]),
             find("both", &["sent-m2", "sent-m1"]),
@@ -13606,6 +13633,8 @@ mod tests {
             {"action": 1, "moment": "deleted-and-dismissed", "dismissed": true, "actor": "AD", "at": 2},
             {"action": 2, "moment": "dismissed", "dismissed": true, "actor": "AD", "at": 2},
         ]}});
+        let finds = kept["moments"].as_array_mut().unwrap();
+        finds.extend(edit_turns.iter().map(|t| find(t, &[t])));
         let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
         std::fs::create_dir_all(ana.join("memory")).unwrap();
         std::fs::write(ana.join(format!("memory/{}.json", p.id)), kept.to_string()).unwrap();
@@ -13628,6 +13657,7 @@ mod tests {
             sent("h1", Some("h")),
             sent("h2", Some("h")),
         ]);
+        threads.add_from_server(&p.id, &edits).unwrap();
         let shown = |ai_off: bool| {
             let mut config = crate::store::Config::default();
             config.set_sparkle(&p.id, true);
@@ -13657,7 +13687,7 @@ mod tests {
             let feedback: Vec<String> = feedback.into_iter().map(|f| f.moment).collect();
             (moments, feedback)
         };
-        assert_eq!(shown(false).0.len(), 7, "nothing is deleted yet");
+        assert_eq!(shown(false).0.len(), 17, "nothing is deleted yet");
         let gone =
             |id: &str| serde_json::json!({"type": "cancelled", "id": id, "at": 6, "deleted": true});
         // Cancelled only, a message still shows in the chat.
@@ -13668,9 +13698,12 @@ mod tests {
             gone("h2"),
             serde_json::json!({"type": "cancelled", "id": "m2", "at": 6}),
         ]);
+        threads.add_from_server(&p.id, &edit_deletes).unwrap();
         for ai_off in [false, true] {
             let (moments, feedback) = shown(ai_off);
-            assert_eq!(moments, ["standing", "one-send-left", "dismissed"]);
+            let left = ["standing", "one-send-left", "dismissed"];
+            let edits_left = ["reply-m2-b.md", "posted-b", "reply-m2-b2.md", "posted-b2"];
+            assert_eq!(moments, [&left[..], &edits_left].concat());
             assert_eq!(feedback, ["dismissed"]);
         }
     }

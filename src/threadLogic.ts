@@ -194,7 +194,7 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
 }
 
 /** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
-export const THREAD_NAME_MAX = 60;
+export const THREAD_NAME_MAX = 140;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
 /** A block of code, where the mark is only an example. */
 const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;

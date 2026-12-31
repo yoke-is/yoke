@@ -213,12 +213,14 @@ const CARD_DISCUSSION: &str =
 ";
 
 /// How the answer to a person's message names the thread it goes in.
-const NAME_THREAD: &str = "- End with a hidden title (2-6 plain words):
-  <!-- yoke:thread-name Checkout page crash -->
+const NAME_THREAD: &str =
+    "- End with a hidden title: a full sentence with a subject and a verb, 120
+  characters at most, that sums up this thread for someone who hasn't read it:
+  <!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->
 ";
 
 /// The same, for an ask to the lead for an answer it still owes.
-pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows: a full sentence with a subject and a verb, 120 characters at most, that sums up the conversation for someone who hasn't read it: <!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->";
 
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
@@ -3829,7 +3831,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
 
     #[test]
     fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
-        let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
+        let ask = "a full sentence with a subject and a verb, 120\n  characters at most, that sums up this thread for someone who hasn't read it:\n  <!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->\n";
         let mut s = scope("P");
         assert!(!render_with("01J", &s, &host("Pat"), "", "hi", 0).contains("yoke:thread-name"));
         s.names_thread = true;

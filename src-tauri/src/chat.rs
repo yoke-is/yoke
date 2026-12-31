@@ -169,7 +169,8 @@ pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
     let ids = private_ids(events);
     ids.contains(id)
         || events.iter().any(|e| {
-            matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
+            matches!(e, Event::AgentChat { id: note, .. } | Event::Posted { id: note, .. } if note == id)
+                && host_only(e, &ids)
         })
 }
 
@@ -1102,6 +1103,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
     outbox_notes: Mutex<HashSet<String>>,
+    /// When each agent (project, name) was last ticketed that its request was refused.
+    refusals_told: Mutex<HashMap<(String, String), Vec<u64>>>,
     /// Names of attached sketches the Library takes only once they are sent, by their pictures.
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
@@ -1162,6 +1165,7 @@ impl Threads {
             untold: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
+            refusals_told: Mutex::new(HashMap::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             leads: Mutex::new(HashMap::new()),
@@ -2242,7 +2246,7 @@ impl Threads {
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
-        let helper = front_desk::queued_helper(bridge, message)?;
+        let helper = front_desk::helper_now(bridge, to, message)?;
         let cook = helper
             .as_deref()
             .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
@@ -3151,7 +3155,8 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
 }
 
 /// The ids of messages their sender deleted, which no one sees any more. One that went to several
-/// agents is gone only once every send of it is deleted, as in the window.
+/// agents is gone only once every send of it is deleted, as in the window. A reviewer's edit of a
+/// deleted answer or post is gone with it, and so is an edit of that edit.
 pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
     let mut gone: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
@@ -3180,7 +3185,47 @@ pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
             gone.remove(id);
         }
     }
+    for (edit, of) in events.iter().filter_map(crate::project_chat::edit_lines) {
+        if gone.contains(&of) {
+            gone.insert(edit);
+        }
+    }
     gone
+}
+
+/// Answers to `ask` and posts, one of each with a reviewer's edit and an edit of that edit, the
+/// turn Memory knows each by, and the deletes of what those edits correct.
+#[cfg(test)]
+pub(crate) fn edits_for_test(ask: &str) -> (Vec<Event>, Vec<String>, Vec<Event>) {
+    let said = [("a", ""), ("a2", "a"), ("a3", "a2"), ("b", ""), ("b2", "b")];
+    let (mut events, mut turns) = (Vec::new(), Vec::new());
+    for (name, of) in said {
+        let text = |mark: String| format!("Ship it{}", if of.is_empty() { "" } else { &mark });
+        events.push(Event::Reply {
+            id: ask.into(),
+            at: 5,
+            file: format!("{name}.md"),
+            seq: None,
+            is_final: true,
+            text: text(format!("\n\n<!-- yoke:reviews {of}.md -->")),
+            from: None,
+        });
+        events.push(Event::Posted {
+            id: name.into(),
+            at: 5,
+            file: format!("{name}.md"),
+            text: text(format!("\n\nReply check for msg-{of}.")),
+            by_concierge: true,
+            answers: None,
+        });
+        turns.extend([format!("reply-{ask}-{name}.md"), format!("posted-{name}")]);
+    }
+    let deletes = [format!("{ask}/a.md"), "a".into()].map(|id| Event::Cancelled {
+        id,
+        at: 6,
+        deleted: true,
+    });
+    (events, turns, deletes.into())
 }
 
 /// (message id, target project id) of messages with no final reply, sent

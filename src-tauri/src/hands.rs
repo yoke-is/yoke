@@ -1259,8 +1259,9 @@ fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
         .rev()
         .filter(|c| is_log_note(&c.text))
         .take(3)
-        // A clipped note could omit a qualification that reverses its meaning.
-        .filter(|c| c.text.chars().count() <= 4000)
+        // A clipped note could omit a qualification that reverses its meaning, and a note older
+        // than an omitted one could state what the omitted one reversed.
+        .take_while(|c| c.text.chars().count() <= 4000)
         .collect();
     serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"priority":detail.bead.priority,"labels":labels,"comments":comments,"evidence":evidence}).to_string()
 }
@@ -2492,6 +2493,36 @@ mod task_intake_tests {
             hash,
             crate::reply_review::key("p", "task/p/yoke-human", &task_candidate(&detail), "policy")
         );
+    }
+
+    #[test]
+    fn an_older_note_never_stands_in_for_a_newer_oversized_one() {
+        let _sweep = lock_task_sweeps();
+        let migrated = "Log: Migration complete.";
+        let rollback = format!("Log: Rolled back. {}", "x".repeat(4000));
+        let newest = "Log: Old service restarted.";
+        for (basis, forwarded) in [(migrated, 0), (newest, 1)] {
+            let (rig, _) = sign_in_task();
+            let now = Instant::now();
+            let sweep = |n: u64| {
+                sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61 * n)).unwrap()
+            };
+            let task = ("Sign in", "Human sign-in", "today");
+            let mut comments = vec![ASK, migrated, rollback.as_str(), newest];
+            set_task(&rig, task, &["needs-you"], &comments);
+            sweep(0);
+            answer_task_review(
+                &rig,
+                serde_json::json!({"allow":false,"reason":"The facts changed.",
+                    "replacement_basis":basis,"replacement":"Unblock: Sign in again."}),
+            );
+            sweep(1);
+            assert_eq!(asks(&rig).len(), forwarded, "{basis}");
+            comments.push(NOTE);
+            set_task(&rig, task, &["needs-you"], &comments);
+            sweep(2);
+            assert_eq!(reviews_sent(&rig), 1, "a log note alone asks for no review");
+        }
     }
 
     #[test]

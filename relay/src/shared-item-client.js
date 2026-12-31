@@ -651,11 +651,20 @@ function showProject(project) {
   banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;
@@ -795,7 +804,7 @@ function askForName() {
   const save = el('button', 'primary', 'Save and request');
   const choices = el('div', 'choices', save);
   const form = el('form', null,
-    el('p', null, 'The owner and Admins see it with your request, and so does everyone in a project you join or share later. It is saved to your Yoke account.'),
+    el('p', null, 'The owner and Admins see it with your request, and so does everyone in the projects you are in, now or later. It is saved to your Yoke account.'),
     el('label', 'name-field', 'Name', input), said, choices);
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -823,7 +832,8 @@ function askForName() {
         close.setAttribute('aria-describedby', 'join-why');
         close.focus();
       }
-    } else if (asker.dismissals !== dismissals) status.textContent = answer;
+    // Closed meanwhile: there is no box left to type another name in.
+    } else if (asker.dismissals !== dismissals) status.textContent = answer === BAD_NAME ? NO_NAME : answer;
     else {
       said.textContent = answer;
       if (answer === BAD_NAME) input.setAttribute('aria-invalid', 'true');
@@ -914,6 +924,8 @@ function signInHref(key) {
       // from nothing known. The same one keeps what was known while the relay can't be asked; Request
       // to join stays on offer then, and the relay keeps one request per account.
       if (asker.token !== token) asker.standing = null;
+      // A name typed for one account is never offered to another.
+      if (claims(asker.token)?.sub !== claims(token)?.sub) asker.typed = '';
       asker.token = token;
       showAccount(event.data.name);
       signIn = null;

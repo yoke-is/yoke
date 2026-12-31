@@ -16,6 +16,7 @@ use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::sync::Arc;
 
 mod lead;
 mod remote;
@@ -41,6 +42,9 @@ const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
 const LEAD_UNDO_PENDING: &str = "lead_undo_pending";
 static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Each project's [`resending`] lock, by its store's folder and its id.
+type Resending = BTreeMap<(std::path::PathBuf, String), Arc<std::sync::Mutex<()>>>;
+static RESENDING: std::sync::Mutex<Resending> = std::sync::Mutex::new(BTreeMap::new());
 /// A watcher pass that left an agent where it was: the account it would go to has no live sign-in,
 /// or the agent, paused on a limit, couldn't move at all ([`Stay`]).
 const REFUSED: &str = "refused";
@@ -386,8 +390,8 @@ pub fn pick_at(
     })
 }
 
-/// The Claude logins that can take an agent, most room first: an unread one counts as empty, and
-/// among equals the one with fewest agents goes first. A saved duplicate of a signed-in login is
+/// The Claude logins that can take an agent, most room first by [`fullness`]: an unread one counts
+/// as empty, and among equals the one with fewest agents goes first. A saved duplicate of a signed-in login is
 /// left out ([`counted_before`]). `full` is [`paused_accounts`], and `room` the share each must
 /// be under.
 fn targets<'a>(
@@ -402,7 +406,7 @@ fn targets<'a>(
         .filter(|a| a.view.account.provider == "claude" && no_room(a, full, room, now).is_none())
         .filter(|a| !counted_before(accts, &a.view))
         // Only an agent's first reply reads a login, so one never used would otherwise never be.
-        .map(|a| (&a.view, used(&a.view, now).unwrap_or(0.0)))
+        .map(|a| (&a.view, fullness(a, now).unwrap_or(0.0)))
         .collect();
     let agents_on = |id: &str| {
         let other = twin(accts, id);
@@ -1732,6 +1736,16 @@ pub(crate) struct TicketRoute {
 
 type TicketRoutes = BTreeMap<String, BTreeMap<String, TicketRoute>>;
 
+/// Held while a limit's reset or asking again sends `project`'s messages again, from reading which
+/// have gone to recording what it sent. A reset frees the agent before its messages go, and without
+/// this the other would take one for still unsent and send a second copy.
+pub(crate) fn resending(store: &Store, project: &str) -> Arc<std::sync::Mutex<()>> {
+    let mut all = RESENDING.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry((store.dir().into(), project.into()))
+        .or_default()
+        .clone()
+}
+
 /// Record the replacement only once Kitchen confirms the new ticket's ID.
 pub(crate) fn record_ticket_move(
     store: &Store,
@@ -2729,6 +2743,8 @@ impl Mover for Live<'_> {
             };
             record_ticket_move(store, &c.project, original, route)
         };
+        let resending = resending(store, &c.project);
+        let sending = resending.lock().unwrap_or_else(|e| e.into_inner());
         let problem = release_in_place(
             &|args| self.b.kitchen_call(&k.host, &k.name, args),
             &|| self.stopped(),
@@ -2736,6 +2752,7 @@ impl Mover for Live<'_> {
             &handed_over(store, &c.project)?,
             &c.name,
         )?;
+        drop(sending);
         record_release(store, self.threads, c, problem);
         Ok(())
     }
@@ -7030,6 +7047,30 @@ mod tests {
         assert_eq!(login_for_new_agent(&l, NOW), None);
         // After that limit resets, u is first again.
         assert_eq!(login_for_new_agent(&l, week + 1).as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn a_login_near_its_spend_cap_comes_after_one_with_real_room() {
+        // Both are under the limit each must be under: 100% for a new agent, 80% for a move.
+        let near_cap = |spent: f64| {
+            let mut f = fake(false, false);
+            let mut capped = acct("capped", "Capped", Some(0.0));
+            capped.spend = Some(crate::spend::Spend {
+                used_percent: Some(spent),
+                as_of: NOW,
+            });
+            f.accts.truncate(1);
+            f.accts.extend([capped, acct("roomy", "Roomy", Some(10.0))]);
+            f
+        };
+        let new_agent = login_for_new_agent(&near_cap(99.0), NOW);
+        let f = near_cap(79.0);
+        move_next(&f, NOW, "watcher").unwrap();
+        let moved = f.applied.borrow().first().map(|m| m.to.clone());
+        assert_eq!(
+            (new_agent.as_deref(), moved.as_deref()),
+            (Some("roomy"), Some("roomy"))
+        );
     }
 
     #[test]
