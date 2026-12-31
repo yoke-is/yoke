@@ -9,8 +9,8 @@
 #                                      run meanwhile with YOKE_CARGO_SLOT_HELD set to its PID share it
 #                                      (scripts/mutate-list.py)
 #
-# A build started by work that already holds a cargo slot (a script run under one, a build script)
-# shares that slot and says so: waiting for a second one would keep the first from everyone else.
+# A build or --hold started by work that already holds a cargo slot (a script run under one, a build
+# script) shares that slot: waiting for a second one would keep the first from everyone else.
 #
 # It holds one cargo slot (scripts/slot.sh, in a pool of its own) for the whole run. Each build
 # gets 4 jobs and 4 test threads unless the caller set CARGO_BUILD_JOBS or RUST_TEST_THREADS.
@@ -59,8 +59,21 @@ cargo="${YOKE_CARGO:-cargo}"
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+# Prints the PID that holds the cargo slot this runs under, if any. A general slot isn't in the cargo
+# pool. A caller that takes a slot for its own builds overwrites the two _HELD ones, even when its
+# holder only shares a slot; YOKE_CARGO_SLOT_OWNER, set below, still names the one that has it.
+in_slot() {
+  local above owner pid
+  for above in "${YOKE_CARGO_SLOT_OWNER:-}" "${YOKE_CARGO_SLOT_HELD:-}" "${YOKE_SLOT_HELD:-}"; do
+    [ -n "$above" ] && kill -0 "$above" 2>/dev/null || continue
+    for owner in "${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}"/*/owner; do
+      pid=""; { read -r pid < "$owner"; } 2>/dev/null
+      if [ "$pid" = "$above" ]; then echo "$pid"; return; fi
+    done
+  done
+}
 # As for a build below, a general slot the caller holds doesn't stand in for a cargo one.
-if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool exec bash "$here/slot.sh" "$@"; fi
+if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="$(in_slot)" pool exec bash "$here/slot.sh" "$@"; fi
 
 # A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
 # now rather than after the slot wait.
@@ -146,6 +159,7 @@ check_hold() {
 # slot.sh runs this script again once it has a slot, so copying crates waits its turn too.
 if [ "${1:-}" = --holding-slot ]; then
   shift
+  export YOKE_CARGO_SLOT_OWNER="${YOKE_SLOT_HELD:-}"
   check_hold "$@" || exit 75
   check_floor "$@" || exit 28
   warmed=""
@@ -186,14 +200,10 @@ check_floor "$@" || exit 28
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
 
-# YOKE_SLOT_HELD names the slot.sh this runs under. A general slot of its isn't in the cargo pool.
-if [ -z "${YOKE_CARGO_SLOT_HELD:-}" ] && [ -n "${YOKE_SLOT_HELD:-}" ]; then
-  for owner in "${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}"/*/owner; do
-    pid=""; { read -r pid < "$owner"; } 2>/dev/null
-    [ "$pid" = "$YOKE_SLOT_HELD" ] || continue
-    YOKE_CARGO_SLOT_HELD="$pid"
-    echo "cargo-slot: this runs inside a cargo slot already (PID $pid), so it shares that one." >&2
-  done
+above=$(in_slot)
+if [ -n "$above" ] && [ "$above" != "${YOKE_CARGO_SLOT_HELD:-}" ]; then
+  echo "cargo-slot: this runs inside a cargo slot already (PID $above), so it shares that one." >&2
+  YOKE_CARGO_SLOT_HELD="$above"
 fi
 if [ -n "${YOKE_CARGO_SLOT_HELD:-}" ] && kill -0 "$YOKE_CARGO_SLOT_HELD" 2>/dev/null; then
   YOKE_SLOT_HELD="$YOKE_CARGO_SLOT_HELD" pool exec bash "$here/cargo-slot.sh" --holding-slot "$@"
