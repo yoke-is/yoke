@@ -393,21 +393,27 @@ it("doesn't claim nothing needs you before the checklist was read", async () => 
   expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });
 
-it("counts a named checklist fallback once with the task it points to", async () => {
+it.each(["none", "done", "pending"])("counts a named fallback once with an earlier %s checklist item", async (earlier) => {
+  Object.assign(chat, { beadColumns: new Map(), beadNeedsYou: new Map(), beadPriority: new Map(), beadSizes: new Map() });
   chat.threads = new Map([["p", []]]);
   needs.ids = ["yoke-human"];
   const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
+  const previous = { id: "old", project: "p", source: "task/p/yoke-human", need: { title: "Earlier sign-in", steps: ["An earlier step."] }, active: true, done: earlier === "done" };
+  const checked = { ...fallback, items: earlier === "none" ? [] : [previous] };
   const usual = app.call.getMockImplementation()!;
-  app.call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? fallback as never : usual());
+  app.call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? checked as never : usual());
   try {
     const actual = await vi.importActual<typeof import("./hands")>("./hands");
     await actual.refreshHands(true); await Promise.resolve();
     hands.section = actual.handsSection;
+    hands.tasks = [...actual.handsTaskIds("p")];
+    expect(actual.handledTaskIds("p")).toEqual(new Set());
+    hands.count = actual.handsCount();
     const { inboxView, inboxBadge } = await import("./inboxView");
     await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
     const el = inboxView();
     expect(el.textContent).toContain(fallback.problem);
-    expect(el.querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")).toHaveLength(1);
+    expect(el.querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")).toHaveLength(earlier === "pending" ? 0 : 1);
     expect(inboxBadge()).toBe(1);
     expect(el.querySelector(".inbox-sum")?.firstElementChild?.textContent).toBe("1 waiting:");
   } finally { hands.section = null; app.call.mockImplementation(usual); }

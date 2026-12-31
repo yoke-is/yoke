@@ -43,11 +43,12 @@ export function handsCount(): number {
 
 /** The tasks in `project` that a checklist item already stands for, so the Inbox lists and counts
  *  each of them once, with its steps. One marked handled stays out of the Needs you rows too: the
- *  person already dealt with what it asks. */
+ *  person already dealt with what it asks, unless a newer reviewed action points back to the task. */
 export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
-  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+  const renewed = new Set(taskProblems(p => p === project).map(p => p.task));
+  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix) && (!i.done || !renewed.has(i.source.slice(prefix.length)))).map(i => i.source.slice(prefix.length)));
 }
 
 /** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
