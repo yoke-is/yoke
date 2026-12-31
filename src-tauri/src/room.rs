@@ -793,6 +793,35 @@ fn spell_id(channel: &str, nth: usize) -> String {
     }
 }
 
+const ROOM_UNREAD: &str = "Yoke can't read who could see earlier messages in this project, so it \
+                           didn't change the channel. Quit and reopen Yoke, then try again.";
+
+/// More times than any channel was private: a key numbered past it (`UNKNOWN`) is of no known one.
+const MAX_TIMES: usize = 10_000;
+
+/// Which time `channel` was private the keys kept under `id` (`spell_id`) are of, when it is known.
+fn nth_of(id: &str, channel: &str) -> Option<usize> {
+    match id.strip_prefix(channel)? {
+        "" => Some(0),
+        nth => (nth.strip_prefix('@')?.parse().ok()).filter(|nth| *nth < MAX_TIMES),
+    }
+}
+
+/// How many times each channel was private by the keys the room keeps: the next has none yet.
+pub(crate) fn keyed(dir: &Path, project: &str) -> crate::bridge::Result<BTreeMap<String, usize>> {
+    let room: Option<Room> = crate::store::read_json(&path(dir, project)).map_err(|e| {
+        eprintln!("yoke: the keys of private channels can't be read: {e}");
+        crate::bridge::BridgeError::Refused(ROOM_UNREAD.into())
+    })?;
+    let mut times = BTreeMap::new();
+    for id in room.iter().flat_map(|r| r.channel_keys.keys()) {
+        let channel = id.split('@').next().unwrap_or_default();
+        let most: &mut usize = times.entry(channel.to_string()).or_default();
+        *most = nth_of(id, channel).map_or(*most, |nth| (nth + 1).max(*most));
+    }
+    Ok(times)
+}
+
 /// The channels and keys handed to one member: a hash of the set, and when.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Told {
@@ -2179,7 +2208,7 @@ impl HostRoom {
         for h in &mut room.held {
             let Some(c) = &h.channel else { continue };
             // Held by a Yoke that may not have noted that its channel was private.
-            h.in_private |= crate::channels::always_private(app_dir, &room.project, c);
+            h.in_private |= crate::channels::always_private(app_dir, &room.project, c, h.held_at);
             // By one that didn't keep which time that was: known while there was only one.
             if h.in_private && h.spell.is_none() {
                 h.spell = only_spell(app_dir, &room.project, &room.channel_keys, c);
@@ -2284,6 +2313,9 @@ impl HostRoom {
         write_room(&self.path, &self.room)?;
         self.settle();
         self.publish_owners();
+        crate::project_links::admins_changed(&self.store_dir, &self.room.project, |id| {
+            self.let_in(id) && self.member(id).is_some_and(|m| m.role == RoomRole::Owner)
+        });
         Ok(())
     }
 
@@ -3447,10 +3479,7 @@ impl HostRoom {
             let has = |k: &ChannelKeys| k.keys.iter().any(|k| to_people(Some(k)) == to);
             let mut keys = self.room.channel_keys.iter();
             keys.find_map(|(id, k)| {
-                let nth = match id.strip_prefix(channel)? {
-                    "" => 0,
-                    nth => nth.strip_prefix('@')?.parse().ok()?,
-                };
+                let nth = nth_of(id, channel)?;
                 has(k).then_some(nth)
             })
         };
@@ -4709,6 +4738,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                follows,
             } => {
                 self.confirm_role(
                     member,
@@ -4725,6 +4755,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    follows,
                     ..NewItem::default()
                 };
                 match kind {
@@ -5439,10 +5470,16 @@ impl HostRoom {
     fn take_in(&mut self, list: Vec<Member>, fresh: bool, new_too: bool) {
         // A list that raced a removal doesn't mark anyone it has as waiting here, so they are
         // left out by this instead.
-        let unlisted = (self.room.members.iter())
+        let unlisted: Vec<String> = (self.room.members.iter())
             .filter(|m| !list.iter().any(|l| l.id == m.id && (l.admitted || fresh)))
             .map(|m| m.id.clone())
             .collect();
+        if fresh && !self.still_moving(crate::chat::now_ms()) {
+            let (dir, project) = (&self.store_dir, &self.room.project);
+            crate::project_links::admins_changed(dir, project, |id| {
+                !unlisted.iter().any(|u| u == id)
+            });
+        }
         self.unlisted = Some(unlisted);
         let known: Vec<String> = self.room.members.iter().map(|m| m.id.clone()).collect();
         if fresh {
@@ -5477,13 +5514,19 @@ impl HostRoom {
         self.persist();
     }
 
+    /// Whether the room this one was moved from still sends people on, so one missing here may only
+    /// not have come yet.
+    fn still_moving(&self, now: u64) -> bool {
+        let moved = self.room.moved_from.as_ref();
+        moved.is_some_and(|f| now.saturating_sub(f.at) < MOVED_FORWARD_MS)
+    }
+
     /// Someone waiting whom the relay's member `list` doesn't name has left, though the frame saying
     /// so may have aged out while the host was away. Only for a list no change raced: one read
     /// before someone joined can't name them. Anyone let in stays, listed or not. So does everyone
     /// while the room this one was moved from still sends people on: they may not have come yet.
     fn drop_waiting_not_in(&mut self, list: &[Member], now: u64) {
-        let moved = self.room.moved_from.as_ref();
-        if moved.is_some_and(|f| now.saturating_sub(f.at) < MOVED_FORWARD_MS) {
+        if self.still_moving(now) {
             return;
         }
         let out: Vec<Member> = (self.room.members.iter())
@@ -7419,7 +7462,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -7445,28 +7488,26 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
-        if !view.threads.is_empty() {
-            let sent = sent_threads(&events[since..], &view.threads);
-            view.threads.retain(|root, _| sent.contains(root));
-        }
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
-        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
-            Ok(w) if from < events.len() || !view.threads.is_empty() => w.through(&view, events),
+        let mut written = match crate::channels::written(&self.store_dir, &self.room.project) {
             Ok(w) => w,
             Err(e) => {
                 eprintln!("yoke: the room waits to share the thread: what was private in its channels can't be read: {e}");
                 return Vec::new();
             }
         };
+        if !written.1.is_empty() {
+            let sent = sent_threads(&events[since..], &written.1);
+            written.1.retain(|root, _| sent.contains(root));
+        }
+        // Lines to go again are looked up the same way, with nothing new in the thread too.
+        if from < events.len() || !written.1.is_empty() || !self.room.missed.is_empty() {
+            written = written.through(&view, events);
+        }
         // Whose keys are needed: each private channel's, and those of each earlier time a line still
         // to go belongs to.
         let mut spells: BTreeMap<(String, usize), SpellReaders> = BTreeMap::new();
-        // Lines to go again are looked up the same way, with nothing new in the thread too.
-        let written = match from == events.len() && !self.room.missed.is_empty() {
-            true => written.through(&view, events),
-            false => written,
-        };
         let mut again = self.missed_now(events, &view, &written);
         again.retain(|at| ready.is_none_or(|r| r.contains(at)));
         for s in view.channels.iter().filter_map(|c| written.now(c)) {
@@ -7577,7 +7618,7 @@ impl HostRoom {
     /// The messages `member` can't read: those in private channels they aren't in, those with a
     /// line that belongs to a time their channel was private without them, and those their sender
     /// deleted. A message is hidden whole.
-    fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
+    pub(crate) fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let written = crate::channels::written(&self.store_dir, &self.room.project)?;
         let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
@@ -7746,10 +7787,11 @@ impl HostRoom {
                     (keys.entry(channel.clone()).or_default()).push(key.clone());
                 }
             }
-            let mut shared = self.shared_channels(view, &member);
-            if !shared.threads.is_empty() {
+            let mut shared = self.shared_channels(view, written, &member);
+            if !shared.threads.is_empty() || !shared.placed.is_empty() {
                 let hidden = hidden_messages(view, written, events, &member);
                 shared.threads.retain(|root, _| !hidden.contains(root));
+                shared.placed.retain(|message, _| !hidden.contains(message));
             }
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),
@@ -7799,6 +7841,7 @@ impl HostRoom {
     fn shared_channels(
         &self,
         view: &crate::channels::View,
+        written: &crate::channels::Written,
         member: &str,
     ) -> crate::dm::SharedChannels {
         let channels = crate::channels::shared_with(view, member, |p| self.let_in(p));
@@ -7809,7 +7852,7 @@ impl HostRoom {
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
         crate::dm::SharedChannels {
-            threads: crate::channels::threads_shared(view, &channels),
+            threads: crate::channels::threads_shared(view, written, &channels, member),
             channels,
             names,
             placed,
@@ -8514,7 +8557,20 @@ impl Sous for AppSous<'_> {
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
-        let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
+        // With its swarm not open the project has no agents running: guests are told that, since
+        // sending nothing would leave them with an old list, or with none and no reason.
+        let (mut st, closed) = match self.bridge.status(&p) {
+            Ok(st) => (st, false),
+            Err(e) if crate::kitchen_revive::not_open(&e).is_some() => (
+                crate::bridge::KitchenStatus {
+                    awaiting_release: None,
+                    kitchen_id: String::new(),
+                    agents: Vec::new(),
+                },
+                true,
+            ),
+            Err(e) => return Err(e.to_string()),
+        };
         // Guests see whose agent each one is: the host's record, never a guest's say.
         crate::owners::stamp(self.bridge.store(), &p.id, &mut st, || {
             crate::owners::current(self.bridge)
@@ -8543,7 +8599,7 @@ impl Sous for AppSous<'_> {
         let jobs = self.jobs();
         let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Whether each job's rules hold, worked out here so members see the host's view of them.
-        let status = jobs.as_ref().and_then(|_| {
+        let status = jobs.as_ref().filter(|_| !closed).and_then(|_| {
             let agents = st.agents.clone();
             crate::rule_check::read_with(self.bridge, &p, read, || {
                 crate::rule_check::roles_of(self.bridge, &p, agents)
@@ -8558,6 +8614,9 @@ impl Sous for AppSous<'_> {
         if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
+        }
+        if closed {
+            v["closed"] = true.into();
         }
         Ok(v)
     }
@@ -8982,7 +9041,7 @@ fn hidden_messages(
 /// Which of the threads `named` hang from a message among `events`, those since sharing began, that
 /// the room is sent. A reply or a cancel there of an older message doesn't count, nor does Yoke's
 /// note that a message may not have arrived, or a post that answers a message: its thread is that message's.
-fn sent_threads(events: &[Event], named: &BTreeMap<String, String>) -> BTreeSet<String> {
+fn sent_threads<T>(events: &[Event], named: &BTreeMap<String, T>) -> BTreeSet<String> {
     (events.iter())
         .filter(|e| match e {
             Event::Sent { .. } | Event::Steered { .. } => true,
@@ -13654,6 +13713,7 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    follows: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),
                 &sam(),
@@ -14090,6 +14150,66 @@ pub(crate) mod tests {
         o.insert("hold".into(), false.into());
         let room: Room = serde_json::from_value(saved).unwrap();
         assert!(!room.auto_approve);
+    }
+
+    #[test]
+    fn someone_who_joins_while_the_swarm_is_not_open_is_told_its_agents_arent_running() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        rig.kitchen_cases(
+            r#"  status)
+    if [ -e "$(dirname "$0")/fails" ]; then cat "$(dirname "$0")/fails" >&2; exit 1; fi
+    exit 99 ;;"#,
+        );
+        let fails = rig.dir.path().join("fails");
+        std::fs::write(
+            &fails,
+            "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef",
+        )
+        .unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut h =
+            HostRoom::new(dir, new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let agents = |h: &mut HostRoom| {
+            let frame = h.tick(&sous, true).into_iter().find(|f| f.kind == "agents");
+            frame.map(|f| -> serde_json::Value {
+                let (_, plain) = (h.key)
+                    .open(
+                        Sender::Host,
+                        "agents",
+                        &h.room.room,
+                        f.body.as_deref().unwrap(),
+                    )
+                    .unwrap();
+                serde_json::from_slice(&plain).unwrap()
+            })
+        };
+        let told = agents(&mut h).expect("the agents' state is sent");
+        assert_eq!(
+            (&told["agents"], &told["closed"]),
+            (&serde_json::json!([]), &serde_json::json!(true))
+        );
+        assert!(!told.to_string().contains("/work/chef"), "{told}");
+        assert_eq!(agents(&mut h), None, "said once while nothing changes");
+        // Any other failure says nothing about the agents, so what was sent stands.
+        std::fs::write(&fails, "ERR_KITCHEN something else").unwrap();
+        assert_eq!(agents(&mut h), None);
+        std::fs::remove_file(&fails).unwrap();
+        let open = agents(&mut h).expect("the agents show again once it opens");
+        assert_eq!(open["agents"][0]["name"], "eng1");
+        assert!(open.get("closed").is_none());
     }
 
     #[test]

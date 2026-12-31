@@ -170,7 +170,7 @@ struct Route {
 
 /// Whether `name` is an agent of `source`: an ASCII roster name of the project's Concierge, a
 /// swarm agent, or a connected session. An error is only ever "couldn't read the roster".
-pub(super) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<Member> {
+pub(crate) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<Member> {
     // These names enter the preamble as identity, so reject syntax and invisible
     // characters rather than silently rewriting a claimed sender's name.
     if name.is_empty()
@@ -200,7 +200,7 @@ pub(super) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Re
 
 /// What `member` found a claimed sender name to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Member {
+pub(crate) enum Member {
     Agent,
     Session,
     BadName,

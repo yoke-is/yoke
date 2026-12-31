@@ -138,6 +138,8 @@
 //                       othermacs=picture names both as a release picture may show them, and both can
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
+//   repair=start|permissions|sign_in|install_claude|update_yoke  Fix with Claude asks for that press,
+//                       about the local project's agents
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
 //                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
@@ -187,6 +189,8 @@
 //   ownerask            the first project has agents of another account with the signed-in person's name, or with `=mac` ones added while nobody was signed in:
 //                       Yoke asks whether they are theirs
 //   ownphoto            the signed-in person has a photo
+//   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
+//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   taskrefs            a reply that names tasks in backticks, alone and inside commands
@@ -246,7 +250,7 @@
 //                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
-//   shared              a second local project, DROdio's
+//   shared              a second local project, Orchard
 //   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -311,6 +315,7 @@
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
 import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
+import { projectLinksMock } from "./mockProjectLinks";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
@@ -357,6 +362,12 @@ let mockNodeRevoked = params.get("nodemacs") === "revoked";
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
+const workerKeyNames = new Map<string, Set<string>>();
+function workerKeysOf(id: string): Set<string> {
+  let names = workerKeyNames.get(id);
+  if (!names) workerKeyNames.set(id, names = new Set(id.includes(".") ? [] : ["WEATHER_API_KEY"]));
+  return names;
+}
 const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 /** `project/epic` → the named product that epic deploys to. */
@@ -535,6 +546,10 @@ const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+/** `?repair=`: what Fix with Claude asks the person for. */
+const askedRepair = params.get("repair");
+let mockRepair: object | null = !askedRepair ? null
+  : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 /** The recent log as `log_copy::text` cleans it. */
@@ -1236,13 +1251,13 @@ const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.se
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
-  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
-  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
-  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
-  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
+  { name: "sun-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
+  { name: "sun-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
+  { name: "sun-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
+  { name: "sun-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
 ] };
-const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
-const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
+const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-sun${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
+const remoteBrief = { tickets: { "remote-1": "yoke-sun1: Build the remote feature", "remote-2": "yoke-sun2: Review the changes", "remote-4": "yoke-sun4: Check permissions" }, last_reports: {} };
 if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name: string, state: string | null) => void }).__remoteCookState = (name, state) => {
   if (state === null) remoteStatus.agents = remoteStatus.agents.filter((a) => a.name !== name);
   else { const a = remoteStatus.agents.find((a) => a.name === name); if (a) a.state = state; }
@@ -1919,6 +1934,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.get("projectlinks"), load());
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
@@ -2891,6 +2907,12 @@ mockIPC(async (cmd, args) => {
       mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
       return { state: "up", attempt: "a1" };
     }
+    case "repair_asks":
+      return mockRepair ? [mockRepair] : [];
+    case "repair_answer":
+      ((window as unknown as { __repairAnswers?: unknown[] }).__repairAnswers ??= []).push([a.id, a.yes]);
+      mockRepair = null;
+      return true;
     case "hand_out_work":
       await new Promise((r) => setTimeout(r, 300));
       mockRestart = null;
@@ -3786,7 +3808,7 @@ mockIPC(async (cmd, args) => {
     }
     case "codex_limits": {
       await new Promise((r) => setTimeout(r, 300));
-      return a.id === "01SEEDREMOTE" ? { "ph-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
+      return a.id === "01SEEDREMOTE" ? { "sun-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
     }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
@@ -4434,6 +4456,10 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
+    // `?site=worker`: its keys by name; a value is dropped, as the app never gives one back.
+    case "worker_keys": return [...workerKeysOf(String(a.id))];
+    case "worker_key_set": workerKeysOf(String(a.id)).add(String(a.name)); return [...workerKeysOf(String(a.id))].sort();
+    case "worker_key_remove": workerKeysOf(String(a.id)).delete(String(a.name)); return [...workerKeysOf(String(a.id))];
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the owner: ${a.id}`);
@@ -4457,7 +4483,7 @@ mockIPC(async (cmd, args) => {
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" || siteMode === "without-worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : null, without_worker: siteMode === "without-worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" || siteMode === "without-worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : named && /api/i.test(named.folder) ? "wrangler.toml" : null, without_worker: siteMode === "without-worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
         unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
           ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
     }
@@ -4517,6 +4543,8 @@ mockIPC(async (cmd, args) => {
         const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${normalized(name)}`));
         const key = [...new Uint8Array(hash, 0, 8)].map(n => n.toString(16).padStart(2, "0")).join("");
         id = `${id}.${key}`;
+        // A picked folder named for an API needs a key: its first deploy is refused until it has one.
+        if (/api/i.test(folder) && !workerKeysOf(id).has("API_KEY")) return { at: Date.now() / 1000, project: id, action: "deploy", ok: false, reason: "This Worker needs a key named API_KEY. Add it under Keys, then deploy." };
         namedPreviews.set(id, { id, name, folder: folder.slice(prefix.length) });
       }
       previewOnline.set(id, true);

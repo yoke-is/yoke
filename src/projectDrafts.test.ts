@@ -57,6 +57,46 @@ it("words typed in the Library's forms and the deployment note are there after a
   expect([other.value(".lib-paste"), other.value(".lib-title")]).toEqual(["", ""]);
 });
 
+const EARLIER = { ...ADDED, id: "m1", title: "The moment" };
+const FOLLOW = '[aria-label="Write a follow-up to The moment"]';
+const follows = () => document.querySelector(".lib-follow-panel")?.getAttribute("aria-label");
+
+it("a follow-up being written is there after a restart with its link, and goes once added or cancelled", async () => {
+  answers.library_list = () => [EARLIER];
+  const added: unknown[] = [];
+  answers.library_add = ({ item }) => (added.push(item), ADDED);
+  const s = await open();
+  s.box(FOLLOW)!.click();
+  s.type(".lib-follow-panel .lib-paste", "It still holds");
+  s.type(".lib-follow-panel .lib-title", "Next day");
+  const back = await open("p", true);
+  expect([back.value(".lib-follow-panel .lib-paste"), back.value(".lib-follow-panel .lib-title"), follows()]).toEqual(["It still holds", "Next day", "Follow-up to The moment"]);
+  await back.press("Add follow-up");
+  expect(added).toEqual([{ kind: "text", title: "Next day", titled: true, text: "It still holds", follows: "m1" }]);
+  expect((await open("p", true)).box(".lib-follow-panel")).toBeNull();
+  expect(store.size, "nothing is kept").toBe(0);
+
+  const again = await open("p", true);
+  again.box(FOLLOW)!.click();
+  again.type(".lib-follow-panel .lib-paste", "Not this");
+  await again.press("Cancel");
+  expect((await open("p", true)).box(".lib-follow-panel")).toBeNull();
+  expect(store.size, "nothing is kept").toBe(0);
+});
+
+it("a follow-up comes back without a link after Don't link, and not at all when nothing was typed", async () => {
+  answers.library_list = () => [EARLIER];
+  const s = await open();
+  s.box(FOLLOW)!.click();
+  const back = await open("p", true);
+  expect(back.box(".lib-follow-panel")).toBeNull();
+  back.box(FOLLOW)!.click();
+  back.type(".lib-follow-panel .lib-paste", "On its own");
+  await back.press("Don't link");
+  const last = await open("p", true);
+  expect([last.value(".lib-follow-panel .lib-paste"), follows()]).toEqual(["On its own", "New note"]);
+});
+
 it("the web address form opens by itself when only an address was typed", async () => {
   const s = await open();
   await s.press("Add a URL");

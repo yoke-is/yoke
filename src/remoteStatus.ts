@@ -57,6 +57,8 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   if ("kind" in st) {
     // Reached it: Yoke is starting its agents again, says why it couldn't, or that they aren't running (the agents panel).
     if (restartOf(st)) return null;
+    // The host said so: an invited person has no Mac to check.
+    if (st.kind === "agents_closed") return null;
     // Not a problem to check: a joined project's agents are still on their way to this browser.
     if (st.kind === "not_ready") return null;
     if (st.kind === "unreachable") {
