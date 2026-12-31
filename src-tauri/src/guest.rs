@@ -14820,6 +14820,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_undo_sent_to_the_hosts_app_gives_a_private_name_no_new_readers() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "M1", &plans).unwrap();
+        crate::channels::name_thread(&host_dir, "P", "M1", "Layoffs", "Dan", false).unwrap();
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        g.hello(
+            true,
+            Some("host-me"),
+            Some(crate::room::RoomRole::Collaborator),
+        );
+        let sous = FakeSous::default();
+        *sous.events.borrow_mut() = vec![said("M1", "It crashes")];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&sous.events.borrow()), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let mut asked = 0;
+        let mut ask = |name: &str, was: &str, undo| {
+            let ask = OwnerAsk::NameThread {
+                message: "M1".into(),
+                name: name.into(),
+                was: was.into(),
+                undo,
+            };
+            let id = g.ask(ask).unwrap();
+            let out = (g.outgoing(&HashSet::new()).into_iter())
+                .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                .map(|(_, f)| f)
+                .collect();
+            for f in relayed(out, "m1", &mut asked) {
+                for back in delivered_to(h.on_frame(f, &sous, &sam()), "m1", &mut seq) {
+                    g.on_frame(back, Instant::now());
+                }
+            }
+            let before = Some(was.to_string());
+            assert_eq!(g.answer(&id), Some(Ok(Answer::ThreadNamed { before })));
+            let view = crate::channels::view(&host_dir, "P").unwrap();
+            let written = crate::channels::written(&host_dir, "P").unwrap();
+            ["m1", "m2"].map(|m| {
+                crate::channels::threads_shared(&view, &written, &view.channels, m).remove("M1")
+            })
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            ask("Launch", "Layoffs", false),
+            [some("Launch"), some("Launch")]
+        );
+        assert_eq!(ask("Layoffs", "Launch", true), [some("Layoffs"), None]);
+    }
+
+    #[test]
     fn a_rename_leaves_a_line_the_room_wasnt_sent_to_the_next_round() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);

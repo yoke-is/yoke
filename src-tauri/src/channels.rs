@@ -1650,31 +1650,28 @@ pub fn name_thread_from(
     let mut answer = None;
     if let Some((member, was)) = asker {
         let view = view_of(dir, project, saved.clone());
-        let private = saved.private.clone();
-        let read = |names: &Names| {
-            let written = Written(private.clone(), names.clone());
-            let channels = shared_with(&view, member, |_| true);
-            threads_shared(&view, &written, &channels, member)
-                .remove(root)
+        let channels = shared_with(&view, member, |_| true);
+        let mut names = saved.names.get(root).cloned().unwrap_or_default();
+        let read = |names: &[_]| {
+            name_read(&view, &saved.private, names, &channels, root, member)
                 .unwrap_or_default()
+                .to_string()
         };
-        let seen = read(&saved.names);
+        let seen = read(&names);
         let before = Some(seen.clone()).filter(|n| !n.is_empty());
         if seen == name {
             return Ok((view, before));
         }
-        let mut left = saved.names.clone();
         if undo {
             // Only the name they gave: one under it that they can't read stays the host's.
-            let names = left.entry(root.into()).or_default();
             if let Some(at) = names.iter().rposition(|(n, _)| *n == seen) {
                 names.remove(at);
             }
         }
-        if seen != clean_thread(was) || (undo && read(&left) != name) {
+        if seen != clean_thread(was) || (undo && read(&names) != name) {
             return Err(BridgeError::Invalid(THREAD_RENAMED.into()));
         }
-        saved.names = left;
+        saved.names.insert(root.into(), names);
         answer = Some(before);
     }
     let names = saved.names.entry(root.into()).or_default();
@@ -1684,10 +1681,7 @@ pub fn name_thread_from(
             // Another Undo dropped it, and with it who could read it: the host's only.
             None => {
                 names.pop();
-                names.push((
-                    name.clone(),
-                    Some((UNKNOWN, 0)).filter(|_| !name.is_empty()),
-                ));
+                names.push((name.clone(), (!name.is_empty()).then_some((UNKNOWN, 0))));
             }
         }
     } else if !undo {
@@ -1724,31 +1718,44 @@ pub fn threads_shared(
 ) -> BTreeMap<String, String> {
     (written.1.iter().rev())
         .filter_map(|(root, names)| {
-            let at = view.placed.get(root);
-            let channel = at.and_then(|at| channels.iter().find(|c| &c.id == at));
-            if at.is_some() && channel.is_none() {
-                return None;
-            }
-            let reads = |(nth, list): (usize, usize)| {
-                let private = channel.and_then(|c| Some((c, written.0.get(&c.id)?)));
-                private.is_some_and(|(channel, p)| {
-                    let (people, meant) = (p.people(nth), p.people_from(nth, list));
-                    let over = channel.people.is_none() || nth != p.ended.len();
-                    let spell = Spell {
-                        channel,
-                        nth,
-                        people,
-                        over,
-                        meant,
-                    };
-                    spell.readers().contains(member)
-                })
-            };
-            let (name, _) = names.iter().rfind(|(_, given)| given.is_none_or(reads))?;
-            (!name.is_empty()).then(|| (root.clone(), name.clone()))
+            let name = name_read(view, &written.0, names, channels, root, member)?;
+            Some((root.clone(), name.to_string()))
         })
         .take(MAX_SHARED_THREADS)
         .collect()
+}
+
+/// The last of the `names` given to thread `root` that `member`, who sees `channels`, may read.
+fn name_read<'a>(
+    view: &View,
+    private: &BTreeMap<String, Private>,
+    names: &'a [(String, Option<(usize, usize)>)],
+    channels: &[Channel],
+    root: &str,
+    member: &str,
+) -> Option<&'a str> {
+    let at = view.placed.get(root);
+    let channel = at.and_then(|at| channels.iter().find(|c| &c.id == at));
+    if at.is_some() && channel.is_none() {
+        return None;
+    }
+    let reads = |(nth, list): (usize, usize)| {
+        let private = channel.and_then(|c| Some((c, private.get(&c.id)?)));
+        private.is_some_and(|(channel, p)| {
+            let (people, meant) = (p.people(nth), p.people_from(nth, list));
+            let over = channel.people.is_none() || nth != p.ended.len();
+            let spell = Spell {
+                channel,
+                nth,
+                people,
+                over,
+                meant,
+            };
+            spell.readers().contains(member)
+        })
+    };
+    let (name, _) = names.iter().rfind(|(_, given)| given.is_none_or(reads))?;
+    (!name.is_empty()).then_some(name.as_str())
 }
 
 /// Whether `channel` is one `project` has, General included.
@@ -3046,6 +3053,15 @@ mod tests {
         assert_eq!(ask("m1", "", "First", false), done(""));
         assert_eq!(ask("m1", "First", "", true), done("First"));
         assert_eq!(read(), ["", "", ""]);
+
+        // Past the threads whose names are handed out, one still has its own.
+        host("Old", false);
+        for n in 0..=MAX_SHARED_THREADS {
+            name_thread(d.path(), "P", &format!("N{n}"), "Later", "Ana", false).unwrap();
+        }
+        assert_eq!(ask("m1", "Old", "New", false), done("Old"));
+        assert_eq!(ask("m1", "New", "Old", true), done("New"));
+        assert_eq!(view(d.path(), "P").unwrap().threads["M1"], "Old");
     }
 
     #[test]
