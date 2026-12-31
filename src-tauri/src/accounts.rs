@@ -16,6 +16,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+mod token_identity;
+pub(crate) use token_identity::file_token;
+pub use token_identity::{identify_tokens, token_identity};
+
 const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
 /// Each change Yoke makes to an account's Claude folder trust, one JSON line each.
@@ -79,6 +83,9 @@ struct Accounts {
     /// Yoke first saw it there.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     seen: std::collections::BTreeMap<String, SeenLogin>,
+    /// Per token account id: the sign-in its token is from.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    sign_ins: std::collections::BTreeMap<String, token_identity::TokenSignIn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -270,7 +277,12 @@ pub struct AccountView {
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
-    let mut a: Accounts = read_json(&store.dir().join(FILE))?.unwrap_or_default();
+    let read = read_json(&store.dir().join(FILE)).map_err(|e| match e.kind() {
+        // The parser quotes what it stopped at, which can be an email.
+        io::ErrorKind::InvalidData => io::Error::new(e.kind(), format!("{FILE} can't be read")),
+        _ => e,
+    });
+    let mut a: Accounts = read?.unwrap_or_default();
     for p in PROVIDERS {
         if !a
             .accounts
@@ -328,7 +340,7 @@ fn claude_json_in(a: &Account, home: &Path) -> PathBuf {
 }
 
 /// Who a Claude login is, from what the CLI recorded of it (never a token).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Identity {
     email: String,
     account: Option<String>,
@@ -1212,6 +1224,9 @@ pub fn add_signed_in(
     };
     a.accounts.retain(|x| x.id != id);
     a.accounts.push(acc.clone());
+    if keychain {
+        token_identity::record(store, &mut a, &acc);
+    }
     write_json(&store.dir().join(FILE), &a)?;
     Ok(acc)
 }
@@ -1305,12 +1320,7 @@ fn folder_kept(acc: &Account) -> bool {
 /// Account `id`, a Claude login in its own folder, now runs its agents on the one-year token
 /// just filed for it in the Keychain, still in its folder. Its routes for agents already hired
 /// on it change to match, from their next start. A Keychain account renewing is unchanged.
-pub fn use_token(store: &Store, id: &str) -> io::Result<Account> {
-    use_token_in(store, id, &crate::account_launch::kitchen_root())
-}
-
-/// [`use_token`] with kitchen's root folder passed in.
-fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Account> {
+pub(crate) fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Account> {
     switch_login(store, id, kitchen_root, |acc| {
         if acc.provider != "claude" || acc.dir.is_empty() {
             return Err(io::Error::new(
@@ -1333,7 +1343,7 @@ fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Acco
     })
 }
 
-/// Undo [`use_token`]: account `id` runs its agents on its folder login again, from their next
+/// Undo [`use_token_in`]: account `id` runs its agents on its folder login again, from their next
 /// start, and its token is deleted from the Keychain. Deleting it here doesn't cancel the token at
 /// Anthropic. Only an account that was a folder login has one to go back to.
 pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
@@ -1478,7 +1488,7 @@ fn reroute(
         .flatten()
         .is_some_and(|v| v["accounts"].get(&after.id).is_some());
     if listed {
-        launch::set_kitchen_account(kitchen_root, after, &new)?;
+        launch::set_kitchen_account(store, kitchen_root, after, &new)?;
     }
     launch::replace_launcher(store, &old, &new)
 }
@@ -1667,6 +1677,7 @@ fn remove_in(
         ));
     }
     let gone = a.accounts.iter().find(|x| x.id == id).cloned();
+    a.sign_ins.remove(id);
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
         a.clear_pending();
@@ -3036,7 +3047,7 @@ mod tests {
         let launch = crate::account_launch::launcher_of(&s, &acc);
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&launch)).unwrap();
         let root = d.path().join("kroot");
-        crate::account_launch::set_kitchen_account(&root, &acc, &launch).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &acc, &launch).unwrap();
         let registered: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
         assert_eq!(registered["accounts"]["01dir"]["config_dir"], acc.dir);
         remove_in(&s, "01dir", &root, |_| {
@@ -3064,7 +3075,7 @@ mod tests {
         );
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&old)).unwrap();
         crate::account_launch::set_cook_account(&s, &instance, "eng-2", Some(&theirs)).unwrap();
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
 
         let after = use_token_in(&s, "work", &root).unwrap();
         assert!(after.keychain && after.keeps_folder);
@@ -3165,7 +3176,7 @@ mod tests {
         let before = find(&s, "work").unwrap();
         let root = d.path().join("kroot");
         let old = crate::account_launch::launcher_of(&s, &before);
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
         // kitchen.json can't be rewritten: taking the token changes nothing and logs nothing.
         let Some(locked) = ReadOnly::new(&root) else {
             eprintln!("skipped: root can write a read-only folder");
@@ -3204,7 +3215,7 @@ mod tests {
         let before = find(&s, "work").unwrap();
         let root = d.path().join("kroot");
         let old = crate::account_launch::launcher_of(&s, &before);
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
         // The launcher is in place, so the reroute writes only kitchen's folder; the accounts
         // file, in Yoke's folder, can't be saved.
         crate::account_launch::install_launcher(&s).unwrap();
