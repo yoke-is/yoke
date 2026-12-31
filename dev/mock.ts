@@ -170,6 +170,7 @@
 //   oldhost             with mode=guest: the host's Yoke is too old to share its channels
 //   oldyoke             with members=N: the second admitted person's Yoke can't read private channels
 //   one-mac             agent capacity comes from this Mac alone
+//   meet                the Concierge suggests a time two people settled on for their calendars, and one it wrote wrong
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
@@ -1763,6 +1764,18 @@ if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R
   record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
 }
 
+// `?meet`: Priya and the host settle on a time, and the Concierge suggests it for their calendars; a
+// second suggestion names a day that doesn't exist.
+if (params.has("meet") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH4EQDN36ZJBBQ9A")) {
+  const at = Date.UTC(2026, 11, 29, 18);
+  const say = (id: string, minutes: number, text: string, author?: { id: string; name: string; role: "guest" }) =>
+    record(seed[0].id, { type: "sent", id, at: at + minutes * 60_000, text, to: seed[0].id, label: "AD", ...(author ? { author } : {}) });
+  say("01MA2R7PVQZH4EQDN36ZJBBQ99", 0, "This was great. Let's talk tomorrow at three?", { id: "m0", name: "Priya Nair", role: "guest" });
+  say("01MA2R7PVQZH4EQDN36ZJBBQ9A", 1, "Yes, three works.");
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
+}
+
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
@@ -2842,6 +2855,10 @@ mockIPC(async (cmd, args) => {
       const max = a.app === "grok" ? 1000 : 8000;
       return { prefilled: !!a.text && [...a.text].length <= max };
     }
+    case "calendar_open":
+      if ((window as unknown as { __calendarFails?: boolean }).__calendarFails) throw { kind: "failed", message: "open: zqxv" };
+      ((window as unknown as { __calendar?: string[] }).__calendar ??= []).push(String((args as { text: string }).text));
+      return null;
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;

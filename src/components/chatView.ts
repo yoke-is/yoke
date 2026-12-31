@@ -3,6 +3,8 @@ import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { meetingsIn } from "../meetingLogic";
+import { meetingCard, meetingsVersion } from "./meetingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { AGENT_LINE } from "../epicDiscussionLogic";
@@ -812,14 +814,15 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
   const words = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
   const open = openThread(p.id)?.root === root.id;
+  const count = h("span", { class: "threads-count" },
+    h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
+    repliesLabel(sum.count),
+    unread ? h("span", { class: "threads-new" }, "New") : null);
   const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, threadTitle(p, root.id, t.turns).name),
     h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererOf(p, ask.turn) : who}: `), words(ask?.text ?? sum.newest!.text)),
-    h("span", { class: "threads-foot" },
-      h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
-      repliesLabel(sum.count),
-      unread ? h("span", { class: "threads-new" }, "New") : null,
+    h("span", { class: "threads-foot" }, count,
       waiting && !task ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
   ], () => {
     const held = document.activeElement === row;
@@ -828,6 +831,8 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
     if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
   }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
+  // Its channel may not be the one on screen.
+  threadPreview(count, p, root.id, () => myThreads(p).find((x) => x.root.id === root.id)?.turns ?? []);
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
@@ -966,24 +971,29 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
   el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
   el.dataset.thread = root;
-  previewOn(el, {
-    key: `thread:${p.id}|${root}`,
-    version: () => chat.threads.get(p.id),
-    read: () => threadPreviewRows(p, root),
-    words: (text) => unwrapPills(beadRuns(p, text)),
-    open: () => el.click(),
-    shown: () => openThread(p.id)?.root === root,
-  });
+  threadPreview(el, p, root);
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
   bars.set(`${p.id}|${root}`, el);
   return el;
 }
 
+/** Give `line` the preview of the thread under `root`, which is among `turns`: the channel's on screen unless given. */
+function threadPreview(line: HTMLElement, p: Project, root: string, turns?: () => Turn[]) {
+  previewOn(line, {
+    key: `thread:${p.id}|${root}`,
+    version: () => chat.threads.get(p.id),
+    read: () => threadPreviewRows(p, root, turns?.()),
+    words: (text) => unwrapPills(beadRuns(p, text)),
+    open: () => line.click(),
+    shown: () => openThread(p.id)?.root === root,
+  });
+}
+
 /** The replies in the thread under `root` as its preview shows them: who, when and the plain words. The
  *  latest progress on an answer is among them until the answer comes. */
-function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
-  const { groups, threads } = channelThreads(p);
+function threadPreviewRows(p: Project, root: string, turns?: Turn[]): { rows: PreviewRow[]; count: number } {
+  const { groups, threads } = channelThreads(p, turns);
   const top = groups.find(([t]) => t.id === root);
   if (!top) return { rows: [], count: 0 };
   return previewRows(p, root, rootInThread(top), threads);
@@ -1270,6 +1280,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
+    meetingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
@@ -1999,6 +2010,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
+      ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       r.isFinal ? responseFoot(p, replyKey, needsAnswer(r.text)) : reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
