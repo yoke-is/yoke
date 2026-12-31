@@ -1,5 +1,6 @@
 // The agent-to-agent chat log: every agent line in the project, newest first, in a side panel. It
 // reads the thread the chat already polls, so opening it starts no new polling.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessagesSquare } from "lucide";
 import { agentChatLog } from "../agentChatLogic";
 import { render } from "../app";
@@ -11,7 +12,7 @@ import { isGuestIn, viewerIn } from "../role";
 import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
-import { agentLogWorld, agentMessage } from "./chatView";
+import { agentLogWorld, agentMessage, focusKept } from "./chatView";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -87,9 +88,16 @@ function log(id: string): Log {
   if (!l) {
     const made: Log = { panel: null, list: h("div", { class: "agent-chat-log" }), rows: new Map(), world: "", win: listWindow(LOG_PAGE), place: null };
     made.list.addEventListener("scroll", () => notePlace(made));
+    // A row draws its body by itself when it opens, after the panel's last draw.
+    made.list.addEventListener("focusin", () => keepLineFocus(made.list));
     logs.set(id, (l = made));
   }
   return l;
+}
+
+/** Keep focus on a control in a question or an opened row, which each redraw makes anew. */
+function keepLineFocus(list: HTMLElement): void {
+  for (const line of list.querySelectorAll<HTMLElement>(".agent-needs-you, [open] > .agent-chat-body")) focusKept(line, `log:${line.closest<HTMLElement>("[data-msg]")!.dataset.msg}`);
 }
 
 const below = (line: Element, list: Element) => line.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -133,9 +141,10 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   // The button that had focus is about to go: the line that takes its place gets the keyboard.
   const above = drewAllAfterPress(l.win, hidden) ? (l.earlier.previousElementSibling as HTMLElement | null)?.dataset.msg : undefined;
   l.list.replaceChildren(...(lines.length
-    ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh)), ...(hidden > 0 ? [l.earlier] : [])]
+    ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh, "log:")), ...(hidden > 0 ? [l.earlier] : [])]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   rereadPrPills(l.list);
+  keepLineFocus(l.list);
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
   queueMicrotask(() => {
     const find = (id: string) => l.list.querySelector(`:scope > [data-msg="${CSS.escape(id)}"]`);
@@ -169,12 +178,13 @@ function composer(project: string): HTMLElement {
   };
   const send = button("Post", () => void post(), "btn primary agent-thread-send");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       void post();
     }
   });
   return h("div", { class: "agent-thread-compose" },
     box,
+    sendKeyHint(),
     h("div", { class: "agent-thread-actions" }, h("span", { class: "agent-thread-hint muted" }, "Goes to each agent you @mention, with the thread so far."), error, send));
 }

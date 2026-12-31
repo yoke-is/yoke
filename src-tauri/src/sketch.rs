@@ -182,7 +182,7 @@ pub(crate) fn keep_in_library(
 ) -> std::io::Result<Option<crate::library::Item>> {
     let picture = crate::library::Artifact::Picture {
         path,
-        source: "sketch",
+        source: crate::library::SKETCHES,
         title: Some(title.trim())
             .filter(|t| !t.is_empty())
             .unwrap_or("Sketch"),

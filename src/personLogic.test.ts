@@ -10,15 +10,15 @@ describe("personFacts", () => {
     expect(personFacts({ name: "", role: "host" }, null, null)).toMatchObject({ name: "Owner", photo: null });
   });
 
-  it("gives an invited person's role and photo from the room's members", () => {
+  it("gives the role and photo of someone who joined from the room's members", () => {
     expect(personFacts({ id: "m1", name: "Sam B", role: "guest" }, [sam], null))
-      .toEqual({ name: "Sam", role: "Admin, invited", photo: "https://img.clerk.com/sam", note: null });
+      .toEqual({ name: "Sam", role: "Admin", photo: "https://img.clerk.com/sam", note: null });
     expect(personFacts({ id: "m1", name: "Sam", role: "guest" }, [{ ...sam, role: "viewer", admitted: false }], null))
-      .toMatchObject({ role: "Viewer, invited", note: "Waiting to be let in." });
+      .toMatchObject({ role: "Viewer", note: "Waiting to be let in." });
   });
 
   it("says only what is known when the member list is missing or no longer has them", () => {
-    expect(personFacts({ id: "m9", name: "Ann", role: "guest" }, null, null)).toEqual({ name: "Ann", role: "Invited", photo: null, note: null });
-    expect(personFacts({ id: "m9", name: "Ann", role: "guest" }, [sam], null)).toMatchObject({ role: "Invited", note: "No longer in this project." });
+    expect(personFacts({ id: "m9", name: "Ann", role: "guest" }, null, null)).toEqual({ name: "Ann", role: null, photo: null, note: null });
+    expect(personFacts({ id: "m9", name: "Ann", role: "guest" }, [sam], null)).toMatchObject({ role: null, note: "No longer in this project." });
   });
 });

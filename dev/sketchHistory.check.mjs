@@ -20,13 +20,14 @@ try {
     await sketch.locator('.excalidraw').waitFor({ timeout: 20000 });
     await page.waitForTimeout(1200);
   };
+  // Clear of the style panel Excalidraw shows at the left while a tool is picked.
   const drawBox = async (dx, tool = 'r') => {
     const canvas = await sketch.locator('.inline-sketch-editor').boundingBox();
     await sketch.locator('.inline-sketch-editor').click({ position: { x: 300, y: 200 } });
     await page.keyboard.press(tool);
-    await page.mouse.move(canvas.x + 120 + dx, canvas.y + 90);
+    await page.mouse.move(canvas.x + 320 + dx, canvas.y + 190);
     await page.mouse.down();
-    await page.mouse.move(canvas.x + 260 + dx, canvas.y + 200, { steps: 8 });
+    await page.mouse.move(canvas.x + 460 + dx, canvas.y + 300, { steps: 8 });
     await page.mouse.up();
     await page.waitForTimeout(400);
   };
@@ -36,7 +37,7 @@ try {
   assert.equal(await sketch.locator('.sketch-history').isHidden(), true, 'no strip before anything is kept');
   await drawBox(0);
   await sketch.locator('input[aria-label="Sketch note"]').fill('Bigger logo');
-  await sketch.getByRole('button', { name: 'Attach sketch' }).click();
+  await sketch.getByRole('button', { name: 'Send to chat' }).click();
   await sketch.waitFor({ state: 'detached', timeout: 10000 });
 
   await open();
@@ -59,9 +60,9 @@ try {
   await sketch.getByRole('button', { name: 'Open attached sketch Bigger logo' }).click();
   await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Bigger logo');
   await page.waitForTimeout(1200);
-  await page.waitForFunction(() => document.querySelector('.inline-sketch [role="status"]')?.textContent === 'Draft kept on this Mac · not attached.');
+  await page.waitForFunction(() => document.querySelector('.inline-sketch [role="status"]')?.textContent === 'Draft kept on this Mac · not sent.');
   assert.deepEqual(await names(), ['Open draft sketch Red button', 'Open attached sketch Bigger logo'], 'the draft open before is kept, not doubled');
-  assert.equal(await sketch.getByRole('button', { name: 'Attach sketch' }).isEnabled(), true, 'the reopened drawing has strokes');
+  assert.equal(await sketch.getByRole('button', { name: 'Send to chat' }).isEnabled(), true, 'the reopened drawing has strokes');
   await sketch.screenshot({ path: `${out}/2-reopened.png` });
 
   // Remove one: it leaves the row, Undo is offered, and still is after a reload.
