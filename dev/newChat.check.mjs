@@ -83,6 +83,8 @@ try {
     await chat.getByText('can you look at the onboarding copy?').waitFor();
     await fits('to one person');
     await shot('to-person');
+    // What it shows counts as read, as in the conversation itself.
+    await nav.locator('.dm-row', { hasText: 'Sam Ortiz' }).getByLabel(/unread/).waitFor({ state: 'detached', timeout: 3000 });
     // The app draws again every few seconds: what is typed, and the caret, stay.
     await page.keyboard.type('pr');
     await page.waitForTimeout(6000);

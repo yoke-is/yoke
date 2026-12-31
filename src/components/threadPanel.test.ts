@@ -1862,6 +1862,19 @@ describe("the thread panel", () => {
     expect(each()).toEqual([true, true, true, false, false, false]);
   });
 
+  it("counts no message as on screen while New chat covers the channel", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    await start();
+    const { showNewChat, closeThreadList } = await import("../threadOpen");
+    const { listed } = from.mock.calls.at(-1)![0];
+    expect(listed!("p")).toBeNull();
+    showNewChat("p");
+    expect(listed!("p")?.("a")).toBe(false);
+    closeThreadList();
+    expect(listed!("p")).toBeNull();
+  });
+
   it("shows the front line's own answer in the channel, wherever it is looked for", async () => {
     const attention = await import("../attention");
     const from = vi.spyOn(attention, "channelsFrom");

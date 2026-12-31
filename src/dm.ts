@@ -213,8 +213,11 @@ export async function unforgetDm(): Promise<string | null> {
 /** This person has seen the open conversation up to `at` (a message's `when`); false when that
  *  couldn't be saved, so it is tried again. */
 export async function markDmRead(at: number): Promise<boolean> {
-  if (!open) return false;
-  const { project, with: other } = open;
+  return open ? markReadWith(open.project, open.with, at) : false;
+}
+
+/** The same for the conversation with `other` in `project`, whichever is open. */
+export async function markReadWith(project: string, other: string, at: number): Promise<boolean> {
   try {
     await call("dm_read", { id: project, with: other, at });
   } catch {

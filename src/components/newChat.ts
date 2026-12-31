@@ -4,18 +4,20 @@
 import { Users } from "lucide";
 import { used } from "../called";
 import { call, render, state } from "../app";
-import { cleanChannelName } from "../channelsLogic";
+import { channelOldLine, cleanChannelName, type Channel } from "../channelsLogic";
 import { chat, sendMessage } from "../chat";
-import { dmLists, openDm, readDm, refreshDms, sendDmTo } from "../dm";
-import type { DmThread } from "../dmLogic";
+import { dmLists, markReadWith, openDm, readDm, refreshDms, sendDmTo } from "../dm";
+import { readUpTo, sameThread, type DmThread } from "../dmLogic";
 import { h } from "../dom";
 import { plainSentence, type Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { newMessageId } from "../messageIdLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn } from "../role";
+import { admittedMembers, needsYokeUpdate } from "../room";
 import { composing, sendKeyHint, sendsNow } from "../sendKey";
 import { andList, dmPeople } from "../sketchDm";
+import { spelled } from "../spelledName";
 import { closeThreadList, newChatShown, showNewChat } from "../threadOpen";
 import { pointTo } from "./activeOption";
 import { channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
@@ -86,6 +88,14 @@ export function newChatPage(p: Project): HTMLElement {
   return page.el;
 }
 
+const RETRY_MS = 5000;
+
+/** Who can read a group of `people`: `all`, unless one of them needs a newer Yoke to. */
+function readers(p: Project, people: Channel["people"], all: string): string {
+  const old = channelOldLine({ id: "", name: "", at: 0, people }, admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) })));
+  return old ? `The project's agents can read it. ${old}` : all;
+}
+
 const label = (r: Recipient) => (r.kind === "channel" ? `#${r.name}` : r.name);
 const face = (r: Recipient) => (r.kind === "person" ? memberAvatar(initials(r.name), r.name, photoAt(r.photo), null) : r.kind === "group" ? icon(Users, 14) : null);
 
@@ -99,6 +109,10 @@ function make(p: Project): Page {
   let listing = false;
   /** The past conversation drawn, and the state of it that was read. */
   let past: { with: string; of: string; got: DmThread | null; error?: string } | null = null;
+  /** How far the past conversation was marked read, by person. */
+  const read = new Map<string, number>();
+  /** A mark is on its way, or one wasn't saved and waits to be tried again. */
+  let marking = false;
 
   const tags = h("span", { class: "new-chat-tags" });
   const find = h("input", {
@@ -165,25 +179,55 @@ function make(p: Project): Page {
     const reading = (past = { with: one.id, of, got: past?.with === one.id ? past.got : null } as NonNullable<typeof past>);
     const show = () => {
       const { got, error } = reading;
-      before.replaceChildren(...(error ? [h("li", { class: "note" }, error)]
+      before.replaceChildren(...(error && !got ? [h("li", { class: "note" }, error)]
         : !got ? [h("li", { class: "note" }, "Loading…")]
         : got.messages.length ? got.messages.map((m) => dmLine(m, got.me, one.name))
         : [h("li", { class: "note" }, `This is the start of your conversation with ${one.name}. Only you two see it, and no agent does.`)]));
-      before.scrollTop = before.scrollHeight;
     };
-    if (!reading.got) show();
+    const had = reading.got;
+    if (!had) show();
     void readDm(p.id, one.id).then((got) => { reading.got = got; }, (e) => {
       reading.error = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." });
-    }).then(() => { if (past === reading) show(); });
+    }).then(() => {
+      if (past !== reading || (had && reading.got && sameThread(had, reading.got))) return;
+      show();
+      // Only a new message scrolls, so a redraw never pulls someone reading back down.
+      if (had?.messages.length !== reading.got?.messages.length) newest();
+      if (newChatShown(p.id) && state.selected === p.id && el.isConnected) markSeen();
+    });
+  }
+
+  function newest() {
+    const down = () => void (before.scrollTop = before.scrollHeight);
+    down();
+    // A picture has no height until it loads.
+    for (const pic of before.querySelectorAll<HTMLImageElement>(".dm-picture img")) if (!pic.complete) pic.addEventListener("load", down, { once: true });
+  }
+
+  /** On screen and in front is read; a window in the background leaves it unread. */
+  function markSeen() {
+    if (!past?.got || marking || document.visibilityState !== "visible" || !document.hasFocus()) return;
+    const { with: other, got } = past;
+    const upTo = readUpTo(got.messages, got.me, read.get(other));
+    if (upTo === null) return;
+    marking = true;
+    void markReadWith(p.id, other, upTo).then((ok) => {
+      if (ok) read.set(other, upTo);
+      // One that wasn't saved is tried again by a later draw, not at once.
+      setTimeout(() => {
+        marking = false;
+        if (newChatShown(p.id)) render();
+      }, ok ? 0 : RETRY_MS);
+    });
   }
 
   function drawSend() {
     const there = shared() ? groupNamed() : undefined;
     goes.textContent = !to.length || (to.length === 1 && to[0].kind === "person") ? ""
       : to[0].kind === "channel" ? `Goes in ${label(to[0])}.`
-      : to[0].kind === "group" ? `Goes in ${to[0].name}. Its people and the project's agents can read it.`
+      : to[0].kind === "group" ? `Goes in ${to[0].name}. ${readers(p, channelsOf(p.id).channels.find((c) => c.id === to[0].id)?.people, "Its people and the project's agents can read it.")}`
       : !shared() ? "Each person gets their own direct message."
-      : `${there ? `Goes in ${there.name}, the group you already have with them.` : "Starts a group with them."} You, they and the project's agents can read it.`;
+      : `${there ? `Goes in ${there.name}, the group you already have with them.` : "Starts a group with them."} ${readers(p, ids(), "You, they and the project's agents can read it.")}`;
     text.readOnly = name.readOnly = find.readOnly = sending;
     sendButton.disabled = sending || !to.length || !text.value.trim();
     sendButton.textContent = sending ? "Sending…" : "Send";
@@ -337,6 +381,9 @@ function make(p: Project): Page {
         return draw();
       }
       drawPast();
+      // Off the page, the list went back to its oldest.
+      if (!el.isConnected) queueMicrotask(newest);
+      markSeen();
       drawSend();
       if (listing && JSON.stringify(matching(all, to, find.value)) !== JSON.stringify(options)) drawOptions();
     },

@@ -7,6 +7,8 @@ const m = vi.hoisted(() => ({
   openDm: vi.fn(),
   readDm: vi.fn(async (_p: string, _w: string): Promise<unknown> => ({ me: "me", messages: [] })),
   refreshDms: vi.fn(async () => {}),
+  markReadWith: vi.fn(async (_p: string, _w: string, _at: number) => true),
+  old: [] as string[],
   showChannel: vi.fn(),
   makeGroup: vi.fn(),
   toast: vi.fn(),
@@ -18,8 +20,9 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("../app", () => ({ call: vi.fn(), state: { selected: "p" }, render: () => draw() }));
 vi.mock("../chat", () => ({ chat: { sendError: m.sendError }, sendMessage: m.sendMessage }));
-vi.mock("../dm", () => ({ dmLists: m.dmLists, openDm: m.openDm, readDm: m.readDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
+vi.mock("../dm", () => ({ dmLists: m.dmLists, markReadWith: m.markReadWith, openDm: m.openDm, readDm: m.readDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
 vi.mock("../role", () => ({ isGuestIn: () => m.guest }));
+vi.mock("../room", () => ({ admittedMembers: () => m.people, needsYokeUpdate: (_p: unknown, id: string) => m.old.includes(id) }));
 vi.mock("../sketchDm", () => ({ dmPeople: () => m.people, andList: (n: string[]) => (n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`) }));
 vi.mock("./dmPanel", () => ({ dmLine: (x: { text: string }) => Object.assign(document.createElement("li"), { textContent: x.text }) }));
 vi.mock("./toast", () => ({ toast: m.toast }));
@@ -69,6 +72,8 @@ const shown = () => newChatShown("p");
 beforeEach(async () => {
   vi.clearAllMocks();
   m.guest = false;
+  m.old = [];
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   m.sendError.clear();
   m.dmLists.set("p", { conversations: [] });
   m.people = [{ id: "b", name: "Bo Ruiz" }, { id: "a", name: "Ana Bell" }];
@@ -167,6 +172,70 @@ it("shows the past conversation with one person, reads it again when it changes,
   expect($(".new-chat-past").textContent).toBe("MorningThere?");
   pick("bo");
   expect($(".new-chat-past").textContent).toBe("");
+});
+
+/** Follows where the past conversation is scrolled to, in a list 500 px tall. */
+function scrolls() {
+  const list = $(".new-chat-past");
+  let top = 0;
+  Object.defineProperties(list, {
+    scrollHeight: { configurable: true, get: () => 500 },
+    scrollTop: { configurable: true, get: () => top, set: (v: number) => { top = v; } },
+  });
+  return list;
+}
+
+it("shows the newest again on coming back, and leaves someone reading back where they are", async () => {
+  const list = scrolls();
+  m.readDm.mockResolvedValue({ me: "me", messages: [{ id: "1", text: "Morning", from: "a", when: 5 }] });
+  pick("ana");
+  await settle();
+  expect(list.scrollTop).toBe(500);
+  list.scrollTop = 40;
+  draw();
+  m.dmLists.set("p", { conversations: [{ with: "a", unread: 0 }] });
+  draw();
+  await settle();
+  expect(list.scrollTop, "a redraw").toBe(40);
+  closeThreadList();
+  draw();
+  list.scrollTop = 0;
+  await openNewChat(p);
+  await settle();
+  expect(list.scrollTop, "back from another view").toBe(500);
+  m.readDm.mockResolvedValue({ me: "me", messages: [] });
+});
+
+it("marks what it shows as read, once, and only with Yoke in front", async () => {
+  m.readDm.mockResolvedValueOnce({ me: "me", messages: [{ id: "1", text: "Morning", from: "b", when: 5 }, { id: "2", text: "Hi", from: "me", when: 9 }] });
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  pick("bo");
+  await settle();
+  expect(m.markReadWith, "in the background").not.toHaveBeenCalled();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw();
+  await settle();
+  draw();
+  await settle();
+  expect(m.markReadWith.mock.calls).toEqual([["p", "b", 5]]);
+});
+
+it("doesn't mark a conversation read that arrives after New chat was left", async () => {
+  let late = (_: unknown) => {};
+  m.readDm.mockImplementationOnce(() => new Promise((r) => { late = r; }));
+  m.people.push({ id: "c", name: "Cy Dunn" });
+  pick("cy");
+  closeThreadList();
+  draw();
+  late({ me: "me", messages: [{ id: "1", text: "Morning", from: "c", when: 5 }] });
+  await settle();
+  expect(m.markReadWith).not.toHaveBeenCalled();
+});
+
+it.each([["starts", ["ana", "bo"], "Starts a group with them."], ["chose", ["eng"], "Goes in Engineering."]] as const)("says who can't read a group it %s until they update", (_, names, goes) => {
+  m.old = ["a"];
+  for (const n of names) pick(n);
+  expect($(".new-chat-goes").textContent).toBe(`${goes} The project's agents can read it. Ana Bell can't read this until they open this project in the newest Yoke for Mac.`);
 });
 
 it("never shows one person's messages under another", async () => {

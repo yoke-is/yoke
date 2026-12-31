@@ -78,7 +78,7 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { closeThreadList, dropThread, newChatShown, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -297,7 +297,10 @@ channelsFrom({
   ...mentionChannels,
   listed(project) {
     const p = state.projects.find((x) => x.id === project);
-    if (!p || !threadsListed(project)) return null;
+    if (!p) return null;
+    // New chat covers the channel, so none of its messages are on screen.
+    if (newChatShown(project)) return () => false;
+    if (!threadsListed(project)) return null;
     const root = openThread(project)?.root;
     return (id) => !!root && channelThreads(p).threads.top(id) === root;
   },
