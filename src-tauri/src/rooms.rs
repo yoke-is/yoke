@@ -255,6 +255,9 @@ pub struct Rooms {
     /// under this lock, and only while the project isn't here: a Stop sees the room before the
     /// move or the one after it, whole.
     ending: Arc<Mutex<Vec<String>>>,
+    /// A project here was left unconnected since it is in `ending`: once that is over, the saved
+    /// rooms are connected again, in case its sharing didn't stop.
+    passed_over: AtomicBool,
     /// Set by the global stop: rooms keep their place in `live` (the window still reads
     /// them) but no connection runs until Resume.
     halted: AtomicBool,
@@ -356,13 +359,19 @@ pub struct OwnedRoomsView {
 }
 
 /// A Stop sharing under way for a project (`Rooms::ending`), until dropped.
-struct Ending(Arc<Mutex<Vec<String>>>, String);
+struct Ending<'a>(Arc<Mutex<Vec<String>>>, String, &'a Rooms);
 
-impl Drop for Ending {
+impl Drop for Ending<'_> {
     fn drop(&mut self) {
         let mut ending = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = ending.iter().position(|p| *p == self.1) {
             ending.swap_remove(at);
+        }
+        drop(ending);
+        let rooms = self.2;
+        // While stopped, Resume connects them.
+        if !rooms.halted.load(Ordering::SeqCst) && rooms.passed_over.swap(false, Ordering::SeqCst) {
+            rooms.connect_saved();
         }
     }
 }
@@ -381,6 +390,7 @@ impl Rooms {
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
             ending: Arc::default(),
+            passed_over: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
         }
@@ -429,10 +439,9 @@ impl Rooms {
         }
         for h in start {
             // One `create` resumed meanwhile stays; a halted one starts again.
-            if !h.room.item_shares_only && !self.running(&h.room.project) {
-                let project = h.room.project.clone();
-                self.start(h);
-                self.forward_later(&project);
+            let project = &h.room.project;
+            if !h.room.item_shares_only && !self.running(project) && self.start_again(project) {
+                self.forward_later(project);
             }
         }
         for h in close {
@@ -531,6 +540,35 @@ impl Rooms {
         if let Some(n) = self.canvas_notify.get().filter(|_| waiting && !halted) {
             n(&key);
         }
+    }
+
+    /// Start `project`'s saved room in place of its halted one, if any, unless sharing ended or
+    /// is ending. Read under the halted room's lock, so nothing is answered in both.
+    fn start_again(&self, project: &str) -> bool {
+        let ending = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        if ending.iter().any(|p| p == project) {
+            self.passed_over.store(true, Ordering::SeqCst);
+            return false;
+        }
+        let old = self.live(project).map(|(room, _, _)| room);
+        let mut old = (old.as_ref()).map(|r| r.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(old) = &old {
+            old.persist();
+        }
+        let h = match HostRoom::load(&self.dir, project) {
+            Ok(Some(h)) => h,
+            Ok(None) => return false,
+            Err(e) => {
+                eprintln!("yoke: room for {project}: {e}");
+                return false;
+            }
+        };
+        if let Some(old) = &mut old {
+            old.retire();
+        }
+        drop(old);
+        self.start(h);
+        true
     }
 
     /// While a moved room runs, and for `MOVED_FORWARD_MS` after the move, send the people let
@@ -671,6 +709,7 @@ impl Rooms {
                 return Err(e.to_string());
             }
         };
+        old.lock().unwrap_or_else(|e| e.into_inner()).settle();
         log_link(&self.dir, project, "moved", to.0, None, MOVE_UNDO, None);
         self.start(h);
         Ok(())
@@ -678,8 +717,8 @@ impl Rooms {
 
     /// Say that sharing of `project` is ending, once any swap of its room is done: call it before
     /// reading which room that is.
-    fn end(&self, project: &str) -> Ending {
-        let ending = Ending(Arc::clone(&self.ending), project.into());
+    fn end(&self, project: &str) -> Ending<'_> {
+        let ending = Ending(Arc::clone(&self.ending), project.into(), self);
         let mut all = self.ending.lock().unwrap_or_else(|e| e.into_inner());
         all.push(project.into());
         drop(all);
@@ -997,7 +1036,12 @@ impl Rooms {
                 Some((project, on, relay, now, from))
             })
         };
-        let _ending = find().map(|(project, ..)| self.end(&project));
+        // One no project here has yet may be the room a move or a new share is making.
+        let found = find().or_else(|| {
+            drop(self.creating.lock().unwrap_or_else(|e| e.into_inner()));
+            find()
+        });
+        let _ending = found.map(|(project, ..)| self.end(&project));
         // Again, since a move can have finished before that.
         let Some((_, on, relay, now, from)) = find() else {
             relay::delete_room(server, &self.token, room)?;
@@ -1807,7 +1851,7 @@ impl Rooms {
             }
         };
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
-        let api = Api::new(&h.room);
+        let api = Api::with_token(&h.room, self.token.clone());
         let told = h.shut(&api, removed);
         if h.is_closed() || removed {
             drop(h);
@@ -3436,6 +3480,136 @@ mod tests {
     }
 
     #[test]
+    fn resume_during_stop_sharing_shares_the_project_only_if_the_stop_fails() {
+        use crate::stop::Halt;
+        for stops in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (own, asked) = relay_routes(move |_| match stops {
+                true => json_reply("404 Not Found", r#"{"error":"no_room"}"#),
+                false => json_reply("503 Service Unavailable", "{}"),
+            });
+            // one-shot: the stand-in answers only while someone takes its request lines
+            std::thread::spawn(move || asked.into_iter().for_each(drop));
+            let mut r = on_test_server(d.path(), &own, &own);
+            // Resume is pressed as Stop sharing first calls the relay.
+            let pressed: Arc<OnceLock<std::sync::Weak<Rooms>>> = Arc::default();
+            let (rooms, once) = (Arc::clone(&pressed), AtomicBool::new(false));
+            r.token = Arc::new(move |_| {
+                if !once.swap(true, Ordering::SeqCst) {
+                    rooms.get().unwrap().upgrade().unwrap().resume();
+                }
+                Ok("fake-clerk-token".into())
+            });
+            let r = Arc::new(r);
+            pressed.set(Arc::downgrade(&r)).unwrap();
+            let told = r.close("Test", false, &shares(d.path()));
+            assert!(!r.halted.load(Ordering::SeqCst), "Resume was pressed");
+            assert_eq!(told.is_ok(), stops, "{told:?}");
+            assert_eq!(r.live("Test").is_some(), !stops, "stops {stops}");
+            assert_eq!(r.running("Test"), !stops, "stops {stops}");
+            assert_eq!(room::path(d.path(), "Test").exists(), !stops);
+            if stops {
+                // As by a Resume that listed the saved rooms before the Stop ended.
+                assert!(!r.start_again("Test") && r.live("Test").is_none());
+            }
+            r.halt();
+        }
+    }
+
+    #[test]
+    fn a_canvas_refused_as_resume_starts_its_room_isnt_asked_for_again() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let r = on_test_server(d.path(), NOWHERE, NOWHERE);
+        let (old, _, _) = r.live("Test").unwrap();
+        old.lock().unwrap().ask_canvas("m1", "a1");
+        std::thread::scope(|s| {
+            let mut busy = old.lock().unwrap();
+            let resumed = s.spawn(|| r.resume());
+            // Until Resume waits for the old room.
+            while r.ending.try_lock().is_ok() && !resumed.is_finished() {
+                std::thread::yield_now();
+            }
+            let sous = AppSous {
+                bridge: &r.bridge,
+                threads: &r.threads,
+                project: "Test".into(),
+                tickets: Default::default(),
+                read: Default::default(),
+                shared: None,
+            };
+            let refused = busy.canvas_answered("m1", "a1", Err("no".into()), &sous);
+            assert_eq!(refused.1.err().as_deref(), Some("no"));
+        });
+        let (now, _, _) = r.live("Test").unwrap();
+        assert!(!Arc::ptr_eq(&old, &now) && r.running("Test"));
+        assert!(!now.lock().unwrap().waits_for_window());
+        assert!(old.lock().unwrap().is_closed(), "it saves nothing more");
+        r.halt();
+    }
+
+    #[test]
+    fn a_place_in_the_day_still_owed_is_given_back_when_the_room_is_replaced() {
+        use crate::request_cap::{set, take, Limit, Take};
+        use crate::stop::Halt;
+        for moves in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let r = on_test_server(d.path(), NOWHERE, NOWHERE);
+            let limit = Limit {
+                per_day: Some(1),
+                ..Default::default()
+            };
+            set(d.path(), "Test", limit, "Dan", 0).unwrap();
+            let one = || {
+                take(
+                    d.path(),
+                    "Test",
+                    "sous",
+                    RoomRole::Collaborator,
+                    "2026-12-20",
+                )
+            };
+            assert_eq!(one().unwrap(), Take::Counted(None));
+            let (old, _, _) = r.live("Test").unwrap();
+            old.lock().unwrap().owe_place("sous", "2026-12-20");
+            match moves {
+                true => r.swap("Test", &old, (ROOM, "org_1"), "host").unwrap(),
+                false => r.resume(),
+            }
+            assert_eq!(one().unwrap(), Take::Counted(None), "moves {moves}");
+            assert!(matches!(one().unwrap(), Take::Full { .. }), "only once");
+            r.halt();
+        }
+    }
+
+    #[test]
+    fn stop_sharing_on_a_moves_new_room_waits_for_the_move_and_ends_both() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, own_held) = server(&[ROOM], &Arc::default());
+        let (test, test_held) = server(&[TEST_ROOM], &Arc::default());
+        let r = on_test_server(d.path(), &own, &test);
+        let (old, _, _) = r.live("Test").unwrap();
+        std::thread::scope(|s| {
+            // The move has its new room on the relay, and nothing here names it yet.
+            let moving = r.creating.lock().unwrap();
+            let stop = s.spawn(|| r.delete(ROOM, &own));
+            // Time for a Stop that doesn't wait to delete it.
+            for _ in 0..50 {
+                if own_held.lock().unwrap().is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r.swap("Test", &old, (ROOM, "org_1"), "host").unwrap();
+            drop(moving);
+            let told = stop.join().unwrap().unwrap();
+            assert_eq!(told, ended(&[TEST_ROOM, ROOM], false));
+        });
+        assert!(own_held.lock().unwrap().is_empty() && test_held.lock().unwrap().is_empty());
+        assert!(r.live("Test").is_none() && !room::path(d.path(), "Test").exists());
+    }
+
+    #[test]
     fn a_stop_that_comes_while_the_rooms_change_ends_both() {
         for settings in [true, false] {
             let d = tempfile::tempdir().unwrap();
@@ -3467,7 +3641,7 @@ mod tests {
                         assert!(held.lock().unwrap().is_empty());
                         assert!(!room::path(d.path(), "Test").exists());
                     }
-                    // No one is signed in to end the new room here, and Stop says so.
+                    // The stand-in lists no members of the new room, and Stop says so.
                     Err(told) => {
                         assert!(!settings, "{told}");
                         assert!(told.starts_with("sharing is still on"), "{told}");

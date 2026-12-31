@@ -2164,6 +2164,25 @@ impl HostRoom {
         h
     }
 
+    /// As when `member`'s Send to agents `id` waits for the window.
+    #[cfg(test)]
+    pub(crate) fn ask_canvas(&mut self, member: &str, id: &str) {
+        let held = serde_json::json!({"member": member, "id": id, "text": "x",
+            "canvas": {"bead": "b-1", "canvas": "c-1"}});
+        self.room.asking.push(serde_json::from_value(held).unwrap());
+        self.save().unwrap();
+    }
+
+    /// As when a request to `cook` on `day` didn't go, and the save after it failed.
+    #[cfg(test)]
+    pub(crate) fn owe_place(&mut self, cook: &str, day: &str) {
+        self.owed.borrow_mut().push(Spent {
+            cook: cook.into(),
+            role: None,
+            day: day.into(),
+        });
+    }
+
     /// As when a Yoke that kept no record of what was private had `channel` private before.
     #[cfg(test)]
     pub(crate) fn had_a_first_key(&mut self, channel: &str) {
@@ -2288,7 +2307,7 @@ impl HostRoom {
     }
 
     /// Give back what is `owed`, now that no record holds those requests.
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         for spent in self.owed.take() {
             self.refund(Some(spent));
         }
@@ -2437,7 +2456,7 @@ impl HostRoom {
         self.note_facts();
     }
 
-    fn persist(&self) {
+    pub(crate) fn persist(&self) {
         if let Err(e) = self.save() {
             eprintln!("yoke: saving room for {}: {e}", self.room.project);
         }
@@ -5108,14 +5127,16 @@ impl HostRoom {
     }
 
     /// The places of canvases the window won't answer now, for the next save to give back. One
-    /// Yoke quit while sending may have gone, so it stays counted.
-    fn owe(&self, gone: Vec<Held>) {
-        let going = |h: &Held| {
-            let mut going = self.room.going.iter();
-            going.any(|g| g.member == h.member && g.id == h.id)
-        };
-        let unsent = gone.into_iter().filter(|h| !going(h));
-        (self.owed.borrow_mut()).extend(unsent.filter_map(|h| h.spent));
+    /// Yoke quit while sending may have gone, so it stays counted until the thread says it didn't
+    /// (`settle_days`), or for good once the room is closed.
+    fn owe(&mut self, gone: Vec<Held>) {
+        for h in gone.into_iter().filter(|h| h.spent.is_some()) {
+            let mut going = self.room.going.iter_mut();
+            match going.find(|g| g.member == h.member && g.id == h.id) {
+                Some(g) => (g.spent, g.answered) = (h.spent, true),
+                None => self.owed.borrow_mut().extend(h.spent),
+            }
+        }
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -17455,6 +17476,32 @@ pub(crate) mod tests {
             drop(&mut h);
             assert!(h.room.asking.is_empty());
             assert_eq!(places_left(d.path()), 0);
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_yoke_quit_before_sending_counts_only_until_its_sender_is_gone() {
+        type Drop = fn(&mut HostRoom);
+        let ways: [Drop; 2] = [
+            |h| h.revoke("m1", &sam()).unwrap(),
+            |h| {
+                h.drop_member("m1");
+                h.persist();
+            },
+        ];
+        for (drop, went) in ways.into_iter().flat_map(|w| [(w, true), (w, false)]) {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_quit_sending(d.path(), &sous, went);
+            // The tasks can't be read yet, so nothing says whether it went.
+            sous.saved.set(true);
+            drop(&mut h);
+            h.settle_going(&sous);
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            sous.saved.set(false);
+            h.settle_going(&sous);
+            assert!(h.room.asking.is_empty() && h.room.going.is_empty());
+            assert_eq!(places_left(d.path()), usize::from(!went), "went {went}");
         }
     }
 
