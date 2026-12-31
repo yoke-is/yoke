@@ -16087,10 +16087,11 @@ pub(crate) mod tests {
         // Who the channel is for: when the message is written, when it is deleted, and after, each
         // no one named for everyone; whether the room shared the message before it changed hands;
         // and who has the deletion then.
-        type Turns = &'static [&'static [&'static str]];
-        const BOTH: &[&str] = &["m1", "m2"];
-        const ALL: &[&str] = &["m1", "m2", "m3"];
-        let cases: [(&[&str], Turns, Turns, bool, &[&str]); 11] = [
+        type People = &'static [&'static str];
+        type Case = (People, &'static [People], &'static [People], bool, People);
+        const BOTH: People = &["m1", "m2"];
+        const ALL: People = &["m1", "m2", "m3"];
+        let cases: [Case; 11] = [
             // Taken out before it was deleted, then opened, added back, or never.
             (BOTH, &[&["m2"]], &[&[]], true, BOTH),
             (BOTH, &[&["m2"]], &[BOTH], true, BOTH),
@@ -16154,6 +16155,26 @@ pub(crate) mod tests {
         t.round();
         t.make_for(&[&[]]);
         t.round();
+        let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == deleted);
+        assert_eq!([had(0), had(1), had(2)], [true, true, false]);
+    }
+
+    #[test]
+    fn a_deletion_goes_where_its_message_did_when_which_private_time_that_was_isnt_known() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        t.make_for(&[&[], &["m1", "m2"]]);
+        forget_private(&t.dir());
+        t.make_for(&[&["m2", "m3"]]);
+        let deleted = t.deleted("first");
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        let unsure = crate::channels::view(&t.dir(), "P").unwrap().unsure;
+        assert_eq!(unsure, [t.plans.clone()]);
         let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == deleted);
         assert_eq!([had(0), had(1), had(2)], [true, true, false]);
     }
