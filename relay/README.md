@@ -1368,7 +1368,8 @@ As with deletion, the verified token's subject is the account, and any id in the
 or body is ignored. Reads and edits are each rate-limited per person. 422
 `name_refused`, `photo_refused` or `ring_refused` means Clerk won't take that value; 503
 `identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
-What Clerk said is never passed on. Browser pages get no CORS access to these.
+What Clerk said is never passed on. Of these, the web app's own pages can call only
+`GET` and `PATCH /api/account` ([Browser guests](#browser-guests)); no browser page gets CORS access to the photo.
 
 Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects` to the relay beside `/api/account`.
 

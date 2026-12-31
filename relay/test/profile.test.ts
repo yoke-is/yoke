@@ -80,6 +80,18 @@ describe("GET /api/account", () => {
     expect(seen).toEqual([{ method: "GET", url: ME, authorization: `Bearer ${secret}` }]);
   });
 
+  it("answers the web app's page, signed in with the web app's own client, and no other page", async () => {
+    settings.CLERK_WEB_AUDIENCE = "web-test";
+    me.public_metadata = { ring: "#7c3aed" };
+    const web = await signedIn(env.CLERK_ISSUER, "web-test");
+    const from = (origin: string) => call("GET", "/api/account", undefined, { origin }, web);
+    const r = await from("https://app.yoke.is");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("access-control-allow-origin")).toBe("https://app.yoke.is");
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO, ring: "#7c3aed" });
+    expect((await from("https://evil.example")).headers.get("access-control-allow-origin")).toBeNull();
+  });
+
   it("has no photo when Clerk only drew one itself, or when the address isn't on Clerk's image host", async () => {
     me.has_image = false;
     expect(await (await call("GET")).json()).toEqual({ name: "Ada Lovelace", photo: null, ring: null });
