@@ -259,6 +259,44 @@ describe("the Channels panel", () => {
     panel.dropChannelSettings();
   });
 
+  it("makes a group or a channel from the + on its heading, which says which and gets focus back", () => {
+    const heads = () => [...document.querySelectorAll(".channels-head")].map((head) => {
+      const add = head.querySelector("button");
+      return [head.textContent, add?.title, add?.getAttribute("aria-label"), add?.getAttribute("aria-expanded")];
+    });
+    draw();
+    // No group yet, and its heading is there.
+    expect(heads()).toEqual([["Groups", "New group", "New group", "false"], ["Channels", "New channel", "New channel", "false"]]);
+    expect(document.querySelector("nav.channels ul button[title^='New']")).toBeNull();
+    for (const [cls, field] of [["group-add", "Group name"], ["channel-add", "Channel name"]]) {
+      const plus = () => document.querySelector<HTMLElement>(`.${cls}`)!;
+      plus().click();
+      draw();
+      expect(plus().getAttribute("aria-expanded")).toBe("true");
+      const form = plus().parentElement!.nextElementSibling!;
+      expect(form.querySelector("input")!.getAttribute("aria-label"), "right under its heading").toBe(field);
+      form.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.activeElement).toBe(plus());
+      draw();
+      expect([plus().getAttribute("aria-expanded"), document.querySelector(".channel-form")]).toEqual(["false", null]);
+    }
+  });
+
+  it("puts the caret in the form's name once, and leaves it where the person has it after", async () => {
+    draw();
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+    await Promise.resolve();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Channel name");
+    draw();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(box);
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+  });
+
   it("adds a channel holding only the agents ticked, and says so on its row", async () => {
     const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
     const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), cooks));

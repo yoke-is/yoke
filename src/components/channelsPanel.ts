@@ -4,7 +4,7 @@
 import { settingsUnderTask } from "../settingsFront";
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
-import { button, focusKeyed, h } from "../dom";
+import { button, focusAgain, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
@@ -20,6 +20,7 @@ import { dmRows } from "../dmLogic";
 import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 import { parked } from "../threadOpen";
+import { Plus } from "lucide";
 
 const views = new Map<string, ChannelsView>();
 /** How often each project's `views` was set: a read begun before the last time may be older. */
@@ -83,8 +84,8 @@ interface Pick {
 }
 const EVERY: Pick = { every: true, picked: [] };
 /** The project whose add form is open, whether it adds a group (a channel for chosen people), its draft, the agents and people chosen and why the last
- *  add was refused. */
-let adding: { project: string; group: boolean; draft: string; agents: Pick; people: Pick; error?: string } | null = null;
+ *  add was refused. `fresh` until its name field has taken focus. */
+let adding: { project: string; group: boolean; draft: string; agents: Pick; people: Pick; error?: string; fresh?: boolean } | null = null;
 /** What of a channel can be changed: the agents it holds, or the people it is for. */
 type Part = "agents" | "people";
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
@@ -793,17 +794,15 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   const [groups, rest] = [view.channels.filter((c) => c.people), view.channels.filter((c) => !c.people)];
   const section = (group: boolean) => {
     const open = adding?.project === p.id && adding.group === group;
-    // In words, under the list: a bare + beside General read as the way to write a message there.
-    const plus = button([h("span", { class: "channel-add-sign", "aria-hidden": "true" }, "+"), group ? "New group" : "New channel"], () => {
-      adding = open ? null : { project: p.id, group, draft: "", agents: { ...EVERY }, people: group ? { every: false, picked: [] } : { ...EVERY } };
+    const plus = invited ? null : headingAdd(group ? "New group" : "New channel", p.id, group ? "group-add" : "channel-add", () => {
+      adding = open ? null : { project: p.id, group, draft: "", agents: { ...EVERY }, people: group ? { every: false, picked: [] } : { ...EVERY }, fresh: true };
       render();
-    }, group ? "group-add" : "channel-add");
-    plus.setAttribute("aria-expanded", String(open));
+    });
+    plus?.setAttribute("aria-expanded", String(open));
     return [
-      h("div", { class: "channels-head" }, h("span", {}, group ? "Groups" : "Channels")),
+      sectionHead(group ? "Groups" : "Channels", plus),
+      open && plus ? addForm(p, cooks, people, plus) : null,
       h("ul", {}, ...(group ? groups : rest).map(draw)),
-      invited ? null : plus,
-      open ? addForm(p, cooks, people) : null,
       ...(removed.get(p.id) ?? []).filter((was) => !!was.people === group).map((was) => removedLine(p.id, was)),
     ];
   };
@@ -819,6 +818,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   );
   nav.addEventListener("wheel", turnSideways, { passive: false });
   return nav;
+}
+
+/** A section's heading line, with the + that makes a new one of what it lists, for someone who may. */
+const sectionHead = (title: string, add: HTMLElement | null = null) => h("div", { class: "channels-head" }, h("span", {}, title), add);
+
+/** The + at the end of a heading line. On the heading, never beside a channel: there it read as the way
+ *  to write a message. `says` is its tooltip and spoken name; styles.css says when it shows. */
+function headingAdd(says: string, project: string, cls: string, go: () => void): HTMLButtonElement {
+  const add = focusKeyed(button([icon(Plus, 14)], go, `heading-add ${cls}`), `${cls}:${project}`);
+  add.title = says;
+  add.setAttribute("aria-label", says);
+  return add;
 }
 
 /** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
@@ -863,7 +874,7 @@ function pinSection(project: string, pins: readonly PinnedMessage[]): HTMLElemen
   // Until the channels are read, every message looks to be in General and would open there.
   if (!pins.length || (!known(project) && loading.has(project))) return null;
   return h("section", { class: "dm-list pin-list", "aria-label": "Pinned" },
-    h("div", { class: "channels-head" }, h("span", {}, "Pinned")),
+    sectionHead("Pinned"),
     h("ul", {}, ...pins.map((m) => {
       const current = openThread(project)?.root === m.id;
       const row = focusKeyed(button(
@@ -883,7 +894,7 @@ function dmSection(project: string): HTMLElement | null {
   const rows = dmRows(dmLists.get(project), settingsInFront(project) ? null : dmOpen(project));
   if (!rows.length) return null;
   return h("section", { class: "dm-list", "aria-label": "Direct messages" },
-    h("div", { class: "channels-head" }, h("span", {}, "Direct messages")),
+    sectionHead("Direct messages"),
     h("ul", {}, ...rows.map((r) => {
       const name = dmName(project, r.with);
       const said = `${r.unread} unread`;
@@ -939,31 +950,37 @@ const STAYS = "Once it's only for the people chosen, it can't be opened to every
 
 const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
 
-function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
+/** The form `plus` opened, under its heading. Closed, it hands focus back to that button. */
+function addForm(p: Project, cooks: Cooks, people: People, plus: HTMLElement): HTMLElement {
   const group = !!adding?.group;
   const named = group ? "Group name" : "Channel name";
   const input = h("input", { type: "text", class: "channel-input", placeholder: named, maxlength: "40", "aria-label": named }) as HTMLInputElement;
+  const back = plus.dataset.focusKey!;
+  focusKeyed(input, `${back}:name`, back);
   input.value = adding?.draft ?? "";
   input.addEventListener("input", () => {
     if (adding) adding.draft = input.value;
   });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      adding = null;
-      render();
-    }
-  });
   const agents = adding && !group && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
   const whom = adding && people.length ? picker("channel-people-choice", "People in it", group ? null : "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, group ? (moved(p.id) ? `${GROUP_NOTE} ${STAYS}` : GROUP_NOTE) : moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM)
     : group ? h("p", { class: "channel-note" }, "Invite people to the project first: a group is for some of them.") : null;
-  const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
+  const form = h("form", { class: "channel-form" }, input, agents, whom, focusKeyed(button("Add", () => void add(p.id), "btn primary"), `${back}:add`, back),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     void add(p.id);
   });
+  form.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    adding = null;
+    render();
+    focusAgain(plus);
+  });
+  // Once: a later redraw leaves focus where the person has it, such as the message box.
   queueMicrotask(() => {
-    if (input.isConnected && document.activeElement?.tagName !== "INPUT") input.focus();
+    if (!adding?.fresh || !input.isConnected) return;
+    adding.fresh = false;
+    input.focus();
   });
   return form;
 }
