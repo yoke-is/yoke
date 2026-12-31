@@ -115,6 +115,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
+    tasksLeftOut: () => isGuestIn(p.id) && !!joinedIn(p.id)?.omitted_beads,
   }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }
 

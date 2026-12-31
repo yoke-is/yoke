@@ -40,3 +40,12 @@ it("a task's start hint names a Concierge only in a project that has one", () =>
   expect(hint(p)).toBe("This project has no agents yet. Ask the Concierge to add an agent.");
   state.status.clear();
 });
+
+it.each([[0, false], [3, true]])("with %i of the host's tasks left out, an invited person's board says so: %s", async (omitted_beads, says) => {
+  const { state } = await import("../app");
+  Object.assign(state, { role: "guest", joined: [{ room: "p", omitted_beads, omitted_open_beads: 0 }] });
+  board.mockClear();
+  taskDetailsView(p as never, () => {}, () => {});
+  const links = board.mock.calls[0].find((a) => !!a && typeof a === "object" && "tasksLeftOut" in a) as { tasksLeftOut: () => boolean };
+  expect(links.tasksLeftOut()).toBe(says);
+});

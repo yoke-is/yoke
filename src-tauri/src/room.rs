@@ -25,7 +25,7 @@ mod key_change;
 mod owner_asks;
 
 pub use check_ins::Ages as CheckInAges;
-pub use hires::{AddedHire, HireStart};
+pub use hires::{AddedHire, HireStart, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -399,12 +399,23 @@ pub struct HeldHire {
     /// How its start went since the host's Approve; none while it waits for one or is queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<HireStart>,
+    /// The Mac had no room for it: approved, it starts by itself once there is some.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_room: bool,
+    /// The last look for room couldn't tell whether there is any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
+    /// The Approve it goes on is in the project's audit log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    entered: bool,
 }
 
 /// An Owner's own agent, which runs on their Mac, waiting for the host's Approve of its first
 /// join.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeldOffer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<crate::agent_mac::Mac>,
     pub name: String,
     /// Which kind of agent it is (`OWNER_RUNTIMES`).
     pub runtime: String,
@@ -417,6 +428,8 @@ pub struct HeldOffer {
 /// its person's Mac and login; one the host removed waits for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnerAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<crate::agent_mac::Mac>,
     /// Its person's member id.
     pub member: String,
     pub name: String,
@@ -438,6 +451,8 @@ pub struct RemovedAgent {
 /// what it is doing, so it is never shown as working or idle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedOwnerAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<crate::agent_mac::Mac>,
     /// Its person's member id.
     pub member: String,
     /// Its person's name as the room lists them; empty when the room has none for them.
@@ -1343,6 +1358,11 @@ pub trait Sous {
     fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
         done(self.hire(name, backend))
     }
+    /// Whether the Mac that runs the project's agents has room for one more, told to `done`: off
+    /// the room's thread where this sous can.
+    fn room_then(&self, done: RoomDone) {
+        done(Ok(()))
+    }
     /// The latest pictures of the `only` agents, but for those `have` names, then `done` with them: off the
     /// room's thread where this sous can, as their Mac can be slow to answer. Here there are none.
     fn pictures_then(
@@ -1614,6 +1634,14 @@ pub enum OwnerAsk {
     OfferAgent {
         name: String,
         runtime: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mac: Option<crate::agent_mac::Mac>,
+        /// Its prior scoped id, only when this Mac followed that project's move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_mac: Option<String>,
+        /// Refresh only a joined agent's location; never join or hold an agent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        location_only: bool,
     },
     /// Take back the asker's agent `name`: a waiting offer is dropped, an approved agent removed.
     WithdrawAgent {
@@ -1634,6 +1662,9 @@ pub enum OwnerAsk {
 /// Told how an Owner's new agent's start went.
 pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
+/// Told whether there is room for another agent, or why not.
+pub type RoomDone = HireDone;
+
 /// Whether an Owner's new agent may still be added, asked again just before it is.
 pub struct HirePermit(std::sync::Weak<hires::Permit>);
 
@@ -1648,6 +1679,15 @@ struct OwnerLog {
 
 impl OwnerLog {
     fn write(&self, done: &Result<Answer, String>) {
+        if matches!(
+            self.ask,
+            OwnerAsk::OfferAgent {
+                location_only: true,
+                ..
+            }
+        ) {
+            return;
+        }
         let mut line = serde_json::json!({
             "at": crate::chat::now_ms(),
             "project": self.project,
@@ -1662,6 +1702,18 @@ impl OwnerLog {
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
         }
+        self.append(line);
+    }
+
+    fn location(&self, before: Option<crate::agent_mac::Mac>) {
+        self.append(serde_json::json!({
+            "at": crate::chat::now_ms(), "project": self.project,
+            "by": self.by, "name": self.name, "do": "agent_mac",
+            "ask": self.ask, "before": before,
+        }));
+    }
+
+    fn append(&self, line: serde_json::Value) {
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
@@ -2036,6 +2088,9 @@ pub struct HostRoom {
     hiring: Vec<Hiring>,
     /// How long one may go unanswered (`hires::PATIENCE`).
     hire_patience: std::time::Duration,
+    /// The last look for room for those that wait for it, and how long until the next.
+    look: Option<hires::Look>,
+    look_every: std::time::Duration,
     /// Those added on the host's Approve, for the window. Never kept.
     added: Vec<AddedHire>,
     hires_changed: bool,
@@ -2289,6 +2344,8 @@ impl HostRoom {
             answers: 0,
             hiring: Vec::new(),
             hire_patience: hires::PATIENCE,
+            look: None,
+            look_every: hires::LOOK_EVERY,
             added: Vec::new(),
             hires_changed: false,
             host_keys: None,
@@ -3111,9 +3168,9 @@ impl HostRoom {
                 &if waiting {
                     Ack::Waiting
                 } else {
-                    Ack::Held {
-                        error: h.capped.clone(),
-                    }
+                    let room = h.waits_for_room().then(|| hires::WAITS_FOR_ROOM.into());
+                    let error = h.capped.clone().or(room);
+                    Ack::Held { error }
                 },
             )];
         }
@@ -3920,6 +3977,16 @@ impl HostRoom {
                 OwnerAsk::OfferAgent { name, .. } if crate::agents::check_cook(name).is_err() => {
                     (Vec::new(), Err(AGENT_NAME.into()))
                 }
+                OwnerAsk::OfferAgent { mac: Some(mac), .. } if !mac.valid() => {
+                    (Vec::new(), Err("That Mac location isn't valid.".into()))
+                }
+                OwnerAsk::OfferAgent {
+                    previous_mac: Some(id),
+                    ..
+                } if !crate::agent_mac::Mac::valid_id(id) => (
+                    Vec::new(),
+                    Err("That previous Mac location isn't valid.".into()),
+                ),
                 OwnerAsk::OfferAgent { runtime, .. }
                     if !OWNER_RUNTIMES.contains(&runtime.as_str()) =>
                 {
@@ -3941,12 +4008,60 @@ impl HostRoom {
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))
                 }
+                OwnerAsk::OfferAgent {
+                    name,
+                    runtime,
+                    mac,
+                    location_only: true,
+                    previous_mac,
+                } => {
+                    let mut before = None;
+                    let done = match self.room.owner_agents.iter_mut().find(|a| {
+                        a.member == member
+                            && a.name.eq_ignore_ascii_case(name)
+                            && a.runtime == *runtime
+                    }) {
+                        Some(a) => {
+                            // A stale report from another Mac cannot take over the location.
+                            if let Some(mac) = mac.as_ref().filter(|mac| {
+                                a.mac.as_ref().is_none_or(|kept| {
+                                    kept.id == mac.id
+                                        || previous_mac.as_deref() == Some(kept.id.as_str())
+                                }) && a.mac.as_ref() != Some(mac)
+                            }) {
+                                before = Some(a.mac.clone());
+                                a.mac = Some(mac.clone());
+                            }
+                            Ok(Answer::AgentJoined(a.name.clone()))
+                        }
+                        None => Err(NO_OFFERED_AGENT.into()),
+                    };
+                    if let Some(before) = before {
+                        self.persist();
+                        if let Some(log) = self.owner_log(member, &a.ask) {
+                            log.location(before);
+                        }
+                    }
+                    return vec![self.answer(member, id, &reply, done)];
+                }
                 // Already in, as this kind: answered from the record.
-                OwnerAsk::OfferAgent { name, runtime }
-                    if self
-                        .owner_agent(member, name)
-                        .is_some_and(|a| &a.runtime == runtime) =>
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } if self
+                    .owner_agent(member, name)
+                    .is_some_and(|a| &a.runtime == runtime) =>
                 {
+                    if let Some(mac) = mac {
+                        if let Some(a) = self
+                            .room
+                            .owner_agents
+                            .iter_mut()
+                            .find(|a| a.member == member && a.name.eq_ignore_ascii_case(name))
+                        {
+                            a.mac = Some(mac.clone());
+                        }
+                        self.persist();
+                    }
                     let kept = self.owner_agent(member, name).map(|a| a.name.clone());
                     (
                         Vec::new(),
@@ -3965,9 +4080,12 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(OWNER_AGENTS_FULL.into()))
                 }
-                OwnerAsk::OfferAgent { name, runtime } if !self.host_removed(member, name) => {
-                    (Vec::new(), self.join_unasked(member, name, runtime))
-                }
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } if !self.host_removed(member, name) => (
+                    Vec::new(),
+                    self.join_unasked(member, name, runtime, mac.clone()),
+                ),
                 OwnerAsk::OfferAgent { .. }
                     if (self.room.held.iter())
                         .filter(|h| h.member == member && h.offer.is_some())
@@ -3976,12 +4094,12 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(OFFERS_WAITING_FULL.into()))
                 }
-                OwnerAsk::OfferAgent { name, runtime } => {
-                    match self.hold_offer(member, id, &reply, name, runtime) {
-                        Ok(frames) => return frames,
-                        Err(e) => (Vec::new(), Err(e)),
-                    }
-                }
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } => match self.hold_offer(member, id, &reply, name, runtime, mac.clone()) {
+                    Ok(frames) => return frames,
+                    Err(e) => (Vec::new(), Err(e)),
+                },
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
                 OwnerAsk::JoinChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, true))
@@ -4121,6 +4239,9 @@ impl HostRoom {
                 backend: backend.into(),
                 reply: reply.encode(),
                 start: None,
+                no_room: false,
+                unchecked: false,
+                entered: false,
             }),
             offer: None,
             held_at: Some(crate::chat::now_ms()),
@@ -4142,7 +4263,13 @@ impl HostRoom {
     }
 
     /// `member`'s own agent joins without the host's Approve, once the project's audit log has it.
-    fn join_unasked(&mut self, member: &str, name: &str, runtime: &str) -> Result<Answer, String> {
+    fn join_unasked(
+        &mut self,
+        member: &str,
+        name: &str,
+        runtime: &str,
+        mac: Option<crate::agent_mac::Mac>,
+    ) -> Result<Answer, String> {
         let who = self.name_of(member);
         let mut f = crate::audit::Fact::new(
             crate::chat::now_ms(),
@@ -4152,16 +4279,23 @@ impl HostRoom {
         );
         f.agent = Some(name.into());
         self.log_gate(&[f]).map_err(|()| NOT_LOGGED.to_string())?;
-        let joined = self.record_agent(member, name, runtime);
+        let joined = self.record_agent(member, name, runtime, mac);
         self.persist();
         Ok(joined)
     }
 
     /// Put `member`'s agent `name` on the project's list, in place of one by that name.
-    fn record_agent(&mut self, member: &str, name: &str, runtime: &str) -> Answer {
+    fn record_agent(
+        &mut self,
+        member: &str,
+        name: &str,
+        runtime: &str,
+        mac: Option<crate::agent_mac::Mac>,
+    ) -> Answer {
         (self.room.owner_agents)
             .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
         self.room.owner_agents.push(OwnerAgent {
+            mac,
             member: member.into(),
             name: name.into(),
             runtime: runtime.into(),
@@ -4179,6 +4313,7 @@ impl HostRoom {
         reply: &RoomKey,
         name: &str,
         runtime: &str,
+        mac: Option<crate::agent_mac::Mac>,
     ) -> Result<Vec<Frame>, String> {
         let held = Held {
             member: member.into(),
@@ -4197,6 +4332,7 @@ impl HostRoom {
             logged: true,
             hire: None,
             offer: Some(HeldOffer {
+                mac,
                 name: name.into(),
                 runtime: runtime.into(),
                 reply: reply.encode(),
@@ -4223,13 +4359,16 @@ impl HostRoom {
         let ask = OwnerAsk::OfferAgent {
             name: x.name.clone(),
             runtime: x.runtime.clone(),
+            mac: x.mac.clone(),
+            location_only: false,
+            previous_mac: None,
         };
         let done = if m.role != RoomRole::Owner {
             Err(OWNERS_OFFER.to_string())
         } else {
             (self.room.removed_agents)
                 .retain(|a| !(a.member == m.id && a.name.eq_ignore_ascii_case(&x.name)));
-            Ok(self.record_agent(&m.id, &x.name, &x.runtime))
+            Ok(self.record_agent(&m.id, &x.name, &x.runtime, x.mac.clone()))
         };
         self.log_ask(&m.id, &ask, &done);
         vec![self.answer(&m.id, &h.id, &reply, done)]
@@ -4265,6 +4404,7 @@ impl HostRoom {
                 .unwrap_or_default()
         };
         let approved = self.room.owner_agents.iter().map(|a| SharedOwnerAgent {
+            mac: a.mac.clone(),
             member: a.member.clone(),
             owner: owner(&a.member),
             name: a.name.clone(),
@@ -4273,6 +4413,7 @@ impl HostRoom {
         });
         let offered = (self.room.held.iter()).filter(|_| waiting).filter_map(|h| {
             h.offer.as_ref().map(|x| SharedOwnerAgent {
+                mac: x.mac.clone(),
                 member: h.member.clone(),
                 owner: owner(&h.member),
                 name: x.name.clone(),
@@ -7016,6 +7157,7 @@ impl HostRoom {
         sous: &dyn Sous,
         admission: Option<&str>,
     ) -> (Vec<Frame>, Result<(), String>) {
+        self.look_for_room(sous);
         let mut frames = self.settle_going(sous);
         frames.extend(self.refuse_moved(sous));
         let changed: Vec<(Held, String)> = (self.room.held.iter())
@@ -7203,6 +7345,9 @@ impl HostRoom {
             let ask = OwnerAsk::OfferAgent {
                 name: x.name,
                 runtime: x.runtime,
+                mac: x.mac,
+                location_only: false,
+                previous_mac: None,
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
@@ -8093,14 +8238,17 @@ impl HostRoom {
             }
             fitted = v;
             &fitted
-        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
+        } else if kind == "agents" {
             // Owners' approved agents, each under its person, for every member's panel.
             let mut v = value.clone();
             if let Some(o) = v.as_object_mut() {
-                o.insert(
-                    "owner_agents".into(),
-                    serde_json::json!(self.shared_owner_agents(false)),
-                );
+                o.insert("owner_agent_mac".into(), serde_json::json!(true));
+                if !self.room.owner_agents.is_empty() {
+                    o.insert(
+                        "owner_agents".into(),
+                        serde_json::json!(self.shared_owner_agents(false)),
+                    );
+                }
             }
             fitted = v;
             &fitted
@@ -8839,6 +8987,13 @@ impl Sous for AppSous<'_> {
             done(hire_on(&bridge, &project, &name, &backend, permit))
         });
     }
+    fn room_then(&self, done: RoomDone) {
+        let (shared, project) = (self.shared.clone(), self.project.clone());
+        let Some(bridge) = shared else {
+            return done(has_room(self.bridge, &project));
+        };
+        crate::stop::spawn("owner-hire-room", move || done(has_room(&bridge, &project)));
+    }
     fn pictures_then(
         &self,
         have: BTreeMap<String, String>,
@@ -8874,6 +9029,15 @@ fn pictures_on(
 /// Whether nothing is stopped in the app's folder `dir`.
 fn running_in(dir: &Path) -> bool {
     matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether the Mac that runs `project`'s agents has room for one more.
+fn has_room(bridge: &crate::bridge::KitchenBridge, project: &str) -> Result<(), String> {
+    let p = bridge
+        .store()
+        .get_project(project)
+        .map_err(|e| e.to_string())?;
+    crate::autoscale::room_for_another(bridge, &p.kitchen.host)
 }
 
 /// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
@@ -8915,7 +9079,10 @@ fn hire_on(
     match hire {
         crate::agents::Hire::Hired => {}
         crate::agents::Hire::Problem { message, .. } => {
-            return Err(if message == crate::agents::name_taken_text(name) {
+            return Err(if message.contains(" isn't signed in on ") {
+                let kind = kind_name(backend);
+                format!("{kind} isn't signed in on the owner's Mac, so {name} couldn't start")
+            } else if message == crate::agents::name_taken_text(name) {
                 message
             } else {
                 // Written for the host at their Mac ("this Mac", its commands): kept there.
@@ -9571,6 +9738,9 @@ pub(crate) mod tests {
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
         pub later: RefCell<Option<Vec<HireDone>>>,
+        /// Set: why the Mac takes no other agent; and how often it was looked at.
+        pub full: std::cell::Cell<Option<&'static str>>,
+        pub looks: std::cell::Cell<usize>,
         /// Each read of the agents' pictures, unfinished, for the test to finish.
         pub pictures: RefCell<Vec<PicturesDone>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
@@ -9791,7 +9961,14 @@ pub(crate) mod tests {
             self.hired.borrow_mut().push((name.into(), backend.into()));
             Ok(())
         }
+        fn room_then(&self, done: RoomDone) {
+            self.looks.set(self.looks.get() + 1);
+            done(self.full.get().map_or(Ok(()), |why| Err(why.into())));
+        }
         fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
+            if let Some(why) = self.full.get() {
+                return done(Err(why.into()));
+            }
             match self.later.borrow_mut().as_mut() {
                 Some(later) => {
                     self.hired.borrow_mut().push((name.into(), backend.into()));
@@ -10418,12 +10595,16 @@ pub(crate) mod tests {
                 backend: "claude".into(),
                 reply: RoomKey::random().encode(),
                 start: None,
+                no_room: false,
+                unchecked: false,
+                entered: false,
             }),
             ..said.clone()
         });
         h.room.held.push(Held {
             id: "o1".into(),
             offer: Some(HeldOffer {
+                mac: None,
                 name: "theirs".into(),
                 runtime: "claude".into(),
                 reply: RoomKey::random().encode(),
@@ -11492,7 +11673,7 @@ pub(crate) mod tests {
         limit_of(d.path(), 1, 0);
         // A count that can't be read would hold any request it counts.
         std::fs::write(d.path().join("request-counts.json"), "not json").unwrap();
-        h.hold_offer("m1", "o1", &RoomKey::random(), "helper", "claude")
+        h.hold_offer("m1", "o1", &RoomKey::random(), "helper", "claude", None)
             .unwrap();
         let (out, done) = h.approve("m1", "o1", &sous);
         done.unwrap();
