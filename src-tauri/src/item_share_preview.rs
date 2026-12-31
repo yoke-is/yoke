@@ -60,9 +60,13 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
     let level = Redaction::for_link(&Audience::Anyone, true).level();
     // Only a key, address or the like is hidden in the name, never the name itself.
-    let name = cut(&plain(author, level, &People::default()), NAME_MAX);
+    let name = cut(
+        &plain(author, level, &People::default(), |_| vec![]),
+        NAME_MAX,
+    );
     // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
-    let text = cut(&ids.masked(&plain(text, level, &people)), TEXT_MAX);
+    let shown = plain(text, level, &people, |text| ids.spans(text, true));
+    let text = cut(&ids.masked(&shown), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
 }
 
@@ -71,25 +75,43 @@ pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Prev
 ///
 /// The redactor reads `text` both as written and without those characters, and what either reading
 /// finds is hidden. Dropping one can join a key to the word before it, so the second alone misses
-/// that key; one inside a phone number can keep the first from seeing it whole.
-fn plain(text: &str, level: Level, people: &People) -> String {
+/// that key; one inside a phone number can keep the first from seeing it whole. What `ids` finds is
+/// hidden with them, by its masks: in the whole, and in each few pieces between such characters.
+fn plain(
+    text: &str,
+    level: Level,
+    people: &People,
+    ids: impl Fn(&str) -> Vec<(Range<usize>, String)>,
+) -> String {
     let (seen, at) = without_unseen(text);
     let spans = |text: &str| {
         redact::spans(text, level, people)
             .into_iter()
-            .map(|(r, _)| r)
+            .map(|(r, _)| (r, format!(" {HIDDEN} ")))
     };
-    let mut hits: Vec<Range<usize>> = spans(&seen).collect();
+    let mut hits: Vec<(Range<usize>, String)> = spans(&seen).collect();
     if seen.len() < text.len() {
-        hits.extend(spans(text).map(|r| at[r.start]..at[r.end]));
-        hits.sort_by_key(|r| r.start);
+        hits.extend(spans(text).map(|(r, mask)| (at[r.start]..at[r.end], mask)));
     }
+    hits.extend(ids(&seen));
+    let dropped = at.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]);
+    let mut edges: Vec<usize> = [0].into_iter().chain(dropped).chain([seen.len()]).collect();
+    edges.dedup();
+    for (i, &from) in edges.iter().enumerate() {
+        // Up to 8 pieces, so long text stays quick.
+        for &to in edges[i + 1..].iter().take(8) {
+            let found = ids(&seen[from..to]).into_iter();
+            hits.extend(found.map(|(r, mask)| (from + r.start..from + r.end, mask)));
+        }
+    }
+    // Spans that overlap are hidden as one, under the mask of the first.
+    hits.sort_by_key(|(r, _)| r.start);
     let mut shown = String::with_capacity(seen.len());
     let mut from = 0;
-    for hit in hits.into_iter().filter(|r| !r.is_empty()) {
+    for (hit, mask) in hits.into_iter().filter(|(r, _)| !r.is_empty()) {
         if hit.start >= from {
             shown.push_str(&seen[from..hit.start]);
-            shown.push_str(&format!(" {HIDDEN} "));
+            shown.push_str(&mask);
         }
         from = from.max(hit.end);
     }
@@ -329,6 +351,44 @@ mod tests {
             let preview = build("AP", &text, people(), &ids).unwrap();
             assert_eq!(preview.text, "Shipped task-••• in PR #•••.", "{unseen:?}");
         }
+    }
+
+    #[test]
+    fn an_id_or_number_beside_an_unseen_character_is_masked() {
+        let ids = Ids::new(["yoke-0cajl.1"], []);
+        let who = super::people("Dragon".into(), &[], vec!["Max Rowe".into()]);
+        // `~` stands for the unseen character.
+        for (text, shown) in [
+            ("it~task-0cajl.1 is", "ittask-••• is"),
+            ("task-0cajl.1~done", "task-•••done"),
+            ("so~PR 1979 is", "soPR ••• is"),
+            ("so~#1979 is", "so#••• is"),
+            ("PR #1979~is", "PR #•••is"),
+            ("é~task-0c~ajl.1~é PR #19~79~ok", "étask-•••é PR #•••ok"),
+            ("PR #1~2~3~4~5~6~7~8~9", "PR #•••"),
+            ("see yoke-max~7k", "see task-•••"),
+            ("👩~💻 می~خواهم re-~use", "👩💻 میخواهم re-use"),
+        ] {
+            for unseen in ["\u{200b}", "\u{F8FF}", "\u{1}"] {
+                let text = text.replace('~', unseen);
+                let preview = build("AP", &text, who.clone(), &ids).unwrap();
+                assert_eq!(preview.text, shown, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_an_unseen_character_is_hidden_with_another_value_after_it() {
+        let text = "so\u{200b}ghp_ABCDEFGHIJKLMNOPQRST or +1 415 555 0134";
+        let preview = build("AP", text, people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "so [hidden] or [hidden]");
+    }
+
+    #[test]
+    fn a_hidden_run_of_only_unseen_characters_leaves_no_mark() {
+        let text = format!("plain{} words", "\u{E0061}".repeat(8));
+        let preview = build("AP", &text, people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "plain words");
     }
 
     #[test]
