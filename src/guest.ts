@@ -278,7 +278,10 @@ export function showLater(id: string) {
 
 export const laterView = (p: Project) => h("main", { class: "empty web-later" },
   h("p", {}, `This project is still on ${p.kitchen.host}. It opens fully here once it moves to Yoke's server.`),
-  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."));
+  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."),
+  // Its key stays in the browser that joined it, and an app on an iPhone's home screen keeps its own.
+  h("p", { class: "note" }, "Joined it with an invite link in another browser? That link opens it here too. If it was for one use, ask for a new one."),
+  button("Open with an invite link", () => { webStep = "join"; setMode({ kind: "add" }); }, "btn"));
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
