@@ -12,6 +12,8 @@ import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../setti
 import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
+import { ownName } from "../people";
+import { ownPhoto } from "../profile";
 import { initials } from "../memberAvatarsLogic";
 import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
@@ -205,6 +207,11 @@ export function closePersonPanel(): void {
 
 onHide("person", (project) => { if (open?.project === project) open = null; });
 
+/** `who`, or for the viewer's own message that carries no name, the viewer by their name. */
+export function named(p: Project, who: Author): Author {
+  return who.role === "host" && isViewer(p, who) && !who.name.trim() ? { ...who, name: ownName() } : who;
+}
+
 /** The open person's panel in project `p`, if there is one and a channel's settings don't cover it. */
 export function personPanel(p: Project): HTMLElement | null {
   if (settingsInFront(p.id)) return null;
@@ -212,7 +219,8 @@ export function personPanel(p: Project): HTMLElement | null {
     drawn = null;
     return null;
   }
-  const facts = factsIn(p, open.who);
+  const who = named(p, open.who);
+  const facts = factsIn(p, who);
   const key = `${p.id}|${open.key}`;
   // Kept across redraws, so the panel's scroll and its edge's width stay where the person left them.
   const opening = drawn?.key !== key;
@@ -224,8 +232,8 @@ export function personPanel(p: Project): HTMLElement | null {
   const title = drawn.panel.querySelector(".side-panel-head h3");
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
-    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
+    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, who) ? ownPhoto() : photoAt(facts.photo), null),
       h("div", {}, facts.role ? h("span", {}, facts.role) : null, facts.note ? h("span", { class: "muted" }, facts.note) : null)),
-    ...personDetails(p, open.who, opening));
+    ...personDetails(p, who, opening));
   return drawn.panel;
 }

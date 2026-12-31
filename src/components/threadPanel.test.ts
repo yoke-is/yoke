@@ -103,6 +103,17 @@ describe("the thread panel", () => {
     expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
   });
 
+  it("says Done in the threads list for an answer that is only STATUS: DONE", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads, pickThreads } = await import("../threadOpen");
+    pickThreads({ all: true });
+    // A row shows a message's first line, so the status line shows there only when it is all there is.
+    chat.threads.set("p", [sent("a", 1, "Ship the logo"), answer("a", 2, "STATUS: DONE")] as never);
+    listThreads("p");
+    expect(threadsView(p as never).querySelector(".threads-last")!.textContent).toBe("AD: Done.");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;
@@ -364,7 +375,9 @@ describe("the thread panel", () => {
     noteBeads("p", [bead(["needs-you"])]);
     noteBeads("p", [bead([])]);
     expect(needs()?.tagName).toBe("SPAN");
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 90_000);
+    noteBeads("p", [bead([])]);
+    clock.mockReturnValue(now + 180_000);
     expect(noteBeads("p", [bead([])])).toBe(true);
     expect(threadsView(p as never).querySelectorAll(".threads-item")).toHaveLength(1);
     expect(needs()).toBeNull();
@@ -697,12 +710,15 @@ describe("the thread panel", () => {
     call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
     const { to } = await start();
     await to("a");
+    // Until the box has moved to the thread, it is still the channel's and takes no words.
+    await vi.waitFor(() => expect([box().placeholder, box().getAttribute("contenteditable")]).toEqual([expect.stringContaining("in this thread"), expect.not.stringMatching("false")]));
     write("Half a reply");
     const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
     general().click();
     await flush();
     expect(document.querySelector(".thread-panel")).toBeNull();
-    expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]);
+    // The box takes the focus once its switch from the thread's draft has ended.
+    await vi.waitFor(() => expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]));
     write("Something new");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await vi.waitFor(() => expect(sends()).toHaveLength(1));
@@ -1373,10 +1389,16 @@ describe("the thread panel", () => {
       sized(500);
       sized(479);
       expect(list.scrollTop).toBe(1521);
-      // Their scroll has begun, and hasn't moved the list yet.
-      list.dispatchEvent(new Event("wheel"));
-      sized(458);
-      expect(list.scrollTop).toBe(1521);
+      // Their scroll has begun, and hasn't moved the list yet. It counts as scrolling for READER_MS of
+      // real time, which a slow Mac can outlast, so the clock stands still, and runs again for the wait below.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      try {
+        list.dispatchEvent(new Event("wheel"));
+        sized(458);
+        expect(list.scrollTop).toBe(1521);
+      } finally {
+        clock.mockRestore();
+      }
       // Nothing more comes of it: the list follows after all.
       await vi.waitFor(() => expect(list.scrollTop).toBe(1542), 2000);
       list.scrollTop = 900;
@@ -1603,11 +1625,36 @@ describe("the thread panel", () => {
     const { to } = await start();
     const { folded } = from.mock.calls.at(-1)![0];
     // An answer, a reply, its answer; then what the channel itself shows, and a message that isn't here.
-    const each = () => ([["a", true], ["b", false], ["b", true], ["a", false], ["z", false], ["gone", false]] as const).map(([id, answer]) => folded!("p")(id, answer));
+    const each = () => ([["a", true], ["b", false], ["b", true], ["a", false], ["z", false], ["gone", false]] as const).map(([id, answer]) => folded!("p")(id, answer ? `reply|${id}|${id}.md` : null));
     expect(each()).toEqual([true, true, true, false, false, false]);
     await to("a");
     expect(each()).toEqual([false, false, false, false, false, false]);
     await to("z");
     expect(each()).toEqual([true, true, true, false, false, false]);
+  });
+
+  it("shows the front line's own answer in the channel, wherever it is looked for", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    const { chat, draw, openThread } = await start();
+    const { folded } = from.mock.calls.at(-1)![0];
+    const at = Date.now();
+    chat.threads.set("p", [
+      sent("f", at, "Why is it slow?"),
+      { type: "reply", id: "f", at: at + 1, file: "front-f", seq: null, is_final: true, text: "It is the badge." },
+      { ...answer("f", at + 2, "Fixed."), file: "f.md" },
+    ] as never);
+    draw();
+    // Not hidden: a mention in it counts as seen.
+    expect([folded!("p")("f", "reply|f|front-f"), folded!("p")("f", "reply|f|f.md")]).toEqual([false, true]);
+    expect(document.querySelector(".thread")!.textContent).toContain("It is the badge.");
+    expect(document.querySelector(".thread-bar")!.textContent).toContain("1 reply");
+    // Opened from elsewhere, it needs no panel; the agent's answer does.
+    attention.bringIntoView("p", "f#0");
+    draw();
+    expect(openThread("p")).toBeNull();
+    attention.bringIntoView("p", "f#1");
+    draw();
+    expect(openThread("p")?.root).toBe("f");
   });
 });

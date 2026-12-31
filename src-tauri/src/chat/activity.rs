@@ -285,7 +285,7 @@ impl Threads {
         let Some(project) = projects
             .unwrap_or_default()
             .into_iter()
-            .find(|p| p.id == thread && !p.kitchen.name.is_empty())
+            .find(|p| p.id == thread && p.kitchen.is_named())
         else {
             return;
         };
