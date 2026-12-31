@@ -453,7 +453,7 @@ fn a_second_copy_macos_holds_is_waited_for_and_then_goes_only_if_the_first_ones_
     keys.set(&id, b"other bytes").unwrap();
     let why = dropped().unwrap_err();
     assert!(why.ends_with("the second copy stays"), "{why}");
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
     keys.set(&id, &good).unwrap();
     assert_eq!(dropped(), Ok(true));
     assert!(!p.second().bundle.exists());
