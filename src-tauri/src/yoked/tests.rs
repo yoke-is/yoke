@@ -8158,7 +8158,8 @@ fn an_agent_is_lowered_with_the_concierge_that_started_it_or_started_again() {
         }
         let id = started_by(&n, &con, "h1", runtime);
         let now = || n.shared.lock().agents.latest(&id).cloned().unwrap();
-        wait_for("its conversation", &|| now().session.is_some());
+        let taken = || !n.shared.lock().untaken.contains_key(&id);
+        wait_for("its turn", &|| now().session.is_some() && taken());
         let first = now().pid.unwrap();
         // Asked again, one already there is left alone.
         for (ask, says) in [("down", says.as_str()), ("again", to)] {

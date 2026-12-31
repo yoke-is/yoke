@@ -709,3 +709,181 @@ fn an_agent_started_again_twice_answers_by_its_first_id() {
     }
     assert_eq!(state("s", "agent.stop", json!({"agent": h1})), "ended");
 }
+
+const GOES_ON: &str = "It goes on with its conversation, without the step it was on.";
+
+impl Mac {
+    /// A Mac whose Concierge `con` ended, with an agent of its for each of `ids`, in its turn, whose
+    /// runtime can't be lowered in place.
+    fn with_agents(ids: &[&str]) -> Mac {
+        let mut m = Mac::new();
+        m.start("con", json!({"role": "concierge"}));
+        m.ended("con");
+        for id in ids {
+            let con = m.n.shared.lock().agents.get("con").cloned().unwrap();
+            let tools = super::super::NodeTools(m.n.shared.clone());
+            let id = agents::Tools::start(&tools, &con, id, id, "hold").unwrap();
+            wait_for("its turn", &|| m.agent(&id).session.is_some());
+        }
+        m
+    }
+
+    fn agent(&self, id: &str) -> agents::Agent {
+        self.n.shared.lock().agents.latest(id).cloned().unwrap()
+    }
+
+    fn stub(&self, name: &str, stub: &str) {
+        fs::write(self.bin.join("new"), stub).unwrap();
+        fs::set_permissions(self.bin.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(self.bin.join("new"), self.bin.join(name)).unwrap();
+    }
+
+    /// Lower `con` to `to`: what the node says of it.
+    fn lower(&self, to: &str) -> (super::super::State, String) {
+        let down = json!({"agent": "con", "autonomy": to});
+        super::super::run(
+            &self.n.shared,
+            "down",
+            "agent.autonomy",
+            down.as_object().unwrap(),
+        )
+    }
+}
+
+#[test]
+fn a_message_an_agent_hadnt_begun_on_when_it_was_lowered_is_sent_again() {
+    let mut m = Mac::new();
+    m.start("con", json!({"role": "concierge", "autonomy": "yolo"}));
+    let h1 = started_by(&m.n, "con", "h1", "codex");
+    ["con", &h1].iter().for_each(|id| m.ended(id));
+    // Its thread opens only once `slow` is gone from the start on: it takes that file away.
+    let opens = "*'\"method\":\"thread/'*)";
+    let slow = format!("{opens} [ -f slow ] && rm slow && sleep 30;");
+    m.stub("codex", &CODEX.replace(opens, &slow));
+    let slow = m.work.join("slow");
+    let hold = || fs::write(&slow, "").unwrap();
+    let held = || wait_for("its thread to be opened", &|| !slow.exists());
+    hold();
+    let said = json!({"agent": h1, "text": "PERSON", "autonomy": "yolo"});
+    assert_eq!(body(&wake(&mut m.c, "m1", &said))["ok"], true);
+    held();
+    // Lowered before it took the message, and once more before its new run did.
+    hold();
+    // one-shot: a lower, joined here.
+    let (first, second) = std::thread::scope(|threads| {
+        let first = threads.spawn(|| m.lower("teammate"));
+        held();
+        let second = m.lower("intern");
+        (first.join().unwrap().1, second.1)
+    });
+    let sent = "What it was last told may not have reached it, so that was sent again.";
+    for (said, to) in [(first, "Teammate"), (second, "Intern")] {
+        let why = format!("its runtime can't drop to {to} while it works");
+        let again = format!("h1 was stopped and started again at Intern: {why}. {GOES_ON} {sent}");
+        assert_eq!(said, format!("{to}. {again}"));
+    }
+    let now = m.agent("m1").id;
+    m.ended(&now);
+    let turns = m.lines("in.txt");
+    assert_eq!(turns.iter().filter(|l| l.contains("PERSON")).count(), 1);
+    let r = m.c.ask("q", "agent.answer", json!({"agent": "m1"}));
+    assert_eq!(body(&r)["state"], "done", "{r:?}");
+}
+
+#[test]
+fn a_concierge_started_again_that_repeats_a_start_gets_the_agent_it_had() {
+    let mut m = Mac::new();
+    m.stub("codex", BUSY_CODEX);
+    let con = json!({"role": "concierge", "autonomy": "yolo", "runtime": "codex"});
+    m.start("con", con);
+    let begun = |id: &str| {
+        let taken = || !m.n.shared.lock().untaken.contains_key(id);
+        wait_for("its turn", &|| m.agent(id).session.is_some() && taken());
+    };
+    let ask = || {
+        let tools = Arc::new(super::super::NodeTools(m.n.shared.clone()));
+        call_start(&agents::Served::new(m.agent("con"), tools), "h1", "help")
+    };
+    begun("con");
+    assert_eq!(ask(), started("con-h1"));
+    begun("con-h1");
+    assert_eq!(m.lower("teammate").1.matches(GOES_ON).count(), 2);
+    assert_ne!(m.agent("con").id, "con");
+    assert_eq!(ask(), started("con-h1"));
+    assert_eq!(m.n.shared.lock().agents.saved().count(), 2);
+}
+
+#[test]
+fn every_agent_a_lower_ends_is_down_before_any_starts_again() {
+    let m = Mac::with_agents(&["h1", "h2"]);
+    // No sign-in check ends, so none has started again yet.
+    fs::write(m.bin.join("held"), "").unwrap();
+    // one-shot: a lower, joined here.
+    let said = std::thread::scope(|threads| {
+        let lower = threads.spawn(|| m.lower("apprentice"));
+        let down = |id| m.agent(id).life == Life::Stopped;
+        wait_for("both", &|| down("con-h1") && down("con-h2"));
+        fs::remove_file(m.bin.join("held")).unwrap();
+        lower.join().unwrap().1
+    });
+    assert_eq!(said.matches(GOES_ON).count(), 2, "{said}");
+}
+
+#[test]
+fn a_lower_waits_until_the_one_before_it_has_brought_its_agents_down() {
+    static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // The first lower looks at what runs, and goes on once a second one has too, or after 2 s.
+    fn looked() -> Option<Vec<super::super::tree::Proc>> {
+        let listed = super::super::tree::listed();
+        if std::thread::current().name() == Some("lower") {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(2);
+            while LOOKS.load(Ordering::SeqCst) < 2 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        listed
+    }
+    let m = &Mac::with_agents(&["h1"]);
+    m.n.shared.lock().agents.set_listing(looked);
+    // one-shot: two lowers, joined here.
+    let (first, second) = std::thread::scope(|threads| {
+        // one-shot: one lower each, by a name `looked` knows it by.
+        let named = || std::thread::Builder::new().name("lower".into());
+        let lower = |to| named().spawn_scoped(threads, move || m.lower(to)).unwrap();
+        let first = lower("apprentice");
+        wait_for("its look", &|| LOOKS.load(Ordering::SeqCst) > 0);
+        let second = lower("intern");
+        (first.join().unwrap().1, second.join().unwrap().1)
+    });
+    assert!(first.contains("h1 was stopped and started again at Intern"));
+    let set = "Intern. The agents it started were set to Intern too: h1.";
+    assert_eq!(second, set, "it ended what the first was ending");
+}
+
+#[test]
+fn an_agent_lowered_once_more_as_it_starts_again_that_cant_be_ended_fails_the_lower() {
+    let m = Mac::with_agents(&["h1"]);
+    let shared = &m.n.shared;
+    fs::write(m.bin.join("held"), "").unwrap();
+    // one-shot: a lower, joined here.
+    let said = std::thread::scope(|threads| {
+        let lower = threads.spawn(|| m.lower("apprentice"));
+        file_when_written(&m.bin.join("checking"));
+        // The node can't reach its new run until this goes.
+        let reach = shared.talks();
+        fs::remove_file(m.bin.join("held")).unwrap();
+        let runs = || m.agent("con-h1").id != "con-h1" && m.agent("con-h1").life == Life::Running;
+        wait_for("its new run", &runs);
+        let intern = crate::risk::Autonomy::Intern;
+        shared.lock().agents.set_autonomy("con", intern).unwrap();
+        shared.lock().agents.set_listing(unlisted);
+        drop(reach);
+        lower.join().unwrap()
+    });
+    assert_eq!(said.0, super::super::State::Failed, "{said:?}");
+    assert!(said.1.contains(super::super::LOWERED), "{said:?}");
+    shared.lock().agents.set_listing(super::super::tree::listed);
+    let ended = || m.agent("con-h1").life == Life::Stopped;
+    wait_for("it to be ended", &ended);
+}

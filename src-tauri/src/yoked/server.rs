@@ -135,6 +135,12 @@ pub struct Server {
     starting: HashMap<String, Option<Halt>>,
     /// The ended agents a message is waking, each with the request that does.
     waking: HashMap<String, String>,
+    /// What each run was last told, until its runtime says it began a turn on it: a lower that ends
+    /// the run before that sends it again.
+    pub(super) untaken: HashMap<String, String>,
+    /// The starts each Concierge asked for over stdio, by the id of its first run: a lower can
+    /// start it again.
+    pub(super) called: HashMap<String, super::agents::Calls>,
     /// The agents stopped while they started that the node is still ending: a message doesn't take
     /// the place of one, since ending it needs its record.
     pub(super) ending: HashSet<String>,
@@ -238,6 +244,8 @@ impl Server {
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
+            untaken: HashMap::new(),
+            called: HashMap::new(),
             ending: HashSet::new(),
             replacing: None,
             agents,
@@ -305,9 +313,19 @@ impl Server {
         self.waking.values().any(|by| by == id)
     }
 
+    /// Whether a lower is ending agent `id`, or has, to start it again.
+    pub(super) fn starts_again(&self, id: &str) -> bool {
+        (self.waking.get(id)).is_some_and(|by| by.starts_with(AGAIN))
+    }
+
+    /// Run `id` was spawned, or won't be: a further lower brings it down itself from here on.
+    pub(super) fn spawned(&mut self, id: &str) {
+        self.starting.remove(id);
+    }
+
     /// Start `id` is over, however it ended.
     pub(super) fn started(&mut self, id: &str) {
-        self.starting.remove(id);
+        self.spawned(id);
         self.went_on(id);
     }
 
@@ -813,9 +831,8 @@ impl Server {
     /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
     fn answer_of(&self, agent: &str) -> io::Result<Value> {
         let agent = self.agents.went_on_as(agent);
-        // Ended by a lower that is about to start it again.
-        let again = (self.waking.get(agent)).is_some_and(|by| by.starts_with(AGAIN));
-        let starting = again || self.starting.contains_key(agent) || self.waits(agent);
+        let starting =
+            self.starts_again(agent) || self.starting.contains_key(agent) || self.waits(agent);
         if starting || self.agents.may_still_run(agent) {
             return Ok(json!({"state": "working"}));
         }

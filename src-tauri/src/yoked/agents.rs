@@ -190,6 +190,11 @@ pub const WAS_KEPT: usize = 100;
 pub const AGAIN: &str = "again-";
 
 impl Agent {
+    /// The id of its first run, which it keeps however often it starts again.
+    pub fn first_id(&self) -> &str {
+        self.was.first().unwrap_or(&self.id)
+    }
+
     /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
     /// alone may be out of date: a node that restarted isn't told when an agent it finds still
     /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
@@ -1030,6 +1035,10 @@ pub trait Tools {
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String>;
     /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
     fn used(&self, by: &Agent, id: &str) -> Option<bool>;
+    /// The starts `by` asked for over stdio, in this run or one before a lower started it again.
+    fn called(&self, _by: &Agent) -> Calls {
+        Calls::default()
+    }
 }
 
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
@@ -1123,11 +1132,14 @@ pub struct Served {
     working: Arc<std::sync::atomic::AtomicUsize>,
     reported: Mutex<usize>,
     /// The starts asked for over stdio that are under way or whose agent is live.
-    called: Arc<Mutex<Vec<Called>>>,
+    called: Calls,
 }
 
+/// Starts asked for over stdio.
+pub type Calls = Arc<Mutex<Vec<Called>>>;
+
 /// One start asked for over stdio.
-struct Called {
+pub struct Called {
     name: String,
     prompt: String,
     /// The request id it was given.
@@ -1138,12 +1150,12 @@ struct Called {
 impl Served {
     pub fn new(agent: Agent, tools: Arc<dyn Tools + Send + Sync>) -> Arc<Served> {
         Arc::new(Served {
+            called: tools.called(&agent),
             agent: Arc::new(agent),
             tools,
             starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             working: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             reported: Mutex::new(0),
-            called: Arc::default(),
         })
     }
 
