@@ -236,7 +236,7 @@ export function dmName(p: string, member: string): string {
   const now = isGuestIn(p) ? joinedIn(p)?.channels?.names?.[member]?.trim() : undefined;
   if (now && now !== member && now !== NO_NAME) return spelled(now);
   // An invited person knows the others as the project's people, by their names now, or by those on their messages.
-  const known = project && isGuestIn(p) && projectPeople(project).find((x) => x.id === member)?.name.trim();
+  const known = project && isGuestIn(p) && projectPeople(project).find((x) => x.id === member)?.name?.trim();
   if (known) return spelled(known);
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
