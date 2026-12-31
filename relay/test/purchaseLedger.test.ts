@@ -294,6 +294,15 @@ describe("recoverable billing holds", () => {
     expect((await p.account()).problem).toBe("billing_hold");
   });
 
+  it("allows a later grant after a full refund settles without a shortfall", async () => {
+    const p = await prepared();
+    expect((await p.applyPurchase(purchase())).ok).toBe(true);
+    expect(await p.reversePurchase(refund())).toMatchObject({ ok: true, reversed_units: UNITS });
+    expect((await p.createPurchaseOrder(order(2))).ok).toBe(true);
+    expect((await p.applyPurchase(purchase(2))).ok).toBe(true);
+    expect((await p.account()).balance_units).toBe(UNITS);
+  });
+
   it("reconciles an active Memory reservation before reversing and retains recovery on provider failure", async () => {
     const p = await prepared(1, true); await p.applyPurchase(purchase());
     await p.authorizeMemory("user_test", id(30), 20);
