@@ -71,6 +71,40 @@ it("opens as a dialog, keeps its controls through a redraw and shows what change
   expect(row(dialogOverlay()!, "Tasks")!.textContent).toContain("not set up");
 });
 
+it("opens at once from Yoke's own Settings, and over any other page", () => {
+  for (const [from, after] of [["settings", "view"], ["inbox", "inbox"], ["people", "people"], ["add", "add"]]) {
+    app.state.mode = { kind: from };
+    openProjectSettings("p");
+    expect([from, app.state.mode.kind]).toEqual([from, after]);
+    expect(dialogOverlay(app.state.mode.kind === "settings"), from).not.toBeNull();
+    closeDialog();
+  }
+  app.state.mode = { kind: "view" };
+});
+
+it("keeps why Local web didn't open through a redraw, until the next press or opening", async () => {
+  const said = () => row(dialogOverlay()!, "Local web")!.querySelector("[role=status]")!.textContent;
+  openProjectSettings("p");
+  let refuse = (_: object) => {};
+  app.call.mockImplementationOnce(() => new Promise((_, no) => { refuse = no; }));
+  pressed(dialogOverlay()!, "Open Yoke").click();
+  // A redraw that changes a row, before the answer and after it.
+  app.state.beads.set("p", true);
+  expect(said()).toBe("");
+  refuse({ kind: "failed", message: "zqxv is busy" });
+  await vi.waitFor(() => expect(said()).toBe(" zqxv is busy"));
+  app.state.beads.set("p", false);
+  expect(said()).toBe(" zqxv is busy");
+  pressed(dialogOverlay()!, "Open Plow").click();
+  expect(said()).toBe("");
+  app.call.mockImplementationOnce(() => Promise.reject({ kind: "failed", message: "zqxv is busy" }));
+  pressed(dialogOverlay()!, "Open Yoke").click();
+  await vi.waitFor(() => expect(said()).toBe(" zqxv is busy"));
+  closeDialog();
+  openProjectSettings("p");
+  expect(said()).toBe("");
+});
+
 it("opens for an invited person, with their own rows and none of the host's", () => {
   app.state.joined = [{ room: "p", role: "viewer", me: "u", members: [] }];
   openProjectSettings("p");

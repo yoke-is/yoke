@@ -1,6 +1,6 @@
 // Project settings, opened from the project menu: where the project is and what it runs on, its jobs,
 // audit log and who is Accountable; for an invited person, their place in it.
-import { call, initBeads, state } from "../app";
+import { call, initBeads, render, state } from "../app";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { guestFacts } from "../guest";
@@ -12,21 +12,26 @@ import { copyButton } from "./copyButton";
 import { openAudit, openJobs, openLinear } from "./dialogs";
 import { projectAccountableHost } from "./projectAccountable";
 
-export function projectSettings(p: Project): HTMLElement {
-  return isGuestIn(p.id) ? guestFacts(p) : ownFacts(p);
+/** Why Local web didn't open, kept by the dialog so a redraw shows it again. */
+export interface LocalWebSaid { error: string }
+
+export function projectSettings(p: Project, web: LocalWebSaid = { error: "" }): HTMLElement {
+  return isGuestIn(p.id) ? guestFacts(p) : ownFacts(p, web);
 }
 
 /** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */
-function localWeb(p: Project): HTMLElement {
-  const status = h("span", { class: "error", role: "status" });
+function localWeb(p: Project, web: LocalWebSaid): HTMLElement {
+  const status = h("span", { class: "error", role: "status" }, web.error);
+  const say = (error: string) => { status.textContent = web.error = error; };
   const open = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
-    status.textContent = "";
-    void call("open_local_web", { id: p.id, plow }).catch((e) => { status.textContent = ` ${(e as UiError).message}`; });
+    say("");
+    // A redraw meanwhile may have replaced this line: draw it again.
+    void call("open_local_web", { id: p.id, plow }).catch((e) => { say(` ${(e as UiError).message}`); render(); });
   }, plow ? "link local-web-plow" : "link local-web-yoke");
   return h("span", {}, open(false), " · ", open(true), status);
 }
 
-function ownFacts(p: Project): HTMLElement {
+function ownFacts(p: Project, web: LocalWebSaid): HTMLElement {
   const beads = state.beads.get(p.id);
   const linear = p.task_tracker === "linear";
   const postgres = p.task_tracker === "postgres";
@@ -45,7 +50,7 @@ function ownFacts(p: Project): HTMLElement {
       h("dt", {}, "Environment"),
       h("dd", {}, environments[p.storage?.environment ?? "local"]),
       h("dt", {}, "Local web"),
-      h("dd", {}, localWeb(p)),
+      h("dd", {}, localWeb(p, web)),
       h("dt", {}, "Tasks"),
       h(
         "dd",

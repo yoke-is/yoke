@@ -133,7 +133,8 @@ function readBeads(onlyNew: boolean) {
     if (p.on_mac || (state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
-    if (!isGuestIn(p.id)) void readSetup(p.id);
+    // Another Mac's own chat has no row in the Inbox.
+    if (!isGuestIn(p.id) && !isRemoteAgent(p)) void readSetup(p.id);
   }
 }
 

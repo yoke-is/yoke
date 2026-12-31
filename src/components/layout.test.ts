@@ -303,6 +303,12 @@ describe("sidebar", () => {
     const { closeDialog, dialogOverlay } = await import("./dialogs");
     expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Project settings for Yoke");
     closeDialog();
+    // Yoke's own Settings hold dialogs back, so they close first.
+    app.state.mode = { kind: "settings" };
+    (await offer())!.click();
+    expect(app.state.mode).toEqual({ kind: "view" });
+    expect(dialogOverlay()).not.toBeNull();
+    closeDialog();
     app.state.joined = [{ room: "p" }] as never;
     try {
       expect(await offer()).not.toBeNull();

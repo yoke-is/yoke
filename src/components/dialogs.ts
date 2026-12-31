@@ -36,7 +36,7 @@ import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
-import { projectSettings } from "./projectSettings";
+import { projectSettings, type LocalWebSaid } from "./projectSettings";
 import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
@@ -61,7 +61,7 @@ let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
 let linearEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
-let settingsEl: { el: HTMLElement; body: HTMLElement } | null = null;
+let settingsEl: { el: HTMLElement; body: HTMLElement; web: LocalWebSaid } | null = null;
 let auditEl: HTMLElement | null = null;
 let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
@@ -123,9 +123,11 @@ export function openInstructions(project: string, cook: string, shown: string, r
   render();
 }
 
-/** Project settings: everyone's in the project, each with the rows for their role. */
+/** Project settings: everyone's in the project, each with the rows for their role. Yoke's own Settings,
+ *  which hold dialogs back, close first. */
 export function openProjectSettings(project: string) {
   noteOpener();
+  if (state.mode.kind === "settings") state.mode = { kind: "view" };
   open = { kind: "project-settings", project };
   settingsEl = null;
   invite = null;
@@ -260,10 +262,10 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
   if (open.kind === "project-settings") {
     if (!settingsEl) {
       const body = h("div", { class: "facts-box" });
-      settingsEl = { body, el: modal(`Project settings for ${p.name}`, body) };
+      settingsEl = { body, el: modal(`Project settings for ${p.name}`, body), web: { error: "" } };
     }
     // Unchanged, it stays as it is: a redraw would close its open menus.
-    const now = projectSettings(p);
+    const now = projectSettings(p, settingsEl.web);
     if (!settingsEl.body.firstElementChild?.isEqualNode(now)) settingsEl.body.replaceChildren(now);
     return settingsEl.el;
   }

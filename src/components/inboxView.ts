@@ -1,7 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, isUnreachable, projectLabel, type Project } from "../logic";
@@ -419,7 +419,8 @@ function projectsSection(f: InboxFilter): HTMLElement | null {
         if (i.settings) openProjectSettings(i.project);
       }, "inbox-item");
       row.setAttribute("title", i.settings ? `Open ${i.name}'s Project settings` : `Open ${i.name}`);
-      return h("li", {}, row);
+      // The row is gone once its dialog closes: focus goes to the project menu's button, or the folded sidebar's.
+      return h("li", {}, i.settings ? focusKeyed(row, `project-settings:${i.project}`, "project-switch", "side-toggle") : row);
     })));
 }
 

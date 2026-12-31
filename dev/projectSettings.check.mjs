@@ -69,6 +69,15 @@ for (const engine of [chromium, webkit]) {
         await host.keyboard.press('Enter');
         dialog = host.getByRole('dialog', { name: /^Project settings for / });
         await dialog.waitFor();
+        await host.keyboard.press('Escape');
+        // From Yoke's own Settings, which hold dialogs back, it opens at once and not later.
+        await host.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+        await host.locator('.settings-layout').waitFor();
+        dialog = await settings(host);
+        assert.equal(await host.locator('.settings-layout').count(), 0, `${at}: Settings close first`);
+        await host.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+        assert.ok(await host.evaluate(() => document.activeElement?.matches('.project-switch')), `${at}: focus goes back to the menu's button from Settings too`);
       }
 
       const warned = await open('beads=none&calm');
@@ -82,6 +91,9 @@ for (const engine of [chromium, webkit]) {
         await row.click();
         await warned.getByRole('dialog', { name: /^Project settings for / }).getByRole('button', { name: 'Run bd init' }).waitFor();
         await shot(warned, 'settings-not-set-up');
+        await warned.keyboard.press('Escape');
+        await warned.locator('.dialog').waitFor({ state: 'detached' });
+        assert.ok(await warned.evaluate(() => document.activeElement?.matches('.project-switch')), `${at}: focus goes to the project menu's button, as the row is gone`);
       } else await shot(warned, 'inbox');
 
       const guest = await open('mode=guest&relay=up&access=viewer');

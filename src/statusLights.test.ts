@@ -65,6 +65,17 @@ describe("status lights", () => {
     expect(looks()).toBe(before);
   });
 
+  it("doesn't ask about another Mac's own chat, which the Inbox never lists", async () => {
+    vi.useFakeTimers();
+    app.state.projects = [...app.state.projects, { id: "mac", kitchen: { host: "studio" }, remote_agent: true } as never];
+    app.call.mockReset();
+    app.call.mockImplementation((async (cmd: string) => (cmd === "has_beads" ? false : cmd === "beads_list" ? [] : busy)) as never);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY * 2);
+    const asked = new Set(app.call.mock.calls.filter(([cmd]) => cmd === "has_beads").map(([, args]) => (args as { id: string }).id));
+    expect([...asked]).toEqual(["p"]);
+  });
+
   it("doesn't put back a late answer from before the tasks were set up", async () => {
     vi.useFakeTimers();
     let late = (_: boolean) => {};
