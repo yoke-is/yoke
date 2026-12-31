@@ -7419,7 +7419,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -7445,28 +7445,26 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
-        if !view.threads.is_empty() {
-            let sent = sent_threads(&events[since..], &view.threads);
-            view.threads.retain(|root, _| sent.contains(root));
-        }
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
-        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
-            Ok(w) if from < events.len() || !view.threads.is_empty() => w.through(&view, events),
+        let mut written = match crate::channels::written(&self.store_dir, &self.room.project) {
             Ok(w) => w,
             Err(e) => {
                 eprintln!("yoke: the room waits to share the thread: what was private in its channels can't be read: {e}");
                 return Vec::new();
             }
         };
+        if !written.1.is_empty() {
+            let sent = sent_threads(&events[since..], &written.1);
+            written.1.retain(|root, _| sent.contains(root));
+        }
+        // Lines to go again are looked up the same way, with nothing new in the thread too.
+        if from < events.len() || !written.1.is_empty() || !self.room.missed.is_empty() {
+            written = written.through(&view, events);
+        }
         // Whose keys are needed: each private channel's, and those of each earlier time a line still
         // to go belongs to.
         let mut spells: BTreeMap<(String, usize), SpellReaders> = BTreeMap::new();
-        // Lines to go again are looked up the same way, with nothing new in the thread too.
-        let written = match from == events.len() && !self.room.missed.is_empty() {
-            true => written.through(&view, events),
-            false => written,
-        };
         let mut again = self.missed_now(events, &view, &written);
         again.retain(|at| ready.is_none_or(|r| r.contains(at)));
         for s in view.channels.iter().filter_map(|c| written.now(c)) {
@@ -7746,7 +7744,7 @@ impl HostRoom {
                     (keys.entry(channel.clone()).or_default()).push(key.clone());
                 }
             }
-            let mut shared = self.shared_channels(view, &member);
+            let mut shared = self.shared_channels(view, written, &member);
             if !shared.threads.is_empty() {
                 let hidden = hidden_messages(view, written, events, &member);
                 shared.threads.retain(|root, _| !hidden.contains(root));
@@ -7799,6 +7797,7 @@ impl HostRoom {
     fn shared_channels(
         &self,
         view: &crate::channels::View,
+        written: &crate::channels::Written,
         member: &str,
     ) -> crate::dm::SharedChannels {
         let channels = crate::channels::shared_with(view, member, |p| self.let_in(p));
@@ -7809,7 +7808,7 @@ impl HostRoom {
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
         crate::dm::SharedChannels {
-            threads: crate::channels::threads_shared(view, &channels),
+            threads: crate::channels::threads_shared(view, written, &channels, member),
             channels,
             names,
             placed,
@@ -8982,7 +8981,7 @@ fn hidden_messages(
 /// Which of the threads `named` hang from a message among `events`, those since sharing began, that
 /// the room is sent. A reply or a cancel there of an older message doesn't count, nor does Yoke's
 /// note that a message may not have arrived, or a post that answers a message: its thread is that message's.
-fn sent_threads(events: &[Event], named: &BTreeMap<String, String>) -> BTreeSet<String> {
+fn sent_threads<T>(events: &[Event], named: &BTreeMap<String, T>) -> BTreeSet<String> {
     (events.iter())
         .filter(|e| match e {
             Event::Sent { .. } | Event::Steered { .. } => true,
