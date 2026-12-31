@@ -82,6 +82,21 @@ out=$(YOKE_CARGO_SLOT_HELD=999999 YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>
 expect "a caller that is gone shares nothing" 1 "$(echo "$out" | grep -c 'no slot came free')"
 exec 9>&-; wait "$holder"
 expect "the held slot is given back when the caller closes it" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
+
+# Work wrapped in a cargo slot whose own builds use this script too: they share the slot, and say so.
+fresh
+printf '#!/bin/bash\nYOKE_CARGO=%q YOKE_SLOT_TIMEOUT=0 exec bash %q test one\n' "$stub" "$script" > "$tmp/wrapped"; chmod +x "$tmp/wrapped"
+out=$(YOKE_CARGO="$tmp/wrapped" bash "$script" build 2>&1)
+expect "a build started inside a cargo slot shares it" "1 0 1" \
+  "$(echo "$out" | grep -c '^args: test one') $(echo "$out" | grep -c 'no slot came free') $(echo "$out" | grep -c 'shares that one')"
+out=$(YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" bash "$slot" -- "$tmp/wrapped" 2>&1)
+expect "also when slot.sh gave out the cargo slot" "1 0" "$(echo "$out" | grep -c 'shares that one') $(echo "$out" | grep -c 'no slot came free')"
+YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" bash "$slot" --hold < "$tmp/hold-in" > "$tmp/hold-out" 2>&1 & holder=$!
+exec 9> "$tmp/hold-in"
+soon_held() { for _ in $(seq 100); do grep -q held "$tmp/hold-out" && return; sleep 0.1; done; }; soon_held
+out=$(YOKE_SLOT_DIR="$tmp/general" bash "$slot" -- "$tmp/wrapped" 2>&1)
+expect "a general slot doesn't stand in for a cargo one" "0 1" "$(echo "$out" | grep -c 'shares that one') $(echo "$out" | grep -c 'no slot came free')"
+exec 9>&-; wait "$holder"
 unset YOKE_CARGO_SLOTS
 
 # With every slot held and the disk full, fmt still runs at once.
