@@ -80,10 +80,13 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(...boardArgs(p, presentation));
 }
 
+const args = (...all: Parameters<typeof beadsBoard>) => all;
+
+/** What a project's Board and an idea's page are both made with. */
 function boardArgs(p: Project, presentation?: DetailPresentation): Parameters<typeof beadsBoard> {
   const noAgents = () => peopleOnly(p, state.status.get(p.id));
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
-  return [p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
+  return args(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
     server: () => {
       const s = onServer(p.id);
@@ -114,7 +117,7 @@ function boardArgs(p: Project, presentation?: DetailPresentation): Parameters<ty
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p)];
+  }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }
 
 const syncing = new Set<string>();
