@@ -7,6 +7,7 @@ import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
 import type { MentionMenu } from "./components/mentionMenu";
 import type { AgentIcon, Run, TextBox } from "./voice/textBox";
 import { DRAFT_REPLACED } from "./voice/draftReplaced";
+import { composing } from "./sendKey";
 import { voicePrefs } from "./voicePrefs";
 
 /** The project's @-names in the box: offered as they are typed, and drawn as pills. */
@@ -61,7 +62,11 @@ export function cardComposer(opts: {
   if (menu) {
     // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
     vc.el.addEventListener("keydown", (e) => {
-      if (e.target === text && !e.isComposing) menu.key(e);
+      if (e.target !== text) return;
+      // The key that ends an input method's word is its own, as in the chat's box: it picks nothing,
+      // and an Escape doesn't close the card.
+      if (!composing(e)) menu.key(e);
+      else if (!e.isComposing) e.stopPropagation();
     }, true);
     // A redraw around the card can blur the box and focus it again at once.
     text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && menu.hide()));

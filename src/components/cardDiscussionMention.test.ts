@@ -255,6 +255,12 @@ it("tells a screen reader which @ row is chosen in a card's box, and closes the 
     expect([row(), box.getAttribute("role"), document.getElementById(box.getAttribute("aria-controls")!)?.getAttribute("role")]).toEqual(["@Dragon", "combobox", "listbox"]);
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
     expect(row()).toBe("@drake");
+    // The keys that end an input method's word, as WebKit sends them, pick nothing and stay in the box.
+    const reached = vi.fn();
+    document.body.addEventListener("keydown", reached);
+    for (const key of ["Enter", "Escape"]) box.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true, cancelable: true }));
+    document.body.removeEventListener("keydown", reached);
+    expect([box.value, row(), reached.mock.calls.length]).toEqual(["@dra", "@drake", 0]);
     box.value = "";
     box.dispatchEvent(new Event(DRAFT_REPLACED));
     expect([box.getAttribute("role"), box.hasAttribute("aria-activedescendant")]).toEqual(["textbox", false]);
