@@ -11,6 +11,7 @@ use crate::store::{new_id, read_json, write_json, Project, Store};
 use crate::worker_deploy;
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 const FILE: &str = "key-asks.json";
@@ -160,9 +161,9 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
         taken_down: taken_down.get(&preview).copied().unwrap_or(0),
         preview,
         key: new.key,
-        from: tidy(&new.from),
-        service: tidy(&new.service),
-        why: tidy(&new.why),
+        from: tidy(&new.from, secrets::name_spans),
+        service: tidy(&new.service, secrets::strict_spans),
+        why: tidy(&new.why, secrets::strict_spans),
         at: now,
         state: State::Open,
         since: now,
@@ -259,10 +260,10 @@ fn save(store: &Store, mut all: Vec<Ask>, now: u64) -> io::Result<()> {
 }
 
 /// `text` as one line without its invisible characters, which could hide or reorder words, and with
-/// what looks like a key hidden. Such a character can split a key, or part it from the word beside
+/// what `keys` finds in it hidden. Such a character can split a key, or part it from the word beside
 /// it, so the text is read as written, and without them, whole and from each of them on, and what any
 /// reading finds is hidden at once: the word beside a key too, when the two read as one.
-fn tidy(text: &str) -> String {
+fn tidy(text: &str, keys: fn(&str) -> Vec<Range<usize>>) -> String {
     let (mut seen, mut at, mut starts) = (String::new(), Vec::new(), vec![0]);
     for c in text.chars() {
         let from = seen.len();
@@ -275,10 +276,10 @@ fn tidy(text: &str) -> String {
         }
     }
     at.push(seen.len());
-    let written = secrets::strict_spans(text).into_iter();
+    let written = keys(text).into_iter();
     let mut hide: Vec<_> = written.map(|r| at[r.start]..at[r.end]).collect();
     for from in starts {
-        let found = secrets::strict_spans(&seen[from..]).into_iter();
+        let found = keys(&seen[from..]).into_iter();
         hide.extend(found.map(|r| from + r.start..from + r.end));
     }
     let shown = secrets::marked(&seen, hide);
@@ -293,6 +294,10 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
     /// What follows the prefix of a made-up key.
     const TAIL: &str = "4eC39HqLyjWDarjtT1zdp7dc";
+
+    fn tidied(text: &str) -> String {
+        tidy(text, secrets::strict_spans)
+    }
 
     /// A Worker project `shop` on this Mac, a static one `page` and one on another Mac, `away`.
     fn setup() -> (tempfile::TempDir, Store) {
@@ -482,6 +487,9 @@ mod tests {
             &format!("AKIA{}", TAIL[..16].to_uppercase()),
             "a3f786850e387550fdab836ed7e6dc88",
             "b4Rk9TqZ2wLmX7vNcP3sYhG8jD5fKa1eU6oVi0Bz",
+            "b4Rk9TqZ2wLmX7vNcP3sYhG8",
+            &["re_", "8KjF2mPq_4vN7xWc9TbR3yHsL6dZg1Qae"].concat(),
+            &["sb_secret_", "N7kPq2VxTb9LmR4wYc8HsZ_d3Fg6JtA"].concat(),
         ] {
             let refused = ask(&s, key, NOW).unwrap_err();
             assert!(matches!(refused, Refused::Form), "{key}");
@@ -540,19 +548,19 @@ mod tests {
             format!("Use\u{E000}{key} now"),
             format!("Use {hex}\u{200B}is now"),
         ] {
-            let shown = tidy(&text);
+            let shown = tidied(&text);
             let hidden = !shown.contains("4eC39Hq") && !shown.contains("3f7868");
             assert!(hidden, "{text:?} became {shown:?}");
             assert!(shown.ends_with(" now"), "{text:?} became {shown:?}");
         }
         for short in ["sk_live_4eC39HqLyj", "rk_live_\u{200B}4eC39HqLyj"] {
-            let shown = tidy(&format!("It says \u{202E}{short} expired"));
+            let shown = tidied(&format!("It says \u{202E}{short} expired"));
             assert_eq!(shown, format!("It says {} expired", secrets::MARKER));
         }
         let words = "Payments fail: sk_live_ keys expired, see npm_package_version";
-        assert_eq!(tidy(words), words);
+        assert_eq!(tidied(words), words);
         assert_eq!(
-            tidy(" Pay\u{202E}ments\r\n fail:\u{7} é "),
+            tidied(" Pay\u{202E}ments\r\n fail:\u{7} é "),
             "Payments fail: é"
         );
         let (_d, s) = setup();
@@ -580,18 +588,47 @@ mod tests {
             for hidden in "\u{200B}\u{AD}\u{2060}\u{FEFF}\u{7}\u{202E}\u{E000}\u{34F}\u{FE0F}\u{3164}\u{2800}\u{E0100}".chars() {
                 for at in 0..=key.len() {
                     let (a, b) = key.split_at(at);
-                    let shown = tidy(&format!("It says {a}{hidden}{b} expired"));
+                    let shown = tidied(&format!("It says {a}{hidden}{b} expired"));
                     assert_eq!(shown, "It says [REDACTED SECRET] expired", "{hidden:?} at {at}");
                     // Beside words that one of them parts from the key too.
-                    let shown = tidy(&format!("Use{hidden}{a}{hidden}{b}{hidden}is it"));
+                    let shown = tidied(&format!("Use{hidden}{a}{hidden}{b}{hidden}is it"));
                     let left = (0..key.len() - 3).filter(|i| shown.contains(&key[*i..i + 4]));
                     assert_eq!(left.count(), 0, "{hidden:?} at {at}: {shown}");
                 }
             }
             // A terminal's code, whose letter is left once its escape is gone.
             let (a, b) = key.split_at(key.len() / 2);
-            let shown = tidy(&format!("It says {a}\u{1B}[K{b} expired"));
+            let shown = tidied(&format!("It says {a}\u{1B}[K{b} expired"));
             assert_eq!(shown, "It says [REDACTED SECRET] expired");
+        }
+    }
+
+    #[test]
+    fn who_asks_stays_readable_unless_it_is_a_key() {
+        let from = |text: &str| tidy(text, secrets::name_spans);
+        for name in [
+            "github-actions-workflow-maintainer",
+            "backend-payments-integration-worker-2",
+            "review-accessibility-and-keyboard-focus",
+        ] {
+            assert_eq!(from(name), name);
+            assert_eq!(from(&format!("{name}\u{200B}")), name);
+        }
+        for key in [
+            &format!("sk_live_{TAIL}"),
+            &["re_", "8KjF2mPq_4vN7xWc9TbR3yHsL6dZg1Qae"].concat(),
+            "b4Rk9TqZ2wLmX7vNcP-sYhG8jD5fKa1eU6oVi0Bz",
+            "9f86d081-884c-4d65-9a2f-eaa0c55ad015",
+            &["AKIA", "IOSFODNN7EXAMPLE"].concat(),
+        ] {
+            for at in 0..=key.len() {
+                let (a, b) = key.split_at(at);
+                for hidden in ["\u{200B}", "\u{1B}[K"] {
+                    let shown = from(&format!("{a}{hidden}{b}"));
+                    let left = (0..key.len() - 5).filter(|i| shown.contains(&key[*i..i + 6]));
+                    assert_eq!(left.count(), 0, "{hidden:?} at {at}: {shown}");
+                }
+            }
         }
     }
 
