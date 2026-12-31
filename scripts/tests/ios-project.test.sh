@@ -77,8 +77,8 @@ check "and cargo sees build.rs as changed, so it reads them" yes \
   "$([ "$apple/../../build.rs" -nt scripts/ios-project.sh ] && echo yes)"
 YOKE_EVENTS_URL=https://events.test/app fresh >/dev/null
 check "so is the address for anonymous usage" "YOKE_EVENTS_URL=https://events.test/app" "$(cat "$apple/sign-in.env")"
-check "which the TestFlight build passes on" 1 \
-  "$(grep -c '^ *YOKE_EVENTS_URL: ${{ vars.YOKE_EVENTS_URL }}$' .github/workflows/testflight.yml)"
+check "which the TestFlight build passes on, from a setting of its own, so the Mac's doesn't turn it on" 1 \
+  "$(grep -c '^ *YOKE_EVENTS_URL: ${{ vars.YOKE_IOS_EVENTS_URL }}$' .github/workflows/testflight.yml)"
 check "and the build of a pull request doesn't, so it counts nothing" 0 "$(grep -c YOKE_EVENTS_URL .github/workflows/ios.yml)"
 fresh >/dev/null
 check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
