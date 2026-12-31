@@ -166,6 +166,13 @@ it("names the changed files it found no test for", () => {
   expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
 });
 
+it("checks the self-hosted package when text rules or relay client scripts change", () => {
+  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js", "relay/scripts/package-selfhost.mjs", "relay/scripts/selfhost-local.mjs", "relay/selfhost/front.mjs"])
+    expect(picked(f).selfhost, f).toBe(true);
+  for (const f of ["relay/src/room.ts", "relay/test/room.test.ts", "src/cart.ts"])
+    expect(picked(f).selfhost, f).toBe(false);
+});
+
 describe("the browser checks a change may break", () => {
   const opens = "await page.goto(process.env.YOKE_MOCK_URL);";
   const checks: Record<string, string> = {
@@ -228,6 +235,30 @@ describe("on a real checkout", () => {
   }
   const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
   const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+
+  it("fails affected checks when the self-hosted package fails, and leaves it out under --ui", () => {
+    const dir = checkout({
+      "package.json": '{"scripts":{"test":"echo ui:"}}',
+      "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-refused; exit 7"}}',
+      "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html"]\n',
+      "scripts/slot.sh": '#!/bin/sh\nshift\nexec "$@"\n',
+    });
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html", "**/new-client.js"]\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const bad = run();
+    expect(bad.stdout).toContain("package-refused");
+    expect(bad.stdout).toContain("Failed: self-hosted server");
+    expect(bad.status).toBe(1);
+    const onlyUi = run("--ui");
+    expect(onlyUi.stdout).not.toContain("package-refused");
+    expect(onlyUi.status).toBe(0);
+    write(dir, { "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-ok"}}' });
+    const good = run();
+    expect(good.stdout).toContain("package-ok");
+    expect(good.stdout).toContain("Everything picked passed");
+    expect(good.status).toBe(0);
+  }, 60_000);
 
   it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
     const dir = checkout();
@@ -361,6 +392,39 @@ describe("on a real checkout", () => {
     expect(good.status).toBe(0);
     expect(good.stdout).toContain("\nThe UI tests picked passed; --ui runs no others");
     expect(good.stdout).not.toContain("Rust modules:");
+  }, 60_000);
+
+  it("runs only the Rust tests with --rust, only the script tests with --scripts, and both with both", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n', "src-tauri/tests/node.rs": "" });
+    const run = (args: string[], env = {}) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}", "src-tauri/src/main.rs": "fn main() { }", "src-tauri/tests/node.rs": "// new", "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "echo notary: ran" });
+    /** What a run started: the kinds of test, by what each one's stand-in prints. */
+    const ran = (stdout: string) => ["ui:", "cargo:", "slot:", "notary:"].filter((name) => stdout.includes(`\n${name} `));
+    // Neither needs the UI's or the relay's packages, which aren't installed here.
+    const rust = run(["--rust"]);
+    expect(ran(rust.stdout)).toEqual(["cargo:"]);
+    expect(rust.stdout.match(/^cargo: test --\S+/gm)).toEqual(["cargo: test --lib", "cargo: test --bins", "cargo: test --features", "cargo: test --lib"]);
+    expect(rust.stdout).toContain("\nOnly the Rust tests (--rust): the UI, script and relay tests that use them aren't looked at.\n");
+    expect(rust.stdout).not.toMatch(/UI test files:|Script tests:|Relay:/);
+    expect(rust.stdout).toContain("\nThe Rust tests picked passed; --rust runs no others");
+    expect(rust.status).toBe(0);
+    const broken = run(["--rust"], { CARGO_STATUS: "101" });
+    expect(broken.stdout).toContain("\nFailed: Rust tests, Rust binaries' tests, Rust integration tests, voice build's tests\n");
+    expect(broken.status).toBe(1);
+
+    const scripts = run(["--scripts"]);
+    expect(ran(scripts.stdout)).toEqual(["notary:"]);
+    expect(scripts.stdout).toContain("\nOnly the script tests (--scripts): the UI, Rust and relay tests that use them aren't looked at.\n");
+    expect(scripts.stdout).not.toMatch(/UI test files:|Rust modules|Rust integration|Relay:/);
+    expect(scripts.stdout).toContain("\nThe script tests picked passed; --scripts runs no others");
+    expect(scripts.status).toBe(0);
+
+    const both = run(["--rust", "--scripts"]);
+    expect(ran(both.stdout)).toEqual(["cargo:", "notary:"]);
+    expect(both.stdout).toContain("\nOnly the Rust and script tests (--rust --scripts): the UI and relay tests that use them aren't looked at.\n");
+    expect(both.stdout).toContain("\nThe Rust and script tests picked passed; --rust --scripts run no others");
+    // The command it gives to go on without the UI tests keeps to the parts asked for.
+    expect(run(["--ui", "--rust"]).stdout).toContain("npm run test:affected -- --ui --rust --anyway --base main\n");
   }, 60_000);
 
   it("doesn't take a node_modules link to a file for installed packages", () => {

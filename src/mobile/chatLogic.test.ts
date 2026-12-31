@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterCommand, chatLines, newPending, pendingLine, stillPending } from "./chatLogic";
+import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending } from "./chatLogic";
 
 const sent = (id: string, text: string, at: number, over = {}) => ({ type: "sent", id, at, text, to: "p1", label: "yoke", author: { name: "Sam", role: "host" }, ...over });
 const reply = (id: string, text: string, at: number, over = {}) => ({ type: "reply", id, at, file: `${id}.1.md`, seq: 1, is_final: true, text, ...over });
@@ -93,5 +93,23 @@ describe("a message on its way", () => {
     const p = { ...took(), text: "key sk-1" };
     expect(stillPending([p], "p1", [sent("new", "Something else", 2)])).toEqual([p]);
     expect(stillPending([p], "p1", [sent("new", "key [REDACTED SECRET]", 2)])).toEqual([]);
+  });
+});
+
+describe("the line a message link opens", () => {
+  const events = [sent("m1", "Ship it?", 1), reply("m1", "On it.", 2), sent("m2", "And the docs?", 3), reply("m1", "Shipped.", 4, { file: "m1.2.md", seq: 2 }), { type: "posted", id: "o1", at: 5, file: "a.md", text: "Merge it?" }];
+  const text = (id: string, from: unknown[] = events) => chatLines(from).find((l) => l.key === lineOf(from, id))?.text;
+
+  it("is the message's newest answer, the message when nothing answered it, or a post", () => {
+    expect(text("m1")).toBe("Shipped.");
+    expect(text("m2")).toBe("And the docs?");
+    expect(text("o1")).toBe("Merge it?");
+    // Its question is older than what the Mac sent.
+    expect(text("m1", events.slice(1))).toBe("Shipped.");
+  });
+
+  it("is none for a message this phone doesn't have", () => {
+    expect(lineOf(events, "m9")).toBeNull();
+    expect(lineOf([], "m1")).toBeNull();
   });
 });

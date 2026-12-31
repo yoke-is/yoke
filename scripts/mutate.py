@@ -15,7 +15,7 @@ was caught. Before it says so it runs the command once more on the restored file
 red there too says nothing about the mutation. It exits with the command's own status, or 2 when
 it refused to run, or 3 when the restore could not be confirmed, or 4 when every test that went
 red is red without the mutation too, or when a shell test fails without it in a line the mutated
-run didn't print, which may be the same check.
+run didn't print, which may be the same check, or when either run exited 75 (RUN_AGAIN).
 
 Unlike scripts/mutation-check.sh, which tests a patch against a fresh checkout of HEAD,
 this edits the working tree, so it mutates uncommitted work and reuses the warm build.
@@ -33,6 +33,7 @@ import time
 from urllib.parse import unquote
 
 INTERRUPT_GRACE = 2.0
+RUN_AGAIN = 75  # a run that doesn't count, whatever it printed, such as one cargo-slot.sh refused
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
@@ -61,8 +62,8 @@ CHECK_FAILED = re.compile(r"\^\n\nAssertionError \[ERR_ASSERTION\]: (.*)$", re.M
 CHECK_AT = re.compile(r"^    at .*?file://(/\S*/(dev/[^/\s]+\.check\.mjs)):(\d+):\d+", re.M)
 # Its list of the page's own errors, which a broken page fills as a build error would.
 CHECK_PAGE_ERRORS = re.compile(r"\b(?:errors|problems), \[\]")
-# The dev server's log, which check-ui.py prints after a failure: a page that reloaded under the check can fail any assert.
-CHECK_RELOADED = re.compile(r"\[vite\].*\breload")
+# A reload or a build error in the dev server's log, or a timeout the check collected, can fail any assert after it.
+CHECK_UNSOUND = re.compile(r"\[vite\].*\breload|Internal server error|Pre-transform error|Timeout \d+ms exceeded")
 
 
 def failed_assert(output):
@@ -70,13 +71,12 @@ def failed_assert(output):
     output = output.split("\nBefore (")[0]  # check-ui.py --base runs the check on the base's files after this
     failed = CHECK_FAILED.search(output)
     at = failed and CHECK_AT.search(output, failed.end())
-    if not at or CHECK_RELOADED.search(output):
+    if not at or CHECK_UNSOUND.search(output):
         return {}
     with open(unquote(at.group(1)), encoding="utf-8") as f:
         line = "".join(f.readlines()[int(at.group(3)) - 1:][:1])  # none when the mutation made this file longer
-    if CHECK_PAGE_ERRORS.search(line):
-        return {}
-    return {f"AssertionError {at.group(0)}": f"{failed.group(1)}  ({at.group(2)}:{at.group(3)})"}
+    named = {f"AssertionError {at.group(0)}": f"{failed.group(1)}  ({at.group(2)}:{at.group(3)})"}
+    return {} if CHECK_PAGE_ERRORS.search(line) else named
 
 
 def red_tests(output):
@@ -256,6 +256,9 @@ def main(argv):
     if status == 0:
         print("mutate: SURVIVED: the command passed with the mutation in place")
         return 0
+    if status == RUN_AGAIN:
+        print(f"mutate: NOT PROVEN: the command exited {status}, so this run doesn't count: see why above, then run it again")
+        return 4
     red = red_tests(output)
     if not red:
         print(f"mutate: the command failed (exit {status}) but named no failing test: a build error is not a caught mutation")
@@ -264,16 +267,15 @@ def main(argv):
     plain_status, plain_output = run(echo=False)
     if interrupted is not None:
         return 128 + interrupted
-    plain_red = red_tests(plain_output) if plain_status != 0 else {}  # a passing shell test can print a stand-in's FAIL line
+    plain_red = red_tests(plain_output) if plain_status not in (0, RUN_AGAIN) else {}  # a passing shell test can print a stand-in's FAIL line
     if plain_status != 0 and not plain_red:
-        print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
+        why = "so that run doesn't count: run it again" if plain_status == RUN_AGAIN else "and names no test"
+        print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), {why}:")
         print("\n".join(plain_output.splitlines()[-20:]))
         return 4
     a_check = any(name.startswith("AssertionError ") for name in red)
     if a_check and plain_red:
-        print("mutate: NOT PROVEN: the check fails without the mutation too, and it stops at its first failure:")
-        for line in plain_red.values():
-            print(f"  {line}")
+        print("mutate: NOT PROVEN: the check fails without the mutation too, and it stops at its first failure:", *plain_red.values(), sep="\n  ")
         return 4
     # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
     reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
