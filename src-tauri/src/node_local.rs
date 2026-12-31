@@ -803,6 +803,29 @@ pub fn start_agent(
     channel: Option<&str>,
     go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
+    let params = start_params(
+        project, name, folder, prompt, model, effort, autonomy, channel,
+    );
+    let launchctl = Path::new("/bin/launchctl");
+    let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
+    body.get("result")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+}
+
+/// What [`start_agent`] asks the node, with nothing for what isn't given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_params(
+    project: &str,
+    name: &str,
+    folder: &str,
+    prompt: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    autonomy: crate::risk::Autonomy,
+    channel: Option<&str>,
+) -> Value {
     let mut params = json!({
         "name": name,
         "project": project,
@@ -820,12 +843,7 @@ pub fn start_agent(
     if let Some(c) = channel {
         params["channel"] = c.into();
     }
-    let launchctl = Path::new("/bin/launchctl");
-    let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
-    body.get("result")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+    params
 }
 
 /// Send `agent.start` with `params` once the node runs, beside any other start it is still

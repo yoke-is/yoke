@@ -789,13 +789,13 @@ pub(crate) fn on_server(dir: &Path, project: &str) -> Result<BTreeMap<String, St
 }
 
 /// The channel agent `agent` works in, by its id on the project's server: the one private channel
-/// that holds it by name, or General when none does. None when it can't be told: more than one
-/// holds it, or the one that does isn't on the server.
+/// it can be asked in, by name or as one of every agent, or General when there is none. None when
+/// it can't be told: there are several, or the only one isn't on the server.
 pub(crate) fn of_agent(dir: &Path, project: &str, agent: &str) -> Result<Option<String>> {
     let saved = load(dir, project)?;
     let holds = |c: &&Channel| {
-        let agents = c.agents.iter().flatten();
-        c.people.is_some() && agents.into_iter().any(|a| a == agent)
+        let named = |agents: &Vec<String>| agents.iter().any(|a| a == agent);
+        c.people.is_some() && c.agents.as_ref().is_none_or(named)
     };
     let mut held = saved.channels.iter().filter(holds);
     Ok(match (held.next(), held.next()) {
@@ -2258,7 +2258,6 @@ mod tests {
             add(d.path(), "p1", name, agents, people, "Ana").unwrap().0
         };
         add("Plans", Some(&["Kit", "Moss"]), None);
-        add("People", None, Some(vec![]));
         let secret = add("Secret", Some(&["Kit", "Wren"]), Some(vec![]));
         assert_eq!(of("Moss").as_deref(), Some("general"));
         assert_eq!(of("Kit"), None, "the server doesn't have the channel yet");
@@ -2268,6 +2267,32 @@ mod tests {
         assert_eq!(of("Kit").as_deref(), Some("c-0123456789"));
         add("Other", Some(&["Wren"]), Some(vec![]));
         assert_eq!(of("Wren"), None, "two private channels hold it");
+    }
+
+    #[test]
+    fn a_private_channel_for_every_agent_holds_each_of_them() {
+        let d = tempfile::tempdir().unwrap();
+        let of = |agent: &str| of_agent(d.path(), "p1", agent).unwrap();
+        let add = |name: &str, agents: Option<Vec<String>>| {
+            let (channel, _) = add(d.path(), "p1", name, agents, Some(vec![]), "Ana").unwrap();
+            channel
+        };
+        assert_eq!(of("Moss").as_deref(), Some("general"));
+        let people = add("People", None);
+        assert_eq!(of("Moss"), None, "the server doesn't have the channel yet");
+        let mut saved = load(d.path(), "p1").unwrap();
+        (saved.on_server).insert(people.id, "c-0123456789".into());
+        save(d.path(), "p1", &saved).unwrap();
+        assert_eq!(of("Moss").as_deref(), Some("c-0123456789"));
+        add("Secret", Some(vec!["Kit".into()]));
+        assert_eq!(
+            of("Kit"),
+            None,
+            "one holds it by name, the other every agent"
+        );
+        assert_eq!(of("Moss").as_deref(), Some("c-0123456789"));
+        add("Board", None);
+        assert_eq!(of("Moss"), None, "two hold every agent");
     }
 
     #[test]

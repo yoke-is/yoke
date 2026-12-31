@@ -9865,16 +9865,30 @@ async fn guest_own_agent_start(
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let me = from_room(g.with(&id, own_actor))?;
-        let _held = g.own_agents();
-        let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        // Its channel isn't known: the project's channels are kept on its host's Mac.
-        let models = (None, None);
-        let agent = start_on_node(b, &id, &name, &folder, models, None, me, &unstopped)?;
-        from_room(g.with(&id, |r| r.worked_in()))?;
-        Ok(OwnStarted { agent, folder })
+        own_start(&g, &store::home(), &id, &folder, |folder, channel, me| {
+            let models = (None, None);
+            start_on_node(b, &id, &name, folder, models, channel, me, &unstopped)
+        })
     })
     .await
+}
+
+/// [`guest_own_agent_start`], with `start` starting the agent: given the folder, the channel it
+/// works in and who asked, it answers the agent's id.
+fn own_start(
+    g: &guest::Guest,
+    home: &std::path::Path,
+    id: &str,
+    folder: &str,
+    start: impl FnOnce(&str, Option<&str>, audit::Actor) -> R<String>,
+) -> R<OwnStarted> {
+    let me = from_room(g.with(id, own_actor))?;
+    let _held = g.own_agents();
+    let folder = from_room(g.work_in(id, home, folder))?;
+    // Its channel isn't known: the project's channels are kept on its host's Mac.
+    let agent = start(&folder, None, me)?;
+    from_room(g.with(id, |r| r.worked_in()))?;
+    Ok(OwnStarted { agent, folder })
 }
 
 /// This person's own agents on this Mac's node for joined project `id`, as [`node_agents`] lists a

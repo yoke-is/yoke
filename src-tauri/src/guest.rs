@@ -10926,6 +10926,30 @@ pub(crate) mod tests {
         assert!(g.work_in(&home, picked).is_err());
     }
 
+    /// Its output on the project's server then goes to them and the project's creator alone
+    /// (`relay/test/agentOutput.test.ts` reads one whose channel the Mac didn't say).
+    #[test]
+    fn an_owners_own_agent_starts_with_no_channel_named_as_this_mac_cant_know_it() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.j.admitted = true;
+        room.hello(true, None, Some(Owner));
+        let g = Guest::new(d.path().join("guest"));
+        g.put(room);
+        let mut asked = serde_json::Value::Null;
+        let started = crate::own_start(&g, d.path(), ROOM, "", |folder, channel, _| {
+            let level = crate::risk::Autonomy::Teammate;
+            asked = crate::node_local::start_params(
+                ROOM, "scout", folder, "work", None, None, level, channel,
+            );
+            Ok("a1".into())
+        });
+        let started = started.map_err(|e| e.message).unwrap();
+        assert_eq!(asked["folder"], started.folder.as_str());
+        assert_eq!(asked.get("channel"), None, "{asked}");
+    }
+
     #[test]
     fn an_owner_adds_their_own_agents_and_withdraw_holds_until_offered_again() {
         use crate::room::RoomRole::{Collaborator, Owner};
