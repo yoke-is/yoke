@@ -133,6 +133,8 @@
 //                       Claude login; signin=fail refuses the sign-in on the other as a login it has
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
+//   repair=start|permissions|sign_in|install_claude|update_yoke  Fix with Claude asks for that press,
+//                       about the local project's agents
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
 //                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
@@ -514,6 +516,10 @@ const unreachable = params.has("unreachable");
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
 let mockStart = params.get("start");
+/** `?repair=`: what Fix with Claude asks the person for. */
+const askedRepair = params.get("repair");
+let mockRepair: object | null = !askedRepair ? null
+  : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -2871,6 +2877,12 @@ mockIPC(async (cmd, args) => {
       mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
       return { state: "up", attempt: "a1" };
     }
+    case "repair_asks":
+      return mockRepair ? [mockRepair] : [];
+    case "repair_answer":
+      ((window as unknown as { __repairAnswers?: unknown[] }).__repairAnswers ??= []).push([a.id, a.yes]);
+      mockRepair = null;
+      return true;
     case "hand_out_work":
       await new Promise((r) => setTimeout(r, 300));
       mockRestart = null;
