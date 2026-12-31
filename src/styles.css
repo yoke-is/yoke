@@ -1927,23 +1927,30 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .shipped-hint { color: var(--muted); font-size: 12px; }
 /* The sentence has a line of its own, so a double-click on Public can't land on Make public. */
-.ask-public { flex: 1; display: grid; gap: 8px; color: var(--ink); }
-.ask-public p { margin: 0; }
-.ask-public .row { display: flex; gap: 6px; }
+:is(.ask-public, .ask-link) { flex: 1; display: grid; gap: 8px; color: var(--ink); }
+:is(.ask-public, .ask-link) p { margin: 0; }
+:is(.ask-public, .ask-link) .row { display: flex; gap: 6px; }
 .shipped-foot:has(.ask-public) .shipped-by { display: none; }
-.shipped-people { display: grid; gap: 8px; margin: 0 0 16px; }
+.shipped-people { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 16px; }
 .shipped-people ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .shipped-people li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .shipped-people li span { min-width: 0; overflow-wrap: anywhere; }
-.shipped-people p { margin: 0; }
+.shipped-people p { margin: 0; overflow-wrap: anywhere; }
+.shipped-people li.shipped-shared { display: grid; gap: 6px; }
+.shipped-shared ul { padding-left: 12px; }
+/* Under the name, so a double-click on Remove can't land on its answer. */
+.shipped-shared li:has(.ask-link) { flex-wrap: wrap; }
+.ask-link { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+.shipped-kind { justify-self: start; flex-wrap: wrap; }
 .shipped-people button.link { flex: none; padding: 0; }
 .shipped-people button.link:disabled { color: var(--muted); }
 .shipped-people .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .shipped-members { display: flex; align-items: center; gap: 6px; }
 .shipped-way { display: inline-flex; align-items: center; gap: 6px; }
-.shipped-add { display: grid; gap: 6px; }
+.shipped-add { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .shipped-add .row { flex-wrap: nowrap; justify-content: space-between; }
-.shipped-add input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
+.shipped-add .row:has(input) { flex-wrap: wrap; }
+.shipped-add input { flex: 1 1 100px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
 /* ARCI letters in chat ([A] [R] [C] [I]): a small square per role, before an @mention. The
