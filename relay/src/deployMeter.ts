@@ -385,7 +385,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return this.ctx.storage.get<Meter>("meter");
   }
 
-  private async charge(meter: Meter, now: number): Promise<boolean> {
+  private async charge(meter: Meter, now: number): Promise<"paid" | "insufficient_credits" | "billing_hold"> {
     const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
     const period = meter.period + 1;
     const result = await account.debit({
@@ -394,24 +394,27 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       feature: "deploy_pack",
     });
     if (!result.ok) {
-      if (result.error === "insufficient_credits") return false;
+      if (result.error === "insufficient_credits" || result.error === "billing_hold") return result.error;
       throw new Error(`deploy charge refused: ${result.error}`);
     }
     meter.period = period;
     meter.paid_until = now + DEPLOY_PERIOD_MS;
-    return true;
+    return "paid";
   }
 
   /** Before an upload: a preview inside a paid period deploys again for free; otherwise the next
    * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. Once paid
    * the preview counts as live and its renewal is armed before the upload starts, so no upload
    * can leave a site up without one. Answers the state before, for `uploadFailed`. */
-  async beforeDeploy(user: string, project: string, name: string, now = Date.now(), room?: string): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" | "not_project_owner" }> {
+  async beforeDeploy(user: string, project: string, name: string, now = Date.now(), room?: string): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" | "billing_hold" | "not_project_owner" }> {
     if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(user, user)) return { ok: false, error: "not_project_owner" };
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
-      if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
+      if (meter.paid_until <= now) {
+        const charged = await this.charge(meter, now);
+        if (charged !== "paid") return { ok: false as const, error: charged };
+      }
       // A new preview starts permissioned and open to nobody else, whatever one taken down here allowed.
       if (was === "none" || was === "down") { await this.ctx.storage.delete("access"); await this.clearAccess(); }
       meter.state = "live";
@@ -506,9 +509,14 @@ export class DeployMeter extends DurableObject<MeterEnv> {
           await this.wakeForData(true);
           return;
         }
-        if (await this.charge(meter, now)) {
+        const charged = await this.charge(meter, now);
+        if (charged === "paid") {
           await this.ctx.storage.put("meter", meter);
           await this.wakeFor(meter.paid_until);
+          return;
+        }
+        if (charged === "billing_hold") {
+          await this.wakeFor(now + RENEW_RETRY_MS);
           return;
         }
         const namespace = await this.namespaceConfig();
