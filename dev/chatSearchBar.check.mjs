@@ -46,7 +46,8 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
         for (let x = Math.ceil(r.left) + 1; x < r.right - 1; x++) if (!b.contains(document.elementFromPoint(x, r.top + r.height / 2))) missed.push(x);
         const controls = [b, ...[...bar.children].slice([...bar.children].indexOf(b) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
         const gaps = controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
-        return { fits: bar.scrollWidth <= bar.clientWidth, height: r.height, tabs: tabs.height, missed: missed.length, gaps, x: r.width - 2, y: r.height / 2 };
+        // Locator click positions start at the padding box, inside the border.
+        return { fits: bar.scrollWidth <= bar.clientWidth, height: r.height, tabs: tabs.height, missed: missed.length, gaps, x: b.clientWidth - 2, y: b.clientHeight / 2 };
       });
       assert.ok(fits.fits && fits.height === fits.tabs && fits.missed === 0, `${engine} ${name}: whole search fits and takes a press: ${JSON.stringify(fits)}`);
       assert.ok(fits.gaps.every((gap) => gap >= 0 && gap <= 14), `${engine} ${name}: right-end controls stay together`);
