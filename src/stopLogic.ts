@@ -1,3 +1,5 @@
+import { isKitchenText } from "./kitchenWords";
+
 /** One project kitchen, as the stop left it. */
 export interface KitchenStop {
   host: string;
@@ -71,7 +73,9 @@ export function afterResume(s: StopState, now = Date.now()): string[] {
  *  imac". */
 function plainFailure(line: string): string {
   const m = /^(.* on (.+?)): can't reach /.exec(line);
-  return m ? `${m[1]}: Yoke couldn't reach ${m[2]}` : line;
+  if (m) return `${m[1]}: Yoke couldn't reach ${m[2]}`;
+  const named = /^(.*? on [^\s:]+): /.exec(line);
+  return named && isKitchenText(line) ? `${named[1]}: its agents couldn't start again` : line;
 }
 
 /** When a saved failure happened, by the local calendar: "today at 3:06 PM", "yesterday at
@@ -103,7 +107,7 @@ export function nodeUnconfirmed(s: StopState): string | null {
 /** One kitchen's line on the bar. */
 export function kitchenLine(k: KitchenStop): string {
   const where = k.host === "local" ? k.name : `${k.name} on ${k.host}`;
-  const why = k.problem ? ` (${k.problem})` : "";
+  const why = k.problem && !isKitchenText(k.problem) ? ` (${k.problem})` : "";
   switch (k.result) {
     case "pending":
       return `${where}: stopping…`;
@@ -120,7 +124,7 @@ export function kitchenLine(k: KitchenStop): string {
  *  none has been checked yet (after a saved stop Yoke couldn't read, or one from before). Null
  *  while a check runs or once one has. */
 export function kitchensUnchecked(s: StopState): string | null {
-  if (s.kitchens_problem) return `Agents may still run: ${s.kitchens_problem}`;
+  if (s.kitchens_problem) return `Agents may still run: ${isKitchenText(s.kitchens_problem) ? "Yoke couldn't check every project" : s.kitchens_problem}`;
   if (s.settled === false || s.checked !== false) return null;
   return "Agents may still run: their swarms haven't been stopped yet.";
 }

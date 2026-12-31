@@ -363,6 +363,39 @@ describe("on a real checkout", () => {
     expect(good.stdout).not.toContain("Rust modules:");
   }, 60_000);
 
+  it("runs only the Rust tests with --rust, only the script tests with --scripts, and both with both", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n', "src-tauri/tests/node.rs": "" });
+    const run = (args: string[], env = {}) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}", "src-tauri/src/main.rs": "fn main() { }", "src-tauri/tests/node.rs": "// new", "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "echo notary: ran" });
+    /** What a run started: the kinds of test, by what each one's stand-in prints. */
+    const ran = (stdout: string) => ["ui:", "cargo:", "slot:", "notary:"].filter((name) => stdout.includes(`\n${name} `));
+    // Neither needs the UI's or the relay's packages, which aren't installed here.
+    const rust = run(["--rust"]);
+    expect(ran(rust.stdout)).toEqual(["cargo:"]);
+    expect(rust.stdout.match(/^cargo: test --\S+/gm)).toEqual(["cargo: test --lib", "cargo: test --bins", "cargo: test --features", "cargo: test --lib"]);
+    expect(rust.stdout).toContain("\nOnly the Rust tests (--rust): the UI, script and relay tests that use them aren't looked at.\n");
+    expect(rust.stdout).not.toMatch(/UI test files:|Script tests:|Relay:/);
+    expect(rust.stdout).toContain("\nThe Rust tests picked passed; --rust runs no others");
+    expect(rust.status).toBe(0);
+    const broken = run(["--rust"], { CARGO_STATUS: "101" });
+    expect(broken.stdout).toContain("\nFailed: Rust tests, Rust binaries' tests, Rust integration tests, voice build's tests\n");
+    expect(broken.status).toBe(1);
+
+    const scripts = run(["--scripts"]);
+    expect(ran(scripts.stdout)).toEqual(["notary:"]);
+    expect(scripts.stdout).toContain("\nOnly the script tests (--scripts): the UI, Rust and relay tests that use them aren't looked at.\n");
+    expect(scripts.stdout).not.toMatch(/UI test files:|Rust modules|Rust integration|Relay:/);
+    expect(scripts.stdout).toContain("\nThe script tests picked passed; --scripts runs no others");
+    expect(scripts.status).toBe(0);
+
+    const both = run(["--rust", "--scripts"]);
+    expect(ran(both.stdout)).toEqual(["cargo:", "notary:"]);
+    expect(both.stdout).toContain("\nOnly the Rust and script tests (--rust --scripts): the UI and relay tests that use them aren't looked at.\n");
+    expect(both.stdout).toContain("\nThe Rust and script tests picked passed; --rust --scripts run no others");
+    // The command it gives to go on without the UI tests keeps to the parts asked for.
+    expect(run(["--ui", "--rust"]).stdout).toContain("npm run test:affected -- --ui --rust --anyway --base main\n");
+  }, 60_000);
+
   it("doesn't take a node_modules link to a file for installed packages", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
