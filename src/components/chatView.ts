@@ -128,7 +128,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryCard, libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
+import { deliveryDetail, deliveryUnconfirmed, FROM_LIST, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -2365,7 +2365,8 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
   for (const e of events) {
     // This line is written once the ask has gone, with when that began: an interrupt made meanwhile is
     // already read, and came after it.
-    if (e.type === "asked_again" && e.id === t.id && e.at > stopped) stopped = 0;
+    // One the waiting list sent without a ticket may never have reached its agent.
+    if (e.type === "asked_again" && e.id === t.id && e.at > stopped && !(e.retry === FROM_LIST && !e.ticket)) stopped = 0;
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
     if (e.type === "interrupted") stopped = Math.max(stopped, e.at);
     // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.

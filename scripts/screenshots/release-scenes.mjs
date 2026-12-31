@@ -379,7 +379,7 @@ export const SCENES = {
     query: 'needs=3',
     steps: [
       { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
-      { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
+      { text: 'Each task that needs you is listed here. Click one to open it beside the Inbox.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
@@ -1613,7 +1613,7 @@ export const SCENES = {
     query: 'hands&needs=2',
     steps: [
       { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
-      { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
+      { text: 'Tasks that need you, in all your projects. Click one to open it beside the Inbox.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -2975,7 +2975,7 @@ export const SCENES = {
     query: 'signedin=1&silent=1&update=none',
     steps: [
       { text: 'What this thread is about, named by the agent that answered.', at: '.thread-panel .thread-name h3' },
-      { text: 'In your own project, press the pencil to change it.', at: '.thread-panel .thread-rename' },
+      { text: 'In your own project, point at the name and press its pencil to change it.', at: '.thread-panel .thread-rename' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2988,7 +2988,8 @@ export const SCENES = {
         answer('plans', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
       ], 'plans');
       const panel = await openReplies(page, 'open day on Saturday');
-      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).waitFor();
+      // Its pencil shows only while the name is pointed at.
+      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).hover();
       await settled(page, '.thread-panel .thread-name h3');
       return { selector: '.window', pad: 0 };
     },
