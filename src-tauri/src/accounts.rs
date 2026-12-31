@@ -27,10 +27,13 @@ const TRUST_LOG: &str = "account-trust.jsonl";
 /// Each time an account takes, renews or stops using a one-year token, one JSON line each. Never
 /// the token.
 const TOKEN_LOG: &str = "account-tokens.jsonl";
-/// [`TOKEN_LOG`]'s actions for a first token about to be saved, an account about to be removed, and
-/// a token no account had, now surely gone.
+/// [`TOKEN_LOG`]'s actions for a first token about to be saved, one whose account is saved, an
+/// account about to be removed, a removal that couldn't be saved, and a token no account had, now
+/// surely gone.
 const SAVE_STARTED: &str = "save token started";
+const IN_USE: &str = "token in use";
 const REMOVE: &str = "remove token";
+const REMOVE_FAILED: &str = "remove token failed";
 const DELETED: &str = "token deleted";
 /// A login still pending after this long was abandoned (or finished where Yoke can't see it).
 const PENDING_SECS: i64 = 15 * 60;
@@ -1491,8 +1494,9 @@ pub(crate) fn add_with_token(
 ) -> io::Result<Account> {
     write_token_log(store, id, label, SAVE_STARTED)?;
     let added = save().and_then(|()| add());
-    if added.is_err() {
-        delete(id);
+    match added {
+        Ok(_) => log_token(store, id, label, IN_USE),
+        Err(_) => delete(id),
     }
     added
 }
@@ -1504,10 +1508,11 @@ pub(crate) fn token_used(store: &Store, kitchen_root: &Path, id: &str) -> bool {
         || crate::account_launch::token_routed(store, kitchen_root, id)
 }
 
-/// Finish what a quit or a crash cut off: each token Yoke logged that nothing uses is deleted, and
-/// first the agents' routes to it when its account was being removed. `delete` says whether the
-/// token is gone; if not, the next start tries again. No sign-in may be saving a token meanwhile:
-/// [`crate::account_signin::drop_leftover_tokens`].
+/// Finish what a quit or a crash cut off: a token that nothing uses is deleted when the log says
+/// its account was removed or its first save never finished, and before it a removed account's
+/// agent routes. An account only missing from the accounts file, which can be lost or an older
+/// copy, keeps its token. `delete` says whether the token is gone; if not, the next start tries
+/// again. No sign-in may be saving a token meanwhile: [`crate::account_signin::drop_leftover_tokens`].
 pub(crate) fn drop_leftover_tokens(
     store: &Store,
     kitchen_root: &Path,
@@ -1518,22 +1523,32 @@ pub(crate) fn drop_leftover_tokens(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         log => log?,
     };
-    let mut last = std::collections::BTreeMap::new();
+    let mut cut_off = std::collections::BTreeMap::new();
     for line in log.lines() {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         if let (Some(id), Some(action)) = (v["account"].as_str(), v["action"].as_str()) {
-            let label = v["label"].as_str().unwrap_or_default();
-            last.insert(id.to_string(), (action.to_string(), label.to_string()));
+            let label = v["label"].as_str().unwrap_or_default().to_string();
+            match action {
+                SAVE_STARTED => cut_off.insert(id.to_string(), (false, label)),
+                REMOVE => cut_off.insert(id.to_string(), (true, label)),
+                _ => cut_off.remove(id),
+            };
         }
     }
     let accounts = saved(store)?;
-    for (id, (action, label)) in last {
-        if action == REMOVE && !accounts.iter().any(|x| x.id == id) {
+    for (id, (removed, label)) in cut_off {
+        let account = accounts.iter().find(|x| x.id == id);
+        if account.is_some_and(|x| x.keychain) {
+            // Cut off between the log and the accounts file: said now, in case that file is lost.
+            log_token(store, &id, &label, IN_USE);
+            continue;
+        }
+        if removed && account.is_none() {
             launch::forget_launcher(store, |argv| launch::on_token(argv, &id))
                 .and_then(|()| launch::remove_kitchen_account(kitchen_root, &id))
                 .unwrap_or_else(|e| eprintln!("accounts: removing {id}'s agent routes: {e}"));
         }
-        if action != DELETED && !token_used(store, kitchen_root, &id) && delete(&id) {
+        if !token_used(store, kitchen_root, &id) && delete(&id) {
             log_token(store, &id, &label, DELETED);
         }
     }
@@ -1751,7 +1766,12 @@ pub(crate) fn remove_in(
     if a.pending.as_deref() == Some(id) {
         a.clear_pending();
     }
-    write_json(&store.dir().join(FILE), &a)?;
+    if let Err(e) = write_json(&store.dir().join(FILE), &a) {
+        if let Some(acc) = gone.filter(|x| x.keychain) {
+            log_token(store, id, &acc.label, REMOVE_FAILED);
+        }
+        return Err(e);
+    }
     drop(_g);
     // With the record gone no sign-in can begin to save a token for it. This waits for one that
     // already has, so what it saved is there to delete below.
@@ -1769,15 +1789,6 @@ pub(crate) fn remove_in(
             eprintln!("accounts: removing {id} from kitchen.json: {e}");
         }
         if acc.keychain {
-            if token_used(store, kitchen_root, id) {
-                return Err(io::Error::other(format!(
-                    "Yoke removed {} but kept its token in the Keychain, because an agent may \
-                     still be set to run on it in {}. Once none is, Yoke deletes the token the \
-                     next time it starts.",
-                    acc.label,
-                    kitchen_root.join("kitchen.json").display()
-                )));
-            }
             delete_token(id);
         }
     }

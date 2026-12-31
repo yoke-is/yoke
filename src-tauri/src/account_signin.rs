@@ -1035,20 +1035,13 @@ mod tests {
                 Ok(())
             };
             let dir = self.t.path().join(id);
+            let (dir, s) = (dir.to_str().unwrap(), &self.store);
             let add = || {
                 add()?;
-                accounts::add_signed_in(
-                    &self.store,
-                    id,
-                    "claude",
-                    id,
-                    dir.to_str().unwrap(),
-                    None,
-                    true,
-                )
+                accounts::add_signed_in(s, id, "claude", id, dir, None, true)
             };
             let delete = |id: &str| self.delete(id);
-            let _ = accounts::add_with_token(&self.store, id, id, save, add, delete);
+            let _ = accounts::add_with_token(s, id, id, save, add, delete);
         }
         fn start(&self) {
             drop_leftover_tokens(&self.store, &self.root, |id| {
@@ -1056,7 +1049,6 @@ mod tests {
                 true
             });
         }
-
         fn kitchen(&self) -> String {
             std::fs::read_to_string(self.root.join("kitchen.json")).unwrap()
         }
@@ -1111,12 +1103,10 @@ mod tests {
         assert_eq!(r.held(), ["01w", "01x"]);
         r.sign_in("01f", || refuse(&r, "01f"));
         assert_eq!(r.held(), ["01w", "01x"]);
-        // Under a person's own name for it in kitchen.json, which a removal leaves alone.
+        // A removal cut off, with an agent on the token under a person's own name for it.
         let own = r.kitchen().replace("\"01w\": {", "\"mine\": {");
         std::fs::write(r.root.join("kitchen.json"), own).unwrap();
-        let removed = accounts::remove_in(&r.store, "01w", &r.root, |id| r.delete(id));
-        let said = removed.unwrap_err().to_string();
-        assert!(said.contains("removed 01w but kept its token"), "{said}");
+        accounts::remove_in(&r.store, "01w", &r.root, |_| {}).unwrap();
         r.start();
         assert_eq!(r.held(), ["01w", "01x"]);
         // Once no agent is set to run on it, the next start deletes it.
@@ -1162,6 +1152,59 @@ mod tests {
             r.start();
             assert_eq!(r.held(), ["01x"]);
             assert!(!r.kitchen().contains("01w"));
+        }
+    }
+
+    #[test]
+    fn a_start_keeps_the_token_of_every_account_nobody_removed_when_the_accounts_file_is_lost() {
+        use std::os::unix::fs::PermissionsExt;
+        // What happened before the file was lost, and the log line a cut-off left out.
+        for (step, unlogged) in [
+            ("signed in", None),
+            ("signed in", Some("token in use")),
+            ("renewal cut off", Some("\"renew token\"")),
+            ("removal not saved", None),
+            ("removal not saved", Some("remove token failed")),
+        ] {
+            for lost in ["missing", "made anew", "older copy"] {
+                let r = Rig::new();
+                let (dir, file) = (r.store.dir(), r.store.dir().join("accounts.json"));
+                let older = std::fs::read(&file).unwrap();
+                // `01w` and `01f` have agents set to run on them; `01new` has none.
+                for id in ["01w", "01f"] {
+                    r.take(id);
+                    r.sign_in(id, || Ok(()));
+                }
+                r.sign_in_new("01new", || Ok(()));
+                if step == "removal not saved" {
+                    let mode = |m| std::fs::set_permissions(dir, PermissionsExt::from_mode(m));
+                    mode(0o500).unwrap();
+                    let remove = |id| accounts::remove_in(&r.store, id, &r.root, |_| {});
+                    let ends = ["01w", "01new"].map(remove);
+                    mode(0o700).unwrap();
+                    assert!(ends.iter().all(|e| e.is_err()));
+                }
+                if let Some(line) = unlogged {
+                    let log = dir.join("account-tokens.jsonl");
+                    let text = std::fs::read_to_string(&log).unwrap();
+                    let left: Vec<&str> = text.lines().filter(|l| !l.contains(line)).collect();
+                    assert!(left.len() < text.lines().count(), "{text}");
+                    std::fs::write(&log, left.join("\n") + "\n").unwrap();
+                    if step != "renewal cut off" {
+                        r.start();
+                    }
+                }
+                std::fs::remove_file(&file).unwrap();
+                if lost == "made anew" {
+                    accounts::list_with(&r.store, &[], |_| None, 0, r.t.path()).unwrap();
+                } else if lost == "older copy" {
+                    std::fs::write(&file, &older).unwrap();
+                }
+                r.start();
+                let kept = ["01f", "01new", "01w", "01x"];
+                assert_eq!(r.held(), kept, "{step}, {unlogged:?}, {lost}");
+                assert!(r.kitchen().contains("\"01w\": {"), "{step}, {lost}");
+            }
         }
     }
 
