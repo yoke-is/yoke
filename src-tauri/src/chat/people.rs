@@ -789,6 +789,7 @@ mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         use crate::room::Sous;
         assert!(sous.without_agents());
@@ -852,6 +853,7 @@ mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         assert!(!sous.without_agents());
         assert!(sous.send_to_people("late", None, &guest(), None).is_err());

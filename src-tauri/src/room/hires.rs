@@ -538,6 +538,7 @@ exec "$d/ssh-rig" "$@" < "$in"
             tickets: Default::default(),
             read: Default::default(),
             shared: Some(std::sync::Arc::clone(&bridge)),
+            halted: None,
         };
         let asked = || -> Vec<String> {
             let log = std::fs::read_to_string(d.join("kitchen.log")).unwrap_or_default();

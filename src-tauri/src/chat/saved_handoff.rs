@@ -702,6 +702,7 @@ impl<'a> Reach<'a> {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         with(&mut Desk {
             dir: self.bridge.store().dir(),

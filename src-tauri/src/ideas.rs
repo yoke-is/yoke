@@ -487,6 +487,7 @@ mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let lists = || {
             [
