@@ -83,6 +83,7 @@ import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
+import { watchRepairs } from "./components/repairDialog";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -535,6 +536,7 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchRepairs();
   watchChannels();
   watchThreads();
   const person = loadPerson();

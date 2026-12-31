@@ -569,8 +569,12 @@ describe("a project waiting to let this person in", () => {
   it("says the chat is loading once they are let in, until the project's first word", async () => {
     expect(await said({ admitted: true })).toBe("Loading the chat…");
     expect(await said({ admitted: true, host_online: false })).toBeNull();
-    app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
-    expect(await said({ admitted: true })).toBeNull();
+    for (const word of [{ kitchen_id: "k", agents: [] }, { kind: "agents_closed", message: "This project's agents aren't running right now.", owner_agents: [] }]) {
+      app.state.status.set("r", word as never);
+      expect(await said({ admitted: true })).toBeNull();
+    }
+    app.state.status.set("r", { kind: "not_ready", message: "Not yet." } as never);
+    expect(await said({ admitted: true })).toBe("Loading the chat…");
   });
 });
 
@@ -1847,9 +1851,9 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.selected = "r";
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
   });
-  // Only location: the file's localStorage stand-in stays.
-  const realLocation = window.location;
-  afterEach(() => void vi.stubGlobal("location", realLocation));
+  // The file's localStorage stand-in stays.
+  const { location: realLocation, sessionStorage: realSession } = window;
+  afterEach(() => void vi.stubGlobal("location", realLocation).stubGlobal("sessionStorage", realSession));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
   it("says that the agents they started for it here were stopped", async () => {
@@ -1913,6 +1917,35 @@ describe("a guest the host shut out leaves on their own", () => {
     await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  it("in the web app, tells them once in each tab that was in the project, however late, and in no other", async () => {
+    platform.browser = true;
+    const tabs = [new Map<string, string>(), new Map<string, string>()];
+    let tab = tabs[0], type = "reload";
+    vi.stubGlobal("sessionStorage", { getItem: (k: string) => tab.get(k) ?? null, setItem: (k: string, v: string) => void tab.set(k, v), removeItem: (k: string) => void tab.delete(k) });
+    const entries = vi.spyOn(performance, "getEntriesByType").mockImplementation(() => [{ type }] as never);
+    const opened = () => (vi.resetModules(), import("./guest"));
+    for (tab of tabs) {
+      app.state.joined = [view({ removed: true, revoked: true, host: { name: "DROdio" } })];
+      reload.mockReset();
+      (await opened()).watchGuest();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    }
+    app.state.joined = [];
+    const told = async (which: Map<string, string>, how = "reload") => {
+      [tab, type] = [which, how];
+      (await opened()).tellShutOut();
+      const said = toasts();
+      await toastOver();
+      return said;
+    };
+    const NOTE = ["DROdio removed you from Hooli."];
+    expect(await told(new Map(tabs[0]), "navigate"), "a copied or restored tab").toEqual([]);
+    expect(await told(new Map()), "a tab opened later").toEqual([]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([NOTE, NOTE]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([[], []]);
+    entries.mockRestore();
   });
 
   const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };

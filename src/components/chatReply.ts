@@ -1,12 +1,12 @@
 import type { ChatEvent } from "../thread";
 import { read } from "../messageReads";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
+import { sourceAnchor, sourceAt, sourceDeleted, sourceImage, sourceWords } from "../replySources";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl, ThreadIcon } from "./icons";
 import { msgMenu, type MessageMenuDelete, type MessageMenuMove } from "./msgMenu";
-import { replyQuote } from "./replyQuote";
+import { deletedQuote, replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
 
 /** Callbacks keep the message controls usable in every project's thread. */
@@ -38,12 +38,14 @@ export function replyActions(
   return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove, move)];
 }
 
-/** Persisted quotes remain readable even when their source has left the loaded history. */
+/** Persisted quotes remain readable even when their source has left the loaded history, but not once
+ *  it was deleted. */
 export function quotedContext(context: string, thread: ReplyThread): HTMLElement {
   const card = decodeCardChat(context);
   if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
+  if (read(() => sourceDeleted(thread.events(), ref))) return deletedQuote(ref);
   const anchor = () => sourceAnchor(thread.events(), ref);
   const show = () => {
     const at = anchor();

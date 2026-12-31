@@ -484,7 +484,7 @@ describe("the Channels panel", () => {
       const list = panel.channelsPanel(s, [], new Set(), [], people);
       document.body.replaceChildren(list, ...[panel.channelSettingsPanel(s)].filter((x) => x !== null));
     };
-    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, moved: true });
+    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, moved: true, ...(only ? { unsure: ["c-0"] } : {}) });
     const click = (q: string) => {
       document.querySelector<HTMLElement>(q)!.click();
       drawWith();
@@ -497,6 +497,7 @@ describe("the Channels panel", () => {
     click('.channel-row[data-channel="c-0"]');
     click(".channel-settings");
     expect(note()).not.toContain("can't be opened to everyone again");
+    expect(document.querySelector(".channel-unsure")).toBeNull();
     click(".channel-access-private");
     expect(note()).toContain("can't be opened to everyone again");
     document.querySelector<HTMLInputElement>(".channel-person")!.click();
@@ -506,6 +507,7 @@ describe("the Channels panel", () => {
     drawWith();
     click(".channel-settings");
     expect(document.querySelector(".channel-people-undo")).toBeNull();
+    expect(document.querySelector(".channel-unsure")!.textContent).toContain("Yoke can't tell who some earlier messages here were for");
     expect(document.querySelector<HTMLButtonElement>(".channel-access-public")!.disabled).toBe(true);
     panel.dropChannelSettings();
   });

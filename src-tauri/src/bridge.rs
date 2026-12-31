@@ -309,12 +309,18 @@ fn refused_before_queueing(detail: &str) -> bool {
 }
 
 /// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
-/// such as a connection that closed, can come after the command ran.
+/// such as a connection that closed, can come after the command ran. So can a bare "Permission
+/// denied" from that Mac's own shell or tools: ssh's line ends with the sign-ins it tried, as in
+/// `(publickey,password).`
 fn never_connected(said: &str) -> bool {
+    let refused = |line: &str| {
+        let line = line.trim_end().strip_suffix(").");
+        line.and_then(|l| l.rsplit_once(": Permission denied ("))
+            .is_some_and(|(_, ways)| ways.chars().all(|c| matches!(c, 'a'..='z' | '-' | ',')))
+    };
     [
         "connect to host",
         "Could not resolve hostname",
-        "Permission denied",
         "Too many authentication failures",
         "Host key",
         HOST_KEY_UNCONFIRMED,
@@ -323,6 +329,7 @@ fn never_connected(said: &str) -> bool {
     ]
     .iter()
     .any(|words| said.contains(words))
+        || said.lines().any(refused)
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -6299,8 +6306,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     /// A rig for a Mac away from home: `mini` and `mini.local` don't resolve, while the Mac is
     /// online on the tailnet as `mini.tail1.ts.net`. That address answers only to ssh checking
     /// it under the host key name in `known` (the name this Mac saved the Mini's key under), and
-    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out,
-    /// `ts-drops` cuts the connection once the command has run there, and `home` makes
+    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out, or fail
+    /// in the words it holds, `ts-drops` cuts the connection once the command has run there and
+    /// said what that file holds, and `home` makes
     /// `mini.local` answer again. `tailnet` is the status Tailscale reports.
     fn tailnet_rig(known: &str, tailnet: Option<&str>) -> Rig {
         use std::os::unix::fs::PermissionsExt;
@@ -6325,6 +6333,7 @@ case "$name" in
     if [ ! -f {root}/home ]; then echo "ssh: Could not resolve hostname $name: nodename nor servname provided, or not known" >&2; exit 255; fi
     [ "${{alias:-$name}}" = "$(cat {root}/known)" ] || {{ echo 'Host key verification failed.' >&2; exit 255; }} ;;
   mini.tail1.ts.net)
+    if [ -s {root}/ts-down ]; then cat {root}/ts-down >&2; exit 255; fi
     if [ -f {root}/ts-down ]; then echo "ssh: connect to host $name port 22: Operation timed out" >&2; exit 255; fi
     if [ -f {root}/impostor ]; then echo 'Host key verification failed.' >&2; exit 255; fi
     [ "${{alias:-$name}}" = "$(cat {root}/known)" ] || {{ echo 'Host key verification failed.' >&2; exit 255; }} ;;
@@ -6332,7 +6341,7 @@ case "$name" in
 esac
 export HOME={root} ZDOTDIR={root} SHELL=/bin/sh
 if [ "$name" = mini.tail1.ts.net ] && [ -f {root}/ts-drops ]; then
-  /bin/sh -s; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255
+  /bin/sh -s; cat {root}/ts-drops >&2; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255
 fi
 exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
@@ -6492,22 +6501,57 @@ exec /bin/sh -s
 
     #[test]
     fn a_ticket_cut_off_at_the_tailnet_address_is_not_sent_again_and_may_have_gone() {
-        for home in [true, false] {
+        for (home, said) in [
+            (true, ""),
+            (false, ""),
+            (true, "/etc/zprofile:3: Permission denied\n"),
+            (true, "log: Permission denied (os error 13).\n"),
+            (true, "rsync: open failed: Permission denied (13)\n"),
+        ] {
             let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
             let project = rig.project("mini", "chef", "/work/chef");
             rig.bridge.status(&project).unwrap();
-            let at = |file: &str| fs::write(rig.dir.path().join(file), "").unwrap();
-            at("ts-drops");
+            let at = |file: &str, said: &str| fs::write(rig.dir.path().join(file), said).unwrap();
+            at("ts-drops", said);
             match home {
-                true => at("home"),
+                true => at("home", ""),
                 false => rig.bridge.set_tailscale(Vec::new()),
             }
             let sent = rig.bridge.send_desk_prompt(&project, "desk", "m1", "Hi");
             assert!(matches!(sent, Err(BridgeError::Unconfirmed(_))), "{sent:?}");
             let tickets = rig.calls().iter().filter(|c| c[0] == "ticket").count();
-            assert_eq!(tickets, 1, "home: {home}");
+            assert_eq!(tickets, 1, "home: {home}, {said}");
             // The next call starts from the Mac's name again.
             assert_eq!(rig.bridge.status(&project).is_ok(), home);
+        }
+    }
+
+    #[test]
+    fn a_tailnet_address_that_never_let_ssh_in_falls_back_to_the_mac_s_name() {
+        for said in [
+            "",
+            "mini.tail1.ts.net: Permission denied (publickey,password).\n",
+        ] {
+            for ticket in [true, false] {
+                let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+                let project = rig.project("mini", "chef", "/work/chef");
+                rig.bridge.status(&project).unwrap();
+                fs::write(rig.dir.path().join("ts-down"), said).unwrap();
+                fs::write(rig.dir.path().join("home"), "").unwrap();
+                let before = dialled(&rig).len();
+                if ticket {
+                    let sent = rig.bridge.send_desk_prompt(&project, "desk", "m1", "Hi");
+                    assert!(sent.is_ok(), "{said}: {sent:?}");
+                    let tickets = rig.calls().iter().filter(|c| c[0] == "ticket").count();
+                    assert_eq!(tickets, 1, "{said}");
+                } else {
+                    let read = rig.bridge.run_script("mini", "true");
+                    assert!(read.is_ok(), "{said}: {read:?}");
+                }
+                let tried = &dialled(&rig)[before..];
+                assert_eq!(tried[0].0, "mini.tail1.ts.net");
+                assert_eq!(tried.last().unwrap().0, "mini.local");
+            }
         }
     }
 

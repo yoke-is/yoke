@@ -47,6 +47,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
+import { sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -358,6 +359,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
   const conciergeModel = conciergeModelSection(call);
+  const sharing = sharingSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const codex = codexElsewhere(call, ownProjects, () => state.status);
@@ -839,6 +841,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       keepImprovingSection(),
       autonomySection,
       conciergeModel,
+      sharing,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
