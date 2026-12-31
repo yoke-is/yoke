@@ -45,7 +45,7 @@ try {
   assert.ok(!(await page.content()).includes('not-a-real-password'), 'the password is nowhere on the page');
   await setup.screenshot({ path: `${out}/contact-3-checked.png` });
 
-  for (const [why, says] of [['proxied', 'through another machine'], ['not_own_key', 'shared list'], ['lists_apart', 'check together'], ['known_hosts_command', 'KnownHostsCommand'], ['cant_check', 'read /etc/ssh/ssh_known_hosts,']]) {
+  for (const [why, says] of [['proxied', 'through another machine'], ['not_own_key', 'shared list'], ['lists_apart', 'check together'], ['known_hosts_command', 'KnownHostsCommand'], ['keys_unread', 'every key'], ['cant_check', 'read /etc/ssh/ssh_known_hosts,'], ['folder', '/etc/ssh/ssh_known_hosts is a folder']]) {
     const other = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
     other.on('pageerror', (e) => errors.push(e.message));
     await other.goto(`${process.env.YOKE_MOCK_URL}?worker-new-mac&worker-no-password=${why}&worker-one-mac&update=none`);

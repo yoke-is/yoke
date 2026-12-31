@@ -21,8 +21,9 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
+import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
@@ -35,7 +36,7 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
-import { answersAgent } from "../chat";
+import { answersAgent, answersFindings } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -51,6 +52,7 @@ import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choo
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { pointBoxTo } from "./activeOption";
 import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
@@ -235,6 +237,8 @@ interface Built {
   text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
+  /** Shows + while the project on screen may link others; null in the web app. */
+  plus: ((p: Project) => void) | null;
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
   ref: HTMLElement;
   /** Holds what's attached to the shown project's next message, inside the message box. */
@@ -326,22 +330,23 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
-/** Files, pastes and task mentions not already going out can be sent without words. */
-function canSendEmpty(id: string | undefined): boolean {
+/** Files, pastes and task mentions not already going out can be sent without words. `placed` leaves
+ *  out a sketch whose channel nobody knows. */
+function canSendEmpty(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
     || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x) && !(placed && isUnplaced(x)));
 }
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
- *  way carries isn't the next one's. */
-function carries(id: string | undefined): boolean {
+ *  way carries isn't the next one's. `placed` is canSendEmpty's. */
+function carries(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return canSendEmpty(id)
+  return canSendEmpty(id, placed)
     || (refs.has(id) && refs.get(id) !== g?.about)
     || (!!reply && reply !== g?.reply);
 }
@@ -374,12 +379,13 @@ onOpened((id) => {
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
- *  empty, and the channel on screen for anything that came without saying. */
+ *  empty, and the channel on screen for anything that came without saying. A sketch whose channel
+ *  nobody knows, alone in the box, is noted nowhere: Send asks about it wherever the chat is. */
 function noteBox() {
   const p = current;
   if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
   if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
-  else if (!isWritten(p.id)) wroteIn(p.id);
+  else if (!isWritten(p.id) && (built.text.value.trim() || carries(p.id, true))) wroteIn(p.id);
 }
 
 /** What the box's place asks when the channel on screen, or the one written for, is gone. */
@@ -423,6 +429,7 @@ export function composer(p: Project, place = ""): HTMLElement {
   shownPlace = place;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
+  built.plus?.(p);
   showRef(built);
   built.vc.refresh();
   if (!current) take(built, p, landing(p.id, place));
@@ -633,10 +640,10 @@ function label(b: Built, p: Project) {
   // its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
-  // be refused.
+  // Words that answer an agent and name none can go to the Concierge instead, or be refused: an
+  // invited person's, or anyone's to a researcher's findings.
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
-  const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
+  const name = (guest ? answersAgent : answersFindings)(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
   b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
@@ -967,6 +974,7 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  const plus = attach.length ? plusMenu(attach[0]) : null;
   const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
@@ -1185,7 +1193,7 @@ function build(): Built {
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
-  const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
+  const list = h("div", { class: "mentions", id: "mention-menu", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
   emoji.attach(text, box);
   let rows: MenuRow[] = [];
@@ -1204,6 +1212,7 @@ function build(): Built {
     opened = new Set();
     openAt = -1;
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   }
   /** What a row is, so a redraw keeps the highlight on it. */
   function rowKey(row: MenuRow | undefined): string | undefined {
@@ -1263,7 +1272,12 @@ function build(): Built {
   }
   function markChoice() {
     const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options.forEach((li, i) => {
+      // Its place and what it is, so another row in that place is another one to a screen reader.
+      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
+      li.setAttribute("aria-selected", String(i === selected));
+    });
+    pointBoxTo(text, list, options[selected]);
     options[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
@@ -1308,6 +1322,8 @@ function build(): Built {
   }
 
   text.addEventListener("input", () => suggest());
+  // Sent or replaced with the box still focused: the @ the menu was for is gone.
+  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   text.addEventListener("input", (e) => {
     const now = text.value;
     const p = current;
@@ -1429,6 +1445,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, plus, ref, strip, pasted, attachNote, sketch };
   return b;
 }

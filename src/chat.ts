@@ -35,6 +35,7 @@ import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, le
 import { forgetList, keepList } from "./beadLists";
 import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
+import { tookFrontText, tookHandoffs, type FrontText } from "./frontLine";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, haveChannels, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
@@ -394,6 +395,7 @@ export async function loadThreads(projects: Project[]) {
           // thread again; a joined room's thread (and an older backend) comes without one.
           const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
           const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got)) tookHandoffs(p.id, got.handoffs);
           if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
@@ -543,16 +545,25 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
-/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+/** Whether `context` quotes a researcher's findings on what `p`'s Concierge handed it. */
+export function answersFindings(p: Project, context: string | undefined): boolean {
+  const source = decodeReply(context)?.source;
+  return !!source && (chat.threads.get(p.id) ?? []).some((e) => e.type === "reply" && !!e.from && source === `reply|${e.id}|${e.file}`);
+}
+
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered or found. */
 export function answersAgent(p: Project, context: string | undefined): boolean {
   const reply = decodeReply(context);
-  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+  return !!reply?.source.startsWith("reply|") && (!!threadTurns(p.id).find((t) => t.id === reply.id)?.cook || answersFindings(p, context));
 }
+
+/** `p`'s Concierge by name, where the channel on screen reaches it. */
+const conciergeHere = (p: Project): string[] => (onServer(p.id) || limitedChannel(p.id) ? [] : [conciergeName(p)]);
 
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
- * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too when an invited person's words answer an agent, or
+ * anyone's a researcher's findings, and go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -566,7 +577,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
     // Nor does one to the Concierge from a channel that doesn't hold it.
-    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
+    return g.kind === "kitchen" && answersAgent(p, context) ? conciergeHere(p) : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
@@ -576,7 +587,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if ("bare" in sent) return [];
   const recipients = sent.to;
   const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return answersFindings(p, context) ? conciergeHere(p) : [];
   return recipients.map((t) => t.label);
 }
 
@@ -1203,13 +1214,11 @@ async function readSaved(id: string) {
       const got = await call<Polled>("chat_history", { id, cursor: true, ...(sent ? { since: sent.cursor } : {}) });
       await placeArrivals(id, got.events);
       if (!chat.threads.has(id)) return;
+      const moved = tookHandoffs(id, got.handoffs);
       const { copy } = takeLines(id, sent, got);
-      if (copy) {
-        if (showCopy(id, copy)) render(new Arrival(id, true));
-      } else if (got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) {
-        // Another read moved the cursor on while this one ran, though not as far: read on from there.
-        savedMeanwhile.add(id);
-      }
+      if ((copy && showCopy(id, copy)) || moved) render(new Arrival(id, true));
+      // Another read moved the cursor on while this one ran, though not as far: read on from there.
+      if (!copy && got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) savedMeanwhile.add(id);
     } while (savedMeanwhile.has(id));
   } catch (e) {
     console.warn("couldn't read a thread's new lines; the next poll does", e);
@@ -1223,6 +1232,9 @@ async function readSaved(id: string) {
  *  shows anything this misses. */
 export function watchThreads() {
   void listen<string>("thread-changed", ({ payload }) => void readSaved(payload));
+  void listen<FrontText>("front-line-text", ({ payload }) => {
+    if (tookFrontText(payload)) render(new Arrival(payload.thread, true));
+  });
 }
 
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
@@ -1250,7 +1262,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
-    let errorsChanged = activityChanged;
+    let errorsChanged = tookHandoffs(id, polled.handoffs) || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);

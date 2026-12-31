@@ -1593,12 +1593,24 @@ impl Read<'_> {
 
 /// One look at the project for the room, without the room locked.
 fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
+    look_for(room, sous, snapshots, stop, SHRINK_FOR)
+}
+
+/// `look`, with `shrink_for` to make pictures smaller in.
+pub(crate) fn look_for(
+    room: &Mutex<HostRoom>,
+    sous: &dyn Sous,
+    snapshots: bool,
+    stop: &AtomicBool,
+    shrink_for: Duration,
+) -> Gathered {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
-    let deadline = Instant::now() + SHRINK_FOR;
-    // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+    let deadline = Instant::now() + shrink_for;
+    // Their own statements: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
-    found.shrink(from, &|| {
+    let again = (found.events()).map_or_else(Default::default, |e| lock().going_again(e));
+    found.shrink(from, &again, &|| {
         stop.load(Ordering::Relaxed) || Instant::now() >= deadline
     });
     found
@@ -1919,6 +1931,8 @@ fn session(
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
+    // When the last thing the relay is asked to answer was sent, counting sleep.
+    let mut asked = crate::yoked::work::clock();
     let mut ws = match connect(url) {
         Ok(ws) => ws,
         Err(e) => return (false, Err(e)),
@@ -2010,6 +2024,7 @@ fn session(
         }
         if pinged.elapsed() >= PING_EVERY && out.ping() {
             pinged = Instant::now();
+            asked = crate::yoked::work::clock();
             if let Err(e) = ws.send(Message::Ping(Vec::new())) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -2035,7 +2050,11 @@ fn session(
                             thread.next(false);
                             tasks.next(false);
                             // Its seq marks where the backlog of what came while away ends.
-                            lock().on_frame(f, sous, members);
+                            {
+                                let mut h = lock();
+                                h.on_frame(f, sous, members);
+                                h.confirm(asked);
+                            }
                             // Announce at once, before the member list is read.
                             beat.sent(Instant::now());
                             if let Err(e) = ws.send(presence()) {
@@ -2085,7 +2104,10 @@ fn session(
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
-                    Message::Pong(_) => out.pong(),
+                    Message::Pong(_) => {
+                        out.pong();
+                        lock().confirm(asked);
+                    }
                     Message::Close(c) => {
                         if c.as_ref()
                             .is_some_and(|c| u16::from(c.code) == CLOSE_DELETED)
@@ -4714,6 +4736,67 @@ mod tests {
             );
             relay.join().unwrap()
         })
+    }
+
+    #[test]
+    fn an_invited_owner_counts_from_the_relays_greeting_and_again_from_each_ping_it_answers() {
+        use crate::room::{is_admitted_owner, tests::FakeMembers, RoomRole};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let mut members: FakeMembers = sam();
+        members.0[0].role = RoomRole::Owner;
+        h.room.members = members.0.clone();
+        let id = h.room.members[0].id.clone();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut at = h.room.clone();
+        at.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&at);
+        let project = h.room.project.clone();
+        let owner = || is_admitted_owner(d.path(), &project, &id);
+        h.confirm(0);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let within = |secs| {
+            let until = Instant::now() + Duration::from_secs(secs);
+            while !owner() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            owner()
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = r#"{"v":1,"type":"hello","member":"host","role":"host","admitted":true,"seq":0}"#;
+                ws.send(Message::text(hello)).unwrap();
+                // Reading answers the host's pings.
+                while ws.read().is_ok() {}
+            });
+            let asked = s.spawn(|| {
+                let greeted = within(10);
+                room.lock().unwrap().confirm(0);
+                let old = owner();
+                let answered = within(PING_EVERY.as_secs() + 10);
+                stop.store(true, Ordering::Relaxed);
+                (greeted, old, answered)
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &members,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            assert_eq!(asked.join().unwrap(), (true, false, true));
+        });
     }
 
     #[test]

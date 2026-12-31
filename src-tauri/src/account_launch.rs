@@ -22,6 +22,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 /// The Keychain service every account token is filed under.
 pub const SERVICE: &str = "is.yoke.app.claude-account";
@@ -308,22 +309,61 @@ pub fn set_kitchen_codex(
     if !codex_login_usable(logins, Path::new(&acc.dir)) {
         return Err(bad(format!("Sign in to {} again to use it", acc.label)));
     }
+    let _g = kitchen_json();
     put_kitchen_account(root, &acc.id, json!({ "codex_home": acc.dir }))
 }
 
-/// Register a Claude account's launcher, and the folder containing its conversation files, if it
-/// overrides Kitchen's default.
+/// Held across each load-change-save of `kitchen.json`, from before its values are read, so a save
+/// of older ones can't undo a newer one. Taken before [`Store::lock`], never while holding it.
+fn kitchen_json() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Register a Claude account's launcher, whose token it holds if it holds one, and the folder
+/// containing its conversation files, if it overrides Kitchen's default.
 pub fn set_kitchen_account(
+    store: &Store,
     root: &Path,
     acc: &crate::accounts::Account,
     launcher: &[String],
 ) -> io::Result<()> {
-    let want = if !acc.keychain || acc.keeps_folder {
+    let _g = kitchen_json();
+    let mut want = if !acc.keychain || acc.keeps_folder {
         json!({ "launcher": launcher, "config_dir": acc.dir })
     } else {
         json!({ "launcher": launcher })
     };
+    if acc.keychain {
+        want["identity"] = crate::accounts::token_identity(store, acc)?.into();
+    }
     put_kitchen_account(root, &acc.id, want)
+}
+
+/// Bring the identity in `acc`'s entry up to date, if it has one that runs on the account's token,
+/// and leave the rest of the entry as it is. The entry can still run on the token when the saved
+/// account doesn't: Stop using token passes over a file it can't read.
+pub fn set_kitchen_identity(
+    store: &Store,
+    root: &Path,
+    acc: &crate::accounts::Account,
+) -> io::Result<()> {
+    let _g = kitchen_json();
+    let path = root.join("kitchen.json");
+    let mut v: Value = read_json(&path)?.unwrap_or_default();
+    let entry = v.get_mut("accounts").and_then(|a| a.get_mut(&acc.id));
+    let Some(entry) = entry.filter(|e| {
+        let launcher = e["launcher"].as_array();
+        launcher.is_some_and(|l| l.windows(2).any(|w| w[0] == SERVICE && w[1] == acc.id))
+    }) else {
+        return Ok(());
+    };
+    let identity = crate::accounts::token_identity(store, acc)?;
+    if entry["identity"] != identity {
+        entry["identity"] = identity.into();
+        write_private(&path, &v)?;
+    }
+    Ok(())
 }
 
 /// Set the account `id` in the global `kitchen.json`, which is private.
@@ -375,6 +415,7 @@ fn write_private(path: &Path, v: &Value) -> io::Result<()> {
 
 /// Take account `id` out of the global `kitchen.json`, if it is there.
 pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
+    let _g = kitchen_json();
     let path = root.join("kitchen.json");
     let Some(mut v) = read_json::<Value>(&path)? else {
         return Ok(());
@@ -689,7 +730,7 @@ mod tests {
                 "01dir".into(),
             ]
         );
-        set_kitchen_account(t.path(), &acc, &argv).unwrap();
+        set_kitchen_account(&s, t.path(), &acc, &argv).unwrap();
         let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
         assert_eq!(kj["accounts"]["01dir"]["config_dir"], "/acc/work");
         assert_eq!(kitchen_accounts(&s, t.path()).len(), 0, "not saved yet");
@@ -699,7 +740,7 @@ mod tests {
             launcher_of(&s, &acc),
             launcher_argv(&launcher_path(&s), "01dir")
         );
-        set_kitchen_account(t.path(), &acc, &launcher_of(&s, &acc)).unwrap();
+        set_kitchen_account(&s, t.path(), &acc, &launcher_of(&s, &acc)).unwrap();
         let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
         assert!(kj["accounts"]["01dir"].get("config_dir").is_none());
     }
@@ -728,7 +769,7 @@ mod tests {
 
     #[test]
     fn kitchen_json_gains_the_account_keeps_the_rest_and_stays_private() {
-        let t = tempfile::tempdir().unwrap();
+        let (t, s) = store();
         let path = t.path().join("kitchen.json");
         std::fs::write(
             &path,
@@ -740,7 +781,7 @@ mod tests {
             "id": "01abc", "provider": "claude", "label": "Work", "dir": "", "keychain": true
         }))
         .unwrap();
-        set_kitchen_account(t.path(), &acc, &argv).unwrap();
+        set_kitchen_account(&s, t.path(), &acc, &argv).unwrap();
         let v: Value = read_json(&path).unwrap().unwrap();
         assert_eq!(v["cooks"]["codex"]["env"]["A"], "1");
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
