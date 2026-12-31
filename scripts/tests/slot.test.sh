@@ -135,6 +135,12 @@ waits p3; for i in 1 2 3 4; do waits p1 YOKE_SLOT_URGENT=1; done
 idle; wait
 expect "with urgent jobs still waiting, every third slot goes to the oldest waiter" "p1 p1 p3 p1 p1" "$(paste -sd' ' - < "$tmp/order$n")"
 
+fresh
+for i in 1 2; do YOKE_SLOT_URGENT=1 YOKE_SLOTS=1 bash "$slot" -- true; done
+busy; waits p3; waits p1 YOKE_SLOT_URGENT=1
+idle; wait
+expect "urgent jobs that passed nobody don't use up a later one's turn" "p1 p3" "$(paste -sd' ' - < "$tmp/order$n")"
+
 for sig in TERM KILL; do
   fresh; busy; : > "$tmp/err"
   YOKE_SLOTS=1 YOKE_SLOT_RETRY=2 bash "$slot" -- true 2> "$tmp/err" & older=$!
