@@ -8,7 +8,7 @@ use crate::redact::is_invisible;
 use crate::secrets;
 use crate::site_deploy::{self, project_of};
 use crate::store::{new_id, read_json, write_json, Project, Store};
-use crate::worker_deploy;
+use crate::{limit_move, worker_deploy};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::ops::Range;
@@ -63,6 +63,9 @@ pub struct Ask {
     pub since: u64,
     /// How many times its product had been taken down by then: once more ends it.
     taken_down: usize,
+    /// How many times its key was saved, so a deploy that sent an earlier one doesn't end it.
+    #[serde(default)]
+    saves: usize,
     /// The state the agent was last told of.
     #[serde(default)]
     told: Option<State>,
@@ -167,6 +170,7 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
         at: now,
         state: State::Open,
         since: now,
+        saves: 0,
         told: None,
     };
     all.push(ask.clone());
@@ -189,17 +193,66 @@ pub fn current(store: &Store, project: &str, now: u64) -> io::Result<Vec<Ask>> {
 /// Move ask `id` on from `from` to `to`. False, and nothing changes, when it isn't in `from` any
 /// more or has ended.
 pub fn settle(store: &Store, id: &str, from: State, to: State, now: u64) -> io::Result<bool> {
+    advance(store, now, |a| {
+        (a.id == id && a.state == from).then_some(to)
+    })
+}
+
+/// Bring each ask that hasn't ended into the state `to` gives for it. Whether there was one.
+fn advance(store: &Store, now: u64, to: impl Fn(&mut Ask) -> Option<State>) -> io::Result<bool> {
     let _changing = changing();
-    let mut all = load(store)?;
-    let Some(ask) = all.iter_mut().find(|a| a.id == id && a.state == from) else {
-        return Ok(false);
-    };
-    if !waiting(store, ask, now)? {
-        return Ok(false);
+    let (mut all, mut moved) = (load(store)?, false);
+    for ask in &mut all {
+        let Some(to) = to(ask) else { continue };
+        if waiting(store, ask, now)? {
+            moved = true;
+            if ask.state != to {
+                (ask.state, ask.since) = (to, now);
+            }
+        }
     }
-    (ask.state, ask.since) = (to, now);
-    save(store, all, now)?;
-    Ok(true)
+    if moved {
+        save(store, all, now)?;
+    }
+    Ok(moved)
+}
+
+/// Preview `preview`'s key `key` was saved or, with `removed`, deleted. Whether its ask was marked.
+/// `worker_keys` calls this under its own lock, so nothing here may wait for that one.
+pub fn key_changed(store: &Store, preview: &str, key: &str, removed: bool) -> bool {
+    let marked = advance(store, time(), |a| {
+        if a.preview != preview || a.key != key || (removed && a.state == State::Open) {
+            return None;
+        }
+        a.saves += usize::from(!removed);
+        Some(if removed {
+            State::Removed
+        } else {
+            State::Saved
+        })
+    });
+    marked.unwrap_or_else(|_| {
+        eprintln!("yoke: a key was changed, but the ask for it couldn't be marked");
+        false
+    })
+}
+
+/// A deploy of `preview` is up with the keys `names`. Its asks for them are Sent, as long as they
+/// are still as in `listed`, from before the deploy read the keys.
+pub fn sent(store: &Store, preview: &str, listed: &[Ask], names: &[String]) {
+    let marked = advance(store, time(), |a| {
+        let same = |l: &Ask| l.id == a.id && l.saves == a.saves;
+        let sent = a.preview == preview && a.state == State::Saved && names.contains(&a.key);
+        (sent && listed.iter().any(same)).then_some(State::Sent)
+    });
+    if marked.is_err() {
+        eprintln!("yoke: a deploy sent a key, but the ask for it couldn't be marked");
+    }
+}
+
+/// Now, as asks keep it.
+pub fn time() -> u64 {
+    limit_move::now_secs() as u64
 }
 
 /// Delete the asks of a project Yoke no longer has, and a file set aside, which may hold some.
@@ -606,8 +659,16 @@ mod tests {
     #[test]
     fn who_asks_stays_readable_unless_it_is_a_key() {
         let from = |text: &str| tidy(text, secrets::name_spans);
+        // An ask keeps the name as it is read here.
+        let long = "github-actions-workflow-maintainer";
+        let (_d, s) = setup();
+        let new = New {
+            from: long.into(),
+            ..new("shop", "A", None)
+        };
+        assert_eq!(add(&s, new, NOW).unwrap().from, long);
         for name in [
-            "github-actions-workflow-maintainer",
+            long,
             "backend-payments-integration-worker-2",
             "review-accessibility-and-keyboard-focus",
         ] {

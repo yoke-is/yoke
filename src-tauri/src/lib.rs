@@ -2659,8 +2659,11 @@ fn deploy_preview(
     // taken down meanwhile. `send` asks about Stop again.
     let p = b.store().get_project(&p.id).map_err(removed)?;
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
+    // Listed before the keys are read: one saved from here on waits for the next deploy.
+    let asks = key_asks::current(b.store(), &p.id, key_asks::time()).unwrap_or_default();
     // Read only now, so a key removed or replaced during the build isn't sent as it was.
     let ready = ready.and_then(|ready| ready.with_keys(&seen));
+    let key_names = ready.as_ref().map_or_else(|_| vec![], |r| r.key_names());
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
@@ -2675,6 +2678,9 @@ fn deploy_preview(
         }
     };
     let outcome = site_deploy::without_keys(&seen, outcome);
+    if matches!(outcome, site_deploy::Outcome::Deployed { .. }) {
+        key_asks::sent(b.store(), &id, &asks, &key_names);
+    }
     let who = site_deploy::Who {
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
@@ -15220,6 +15226,317 @@ mod tests {
             crate::worker_keys::set(store, id, "API_KEY", "sk_new_0987654321", None).unwrap();
         });
         assert!(sent[0].contains("sk_new_0987654321") && !sent[0].contains("sk_test_"));
+    }
+
+    /// A Worker project on a stand-in relay, whose agents have asked for keys.
+    struct AskedDeploy {
+        rig: crate::bridge::tests::Rig,
+        folder: tempfile::TempDir,
+        stop: std::sync::Arc<crate::stop::Stop>,
+        id: String,
+    }
+
+    const UP: (&str, &str) = ("200 OK", r#"{"url":"https://a.example"}"#);
+    const MADE_UP_KEY: &str = "zqxv_made_up_key_1";
+
+    impl AskedDeploy {
+        /// With an ask for API_KEY, not answered.
+        fn new() -> Self {
+            use crate::site_deploy::tests as deploys;
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+            let folder = deploys::worker_project(deploys::WORKER_CONFIG, deploys::BUILDS);
+            let at = folder.path().to_string_lossy().to_string();
+            let id = rig.project(crate::store::LOCAL, "chef", &at).id;
+            let stop = std::sync::Arc::new(stop);
+            let it = Self {
+                rig,
+                folder,
+                stop,
+                id,
+            };
+            it.ask("API_KEY", None, crate::key_asks::time());
+            it
+        }
+
+        /// `new`, with the key saved under Keys.
+        fn saved() -> Self {
+            let it = Self::new();
+            it.set(&it.id, "API_KEY", MADE_UP_KEY);
+            assert_eq!(it.states(), ["API_KEY saved"]);
+            it
+        }
+
+        fn store(&self) -> crate::store::Store {
+            crate::store::Store::new(self.rig.bridge.store().dir().to_owned())
+        }
+
+        fn ask(&self, key: &str, app: Option<&str>, at: u64) -> crate::key_asks::Ask {
+            let new = crate::key_asks::New {
+                project: self.id.clone(),
+                from: "Fern".into(),
+                key: key.into(),
+                app: app.map(Into::into),
+                service: "Stripe".into(),
+                why: "It expired".into(),
+            };
+            crate::key_asks::add(&self.store(), new, at).unwrap()
+        }
+
+        fn set(&self, preview: &str, key: &str, value: &str) {
+            crate::worker_keys::set(&self.store(), preview, key, value, None).unwrap();
+        }
+
+        fn remove(&self, key: &str) {
+            crate::worker_keys::remove(&self.store(), &self.id, key, None).unwrap();
+        }
+
+        /// The project's product Admin, up, with a config of its own.
+        fn admin(&self) -> String {
+            use crate::site_deploy::{log_by, Named, Outcome, Who};
+            let folder = self.folder.path().join("admin");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("wrangler.toml"), "main = \"a.js\"").unwrap();
+            let up = Outcome::Deployed {
+                url: "https://admin.example".into(),
+                skipped: vec![],
+            };
+            let who = Who {
+                product: Some(Named {
+                    name: "Admin".into(),
+                    folder: "admin".into(),
+                }),
+                ..Who::default()
+            };
+            let id = format!("{}.ad", self.id);
+            log_by(&self.store(), &id, "deploy", &up, 1, &who);
+            id
+        }
+
+        /// Deploys, with `meanwhile` run as the relay gets each request, by its number: 0 is before
+        /// the build, and 1 is the upload. What was logged, and what the relay was sent.
+        fn deploy(
+            &self,
+            answers: Vec<(&'static str, &'static str)>,
+            meanwhile: impl Fn(usize) + Send + 'static,
+        ) -> (super::R<crate::site_deploy::Entry>, Vec<String>) {
+            use crate::site_deploy::{tests as deploys, DeployAccount, Who};
+            let (relay, seen) = deploys::relay_holding(answers, meanwhile);
+            let source = std::sync::Arc::new(|_: &str| Ok(deploys::token_for("user_a", 1)));
+            let account = DeployAccount::asking(source, || None);
+            let (bridge, who) = (&self.rig.bridge, Who::default());
+            let done = super::deploy_preview(
+                bridge,
+                &self.stop,
+                &relay,
+                &account,
+                &self.id,
+                who,
+                |_, _| {},
+            );
+            let sent = seen.lock().unwrap().iter().map(|r| r.1.clone()).collect();
+            (done, sent)
+        }
+
+        fn deploys(&self) -> crate::site_deploy::Entry {
+            let takes_keys = crate::site_deploy::tests::TAKES_KEYS;
+            let entry = self.deploy(vec![takes_keys, UP], |_| {}).0.unwrap();
+            assert!(entry.ok, "{entry:?}");
+            entry
+        }
+
+        fn kept(&self) -> Vec<serde_json::Value> {
+            let file = self.store().dir().join("key-asks.json");
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+        }
+
+        /// Each ask as "KEY state", oldest first.
+        fn states(&self) -> Vec<String> {
+            let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+            let asks = self.kept().into_iter();
+            asks.map(|a| format!("{} {}", text(&a["key"]), text(&a["state"])))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_deploy_that_sends_a_key_answers_its_ask_and_no_other() {
+        let it = AskedDeploy::saved();
+        let admin = it.admin();
+        it.ask("API_KEY", Some("Admin"), crate::key_asks::time());
+        it.set(&admin, "API_KEY", MADE_UP_KEY);
+        // Its old key goes with the deploy, which doesn't answer the ask for a new one.
+        it.set(&it.id, "OTHER", "zqxv_expired_key");
+        it.ask("OTHER", None, crate::key_asks::time());
+        assert_eq!(
+            it.states(),
+            ["API_KEY saved", "API_KEY saved", "OTHER open"]
+        );
+        it.deploys();
+        assert_eq!(it.states(), ["API_KEY sent", "API_KEY saved", "OTHER open"]);
+        // Sent has ended it, so a change under Keys doesn't bring it back.
+        it.set(&it.id, "API_KEY", "zqxv_made_up_key_2");
+        it.remove("API_KEY");
+        assert_eq!(it.states()[0], "API_KEY sent");
+    }
+
+    #[test]
+    fn a_deploy_that_sends_no_key_or_isnt_up_leaves_the_ask_saved() {
+        use crate::site_deploy::tests::TAKES_KEYS;
+        const NO_WORKERS: (&str, &str) = (
+            "200 OK",
+            r#"{"state":"none","paid_until":null,"price_credits":5,"workers":false}"#,
+        );
+        let still_saved = |it: &AskedDeploy, case: &str| {
+            assert_eq!(it.states(), ["API_KEY saved"], "{case}");
+        };
+        // A static site goes up in the Worker's place.
+        let it = AskedDeploy::saved();
+        let (entry, sent) = it.deploy(vec![NO_WORKERS, UP], |_| {});
+        assert!(entry.unwrap().ok && !sent[1].contains("secrets"));
+        still_saved(&it, "static fallback");
+        // The config lost its `main` after the ask.
+        let it = AskedDeploy::saved();
+        let config = "name = \"demo\"\n[assets]\ndirectory = \"./public\"\n";
+        std::fs::write(it.folder.path().join("wrangler.toml"), config).unwrap();
+        let (entry, sent) = it.deploy(vec![UP], |_| {});
+        assert!(entry.unwrap().ok && !sent[0].contains("secrets"));
+        still_saved(&it, "no main");
+        // The key went from the Keychain by itself, so the Worker went up without it.
+        let it = AskedDeploy::saved();
+        let project = it.id.clone();
+        let (entry, sent) = it.deploy(vec![TAKES_KEYS, UP], move |_| {
+            crate::worker_keys::vault::delete(&project).unwrap();
+        });
+        assert!(entry.unwrap().ok && !sent[1].contains("secrets"));
+        still_saved(&it, "no key");
+        // The upload held the key in the rest, and it isn't known to be up.
+        let it = AskedDeploy::saved();
+        let refusal = ("400 Bad Request", r#"{"error":"invalid_worker"}"#);
+        let (entry, sent) = it.deploy(vec![TAKES_KEYS, refusal], |_| {});
+        assert!(!entry.unwrap().ok && sent[1].contains(MADE_UP_KEY));
+        still_saved(&it, "refused");
+        let entry = it.deploy(vec![TAKES_KEYS], |_| {}).0.unwrap();
+        assert!(entry.reason.unwrap().starts_with("Couldn't reach"));
+        still_saved(&it, "unreachable");
+        let stop = std::sync::Arc::clone(&it.stop);
+        let entry = it.deploy(vec![TAKES_KEYS], move |_| {
+            stop.stop("Ada");
+        });
+        assert!(!entry.0.unwrap().ok);
+        still_saved(&it, "stopped");
+        // Nothing is left over from those: the next one that sends it ends the ask.
+        it.stop.resume(&[]).unwrap();
+        it.deploys();
+        assert_eq!(it.states(), ["API_KEY sent"]);
+        let it = AskedDeploy::saved();
+        let log = it.store().dir().join("deploys.jsonl");
+        let answer = it.deploy(vec![TAKES_KEYS], move |_| {
+            std::fs::create_dir(&log).unwrap();
+        });
+        assert!(answer.0.is_err());
+        still_saved(&it, "unreadable record");
+    }
+
+    #[test]
+    fn a_key_removed_while_a_deploy_runs_ends_its_ask_as_removed() {
+        use crate::site_deploy::tests::TAKES_KEYS;
+        for (during, uploaded) in [(0, false), (1, true)] {
+            let it = AskedDeploy::saved();
+            let (store, id) = (it.store(), it.id.clone());
+            let (entry, sent) = it.deploy(vec![TAKES_KEYS, UP], move |request| {
+                if request == during {
+                    crate::worker_keys::remove(&store, &id, "API_KEY", None).unwrap();
+                }
+            });
+            assert!(entry.unwrap().ok);
+            assert_eq!(sent[1].contains(MADE_UP_KEY), uploaded);
+            assert_eq!(it.states(), ["API_KEY removed"]);
+        }
+    }
+
+    #[test]
+    fn a_key_saved_during_the_upload_waits_for_the_next_deploy() {
+        use crate::site_deploy::tests::TAKES_KEYS;
+        // The first answer to an ask, and a second key for one that was answered.
+        for answered in [false, true] {
+            let it = AskedDeploy::new();
+            crate::worker_keys::vault::set(
+                &it.id,
+                serde_json::json!({ &it.id: { "API_KEY": "zqxv_expired_key" } })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            if answered {
+                it.set(&it.id, "API_KEY", "zqxv_expired_key");
+            }
+            let (store, id) = (it.store(), it.id.clone());
+            let (entry, sent) = it.deploy(vec![TAKES_KEYS, UP], move |request| {
+                if request == 1 {
+                    let set = crate::worker_keys::set;
+                    set(&store, &id, "API_KEY", MADE_UP_KEY, None).unwrap();
+                }
+            });
+            assert!(entry.unwrap().ok);
+            assert!(sent[1].contains("zqxv_expired_key") && !sent[1].contains(MADE_UP_KEY));
+            assert_eq!(it.states(), ["API_KEY saved"], "answered: {answered}");
+            it.deploys();
+            assert_eq!(it.states(), ["API_KEY sent"], "answered: {answered}");
+        }
+    }
+
+    #[test]
+    fn a_change_under_keys_moves_the_ask_for_that_key_alone() {
+        const DAY: u64 = 24 * 60 * 60;
+        let it = AskedDeploy::new();
+        let admin = it.admin();
+        let now = crate::key_asks::time();
+        it.ask("API_KEY", Some("Admin"), now);
+        // Removing a key doesn't answer an ask to replace it.
+        it.set(&it.id, "OTHER", MADE_UP_KEY);
+        it.ask("OTHER", None, now);
+        it.remove("OTHER");
+        it.set(&it.id, "API_KEY", MADE_UP_KEY);
+        assert_eq!(it.states(), ["API_KEY saved", "API_KEY open", "OTHER open"]);
+        it.remove("API_KEY");
+        it.set(&admin, "API_KEY", MADE_UP_KEY);
+        assert_eq!(
+            it.states(),
+            ["API_KEY removed", "API_KEY saved", "OTHER open"]
+        );
+        // Replacing a key after it was saved keeps the ask as it was, its seven days included.
+        let it = AskedDeploy::new();
+        let old = it.ask("OLD", None, now - 6 * DAY);
+        use crate::key_asks::{settle, State};
+        assert!(settle(
+            &it.store(),
+            &old.id,
+            State::Open,
+            State::Saved,
+            now - 5 * DAY
+        )
+        .unwrap());
+        it.set(&it.id, "OLD", MADE_UP_KEY);
+        assert_eq!(it.states(), ["API_KEY open", "OLD saved"]);
+        assert_eq!(it.kept()[1]["since"], now - 5 * DAY);
+        // One that ended after seven days isn't brought back.
+        let it = AskedDeploy::new();
+        it.ask("LATE", None, now - 7 * DAY);
+        it.set(&it.id, "LATE", MADE_UP_KEY);
+        assert_eq!(it.states()[1], "LATE open");
+    }
+
+    #[test]
+    fn a_key_is_saved_when_its_ask_cant_be_marked() {
+        let it = AskedDeploy::new();
+        let file = it.store().dir().join("key-asks.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        it.set(&it.id, "API_KEY", MADE_UP_KEY);
+        assert_eq!(crate::worker_keys::names(&it.id).unwrap(), ["API_KEY"]);
+        // Nor does it stop a deploy.
+        it.deploys();
     }
 
     #[test]

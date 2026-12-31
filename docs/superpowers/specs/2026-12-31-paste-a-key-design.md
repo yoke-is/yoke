@@ -153,7 +153,7 @@ So `deploy_preview` does three things:
 2. After `with_keys`, it takes the names of the keys in the upload itself. A static site has none.
 3. Once the relay has answered that the deploy is up, each listed ask whose key's name was in the upload becomes **Sent**.
 
-Anything else leaves the ask Saved. That covers each early exit from `deploy_preview`, a refusal, a static site, a key removed during the build, and a relay that couldn't be reached.
+Anything else leaves the ask Saved. That covers each early exit from `deploy_preview`, a refusal, a static site, a key that isn't in the upload, and a relay that couldn't be reached. A key removed under Keys while a deploy runs makes its ask Removed (section 5), and the deploy never makes that one Sent.
 
 An ask has no "deploying" state, so a failed or stopped deploy leaves nothing to clear. A key saved during a deploy, after step 1, waits for the next one: the agent may hear late, but never too early.
 
@@ -191,7 +191,7 @@ The silent ends are worked out each time asks are read, so no timer can miss one
 
 ## 7. What is stored, and what leaves the Mac
 
-- **`key-asks.json`** in Yoke's data folder: each ask's id, preview, key's name, agent, service, why, times, state, and which answer was told. Never a value, nor whether one was the same. An ended ask is kept 7 days. A damaged file is set aside and asks start empty; keys aren't affected.
+- **`key-asks.json`** in Yoke's data folder: each ask's id, preview, key's name, agent, service, why, times, state, which answer was told, and how many times its key was saved. That count keeps a deploy that sent an earlier key from ending the ask. Never a value, nor whether one was the same. An ended ask is kept 7 days. A damaged file is set aside and asks start empty; keys aren't affected.
 - **`worker-keys.jsonl`** gets its usual line for each save, with its undo.
 - **Leaving the Mac:** nothing new goes to the relay or Cloudflare. The answer to the agent holds the key's name, so its model provider sees that name. `AGENTS.md` ("What leaves the Mac") must say so.
 - **Undo:** remove or replace the key under Keys. Not now is undone by adding the key there.
@@ -277,28 +277,37 @@ About 280 lines, 265 of tests.
 
 ### Chunk 2: Answering, and what a deploy sent
 
+In two parts: **2a**, what a change under Keys and a deploy do to an ask, then **2b**, the three commands on top of it.
+
 Sections 3 (values, and what is on screen), 4 (when Yoke may say it) and 5. In `lib.rs`, `site_deploy.rs`, `worker_keys.rs` and `key_asks.rs`.
 
 ```rust
+// 2b
 key_asks(id) -> Vec<AskView>                                   // Open asks, with the facts of section 3
 key_ask_save(ask, shown: Shown, value) -> Saved { same: bool } // Shown { key, preview, replaces }
 key_ask_decline(ask)
+// 2a
 Ready::key_names(&self) -> Vec<String>                         // the keys in the upload
-key_asks::key_changed(store, preview, key, removed: bool)      // from worker_key_set and worker_key_remove
-key_asks::sent(store, waiting: &[Ask], names: &[String])       // from deploy_preview
+key_asks::key_changed(store, preview, key, removed: bool)      // from worker_keys::change, under its lock
+key_asks::sent(store, preview, listed: &[Ask], names: &[String]) // from deploy_preview
 ```
 
-**Done when tests show:**
-- every row of section 5's two tables that needs no window;
+**2a is done when tests show:**
+- the rows of section 5's two tables about a change under Keys or a deploy;
 - a deploy that sends the key makes its ask Sent, and no other app's;
-- the ask stays Saved after a static fallback, a config that lost its `main`, a refusal, an unreachable relay, a Stop, a deploy whose record can't be read, and a key removed during the build;
-- a key removed during the upload makes its ask Removed, in words that don't say whether a deploy sent it;
-- a key saved after step 1 of section 4 waits for the next deploy;
+- the ask stays Saved after a static fallback, a config that lost its `main`, a refusal, an unreachable relay, a Stop, and a deploy whose record can't be read;
+- a key removed under Keys during the build or the upload makes its ask Removed, never Sent. Chunk 4 tests the words for it, which don't say whether a deploy sent the key;
+- a key saved after step 1 of section 4 waits for the next deploy.
+
+About 70 lines, 250 of tests.
+
+**2b is done when tests show:**
+- the other rows of section 5's two tables that need no window;
 - a save is refused when the key's name, app or `replaces` differs from what was shown;
 - the same key again answers the ask, and no file differs from a save of a new key except in its times and ids;
 - a guest's window and a project on another Mac are refused, and the three commands work while everything is stopped (`HOST_ONLY` in `lib.rs` and `SAFE_WHILE_STOPPED` in `stop.rs`).
 
-About 140 lines, 200 of tests.
+About 155 lines, 200 of tests.
 
 ### Chunk 3: The box
 

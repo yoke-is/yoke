@@ -844,6 +844,12 @@ impl Ready {
         }
         Ok(self)
     }
+
+    /// The names of the keys in the upload. A static site has none.
+    pub fn key_names(&self) -> Vec<String> {
+        let secrets = self.worker.as_ref().and_then(|w| w["secrets"].as_object());
+        secrets.map_or_else(Vec::new, |s| s.keys().cloned().collect())
+    }
 }
 
 /// Read the site in `folder`, building its Worker when it has one, which can take minutes. Why

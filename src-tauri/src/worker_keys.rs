@@ -247,6 +247,7 @@ fn change(
         save(project, &all)?;
         return Err("Couldn't write the log of key changes, so nothing was changed.".into());
     }
+    crate::key_asks::key_changed(store, id, name, !adding);
     Ok(names)
 }
 
