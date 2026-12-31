@@ -153,7 +153,7 @@ fn again_within(
         {
             Went::Up
         }
-        Started::Busy { .. } => Went::Asked,
+        Started::Busy { .. } | Started::Unknown { .. } => Went::Asked,
         _ => Went::Failed,
     };
     log(b, project, went);
@@ -162,7 +162,7 @@ fn again_within(
             eprintln!("yoke: {FILE} not written: {e}");
         }
     }
-    if went != Went::Failed {
+    if went == Went::Up || matches!(started, Started::Busy { .. }) {
         return Ok(());
     }
     Err(match started {
@@ -185,7 +185,7 @@ const CANT: &str = "This version of Yoke can't start it again safely yet. File a
 enum Went {
     /// Its status showed the Concierge checked in.
     Up,
-    /// Kitchen took the start, and the Concierge hadn't said it was ready.
+    /// Kitchen was asked, and Yoke hasn't seen the Concierge ready.
     Asked,
     Failed,
 }
@@ -271,7 +271,7 @@ fn log(b: &KitchenBridge, project: &Project, went: Went) {
         "start",
         match went {
             Went::Up => "Started the Concierge again, since it hadn't come up",
-            Went::Asked => "Asked the Concierge to start again, since it hadn't come up; it hadn't said it was ready yet",
+            Went::Asked => "Asked the Concierge to start again, since it hadn't come up, but hadn't seen it ready yet",
             Went::Failed => "Tried to start the Concierge again, since it hadn't come up, but it didn't start",
         }
         .into(),
@@ -307,8 +307,9 @@ mod tests {
         /// A project whose swarm has `agents`. It is down after a suspend until it is started over,
         /// after which its lead is up. Files beside it change how it answers: `start-fails` makes
         /// starts fail, `old-kitchen` takes `start-over` away, `at-prompt` starts the lead at one,
-        /// `unready` holds the number of status reads before the lead is ready, `says-starting`
-        /// answers a start before it is up, and `block` keeps a start waiting until it goes.
+        /// `unready` holds the number of status reads before the lead is ready, `unreadable` fails
+        /// those reads, `says-starting` answers a start before it is up, and `block` keeps a start
+        /// waiting until it goes.
         fn new(agents: &str) -> Fake {
             let rig = Rig::with_status(&format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#));
             rig.kitchen_cases(
@@ -320,6 +321,7 @@ mod tests {
       echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1
     fi
     [ -e "$d/started" ] || exit 99
+    [ -e "$d/unreadable" ] && { echo "disk I/O error" >&2; exit 1; }
     held=null; [ -e "$d/at-prompt" ] && held='{"kind":"approval","reason":"Needs approval: Bash"}'
     ready=true; left=$(cat "$d/unready" 2>/dev/null || echo 0)
     [ "$left" -gt 0 ] && { ready=false; echo $((left - 1)) > "$d/unready"; }
@@ -459,6 +461,17 @@ mod tests {
         f.set("unready", "1000");
         let wait = std::time::Duration::from_millis(100);
         assert!(again_within(&f.rig.bridge, &f.t, &f.stop, &f.p, wait).is_ok());
+        assert_eq!(f.changes(), ALL[..2]);
+        assert!(f.logged().starts_with("Asked the Concierge to start again"));
+        assert!(left_down(&f.rig.bridge, &f.p.kitchen));
+    }
+
+    #[test]
+    fn one_whose_start_couldnt_be_confirmed_isnt_said_to_have_failed() {
+        let f = Fake::new(STUCK);
+        f.set("unreadable", "");
+        let wait = std::time::Duration::from_millis(100);
+        assert!(again_within(&f.rig.bridge, &f.t, &f.stop, &f.p, wait).is_err());
         assert_eq!(f.changes(), ALL[..2]);
         assert!(f.logged().starts_with("Asked the Concierge to start again"));
         assert!(left_down(&f.rig.bridge, &f.p.kitchen));

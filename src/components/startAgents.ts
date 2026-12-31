@@ -113,7 +113,7 @@ export function startParts(p: Project, place: string): { words: HTMLElement[]; a
 export const HELD = "These agents are back, but the work that was waiting for them hasn't been handed out.";
 
 /** Whether `p`'s agents run while Kitchen still holds back their work, as its status has it. */
-function waits(p: Project): boolean {
+export function waits(p: Project): boolean {
   const st = state.status.get(p.id);
   return !!st && st !== "loading" && !("kind" in st) && !!st.awaiting_release;
 }
