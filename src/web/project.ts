@@ -11,7 +11,7 @@ import { spelled } from '../spelledName';
 import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
-export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
+export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false; membership?: string }
 export type Invited = Omit<Listed, 'admitted' | 'onServer'> & { domain?: string };
 
 /** The server's address as a person reads it ("yoke.is"), or nothing for a relay that isn't a full address. */
@@ -32,6 +32,7 @@ interface Sending { id: string; text: string; at: number; channel: string; cook?
 
 export const UNNAMED = 'Untitled project';
 export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
+export const JOINED_AGAIN = "You joined this project again, so Yoke didn't leave it.";
 /** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
 export const onMacOf = (host: string) => host ? `${spelled(host)}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
@@ -44,7 +45,7 @@ const REFUSED: Record<string, string> = {
   not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',
   bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
-  not_stopped: "This task isn't stopped any more.",
+  not_stopped: "This task isn't stopped any more.", joined_again: JOINED_AGAIN,
   bad_text: 'That is empty, or too long to send in one message.',
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
@@ -53,7 +54,7 @@ const REFUSED: Record<string, string> = {
  *  that says either way, so a write may have been done. */
 export class ApiError extends Error {
   readonly kind = 'project';
-  constructor(readonly code: string, readonly refused: boolean, readonly lost = false) {
+  constructor(readonly code: string, readonly refused: boolean, readonly lost = false, readonly membership?: string | null) {
     super(REFUSED[code] ?? (code === 'unreachable' ? "Yoke couldn't reach the server. Try again." : "Yoke couldn't do that just now. Try again."));
   }
 }
@@ -61,14 +62,16 @@ const newId = (): string => crypto.randomUUID();
 
 export class ProjectApi {
   constructor(private env: Pick<GuestEnv, 'fetch' | 'token'>, readonly relay: string) {}
-  async call<T = Json>(method: string, path: string, body?: Json): Promise<T> {
+  async call<T = Json>(method: string, path: string, body?: Json, beforeSend?: () => Promise<void>, prefix: '/api/projects' | '/api/rooms' = '/api/projects'): Promise<T> {
     let r: Response;
     const token = await this.env.token();
+    if (beforeSend) await beforeSend();
     try {
-      r = await this.env.fetch(`${this.relay}/api/projects${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }) });
+      r = await this.env.fetch(`${this.relay}${prefix}${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }) });
     } catch { throw new ApiError('unreachable', false, true); }
     const said = r.status === 204 ? {} : await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429, r.status >= 500);
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429, r.status >= 500,
+      said?.error === 'joined_again' && (typeof said.membership === 'string' || said.membership === null) ? said.membership : undefined);
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
@@ -103,10 +106,12 @@ export class ProjectApi {
     return room;
   }
   /** `domain`: join through the domain the project is open to, rather than an invite to an address. */
-  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
+  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean; membership?: string }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
 }
 
 export class ServerProject {
+  private ownMembership?: string;
+  private membershipEpoch = 0;
   private tasks = new Map<string, Task>();
   private said = new Map<string, LogEvent>();
   private channels: Channel[] = [];
@@ -126,11 +131,27 @@ export class ServerProject {
   private backoff = 1000; private resend?: ReturnType<typeof setTimeout>; private resendIn = 2000; private timer?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>;
   private heard = 0; private reading?: Promise<void>; private flushing = false;
 
-  constructor(readonly api: ProjectApi, readonly me: { id: string; name: string }, public listed: Listed, readonly env: GuestEnv) {}
+  constructor(readonly api: ProjectApi, readonly me: { id: string; name: string }, public listed: Listed, readonly env: GuestEnv) { this.ownMembership = listed.membership; }
   get id() { return this.listed.project; }
   get sub() { return this.me.id; }
   call<T = Json>(method: string, path: string, body?: Json) { return this.api.call<T>(method, `/${this.id}${path}`, body); }
   write<T = Json>(method: string, path: string, body: Json, id = newId()) { return this.call<T>(method, path, { id, ...body }); }
+  membership() { return this.ownMembership; }
+  private takeMembers(read: Json, epoch = this.membershipEpoch) {
+    if (epoch === this.membershipEpoch) this.ownMembership = typeof read.membership === 'string' ? read.membership : undefined;
+    this.takePeople(read.members);
+  }
+  async leave(membership: string | undefined, beforeSend: () => Promise<void>) {
+    try { await this.api.call('POST', `/${this.id}/leave`, { id: newId(), membership: membership ?? '' }, beforeSend, this.listed.admitted ? '/api/projects' : '/api/rooms'); }
+    catch (e) {
+      if (e instanceof ApiError && e.code === 'joined_again') {
+        ++this.membershipEpoch;
+        if (e.membership !== undefined) this.ownMembership = e.membership ?? undefined;
+        else await this.readPeople().catch(() => {});
+      }
+      throw e;
+    }
+  }
 
   async open() {
     if (this.listed.admitted) await this.read();
@@ -140,6 +161,7 @@ export class ServerProject {
   /** Everything as it is now. Events from the lowest number read here come after, and applying one twice changes nothing. */
   private read(): Promise<void> {
     return (this.reading ??= (async () => {
+      const epoch = this.membershipEpoch;
       const [c, t, m, r, leasesFrom] = await Promise.all([
         this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
       ]);
@@ -147,7 +169,7 @@ export class ServerProject {
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
       for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
       this.host = m.host;
-      this.takePeople(m.members);
+      this.takeMembers(m, epoch);
       await this.takeChannels(c.channels);
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
@@ -274,12 +296,14 @@ export class ServerProject {
         return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
-      case 'member':
+      case 'member': {
         if (e.data.name) this.names.set(e.ref, e.data.name);
-        this.takePeople((await this.call('GET', '/members')).members);
+        const epoch = this.membershipEpoch;
+        this.takeMembers(await this.call('GET', '/members'), epoch);
         // Someone who leaves takes their Macs with them, which can change a lease without an event of its own.
         if (e.seq > this.leasesAt) await this.readLeases();
         return;
+      }
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
       case 'lease.taken': case 'lease.takeover': case 'lease.ended': case 'lease.done': case 'stop': case 'stop.lifted':
         if (e.kind === 'lease.done') this.finished.set(e.ref, { user: e.by, agent: e.data.agent, late: false });
@@ -423,7 +447,7 @@ export class ServerProject {
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
   async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
-  private async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
+  private async readPeople() { const epoch = this.membershipEpoch; this.takeMembers(await this.call('GET', '/members'), epoch); this.env.changed(); }
   members(): Person[] { return [...this.people.values()]; }
 
   view(): GuestView {

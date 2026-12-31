@@ -315,8 +315,17 @@ A leave can reach the relay late, after the same person has joined again in anot
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
 with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
-and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
-`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
 After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
 earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
 through the project's domain keeps the id they had.

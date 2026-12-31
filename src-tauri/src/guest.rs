@@ -330,6 +330,18 @@ pub trait Redeem {
         token: &str,
         asks_name: bool,
     ) -> Result<(String, String), String>;
+
+    /// A relay's id for this join; older relay adapters have only the member and name.
+    fn redeem_join(
+        &self,
+        i: &Invite,
+        name: &str,
+        token: &str,
+        asks_name: bool,
+    ) -> Result<(String, String, Option<String>), String> {
+        self.redeem(i, name, token, asks_name)
+            .map(|(member, name)| (member, name, None))
+    }
 }
 
 /// The id the ask for the room key goes by in `outgoing`'s sent set.
@@ -359,6 +371,17 @@ impl Redeem for RelayRedeem {
         token: &str,
         asks_name: bool,
     ) -> Result<(String, String), String> {
+        self.redeem_join(i, name, token, asks_name)
+            .map(|(member, name, _)| (member, name))
+    }
+
+    fn redeem_join(
+        &self,
+        i: &Invite,
+        name: &str,
+        token: &str,
+        asks_name: bool,
+    ) -> Result<(String, String, Option<String>), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
@@ -408,7 +431,11 @@ impl Redeem for RelayRedeem {
             }
         };
         match (v["member"].as_str(), v["name"].as_str()) {
-            (Some(m), Some(n)) => Ok((m.into(), n.into())),
+            (Some(m), Some(n)) => Ok((
+                m.into(),
+                n.into(),
+                v["membership"].as_str().map(str::to_owned),
+            )),
             _ => Err(JOIN_FAILED.into()),
         }
     }
@@ -460,6 +487,8 @@ pub struct Joined {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key_token: Option<String>,
     pub member: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    membership: Option<String>,
     pub name: String,
     /// The project's name from the invite link; empty when the link named none.
     #[serde(default)]
@@ -1061,7 +1090,7 @@ impl GuestRoom {
         if clean.is_empty() {
             return Err("Pick a name the owner will see.".into());
         }
-        let (member, name) = relay.redeem(&i, &clean, &token(&i.relay)?, true)?;
+        let (member, name, membership) = relay.redeem_join(&i, &clean, &token(&i.relay)?, true)?;
         let key_ask = i
             .key
             .is_none()
@@ -1073,6 +1102,7 @@ impl GuestRoom {
             key_ask,
             key_token: i.token,
             member,
+            membership,
             name,
             project: i.name,
             last_seq: 0,
@@ -2641,7 +2671,7 @@ impl GuestRoom {
     /// what it holds of the project and its direct messages, now under the new room's id.
     /// Nothing changes unless all of it is saved: a failure leaves the old room, and the move
     /// waiting for the next pass.
-    fn moved(&mut self, m: &Moving, member: String) -> io::Result<()> {
+    fn moved(&mut self, m: &Moving, member: String, membership: Option<String>) -> io::Result<()> {
         let was = self.j.clone();
         let dm = self.dir.join("dm");
         let (from, to) = (dm.join(&was.room), dm.join(&m.room));
@@ -2659,6 +2689,7 @@ impl GuestRoom {
         self.j.room = m.room.clone();
         self.j.relay = m.relay.clone();
         self.j.member = member;
+        self.j.membership = membership;
         self.j.last_seq = 0;
         self.j.moving = None;
         if let Err(e) = self.save() {
@@ -3325,7 +3356,7 @@ pub fn follow(
     // A sign-in that can't be read now is tried again, like a relay that can't be reached.
     let member = match token(&invite.relay) {
         // Nobody is there to add a name: someone already in follows the project as before.
-        Ok(t) => redeem.redeem(&invite, &name, &t, false),
+        Ok(t) => redeem.redeem_join(&invite, &name, &t, false),
         Err(e) => {
             eprintln!("yoke: following the host's move, to try again: not signed in: {e}");
             return None;
@@ -3337,7 +3368,7 @@ pub fn follow(
         return None;
     }
     match member {
-        Ok((member, _)) => match r.moved(&m, member) {
+        Ok((member, _, membership)) => match r.moved(&m, member, membership) {
             Ok(()) => Some(socket_url(&r.j.relay, &r.j.room)),
             Err(e) => {
                 eprintln!("yoke: saving the moved room: {e}");
@@ -4077,14 +4108,41 @@ impl Guest {
             (l.path.clone(), Arc::clone(&l.room))
         };
         let joined_at = lock_room(&asked).j.joined_at;
-        // After a join or a move under way: a rejoin is saved in this same file, and a new file
-        // may be the same project's and not open yet.
+        let current = || -> Result<Arc<Mutex<GuestRoom>>, String> {
+            let (_, room) = self
+                .open_rooms()
+                .into_iter()
+                .find(|(p, _)| *p == path)
+                .ok_or(NOT_JOINED)?;
+            if lock_room(&room).j.joined_at != joined_at {
+                return Err(JOINED_AGAIN.into());
+            }
+            Ok(room)
+        };
+        let one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
+        let room = current()?;
+        let (relay, membership) = {
+            let r = lock_room(&room);
+            (r.j.relay.clone(), r.j.membership.clone())
+        };
+        // A rejoin may finish while sign-in or the relay waits. Its file is checked again below.
+        drop(one);
+        let told = if self.halted.load(Ordering::SeqCst) {
+            Ok(crate::relay::LeaveRoom::Left)
+        } else {
+            crate::relay::leave_room(&relay, &token, id, membership.as_deref())
+        };
         let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
-        let now = self.open_rooms().into_iter().find(|(p, _)| *p == path);
-        let (_, room) = now.ok_or(NOT_JOINED)?;
-        if lock_room(&room).j.joined_at != joined_at {
-            // In place of the one to leave. Not a leave: the window would forget the project.
-            return Err(JOINED_AGAIN.into());
+        let room = current()?;
+        match told {
+            Ok(crate::relay::LeaveRoom::JoinedAgain(membership)) => {
+                let mut r = lock_room(&room);
+                r.j.membership = membership;
+                r.persist();
+                return Err(JOINED_AGAIN.into());
+            }
+            Err(e) => eprintln!("yoke: telling the room we left: {e}"),
+            Ok(crate::relay::LeaveRoom::Left) => {}
         }
         let live = {
             let mut list = self.rooms.lock().unwrap();
@@ -4096,22 +4154,14 @@ impl Guest {
             room: live.id.clone(),
             key: String::new(),
         });
-        let (closed, relay, runs) = {
+        let (closed, runs) = {
             let mut r = lock_room(&live.room);
             let runs = r.runs();
-            (r.close(), r.j.relay.clone(), runs)
+            (r.close(), runs)
         };
         delete_copies(&self.dir, &left, &self.rooms.lock().unwrap());
         closed.map_err(|e| e.to_string())?;
         asks::stop_runs(runs);
-        if !self.halted.load(Ordering::SeqCst) {
-            // one-shot: one request to the relay, ended by its 15 s timeout.
-            std::thread::spawn(move || {
-                if let Err(e) = crate::relay::leave_room(&relay, &token, &live.id) {
-                    eprintln!("yoke: telling the room we left: {e}");
-                }
-            });
-        }
         *self.mode.lock().unwrap() = launch_mode(&self.dir);
         Ok(())
     }
@@ -7795,7 +7845,7 @@ pub(crate) mod tests {
         // What the window's leave does on that view (Guest::leave): close and forget the room,
         // and tell the relay.
         guest.lock().unwrap().close().unwrap();
-        let told = relay::leave_room(&base, &guest_token, &room_id);
+        let told = relay::leave_room(&base, &guest_token, &room_id, None);
         assert!(!gdir.join(FILE).exists(), "the room is forgotten");
         assert!(
             told.is_ok(),
@@ -7806,7 +7856,7 @@ pub(crate) mod tests {
             format!(
                 "closed with 4003 (revoked, not left_org or deleted); left on its own, the relay told: {}",
                 match &told {
-                    Ok(()) => "ok".to_string(),
+                    Ok(_) => "ok".to_string(),
                     Err(e) => format!("refused ({e})"),
                 }
             ),
@@ -7834,7 +7884,13 @@ pub(crate) mod tests {
         gstop.store(true, Ordering::Relaxed);
         gt.join().unwrap();
         guest.lock().unwrap().close().unwrap();
-        relay::leave_room(&base, &guest_token, &room_id).unwrap();
+        relay::leave_room(
+            &base,
+            &guest_token,
+            &room_id,
+            guest.lock().unwrap().j.membership.as_deref(),
+        )
+        .unwrap();
         assert!(!gdir.join(FILE).exists(), "the room is forgotten");
         let listed = api.list().unwrap();
         let still: Vec<_> = listed
@@ -9454,9 +9510,9 @@ pub(crate) mod tests {
     fn leaving_tells_the_room_as_the_signed_in_guest() {
         let (base, t) = http_once(204, "");
         let tok: crate::relay::Token = Arc::new(|_| Ok("guest-tok".into()));
-        let got = crate::relay::leave_room(&base, &tok, ROOM);
+        let got = crate::relay::leave_room(&base, &tok, ROOM, None);
         let req = t.join().unwrap();
-        assert_eq!(got, Ok(()));
+        assert_eq!(got, Ok(crate::relay::LeaveRoom::Left));
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
             "{req}"
@@ -9517,6 +9573,127 @@ pub(crate) mod tests {
         t.join().unwrap();
         assert_eq!(err, crate::relay::NOT_MEMBER);
         assert!(!err.contains("team"), "{err}");
+    }
+
+    #[test]
+    fn membership_leave_names_the_join_before_waiting_for_sign_in_and_a_second_press_works() {
+        for _ in 0..20 {
+            use std::io::Write;
+            let d = tempfile::tempdir().unwrap();
+            let (_, mut room) = pair(d.path());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            room.j.relay = format!("http://{}", listener.local_addr().unwrap());
+            let mut saved = serde_json::to_value(&room.j).unwrap();
+            saved["membership"] = "1".repeat(32).into();
+            std::fs::write(&room.path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            let room = GuestRoom::load(&room.dir, &room.path).unwrap().unwrap();
+            let g = Guest::new(d.path().join("guest"));
+            g.put(room);
+            let current = Arc::new(Mutex::new("1".repeat(32)));
+            let stop = Arc::new(AtomicBool::new(false));
+            let server = {
+                let current = Arc::clone(&current);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut bodies = Vec::new();
+                    let until = Instant::now() + Duration::from_secs(10);
+                    while !stop.load(Ordering::SeqCst) && Instant::now() < until {
+                        let Ok((mut tcp, _)) = listener.accept() else {
+                            std::thread::sleep(Duration::from_millis(2));
+                            continue;
+                        };
+                        tcp.set_nonblocking(false).unwrap();
+                        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                        let request = crate::relay::read_whole(&mut tcp);
+                        let body = request.split_once("\r\n\r\n").unwrap().1;
+                        let named: serde_json::Value =
+                            serde_json::from_str(body).unwrap_or_default();
+                        let now = current.lock().unwrap().clone();
+                        let (status, answer) = if named["membership"] == now {
+                            ("204 No Content", String::new())
+                        } else if named["membership"].is_string() {
+                            (
+                                "409 Conflict",
+                                serde_json::json!({"error":"joined_again", "membership":now})
+                                    .to_string(),
+                            )
+                        } else {
+                            // An older client does not name its join and the relay takes its leave.
+                            ("204 No Content", String::new())
+                        };
+                        bodies.push(named);
+                        tcp.write_all(crate::relay::json_reply(status, &answer).as_bytes())
+                            .unwrap();
+                    }
+                    bodies
+                })
+            };
+            let (entered, asked) = mpsc::channel();
+            let (release, held) = mpsc::channel();
+            let held = Mutex::new(held);
+            let first = AtomicBool::new(true);
+            let token: crate::relay::Token = Arc::new(move |_| {
+                if first.swap(false, Ordering::SeqCst) {
+                    entered.send(()).unwrap();
+                    held.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+                Ok("guest-tok".into())
+            });
+            let (refused, kept, second) = std::thread::scope(|s| {
+                let leaving = s.spawn(|| g.leave_with(ROOM, Arc::clone(&token)));
+                asked.recv_timeout(Duration::from_secs(5)).unwrap();
+                *current.lock().unwrap() = "2".repeat(32);
+                release.send(()).unwrap();
+                let refused = leaving.join().unwrap();
+                let kept = g.view(ROOM).is_some();
+                let second = if refused.is_err() {
+                    Some(g.leave_with(ROOM, Arc::clone(&token)))
+                } else {
+                    None
+                };
+                (refused, kept, second)
+            });
+            stop.store(true, Ordering::SeqCst);
+            let bodies = server.join().unwrap();
+            assert_eq!(refused, Err(super::JOINED_AGAIN.into()));
+            assert!(kept, "a refused leave keeps this project open");
+            assert_eq!(second, Some(Ok(())));
+            assert_eq!(
+                bodies,
+                [
+                    serde_json::json!({"membership":"1".repeat(32)}),
+                    serde_json::json!({"membership":"2".repeat(32)})
+                ]
+            );
+            assert!(g.view(ROOM).is_none());
+        }
+    }
+
+    #[test]
+    fn membership_joining_keeps_the_relay_membership_for_a_later_leave() {
+        let (base, request) = http_once(
+            201,
+            r#"{"member":"m1","name":"Sam","membership":"0123456789abcdef0123456789abcdef"}"#,
+        );
+        let d = tempfile::tempdir().unwrap();
+        let key = RoomKey::random().encode();
+        let link = format!("{base}/join/{ROOM}#k={key}&i=inv");
+        let token: crate::relay::Token = Arc::new(|_| Ok("fake-token".into()));
+        let room = join_first(d.path(), &link, "Sam", &base, &RelayRedeem, &token).unwrap();
+        request.join().unwrap();
+        assert_eq!(
+            serde_json::to_value(&room.j).unwrap()["membership"],
+            "0123456789abcdef0123456789abcdef"
+        );
+        let restored = GuestRoom::load(d.path(), &room.path).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored.j).unwrap()["membership"],
+            "0123456789abcdef0123456789abcdef"
+        );
     }
 
     #[test]
@@ -14016,7 +14193,7 @@ pub(crate) mod tests {
             room: NEW_ROOM.into(),
             secret: String::new(),
         };
-        g.moved(&to, "m1".into()).unwrap();
+        g.moved(&to, "m1".into(), None).unwrap();
         // After a restart too: what was asked before is saved with the offer.
         let path = g.path.clone();
         let again = GuestRoom::load(&d.path().join("guest"), &path)

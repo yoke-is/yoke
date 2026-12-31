@@ -4,7 +4,7 @@ export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
   registry?: import('../registryLogic').Registry;
   room: string; relay: string; key: string; name: string; secret?: string; member?: string;
-  projectName?: string; join_id?: string;
+  projectName?: string; join_id?: string; membership?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
   outbox?: Pending[]; admitted?: boolean; access?: string;
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
@@ -176,7 +176,7 @@ export class BrowserStore {
       return room;
     });
   }
-  async commitJoin(sub: string, pending: RoomRecord, joined: Pick<RoomRecord, 'access' | 'admitted' | 'member' | 'name'>) {
+  async commitJoin(sub: string, pending: RoomRecord, joined: Pick<RoomRecord, 'access' | 'admitted' | 'member' | 'name' | 'membership'>) {
     return this.updateRoom(sub, pending, room => {
       // A parallel hello can finish this join first. Keep its fresher membership in that case.
       if (!room.secret && room.member) return;

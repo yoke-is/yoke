@@ -406,6 +406,55 @@ async function landing(name, type, viewport, host, gus) {
   }
 }
 
+
+/** A leave already on its way keeps the join made by the same person elsewhere. */
+async function leaveAgain(name, type, viewport, host, visitor) {
+  const p = await project(host, 'collaborator');
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
+  const size = `${viewport.width}x${viewport.height}`;
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-leave-${what}.png` });
+  let release;
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.web-invites').getByRole('button', { name: 'Join Garden', exact: true }).click({ timeout: 20_000 });
+    await page.getByText('Welcome. The beds go in on Monday.', { exact: true }).waitFor({ timeout: 20_000 });
+    await shot('open');
+    let entered;
+    const asked = new Promise(r => { entered = r; });
+    const held = new Promise(r => { release = r; });
+    let first = true;
+    await page.route(`**/api/projects/${p.room}/leave`, async route => {
+      if (first) { first = false; entered(); await held; }
+      await route.fallback();
+    });
+    const leave = async () => {
+      await page.getByRole('button', { name: 'Leave Garden', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Leave project', exact: true }).click();
+    };
+    await leave();
+    await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the leave did not reach its gate')), 15_000))]);
+    await api(host, 'POST', `${p.at}/invites`, { email: 'vera@example.com', role: 'collaborator' });
+    const newer = await api(visitor, 'POST', `${p.at}/join`, {});
+    release();
+    await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
+    assert.equal((await api(visitor, 'GET', `${p.at}/members`)).membership, newer.membership);
+    await page.getByRole('button', { name: 'Leave Garden', exact: true }).waitFor();
+    await shot('joined-again');
+    await leave();
+    await until('the second leave removes that membership', async () => {
+      const members = (await api(host, 'GET', `${p.at}/members`)).members;
+      return !members.some(m => m.id === 'user_visitor');
+    });
+    await page.getByRole('button', { name: 'Leave Garden', exact: true }).waitFor({ state: 'detached' });
+    await shot('left');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the first Leave kept the newer join and showed why; the second left it.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw e; }
+  finally { release?.(); await close(); }
+}
+
 await mkdir(out, { recursive: true });
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
@@ -417,10 +466,14 @@ try {
   let first = true;
   for (const [name, type] of Object.entries({ chromium, webkit }))
     for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }])
-      if (!only || only === `${name}-${viewport.width}`) {
+      if ((!only || only === `${name}-${viewport.width}`) && (process.env.PART !== 'leave' || viewport.width === 1280)) {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        if (process.env.PART === 'leave') {
+          await leaveAgain(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
+          continue;
+        }
         await landing(name, type, viewport, { ...host, name: 'Hana Host' }, guest);
         if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });

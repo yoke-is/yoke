@@ -6,7 +6,7 @@ beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
-const AGAIN = { status: 409, body: { error: "joined_again" } };
+const AGAIN = { status: 409, body: expect.objectContaining({ error: "joined_again" }) };
 
 /** Both routes a leave takes. */
 const routes = {
@@ -29,6 +29,27 @@ const accept = async (p: Project, who: Someone) => {
   return answer.body.membership as string;
 };
 const isIn = async (p: Project, who: Someone) => (await p.api(who, "GET", "/events")).status === 200;
+
+it('a waiting caller can refresh its own join from a refused leave, then leave on a second press', async () => {
+  const p = await project({ moved: false });
+  const ada = await person('ada');
+  const first = await redeem(p, ada, await link(p, false));
+  const again = await redeem(p, ada, await link(p, false));
+  expect((await p.api(ada, 'GET', '/members')).status).toBe(403);
+  const refused = await routes["the room's"](p, ada, { membership: first });
+  expect(refused).toEqual({ status: 409, body: { error: 'joined_again', membership: again } });
+  expect((await routes["the room's"](p, ada, { membership: refused.body.membership })).status).toBe(204);
+});
+
+it('an explicit empty join names only an older membership with no id', async () => {
+  const p = await project();
+  const ada = await person('ada');
+  await accept(p, ada); await olderRelayJoin(p, ada);
+  expect((await p.api(ada, 'GET', '/members')).body).not.toHaveProperty('membership');
+  expect((await routes["the project's"](p, ada, { membership: '' })).status).toBe(204);
+  const again = await accept(p, ada);
+  expect(await routes["the project's"](p, ada, { membership: '' })).toEqual({ status: 409, body: { error: 'joined_again', membership: again } });
+});
 /** Someone already in joins again on a relay from before joins had ids: that relay's own statement. */
 const olderRelayJoin = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, state) => {
   state.storage.sql.exec(
@@ -38,6 +59,16 @@ const olderRelayJoin = (p: Project, who: Someone) => runInDurableObject(p.stub, 
 });
 
 for (const [name, leave] of Object.entries(routes)) {
+  it(`${name} refusal returns only the signed-in caller's current join`, async () => {
+    const p = await project();
+    const [ada, bo] = [await person("ada"), await person("bo")];
+    const [hers, his] = [await accept(p, ada), await accept(p, bo)];
+    expect(await leave(p, ada, { membership: his })).toEqual({ status: 409, body: { error: "joined_again", membership: hers } });
+    expect(await isIn(p, bo)).toBe(true);
+    await olderRelayJoin(p, ada);
+    expect(await leave(p, ada, { membership: hers })).toEqual({ status: 409, body: { error: "joined_again", membership: null } });
+  });
+
   it(`${name} leave that names an older join leaves the newer one alone, and ends the one it names`, async () => {
     const p = await project();
     const ada = await person("ada");

@@ -2651,7 +2651,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (named === undefined) return null;
     if (typeof named !== "string") return error("bad_membership", 400);
     const now = this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0];
-    return now && now.membership !== named ? error("joined_again", 409) : null;
+    // Empty names the legacy join with no id, rather than leaving an unknown newer join.
+    const expected = named === "" ? null : named;
+    return now && now.membership !== expected ? json({ error: "joined_again", membership: now.membership }, 409) : null;
   }
 
   /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
