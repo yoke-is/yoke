@@ -378,6 +378,20 @@ it("marks each row chat or task with a named icon, and a bead the Board marked a
   expect(kinds("Requests to your agents")).toEqual([["img", "Chat", true]]);
 });
 
+it("doesn't claim nothing needs you before the checklist was read", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true; hands.known = false;
+  const { inboxView } = await import("./inboxView");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+  const el = inboxView();
+  expect(el.textContent).not.toContain("Nothing needs you right now.");
+  expect(el.querySelectorAll("section")).toHaveLength(0);
+  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Your checklist hasn't been read yet.");
+  hands.known = true;
+  expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
+});
+
 it("hides every empty section and says once that nothing needs you", async () => {
   chat.threads = new Map([["p", events.slice(0, 2)]]);
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
@@ -1065,19 +1079,4 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
   expect(await row()).toBe("Blocked, start time not known");
   noteBlockStarts("p", null);
   needs.ids = [];
-});
-
-
-it("doesn't claim nothing needs you before the checklist was read", async () => {
-  chat.threads = new Map([["p", events.slice(0, 2)]]);
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
-  hands.hide = true; hands.known = false;
-  const { inboxView } = await import("./inboxView");
-  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
-  const el = inboxView();
-  expect(el.textContent).not.toContain("Nothing needs you right now.");
-  expect(el.querySelectorAll("section")).toHaveLength(0);
-  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Your checklist hasn't been read yet.");
-  hands.known = true;
-  expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });

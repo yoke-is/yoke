@@ -237,6 +237,15 @@ it("never claims all clear before the checklist has been read", async () => {
   expect(yours).toContain("Your checklist hasn't been read yet.");
 });
 
+it("keeps a named human action without claiming all clear", async () => {
+  const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
+  call.mockImplementation(async (cmd) => cmd === "hands_list" ? fallback : null);
+  await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  const yours = document.querySelector('section[aria-label="Your turn"]')!.textContent;
+  expect(yours).toContain(fallback.problem);
+  expect(yours).not.toContain("No question or task waits on you.");
+});
+
 it("doesn't guess who has a message that was handed on", async () => {
   await start([sent("x", 1, "Hi"), { ...answer("x", 2, "<!-- yoke:front-desk-receipt -->\nNo researcher could take this."), is_final: false }]);
   expect(list("Waiting on others")[0].textContent).toContain("No answer yet");

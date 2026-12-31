@@ -1305,13 +1305,6 @@ fn sync_tasks_at(
     }
     let config = bridge.config();
     let task_review_enabled = !config.no_reply_review && !config.no_ai_enabled;
-    if !task_review_enabled {
-        let _lock = bridge.store().lock();
-        let mut saved = load(bridge)?;
-        if saved.problem.take().is_some() {
-            store::write_json(&path(bridge), &saved)?;
-        }
-    }
     static CHECKED: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Instant>>> = OnceLock::new();
     let mut checked = CHECKED
         .get_or_init(Default::default)
@@ -2805,19 +2798,27 @@ mod task_intake_tests {
             ))
             .unwrap()
         );
+        rig.bridge.set_ai_enabled(false).unwrap();
+        let disabled =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(
+            disabled.problem, snapshot.problem,
+            "switching review off is not a checked resolution"
+        );
+        rig.bridge.set_ai_enabled(true).unwrap();
         // A later automatic read cannot erase a known action, including across reloads.
         let list = fs::read_to_string(rig.dir.path().join("list.json")).unwrap();
         fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
-        let unread = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        let unread = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
         assert_eq!(unread.problem, snapshot.problem);
         assert_eq!(read(&rig.bridge).unwrap().problem, snapshot.problem);
         fs::write(rig.dir.path().join("list.json"), list).unwrap();
         fs::write(rig.dir.path().join("bead.json"), "not json").unwrap();
         let unread_detail =
-            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
         assert_eq!(unread_detail.problem, snapshot.problem);
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
-        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
+        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
         assert!(
             closed.problem.is_none(),
             "a successful list retires the resolved request"
