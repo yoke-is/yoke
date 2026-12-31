@@ -72,7 +72,15 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task_problems: Vec<TaskProblem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<TaskWarning>,
+}
+#[derive(Serialize)]
+pub struct TaskProblem {
+    project: String,
+    task: String,
+    text: String,
 }
 #[derive(Serialize)]
 pub struct TaskWarning {
@@ -87,7 +95,20 @@ fn load(bridge: &KitchenBridge) -> Result<Saved> {
     Ok(store::read_json(&path(bridge))?.unwrap_or_default())
 }
 fn snapshot(saved: Saved) -> Snapshot {
+    let task_problems = saved
+        .task_problems
+        .into_iter()
+        .filter_map(|(source, text)| {
+            let (project, task) = source.strip_prefix("task/")?.split_once('/')?;
+            Some(TaskProblem {
+                project: project.into(),
+                task: task.into(),
+                text,
+            })
+        })
+        .collect();
     Snapshot {
+        task_problems,
         items: saved.items.into_values().collect(),
         // Older sweeps saved aggregate review progress with no action for the person.
         problem: saved.problem.filter(|problem| !matches!(problem.as_str(),
@@ -1289,6 +1310,41 @@ pub(crate) fn sync_tasks(
 ) -> Result<Snapshot> {
     sync_tasks_at(bridge, threads, allowed, std::time::Instant::now())
 }
+fn task_read_kind(error: &BridgeError) -> &'static str {
+    match error {
+        BridgeError::Unreachable(_) => "unreachable",
+        BridgeError::MissingTool(_) => "missing tool",
+        BridgeError::Failed(_) => "command failed",
+        BridgeError::Timeout(_) => "timeout",
+        BridgeError::Parse(_) => "invalid output",
+        BridgeError::Invalid(_) => "invalid request",
+        BridgeError::NotDelivered(_) => "not delivered",
+        BridgeError::Store(_) => "store read failed",
+        BridgeError::Refused(_) => "refused",
+        BridgeError::Changed(_) => "changed",
+        BridgeError::Unconfirmed(_) => "unconfirmed",
+    }
+}
+/// Only ids and error kinds reach diagnostics; tool output can hold task text or credentials.
+fn task_read_log(bridge: &KitchenBridge, project: &str, source: &str, kind: Option<&'static str>) {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (std::path::PathBuf, String, String);
+    static FAILURES: OnceLock<Mutex<BTreeMap<Key, &'static str>>> = OnceLock::new();
+    let mut failures = FAILURES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (path(bridge), project.into(), source.into());
+    let Some(kind) = kind else {
+        failures.remove(&key);
+        return;
+    };
+    if failures.insert(key, kind) != Some(kind) {
+        crate::applog::write(&format!(
+            "Task checklist read failed: project {project}, source {source}, {kind}"
+        ));
+    }
+}
 fn sync_tasks_at(
     bridge: &KitchenBridge,
     threads: &crate::chat::Threads,
@@ -1365,8 +1421,12 @@ fn sync_tasks_at(
             return read(bridge);
         }
         let listed = match crate::beads::list_in_turn(bridge, &project) {
-            Ok(tasks) => tasks,
-            Err(_) => {
+            Ok(tasks) => {
+                task_read_log(bridge, &project.id, "list", None);
+                tasks
+            }
+            Err(error) => {
+                task_read_log(bridge, &project.id, "list", Some(task_read_kind(&error)));
                 continue;
             }
         };
@@ -1434,7 +1494,16 @@ fn sync_tasks_at(
             };
             due.rotate_left(first);
             together = crate::beads::blocked_comments_in(bridge, &project, &listed, &due)
-                .unwrap_or_else(|_| due.into_iter().map(|id| (id, None)).collect());
+                .inspect(|_| task_read_log(bridge, &project.id, "comments", None))
+                .unwrap_or_else(|error| {
+                    task_read_log(
+                        bridge,
+                        &project.id,
+                        "comments",
+                        Some(task_read_kind(&error)),
+                    );
+                    due.into_iter().map(|id| (id, None)).collect()
+                });
         }
         for task in tasks {
             if stopped() {
@@ -1474,7 +1543,10 @@ fn sync_tasks_at(
             let detail = match (held, together.remove(&task.id)) {
                 (Some(detail), _) => Some(detail),
                 // Its comments couldn't be read with the others': a later sweep tries again.
-                (None, Some(None)) => None,
+                (None, Some(None)) => {
+                    task_read_log(bridge, &project.id, &source, Some("comments unavailable"));
+                    None
+                }
                 (None, comments) => {
                     let before_comments = || {
                         if stopped() {
@@ -1491,6 +1563,10 @@ fn sync_tasks_at(
                         comments.flatten(),
                         before_comments,
                     )
+                    .inspect(|_| task_read_log(bridge, &project.id, &source, None))
+                    .inspect_err(|error| {
+                        task_read_log(bridge, &project.id, &source, Some(task_read_kind(error)))
+                    })
                     .ok()
                 }
             };
@@ -2774,7 +2850,7 @@ mod task_intake_tests {
     #[test]
     fn a_task_whose_item_couldnt_be_kept_says_where_its_steps_are() {
         let _sweep = lock_task_sweeps();
-        let (rig, _) = sign_in_task();
+        let (rig, project) = sign_in_task();
         let now = Instant::now();
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
@@ -2791,8 +2867,12 @@ mod task_intake_tests {
         assert!(problem.contains("Finish sign-in"), "{problem}");
         assert!(problem.contains("task-human"), "{problem}");
         assert!(problem.contains("Open the task"), "{problem}");
+        let mut actual = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(actual["task_problems"][0]["project"], project.id);
+        // Project ids are generated by the isolated store; the shared consumer fixture uses p.
+        actual["task_problems"][0]["project"] = "p".into();
         assert_eq!(
-            serde_json::to_value(&snapshot).unwrap(),
+            actual,
             serde_json::from_str::<serde_json::Value>(include_str!(
                 "../../test-fixtures/hands-review-fallback.json"
             ))
@@ -2805,20 +2885,24 @@ mod task_intake_tests {
             disabled.problem, snapshot.problem,
             "switching review off is not a checked resolution"
         );
+        assert_eq!(disabled.task_problems.len(), 1);
         rig.bridge.set_ai_enabled(true).unwrap();
         // A later automatic read cannot erase a known action, including across reloads.
         let list = fs::read_to_string(rig.dir.path().join("list.json")).unwrap();
         fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
         let unread = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
         assert_eq!(unread.problem, snapshot.problem);
+        assert_eq!(unread.task_problems[0].project, project.id);
         assert_eq!(read(&rig.bridge).unwrap().problem, snapshot.problem);
         fs::write(rig.dir.path().join("list.json"), list).unwrap();
         fs::write(rig.dir.path().join("bead.json"), "not json").unwrap();
         let unread_detail =
             sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
         assert_eq!(unread_detail.problem, snapshot.problem);
+        assert_eq!(unread_detail.task_problems[0].project, project.id);
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
+        assert!(closed.task_problems.is_empty());
         assert!(
             closed.problem.is_none(),
             "a successful list retires the resolved request"

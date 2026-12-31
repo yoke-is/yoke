@@ -334,3 +334,16 @@ it("knows the checklist only after a successful read and keeps that knowledge on
     expect(hands.handsSection()).toBeNull();
   } finally { logged.mockRestore(); }
 });
+
+it("keeps a named task action only in its project and the unfiltered Inbox", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(fallback);
+  await hands.refreshHands(true); await Promise.resolve();
+  expect(hands.handsProblem("q")).toBe("");
+  expect(hands.handsIn("q", () => null)).toEqual([]);
+  expect(hands.handsSection(project => project === "q")).toBeNull();
+  document.body.replaceChildren(hands.handsSection(project => project === "p")!);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(fallback.problem);
+  expect(document.querySelector('.inbox-count')?.textContent).toBe("1");
+  expect(hands.handsProblem("p")).toBe(fallback.problem);
+});

@@ -24,7 +24,8 @@ request's steps cannot be added to the checklist, a notice names the task and
 its project and says to open that task for its steps. That known action stays
 through later failed reads until a successful check retires it. Before the first
 checklist read succeeds, empty views say it has not been read rather than saying
-nothing waits.
+nothing waits. Named task notices follow the Inbox's project and priority filters
+and appear only in that project's views.
 
 A task marked urgent also shows a warning. The reviewer can offer a corrected Unblock,
 which Yoke asks its author to post; Yoke never writes the comment itself. If a

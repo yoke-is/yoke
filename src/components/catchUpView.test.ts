@@ -48,7 +48,7 @@ const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
 beforeAll(async () => { await start(); }, 60_000);
 beforeEach(() => {
-  call.mockImplementation(async (cmd) => cmd === "hands_list" ? { items: [] } : null);
+  call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? { items: [] } : null);
   vi.resetModules();
   kept = { "yoke.threads-read.p": JSON.stringify({ since: 0, at: {} }) };
   Object.assign(state, { role: "host", joined: [], relayUp: false, view: "catchup", mode: { kind: "view" } });
@@ -239,11 +239,21 @@ it("never claims all clear before the checklist has been read", async () => {
 
 it("keeps a named human action without claiming all clear", async () => {
   const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
-  call.mockImplementation(async (cmd) => cmd === "hands_list" ? fallback : null);
+  call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? fallback : null);
   await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
   const yours = document.querySelector('section[aria-label="Your turn"]')!.textContent;
   expect(yours).toContain(fallback.problem);
   expect(yours).not.toContain("No question or task waits on you.");
+});
+
+it("leaves another project's named action out of this project's Your turn", async () => {
+  const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
+  const other = { ...fallback, task_problems: fallback.task_problems.map(problem => ({ ...problem, project: "q" })) };
+  call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? other : null);
+  await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  const yours = document.querySelector('section[aria-label="Your turn"]')!.textContent;
+  expect(yours).not.toContain(fallback.problem);
+  expect(yours).toContain("No question or task waits on you.");
 });
 
 it("doesn't guess who has a message that was handed on", async () => {
