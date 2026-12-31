@@ -15352,6 +15352,63 @@ pub(crate) mod tests {
                 .unwrap();
         }
 
+        /// A post reaches the thread in Plans, as the outbox places it before appending it.
+        fn posted(&self, id: &str, answers: Option<&str>) {
+            self.placed(id);
+            let post = Event::Posted {
+                id: id.into(),
+                at: 6,
+                file: format!("{id}.md"),
+                text: id.into(),
+                by_concierge: true,
+                answers: answers.map(String::from),
+            };
+            crate::chat::Threads::new(&self.dir())
+                .add_from_server("P", &[post])
+                .unwrap();
+        }
+
+        /// Yoke's refusal note belongs to the original message, without its own placement.
+        fn refused(&self, message: &str) -> String {
+            let id = crate::store::new_id();
+            let note = Event::Posted {
+                id: id.clone(),
+                at: 5,
+                file: format!("send-refused-{message}.md"),
+                text: "Yoke couldn't send this message.".into(),
+                by_concierge: false,
+                answers: None,
+            };
+            assert_eq!(crate::channels::message_of(&note), Some(message));
+            crate::chat::Threads::new(&self.dir())
+                .add_from_server("P", &[note])
+                .unwrap();
+            id
+        }
+
+        /// Whose app decrypted the post, even while its channel is hidden from the window.
+        fn post_readers(&self, id: &str) -> Vec<&'static str> {
+            (self.guests.iter())
+                .filter(|(_, g, _)| {
+                    g.j.events
+                        .values()
+                        .any(|e| matches!(e, Event::Posted { id: got, .. } if got == id))
+                })
+                .map(|(m, ..)| *m)
+                .collect()
+        }
+
+        fn shown_post_readers(&self, id: &str) -> Vec<&'static str> {
+            (self.guests.iter())
+                .filter(|(_, g, _)| {
+                    g.thread()
+                        .iter()
+                        .any(|e| matches!(e, Event::Posted { id: got, .. } if got == id))
+                })
+                .map(|(m, ..)| *m)
+                .collect()
+        }
+
         /// The host deletes message `id`.
         fn deleted(&self, id: &str) -> Event {
             let e = Event::Cancelled {
@@ -15731,6 +15788,163 @@ pub(crate) mod tests {
             assert_eq!(t.readers("answer"), ["m3"], "late: {late}");
             assert_eq!(t.readers("second"), ["m2"], "late: {late}");
         }
+    }
+
+    #[test]
+    fn followup_keeps_its_messages_private_time_after_opening() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[]]);
+        t.posted("followup", Some("first"));
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m1"]);
+        assert_eq!(t.shown_post_readers("followup"), ["m1"]);
+    }
+
+    #[test]
+    fn followup_keeps_its_messages_private_time_after_changing_hands() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[], &["m2"]]);
+        t.posted("followup", Some("first"));
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m1"]);
+        assert!(t.shown_post_readers("followup").is_empty());
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m1"]);
+        assert_eq!(t.shown_post_readers("followup"), ["m1"]);
+    }
+
+    #[test]
+    fn followup_written_after_someone_is_taken_out_is_not_theirs() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.round();
+        t.make_for(&[&["m2"]]);
+        t.posted("followup", Some("first"));
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m2"]);
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m2"]);
+    }
+
+    #[test]
+    fn followup_to_a_deleted_message_is_not_sent_to_someone_taken_out_before_sharing() {
+        for late in [false, true] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.placed("first");
+            t.arrives("first");
+            if !late {
+                t.posted("followup", Some("first"));
+            }
+            t.make_for(&[&["m2"], &[]]);
+            if late {
+                t.posted("followup", Some("first"));
+            }
+            t.deleted("first");
+            t.round();
+            assert_eq!(t.post_readers("followup"), ["m2"], "late: {late}");
+        }
+    }
+
+    #[test]
+    fn followup_to_a_refused_note_keeps_the_original_private_time() {
+        for later in [vec![], vec!["m2"]] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.arrives("first");
+            let note = t.refused("first");
+            t.make_for(&[&[], &later]);
+            t.posted("followup", Some(&note));
+            t.round();
+            assert_eq!(t.post_readers("followup"), ["m1"], "later: {later:?}");
+        }
+    }
+
+    #[test]
+    fn followup_to_a_refused_note_keeps_the_original_deletion_limit() {
+        for deleted in [false, true] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.placed("first");
+            t.arrives("first");
+            let note = t.refused("first");
+            t.posted("followup", Some(&note));
+            t.posted("next", Some("followup"));
+            t.make_for(&[&["m2"], &[]]);
+            if deleted {
+                t.deleted("first");
+            }
+            t.round();
+            assert_eq!(
+                t.post_readers("next"),
+                if deleted {
+                    vec!["m2"]
+                } else {
+                    vec!["m1", "m2"]
+                },
+                "deleted: {deleted}"
+            );
+        }
+    }
+
+    #[test]
+    fn followup_to_a_followup_keeps_the_original_private_time() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[], &["m2"]]);
+        t.posted("followup", Some("first"));
+        t.posted("next", Some("followup"));
+        t.round();
+        assert_eq!(t.post_readers("next"), ["m1"]);
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.shown_post_readers("next"), ["m1"]);
+    }
+
+    #[test]
+    fn followup_chain_to_a_deleted_message_is_held_back_from_removed_people() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.posted("followup", Some("first"));
+        t.posted("next", Some("followup"));
+        t.deleted("first");
+        t.round();
+        assert_eq!(t.post_readers("next"), ["m2"]);
+    }
+
+    #[test]
+    fn followup_that_is_itself_deleted_is_not_sent_to_someone_taken_out_before_sharing() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.posted("followup", Some("first"));
+        t.deleted("followup");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert_eq!(t.post_readers("followup"), ["m2"]);
+    }
+
+    #[test]
+    fn followup_without_answers_uses_the_channel_when_it_is_posted() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[]]);
+        t.posted("open-post", None);
+        t.round();
+        assert_eq!(t.post_readers("open-post"), ["m1", "m2", "m3"]);
+        t.make_for(&[&["m2"]]);
+        t.posted("private-post", None);
+        t.round();
+        assert_eq!(t.post_readers("private-post"), ["m2"]);
     }
 
     #[test]

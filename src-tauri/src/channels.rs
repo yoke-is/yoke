@@ -676,11 +676,32 @@ impl Written {
     }
 
     /// With the messages of the whole thread `events` that were written in private, so what
-    /// belongs to one is known as private wherever it is in the thread. A message was written
-    /// where its first line is: a later one, such as an answer, doesn't change whose it is.
+    /// belongs to one is known as private wherever it is in the thread. Ordinary messages use
+    /// their first line. A follow-up inherits its message's private time and deletion, so an
+    /// answer to that follow-up stays with the same people too.
     pub fn through(mut self, view: &View, events: &[crate::chat::Event]) -> Written {
+        use crate::chat::Event;
         if self.0.is_empty() {
             return self;
+        }
+        // A deletion can come after the follow-ups whose words it holds back.
+        let mut messages = BTreeMap::new();
+        for e in events {
+            // A Yoke note has its own id, but belongs to the message it describes.
+            if let Event::Posted { id, .. } = e {
+                messages
+                    .entry(id.as_str())
+                    .or_insert_with(|| message_of(e).unwrap_or(id));
+            }
+            let Event::Cancelled {
+                id, deleted: true, ..
+            } = e
+            else {
+                continue;
+            };
+            if let Some(p) = view.placed.get(id).and_then(|c| self.0.get_mut(c)) {
+                p.deleted.insert(id.clone());
+            }
         }
         let mut seen = BTreeSet::new();
         for (at, e) in events.iter().enumerate() {
@@ -688,10 +709,29 @@ impl Written {
             let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
                 continue;
             };
-            if matches!(e, crate::chat::Event::Cancelled { deleted: true, .. }) {
-                p.deleted.insert(m.into());
+            if !seen.insert(m) {
+                continue;
             }
-            if seen.insert(m) && p.wrote(m).is_none() {
+            if let Event::Posted {
+                answers: Some(parent),
+                ..
+            } = e
+            {
+                let parent = messages.get(parent.as_str()).copied().unwrap_or(parent);
+                if let Some(nth) = p.wrote(parent) {
+                    // Its own placement may have been recorded under a later private time.
+                    p.coming.remove(m);
+                    p.lost.remove(m);
+                    for ended in &mut p.ended {
+                        ended.coming.remove(m);
+                    }
+                    p.note(nth, m.into());
+                }
+                if p.deleted.contains(parent) {
+                    p.deleted.insert(m.into());
+                }
+            }
+            if p.wrote(m).is_none() {
                 if let Some(nth) = p.spanned(at) {
                     p.note(nth, m.into());
                 }
@@ -2110,6 +2150,67 @@ mod tests {
         assert_eq!(v.placed.get("m2"), None, "General needs no record");
         assert!(place(d.path(), "p1", "m3", "nope").is_err());
         assert!(has(d.path(), "p1", &c.id).unwrap() && has(d.path(), "p1", GENERAL).unwrap());
+    }
+
+    #[test]
+    fn followup_to_an_unknown_private_time_stays_with_the_host() {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let (c, mut v) = add(
+            d.path(),
+            "p1",
+            "Plans",
+            None,
+            Some(vec!["m2".into()]),
+            "Ana",
+        )
+        .unwrap();
+        for id in ["first", "one", "two"] {
+            v.placed.insert(id.into(), c.id.clone());
+        }
+        let events = [
+            ("first", None),
+            ("one", Some("first")),
+            ("two", Some("one")),
+        ]
+        .map(|(id, parent)| Event::Posted {
+            id: id.into(),
+            at: 0,
+            file: format!("{id}.md"),
+            text: id.into(),
+            by_concierge: true,
+            answers: parent.map(String::from),
+        });
+        for ended in [false, true] {
+            let posts = BTreeSet::from(["one".to_string(), "two".to_string()]);
+            let mut private = Private {
+                since: Some(0),
+                people: vec!["m2".into()],
+                lost: BTreeSet::from(["first".into()]),
+                ..Default::default()
+            };
+            if ended {
+                private.since = Some(3);
+                private.ended.push(Ended {
+                    from: 0,
+                    to: 3,
+                    people: Some(vec!["m2".into()]),
+                    coming: posts,
+                    ..Default::default()
+                });
+            } else {
+                private.coming = posts;
+            }
+            let w = Written(
+                BTreeMap::from([(c.id.clone(), private)]),
+                Default::default(),
+            )
+            .through(&v, &events);
+            for (at, e) in events.iter().enumerate().skip(1) {
+                let spell = private_at(&v, &w, at, e).unwrap();
+                assert!(spell.readers().is_empty(), "ended: {ended}, {e:?}");
+            }
+        }
     }
 
     #[test]
