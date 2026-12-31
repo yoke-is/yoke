@@ -138,6 +138,7 @@ mod remote_recovery;
 mod remote_recovery_tests;
 pub mod remote_signin;
 pub mod repair_context;
+pub mod repair_tools;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
@@ -286,6 +287,8 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "repair_answer",
+    "repair_asks",
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -3359,6 +3362,18 @@ async fn start_agents(
 async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: String) -> R<bool> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| Ok(agents_start::hand_out(b, &stop, &id)?)).await
+}
+
+/// What a repair session waits for the person to press.
+#[tauri::command]
+async fn repair_asks(r: State<'_, Arc<repair_tools::Repairs>>) -> R<Vec<repair_tools::Shown>> {
+    Ok(r.shown())
+}
+
+/// The person's answer to one of them; false when it no longer waits.
+#[tauri::command]
+async fn repair_answer(r: State<'_, Arc<repair_tools::Repairs>>, id: String, yes: bool) -> R<bool> {
+    Ok(r.answer(&id, yes))
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
@@ -11674,6 +11689,7 @@ pub fn run() {
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
+        .manage(Arc::new(repair_tools::Repairs::default()))
         .manage(Arc::clone(&terminals))
         .manage(Arc::clone(&stop))
         .manage(Arc::clone(&knightwatch_runner))
@@ -11824,6 +11840,10 @@ pub fn run() {
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
+            let repairs = Arc::clone(app.state::<Arc<repair_tools::Repairs>>().inner());
+            repairs.on_change(move || drop(told.emit("repair-asks", "")));
+            repairs.follow(&stop);
+            let told = app.clone();
             app.state::<Arc<Threads>>()
                 .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));
             let told = app.clone();
@@ -11966,6 +11986,8 @@ pub fn run() {
             agents_can_start,
             start_agents,
             hand_out_work,
+            repair_asks,
+            repair_answer,
             has_beads,
             bd_init,
             kitchens_overview,

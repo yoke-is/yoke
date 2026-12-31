@@ -404,7 +404,12 @@ pub(crate) fn claude_identity(a: &Account) -> Option<(String, String)> {
 /// can't be asked or takes too long.
 pub(crate) fn claude_version() -> Option<String> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let exe = crate::account_signin::resolve("claude", &path)?;
+    claude_version_of(&crate::account_signin::resolve("claude", &path)?)
+}
+
+/// The version of the `claude` at `exe`, as [`claude_version`] reads it.
+pub(crate) fn claude_version_of(exe: &Path) -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
     let mut ask = std::process::Command::new(exe);
     ask.arg("--version").env_clear();
     ask.envs(crate::account_signin::signin_env(

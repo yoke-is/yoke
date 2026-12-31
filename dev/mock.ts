@@ -134,6 +134,8 @@
 //                       othermacs=picture names both as a release picture may show them, and both can
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
+//   repair=start|permissions|sign_in|install_claude|update_yoke  Fix with Claude asks for that press,
+//                       about the local project's agents
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
 //                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
@@ -536,6 +538,10 @@ const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+/** `?repair=`: what Fix with Claude asks the person for. */
+const askedRepair = params.get("repair");
+let mockRepair: object | null = !askedRepair ? null
+  : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 /** The recent log as `log_copy::text` cleans it. */
@@ -2892,6 +2898,12 @@ mockIPC(async (cmd, args) => {
       mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
       return { state: "up", attempt: "a1" };
     }
+    case "repair_asks":
+      return mockRepair ? [mockRepair] : [];
+    case "repair_answer":
+      ((window as unknown as { __repairAnswers?: unknown[] }).__repairAnswers ??= []).push([a.id, a.yes]);
+      mockRepair = null;
+      return true;
     case "hand_out_work":
       await new Promise((r) => setTimeout(r, 300));
       mockRestart = null;
