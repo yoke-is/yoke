@@ -21,7 +21,6 @@
 //! `bring_back`: the same start and release, for the kitchen that was suspended or ended.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
-use crate::repair_context::{Facts, Observation, Step};
 use crate::stop::{Outcome, Stop};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
@@ -29,6 +28,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use crate::repair_context::{Facts, Observation, Step};
 
 /// How long Yoke waits for the answer: the 60 seconds the lead has to check in, with room for the
 /// checks before it and a slow connection.
