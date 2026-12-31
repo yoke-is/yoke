@@ -89,7 +89,7 @@ fn tally(c: &mut Counts, a: &AgentState) {
     if a.state == "stopped" {
         c.idle += 1;
     } else if let Some(blocked) = blocked {
-        if waiting_hold(blocked) {
+        if waiting_hold(&a.state, blocked) {
             c.other += 1;
         } else {
             c.blocked += 1;
@@ -104,7 +104,7 @@ fn tally(c: &mut Counts, a: &AgentState) {
 }
 
 /// Runtime recovery waits, as the panel's `notTakingTickets` and `restartsItself` decide them.
-fn waiting_hold(blocked: &Value) -> bool {
+fn waiting_hold(state: &str, blocked: &Value) -> bool {
     let kind = blocked.get("kind").and_then(Value::as_str).filter(|k| {
         matches!(
             *k,
@@ -118,7 +118,8 @@ fn waiting_hold(blocked: &Value) -> bool {
         .to_ascii_lowercase();
     kind == Some("unclaimed")
         || (kind.is_none() && reason.contains("stopped picking up tickets"))
-        || ((kind.is_none() || kind == Some("startup"))
+        || (state != "exited"
+            && (kind.is_none() || kind == Some("startup"))
             && reason
                 .split_once("kitchen restarts it ")
                 .is_some_and(|(_, after)| after.contains("when the turn ends")))
@@ -403,6 +404,23 @@ mod tests {
     }
 
     #[test]
+    fn exited_agents_waiting_for_their_turn_need_a_restart() {
+        for blocked in [
+            serde_json::json!("Kitchen restarts it automatically when the turn ends."),
+            serde_json::json!({"kind": "startup", "reason": "Kitchen restarts it when the turn ends."}),
+        ] {
+            assert_eq!(
+                counted("exited", blocked.clone()),
+                Counts {
+                    blocked: 1,
+                    ..Counts::default()
+                },
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
     fn stopped_agents_are_idle_even_when_kitchen_holds_them() {
         for kind in ["approval", "unclaimed", "startup"] {
             assert_eq!(
@@ -478,6 +496,7 @@ mod tests {
             self.0[host].rosters.clone().map(|ks| {
                 ks.into_iter()
                     .map(|agents| KitchenStatus {
+                        awaiting_release: None,
                         kitchen_id: "k".into(),
                         agents,
                     })

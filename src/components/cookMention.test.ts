@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import type { VoiceEvent } from "../voice/backend";
 
@@ -46,7 +46,16 @@ async function load() {
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
+// A message box refreshes its "Goes to" line until another box replaces it, which a test's last box
+// never sees: left running, it would read the state a later test sets.
+const intervals = vi.spyOn(globalThis, "setInterval");
+
 describe("@ a cook", () => {
+  afterEach(() => {
+    for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+    intervals.mockClear();
+  });
+
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
@@ -206,7 +215,7 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD in #General — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
@@ -274,6 +283,76 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
+  it("where ⌘↩ sends, ⌥↩ still steers and Return alone sends nothing", async () => {
+    await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    setCmdReturnSends(true);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const press = (words: string, init: KeyboardEventInit) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+    };
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    press("@codex-1 use the v2 API", { altKey: true });
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "use the v2 API", cook: "codex-1", steer: true }));
+    press("@codex-1 then add tests", {});
+    await new Promise((done) => setTimeout(done, 50));
+    expect(sends()).toBe(1);
+    expect(text.value).toBe("@codex-1 then add tests");
+    press("@codex-1 then add tests", { metaKey: true });
+    await vi.waitFor(() => expect(sends()).toBe(2));
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1]).not.toHaveProperty("steer");
+  });
+
+  it("⌥↩ pressed while an earlier send is on its way leaves the next keys to the box", async () => {
+    await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const key = (init: KeyboardEventInit) => {
+      const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      text.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const type = (words: string) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+    };
+    let land = () => {};
+    const held = new Promise<void>((done) => (land = done));
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") await held;
+      return answer(cmd, a);
+    });
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    try {
+      type("@codex-1 the first");
+      key({ key: "Enter" });
+      await vi.waitFor(() => expect(sends()).toBe(1));
+      type("@codex-1 the second");
+      key({ key: "Enter", altKey: true });
+      for (const k of ["a", "Shift", "Backspace"]) expect(key({ key: k })).toBe(false);
+      setCmdReturnSends(true);
+      expect(key({ key: "Enter", altKey: true })).toBe(true);
+      for (const k of ["a", "Shift", "Backspace"]) expect(key({ key: k })).toBe(false);
+      expect(key({ key: "Enter", shiftKey: true })).toBe(false);
+      expect(sends()).toBe(1);
+      // It still steers once the first is through.
+      land();
+      await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "the second", cook: "codex-1", steer: true }));
+    } finally {
+      call.mockImplementation(answer);
+      land();
+    }
+  });
+
   it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
     Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "collaborator" }] });
     let m = await load();
@@ -311,11 +390,16 @@ describe("@ a cook", () => {
     press(el, "Keep working");
     expect(m.draw().querySelector(".interrupt.confirm")).toBeNull();
     press(m.draw(), "Interrupt");
+    // Escape leaves it idle at its prompt, which the first status read after it can be too early to say.
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementationOnce(() => {}).mockImplementation((id: string) => void (app.state.status = new Map([[id, idle("codex-1")]])));
+    onTestFinished(() => void app.refreshProject.mockReset());
     press(m.draw(), "Interrupt");
+    expect(app.refreshProject).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
     await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
-    // Escape left it idle at its prompt; the message it was on waits for nothing now.
-    app.state.status = new Map([["p", idle("codex-1")]]);
+    await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // The message it was on waits for nothing now.
     el = m.draw();
     const waiting = el.querySelector(".interrupted-wait")!;
     expect(waiting.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on. Tell it to go on");
@@ -358,6 +442,24 @@ describe("@ a cook", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([["once it reads as idle", 2], ["after five reads of an agent that stays busy", 9]])("stops reading the status after an interrupt %s", async (_, idleAt) => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementation(() => {
+      if (app.refreshProject.mock.calls.length === idleAt) app.state.status = new Map([["p", idle("codex-1")]]);
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      app.refreshProject.mockReset();
+    });
+    m.askInterrupt("m1", true);
+    await m.interruptCook(p as never, "p", "codex-1", "m1");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(app.refreshProject).toHaveBeenCalledTimes(Math.min(idleAt, 5));
   });
 
   it("offers Interrupt only to the host, and only while the cook is busy", async () => {
@@ -460,6 +562,18 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
     m.chat.stillAsking.set("p", new Set());
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("still says an interrupted message gets no answer when nothing confirms that the waiting list sent it again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: true, retry: 0 };
+    m.chat.stillAsking.set("p", new Set());
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+    m.chat.threads.set("p", [sent, stop, { ...again, ticket: "t2" }] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).toBeNull();
   });
 
   it("still says an agent interrupted while it was being asked again gives no answer", async () => {

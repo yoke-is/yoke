@@ -4,7 +4,7 @@ import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const members = [
-  { id: "m1", name: "Mark Smith", admitted: true, role: "owner" },
+  { id: "m1", name: "Noor Aziz", admitted: true, role: "owner" },
   { id: "m2", name: "Mary", admitted: true, role: "viewer" },
   { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
 ];
@@ -13,7 +13,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
   if (cmd === "chat_send") return { type: "sent", id: `m${++sent}`, at: Date.now(), text: a!.text, to: "p", label: "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
   if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
-  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Noor Aziz", "Sam"] };
   return null;
 });
 const app = {
@@ -116,6 +116,51 @@ describe("@all, @all-people and @all-agents", () => {
     }
   });
 
+  it("tells the people in a group, and no one else, when the group is mentioned", async () => {
+    const { ownHandles, knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    app.state.role = "guest";
+    const joined = (channels: unknown[]) => [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, ...channels], placed: {}, names: {} } }];
+    app.state.joined = joined([{ id: "c1", name: "Engineering", at: 1, people: ["m9", "m1"] }]);
+    expect(ownHandles(p as never)).toContain("engineering");
+    expect(knownMentions(p as never).filter(isGroupMention).find((m) => m.handle === "engineering")?.label).toBe("Everyone in Engineering");
+    // The host's app shares a group only with the people in it.
+    app.state.joined = joined([]);
+    expect(ownHandles(p as never)).not.toContain("engineering");
+  });
+
+  it("leaves the name of an Owner's agent, or one an agent here is shown by, to that agent, and still offers groups with other names", async () => {
+    const { knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    const { isOwnerAgentMention } = await import("../ownerAgentsLogic");
+    app.state.role = "guest";
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Fern" };
+    app.state.status.set("p", { agents: [{ name: "marble", role: "eng" }], owner_agents: [{ member: "m-dana", owner: "Dana Ruiz", name: "finch", runtime: "codex" }] });
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Finch", at: 1, people: ["m9", "m1"] }, { id: "c2", name: "Fern", at: 2, people: ["m9", "m1"] }, { id: "c3", name: "Engineering", at: 3, people: ["m9", "m1"] }], placed: {}, names: {} } }];
+    const known = knownMentions(p as never);
+    expect(known.filter(isOwnerAgentMention).map((m) => m.handle)).toEqual(["finch"]);
+    expect(known.filter(isGroupMention).filter((m) => m.group === "people" && m.label.startsWith("Everyone in")).map((m) => m.handle)).toEqual(["engineering"]);
+  });
+
+  it("tells the host of a group's mention in a project they haven't opened", async () => {
+    const people = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["m1"] }], placed: {} };
+    call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? people : cmd === "chat_history" ? [] : null));
+    try {
+      app.state.role = "host";
+      app.state.joined = [];
+      const { ownHandles } = await import("./chatView");
+      const { loadThreads } = await import("../chat");
+      const other = { ...p, id: "unopened" };
+      expect(ownHandles(other as never)).not.toContain("engineering");
+      await loadThreads([other as never]);
+      await settle();
+      expect(ownHandles(other as never)).toContain("engineering");
+    } finally {
+      call.mockReset();
+    }
+  });
+
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
@@ -142,7 +187,7 @@ describe("@all, @all-people and @all-agents", () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");
     const { noteThread } = await import("../attention");
-    const sam = { id: "m1", name: "Mark Smith", role: "guest" };
+    const sam = { id: "m1", name: "Noor Aziz", role: "guest" };
     const said = (id: string, text: string, at: number) => ({ type: "sent", id, at, text, to: "p", label: "AD", author: sam });
     chat.threads.set("p", [said("s1", "@all and @all-people and @all-agents", 1)] as never);
     for (let i = 0; i < 3; i++) {
@@ -164,7 +209,7 @@ describe("@all, @all-people and @all-agents", () => {
     for (const [i, text] of ["@all-agents pull main", "@all lunch", "@all-people lunch"].entries()) {
       call.mockClear();
       noteThread("p", [said(`n${i}`, text, now + i)] as never, { name: "", role: "host" });
-      expect(banners(), text).toEqual(text.startsWith("@all-agents") ? ["Mark Smith · Yoke"] : ["Mark Smith mentioned you · Yoke"]);
+      expect(banners(), text).toEqual(text.startsWith("@all-agents") ? ["Noor Aziz · Yoke"] : ["Noor Aziz mentioned you · Yoke"]);
     }
     app.state.mode = { kind: "view" };
   });

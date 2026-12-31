@@ -92,7 +92,7 @@ check: try {
   assert.ok(await page.locator('.mentions').isHidden(), 'Esc closes the menu');
 
   // A picked chat is written by name, and the sent message's name shows that chat.
-  await page.getByRole('button', { name: 'Add a channel' }).click();
+  await page.getByRole('button', { name: 'New channel' }).click();
   await page.getByRole('textbox', { name: 'Channel name' }).fill('Design review');
   await page.locator('.channel-form').getByRole('button', { name: 'Add', exact: true }).click();
   await page.locator('.channel-row.current', { hasText: 'Design review' }).waitFor();

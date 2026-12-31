@@ -12,6 +12,9 @@
 // The message being read is the first whole one in the upper half of the view, or the one that
 // fills it: the one the chat holds. TRACE=1 prints each frame it moved in and what had just arrived.
 // SLOW=200 sends each thing that many ms later, so fewer arrive in a round, as on a slow Mac.
+// STARVE=1 (with --timeout 400) pauses the page's process at random while the reader scrolls, as a
+// Mac swamped by other work does. What that breaks shows in few runs: count how many of 20 or more
+// fail without a fix before trusting that none do with it.
 import assert from 'node:assert/strict';
 import { host } from './webkitHost.mjs';
 
@@ -24,7 +27,7 @@ const TURNS = 150;
 const WAITING_AFTER = Array.from({ length: 60 }, (_, i) => 84 + i);
 
 /** In the page, before the app loads. */
-function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
+function inPage(ID, TURNS, WAITING_AFTER, SLOW, STARVE) {
   /** A picture of `height` px, as a file with a known size. */
   const picture = (height) => {
     const c = document.createElement('canvas');
@@ -121,32 +124,50 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
     return cut;
   };
   let was = null;
-  const frame = () => {
+  /** Look twice in each frame: as it starts, before the app moves anything, and as it is about to be
+   *  drawn, since a size observer is told of what it was just given after everything the app does as
+   *  the frame starts. With the first look alone, the app's move would show only in the next frame,
+   *  mixed with what the reader scrolled meanwhile if the page then froze. With the second alone, a
+   *  move made after it and undone as the next frame starts would never show. */
+  const watch = () => requestAnimationFrame(() => {
+    look('start');
+    const drawn = new ResizeObserver(() => { drawn.disconnect(); look('frame'); watch(); });
+    drawn.observe(thread());
+  });
+  const look = (when) => {
     const t = thread();
     const at = places(t);
     const scrollTop = top.get.call(t);
     for (const m of t.querySelectorAll('.message-image.missing')) unshown.add(m.closest('[data-msg]')?.dataset.msg);
-    noted('frame', scrollTop);
+    noted(when, scrollTop);
     if (was) {
-      frames++;
+      if (when === 'frame') frames++;
       const reader = appMoved - (scrollTop - was.scrollTop);
       scrolled += reader;
+      const strayed = (key) => {
+        const from = was.at.get(key);
+        // As the chat does: a message that got another identity is found by its place in its turn.
+        const to = from && (at.get(key) ?? [...at.values()].find((m) => m.msg === from.msg));
+        return to ? to.top - from.top - reader : null;
+      };
       const key = reading(was.at, reader, t.clientHeight);
-      const from = was.at.get(key);
-      // As the chat does: a message that got another identity is found by its place in its turn.
-      const to = from && (at.get(key) ?? [...at.values()].find((m) => m.msg === from.msg));
-      if (!to) blind.push(`${key} after ${recent.slice(-4).join(', ')}`);
+      const landed = strayed(key);
+      if (landed === null) blind.push(`${key} after ${recent.slice(-4).join(', ')}`);
       else {
-        const stray = to.top - from.top - reader;
+        // A paused page's frame is long enough for the chat to grow and then the reader to scroll.
+        // What grew below the message they were reading then moved the one they came to, and nothing
+        // they saw. Which came first can't be told here, so an unpaused page gets no such allowance.
+        const before = reading(was.at, 0, t.clientHeight);
+        const held = STARVE ? strayed(before) : null;
+        const [moved, stray] = held !== null && Math.abs(held) < Math.abs(landed) ? [before, held] : [key, landed];
         left += stray;
         if (Math.abs(appMoved) >= 1) grewAbove++;
-        if (Math.abs(stray) > 1) strays.push({ at: Math.round(performance.now()), key, px: Math.round(stray * 10) / 10, reader: Math.round(reader), app: Math.round(appMoved), after: recent.slice(-4).join(', '), was: near(was.at), now: near(at), log: strays.length < 2 ? lines(log.slice(-300)) : '' });
+        if (Math.abs(stray) > 1) strays.push({ at: Math.round(performance.now()), key: moved, px: Math.round(stray * 10) / 10, reader: Math.round(reader), app: Math.round(appMoved), after: recent.slice(-4).join(', '), was: near(was.at), now: near(at), log: strays.length < 2 ? lines(log.slice(-300)) : '' });
       }
     }
     if (scrollTop <= 0 || scrollTop >= t.scrollHeight - t.clientHeight - 1) clamped++;
     appMoved = 0;
     was = { at, scrollTop };
-    requestAnimationFrame(frame);
   };
 
   let app;
@@ -175,7 +196,7 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
     },
     /** Watch every frame from here on. */
     start: () => {
-      setTimeout(() => requestAnimationFrame(frame), 500);
+      setTimeout(watch, 500);
       return document.visibilityState;
     },
     /** Everything a busy project sends, one kind after another, until `stop`. */
@@ -233,6 +254,16 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
       next();
     },
     stop: () => { window.check.stopped = true; },
+    /** A jump as short as one can be: made after the last look before a frame is drawn, and undone
+     *  as the next one starts. */
+    jump: () => requestAnimationFrame(() => {
+      const last = new ResizeObserver(() => {
+        last.disconnect();
+        thread().scrollBy({ top: 20, behavior: 'instant' });
+        requestAnimationFrame(() => thread().scrollBy({ top: -20, behavior: 'instant' }));
+      });
+      last.observe(thread());
+    }),
     /** So far: how far the reader scrolled, what the app's corrections left over, how many there were, the frames,
      *  and the fewest answers or pictures that landed on one side of the reader. */
     sums: () => JSON.stringify({ scrolled, left, grew: grewAbove, frames, lands: Math.min(...['answer', 'picture'].flatMap((k) => [above[k] ?? 0, (arrived[k] ?? 0) - (above[k] ?? 0)])) }),
@@ -245,7 +276,7 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
   };
 }
 
-const open = host(`(${inPage})(${JSON.stringify(ID)}, ${TURNS}, ${JSON.stringify(WAITING_AFTER)}, ${Number(process.env.SLOW) || 0});`, 'silent&signedin=1&update=none&slowimages=400');
+const open = host(`(${inPage})(${JSON.stringify(ID)}, ${TURNS}, ${JSON.stringify(WAITING_AFTER)}, ${Number(process.env.SLOW) || 0}, ${!!process.env.STARVE});`, 'silent&signedin=1&update=none&slowimages=400');
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** A flick: quick at first, then slower and slower, as a trackpad's own glide is. */
@@ -263,7 +294,7 @@ const ROUNDS = 2;
 const GROWS = 8;
 const FRAMES = 500;
 const LANDS = 5;
-const LONGER_MS = 60_000;
+const LONGER_MS = process.env.STARVE ? 150_000 : 60_000;
 const LONGER = [up(flick(30, 40)), down(flick(30, 40))];
 /** The scroll position is whole pixels, so a correction leaves the message up to half a pixel out.
  *  The next one puts that right and can be as much out itself: 1 px between them, and no more
@@ -286,6 +317,11 @@ try {
   await sleep(1500);
   assert.equal(await page.js('check.start()'), 'visible', 'the page is drawn as one on screen');
   await sleep(1000);
+  const paused = { pauses: 0, ms: 0 };
+  let calm = null;
+  const starve = async () => { if (process.env.STARVE) calm = await page.starve(); };
+  const feed = async () => { const was = await calm?.(); calm = null; paused.pauses += was?.pauses ?? 0; paused.ms += was?.ms ?? 0; };
+  await starve();
   await page.js('check.busy()');
   const off = [], told = [];
   const grew = [];
@@ -299,14 +335,19 @@ try {
   const missing = async () => {
     let px = await unheard();
     let scrolls = 0;
+    if (Math.abs(px) <= 1) return { px, scrolls };
+    // A page still being paused can take longer than this to hear.
+    await feed();
     for (; Math.abs(px) > 1 && scrolls < 5; scrolls++) {
       await page.glide([4, -4]);
       await sleep(1500);
       px = await unheard();
     }
+    await starve();
     return { px, scrolls };
   };
   let i = 0;
+  let late = false;
   const glide = async (steps) => {
     // Every other glide starts as a redraw goes on the page, which it does a moment after it is made.
     if (i % 2) { await page.said(); await sleep(40 + (i * 11) % 50); }
@@ -319,7 +360,11 @@ try {
     // Before the next glide, which goes the other way: what each of them lost could cancel out.
     const wrong = off.length;
     const { px, scrolls } = await missing();
-    if (Math.abs(px) > 1) {
+    // A paused page can hear of the rest only as the next glide starts, so there a glide is lost
+    // when the next one doesn't bring it. An unpaused page gets no such allowance.
+    const wait = process.env.STARVE && Math.abs(px) > 1 && !late;
+    late = wait;
+    if (Math.abs(px) > 1 && !wait) {
       off.push(`glide ${i + 1}: ${px.toFixed(1)}px of it never scrolled the reader`);
       sentInAll -= px;
     }
@@ -345,6 +390,9 @@ try {
     grew.push(now.grew - before);
     before = now.grew;
   }
+  if (late) await glide(LONGER[0]);
+  await feed();
+  if (process.env.STARVE) console.log(`The page's process was paused ${paused.pauses} times, for ${paused.ms} ms in all`);
   await page.js('check.stop()');
   await sleep(1500);
   const r = JSON.parse(await page.js('check.result()'));
@@ -363,6 +411,13 @@ try {
   assert.equal(r.clamped, 0, 'the reader never came to an end of the chat, where a glide stops');
   assert.deepEqual(r.blind, [], 'every frame had a message to follow');
   assert.ok(!r.missing.length && Object.keys(r.arrived).length === 9, `every kind arrived and was drawn (not ${r.missing.join(', ')})`);
+  await page.js('void check.jump()');
+  let caught = [];
+  for (let tries = 0; tries < 25 && caught.length < 2; tries++) {
+    await sleep(200);
+    caught = JSON.parse(await page.js('check.result()')).strays.map((s) => s.px);
+  }
+  assert.deepEqual(caught, [-20, 20], 'a jump that lasts one frame is caught');
 } finally {
   page.close();
 }

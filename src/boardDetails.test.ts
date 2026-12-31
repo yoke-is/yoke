@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
 import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import { h, stillShown } from "./dom";
 import { observeStop } from "./stopSignal";
 
 afterEach(() => stopBoard());
@@ -46,9 +48,9 @@ describe("a blocked card's dialog", () => {
     expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
   });
 
-  it("stands in for the status, closes on Escape with focus back on its button, and leaves the card open", async () => {
+  it("sits beside the status, closes on Escape with focus back on its button, and leaves the card open", async () => {
     const { el, shown } = await waiting();
-    expect(shown().querySelector(".task-status-word")).toBeNull();
+    expect(shown().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("blocked");
     expect(shown().querySelector(".unblock")).toBeNull();
     const dialog = openBlocked(el);
     expect(dialog.querySelector("h2")!.textContent).toBe("What blocks task-5si.6");
@@ -77,7 +79,7 @@ describe("a blocked card's dialog", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(document.querySelector("dialog.blocked-dialog")).toBeNull());
     expect(shown().querySelector(".blocked-button")).toBeNull();
-    expect(shown().querySelector(".task-status-word")!.textContent).toBe("Backlog");
+    expect(shown().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("backlog");
     // Its button is gone, so focus stays in the card.
     expect(document.activeElement).toBe(shown().querySelector("button.close"));
   });
@@ -129,7 +131,7 @@ describe("the row under a card's title", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const row = () => drawer(el)!.querySelector<HTMLElement>(".task-top > .task-state")!;
-    expect(row().querySelector(".task-status-word")!.textContent).toBe("In progress");
+    expect(row().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("in_progress");
     expect(row().querySelector(".task-from")!.firstChild!.textContent).toBe("From");
     expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toContain("The epic");
     const pill = () => row().querySelector<HTMLElement>(".task-from .pill-open")!;
@@ -144,12 +146,12 @@ describe("the row under a card's title", () => {
     expect(row().querySelector(".task-from")).toBeNull();
   });
 
-  it("still opens an epic the list doesn't hold, and says Blocked in words where Needs you has the detail", async () => {
+  it("still opens an epic the list doesn't hold, and says Blocked in its Status where Needs you has the detail", async () => {
     const { el, call } = setup("open", { parent: "yoke-gone", labels: ["needs-you"] });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const row = drawer(el)!.querySelector<HTMLElement>(".task-state")!;
-    expect([row.querySelector(".task-status-word")!.textContent, row.querySelector(".blocked-button")]).toEqual(["Blocked", null]);
+    expect([row.querySelector<HTMLSelectElement>(".task-status select")!.value, row.querySelector(".blocked-button")]).toEqual(["blocked", null]);
     expect(drawer(el)!.querySelector(".task-meta .unblock.needs-you")).not.toBeNull();
     row.querySelector<HTMLElement>(".task-from .pill-id")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", expect.objectContaining({ bead: "yoke-gone" })));
@@ -230,6 +232,29 @@ describe("a card's Secret link button", () => {
     expect(share).toHaveBeenCalledExactlyOnceWith({ kind, id: bead.id, title: bead.title, text: bead.description });
   });
 
+  it.each(["task", "epic"])("stays the open %s's button, focus too, through a redraw, but not once another card opens", async (kind) => {
+    const both = ["demo-1", "demo-2"].map((id) => ({ ...beads[0], id, issue_type: kind }));
+    const call = async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "beads_list" ? both : { bead: both.find((b) => b.id === args?.bead), comments: [] };
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), secretLink: () => h("button", { class: "secret" }),
+    });
+    document.body.replaceChildren(el);
+    openBead("demo-1");
+    const secret = () => el.querySelector<HTMLElement>(".secret");
+    await vi.waitFor(() => expect(secret()).not.toBeNull());
+    // Opened again, the card is drawn at once from its last read, and once more when that read ends.
+    openBead("demo-1");
+    const pressed = secret()!;
+    pressed.focus();
+    await vi.waitFor(() => expect(pressed.isConnected).toBe(false));
+    expect(document.activeElement).toBe(secret());
+    expect(stillShown(pressed)).toBe(true);
+    openBead("demo-2");
+    await vi.waitFor(() => expect(el.querySelector('[data-card="demo-2"] .secret')).not.toBeNull());
+    expect(stillShown(pressed)).toBe(false);
+  });
+
   it("does not offer the publisher on a guest's card", async () => {
     const secretLink = vi.fn(() => document.createElement("button"));
     const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, {
@@ -243,17 +268,23 @@ describe("a card's Secret link button", () => {
 });
 
 describe("the host's card panel and moves", () => {
-  afterEach(() => document.body.replaceChildren());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
 
   it("renames the bead from the panel's title and leaves its description alone", async () => {
     const { el, writes } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     title.value = "Card detail panel";
     title.dispatchEvent(new Event("blur"));
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card detail panel" }]));
     await vi.waitFor(() => expect(card(el).textContent).toContain("Card detail panel"));
+    expect(counted).toEqual(["task_changed"]);
     expect(drawer(el)!.querySelector(".desc")?.textContent).toBe("Brand blue.");
   });
 
@@ -267,16 +298,50 @@ describe("the host's card panel and moves", () => {
     expect(writes).toEqual([]);
   });
 
-  it("doesn't save a half-typed title when a re-render takes the field away", async () => {
-    const { el, writes } = setup();
+  /** A title half typed, with the caret after "Card". `leaves` blurs it as Chromium does, still on the page, when a redraw takes it off. */
+  async function halfTyped(leaves = true) {
+    const { el, writes, call } = setup("open", {}, [{ ...task, id: "yoke-5si.7", title: "Other" } as Bead]);
+    document.body.replaceChildren(el);
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
-    await openBead("yoke-5si.6");
-    const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
+    await openBead(task.id);
+    const field = () => drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
+    const title = field();
+    title.focus();
     title.value = "Card det";
-    title.remove();
-    title.dispatchEvent(new Event("blur"));
+    title.setSelectionRange(4, 4);
+    const replace = Element.prototype.replaceChildren;
+    if (leaves) vi.spyOn(Element.prototype, "replaceChildren").mockImplementation(function (this: Element, ...nodes) {
+      if (title === document.activeElement && this.contains(title)) title.blur();
+      replace.apply(this, nodes);
+    });
+    return { writes, call, title, field, redraw: () => el.querySelector<HTMLElement>(".arci-toggle")!.click() };
+  }
+
+  it("keeps a half-typed title, its caret and focus through a redraw, and saves it once they leave", async () => {
+    const { writes, title, field, redraw } = await halfTyped();
+    redraw();
     await new Promise((r) => setTimeout(r, 20));
-    expect(writes).toEqual([]);
+    expect(field()).not.toBe(title);
+    expect(document.activeElement).toBe(field());
+    expect([field().value, field().selectionStart, writes]).toEqual(["Card det", 4, []]);
+    field().blur();
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card det" }]));
+  });
+
+  it("holds a redraw while a word of the title is being composed", async () => {
+    const { title, field, redraw } = await halfTyped();
+    title.dispatchEvent(new Event("compositionstart"));
+    redraw();
+    expect(field()).toBe(title);
+    title.dispatchEvent(new Event("compositionend"));
+    await vi.waitFor(() => expect(field()).not.toBe(title));
+  });
+
+  it.each([["Chromium", true], ["WebKit", false]])("saves a half-typed title to its own task when another opens over it, in %s", async (_, leaves) => {
+    const { writes, call } = await halfTyped(leaves);
+    openBead("yoke-5si.7");
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", expect.objectContaining({ bead: task.id, write: { kind: "title", title: "Card det" } })));
+    expect(writes).toHaveLength(1);
   });
 
   it("posts a message about the task to the project chat, and shows an agent's comment on the next poll", async () => {

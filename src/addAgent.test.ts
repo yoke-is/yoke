@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_NAMES, AGENT_TYPES, accountChoices, guestHireText, heldHireText, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_NAMES, AGENT_TYPES, accountChoices, guestHireText, heldHireText, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, writtenBy, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -146,8 +146,13 @@ describe("Add agent's account picker", () => {
 
   it("starts on the usable account with the most headroom, never a signed-out one", () => {
     const choices = accountChoices(accounts, "claude", now);
-    expect(preselect(choices, accounts, now)).toBe("home");
-    expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
+    // Stale's only window has reset, so it has room, as an account never read does.
+    expect(preselect(choices, accounts, now)).toBe("stale");
+    expect(preselect(choices.filter((c) => c.id !== "stale"), accounts, now)).toBe("home");
+    expect(preselect(choices.filter((c) => c.id !== "stale" && c.id !== "home"), accounts, now)).toBe("work");
+    // An account never read counts as empty, ahead of one in use.
+    const fresh = [acc("claude-default", "claude", { meter: meter([20, 2000]) }), acc("unused", "claude")];
+    expect(preselect(accountChoices(fresh, "claude", now), fresh, now)).toBe("unused");
     // Nothing known: this Mac's own login.
     expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
     // This Mac's login known and busier: a saved account with more headroom, but never a signed-out one.
@@ -264,6 +269,16 @@ it("proposes short memorable names from one pool across runtimes", () => {
 });
 
 describe("an agent's model and effort in words", () => {
+  it("shortens the model a session log names", () => {
+    expect(writtenBy("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(writtenBy("claude-fable-5")).toBe("Fable 5");
+    expect(writtenBy("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(writtenBy("claude-sonnet-4-20250514")).toBe("Sonnet 4");
+    expect(writtenBy("us.anthropic.claude-opus-5-6")).toBe("Opus 5.6");
+    expect(writtenBy("gpt-6.1-sol")).toBe("Codex");
+    expect(writtenBy("someone-elses-model")).toBe("someone-elses-model");
+  });
+
   it("names what was chosen and nothing for the runtime's own defaults", () => {
     expect(modelText("opus", "high")).toBe("Opus, high effort");
     expect(modelText("sol", "xhigh")).toBe("Sol, extra high effort");
@@ -283,6 +298,7 @@ describe("an Owner guest's new agent", () => {
 
   it("says how the host answered one they kept for approval", () => {
     expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("The owner approved eng2. It waits for room on their Mac and starts by itself.");
     expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
     expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
