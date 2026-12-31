@@ -59,15 +59,12 @@ const forgetRemoved = (project: string, was: Channel) => void removed.set(projec
 const keepRemoved = (project: string, was: Channel) => {
   forgetRemoved(project, was);
   removed.get(project)!.push(was);
-  maybeThere.delete(was.id);
 };
-/** The ids of those in `removed` that may still be there: nobody knows whether the server removed them.
- *  Undo adds one back as it was last seen, or it could let back in someone taken out since. */
-const maybeThere = new Set<string>();
-function seeStillThere(project: string, view: ChannelsView) {
-  const kept = removed.get(project);
-  if (kept) removed.set(project, kept.map((was) => (maybeThere.has(was.id) && view.channels.find((c) => c.id === was.id)) || was));
-}
+/** Each channel whose removal was sent, by id, as the newest read that had it, until the server answers
+ *  with the one it removed or refuses. When that answer is lost, Undo adds back this one: an older
+ *  copy could let back in someone taken out since. */
+const lastSeen = new Map<string, Channel>();
+const removedIn = (project: string) => (removed.get(project) ?? []).map((was) => lastSeen.get(was.id) ?? was);
 /** The channels being removed now, by id. */
 const goingOut = new Set<string>();
 /** How many changes to its agents or people each channel has under way, by id. */
@@ -178,7 +175,7 @@ function everSeveral(project: string): boolean {
 
 function setView(project: string, view: ChannelsView) {
   views.set(project, view);
-  seeStillThere(project, view);
+  for (const c of view.channels) if (lastSeen.has(c.id)) lastSeen.set(c.id, c);
   versions.set(project, (versions.get(project) ?? 0) + 1);
 }
 
@@ -580,7 +577,6 @@ async function removeChannel(project: string, channel: Channel) {
   backWithout.delete(project);
   if (settings) delete settings.error;
   render();
-  let last = channel;
   try {
     // From its server when the project moved to one: another Owner may have changed who is in it.
     const latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
@@ -591,20 +587,19 @@ async function removeChannel(project: string, channel: Channel) {
       problems.set(project, `${channel.name} was already removed.`);
       return;
     }
-    last = now ?? channel;
+    lastSeen.set(channel.id, now ?? channel);
     const answer = await call<{ removed: Channel }>("channel_remove", { id: project, channel: channel.id });
     // As it was when it was removed: someone else may have changed it since the button was drawn.
     keepRemoved(project, answer.removed);
+    lastSeen.delete(channel.id);
     settle(project, readChannels(answer));
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
     // Its Undo shows once a read finds the channel gone.
-    if (maybeMade(e)) {
-      // As read while it was being removed, if it was.
-      keepRemoved(project, views.get(project)?.channels.find((c) => c.id === last.id) ?? last);
-      maybeThere.add(last.id);
-    }
+    if (maybeMade(e)) keepRemoved(project, lastSeen.get(channel.id) ?? channel);
+    // Refused, unless an earlier try's answer was lost: that one's Undo still follows it.
+    else if (!removed.get(project)?.some((c) => c.id === channel.id)) lastSeen.delete(channel.id);
     const why = (e as UiError | null)?.message ?? "Couldn't remove it.";
     if (settings?.project === project && settings.channel === channel.id) settings.error = why;
     else problems.set(project, `${channel.name}: ${why}`);
@@ -617,7 +612,7 @@ async function removeChannel(project: string, channel: Channel) {
 /** Undo of `removeChannel`: add it again as it was. It gets a new id, which the words written
  *  for it follow; a sketch drawn for it asks where it goes. */
 async function putBack(project: string, was: Channel) {
-  if (!removed.get(project)?.includes(was)) return;
+  if (!removed.get(project)?.some((c) => c.id === was.id)) return;
   problems.delete(project);
   backWithout.delete(project);
   forgetRemoved(project, was);
@@ -626,6 +621,7 @@ async function putBack(project: string, was: Channel) {
     const r = await call<{ channel: Channel; view: unknown; left?: string[] }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
     settle(project, readChannels(r.view));
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
+    lastSeen.delete(was.id);
     if (r.left?.length) backWithout.set(project, `${was.name} is back without ${andList(r.left)}, who left the project.`);
     // Moving there closes another channel's settings, with what was chosen in them and not saved.
     if (settings?.project !== project) moveTo(project, r.channel.id);
@@ -843,7 +839,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
       h("ul", {}, ...(group ? groups : rest).map(draw)),
       invited ? null : plus,
       open ? addForm(p, cooks, people) : null,
-      ...(removed.get(p.id) ?? []).filter((was) => !!was.people === group).map((was) => removedLine(p.id, was)),
+      ...removedIn(p.id).filter((was) => !!was.people === group).map((was) => removedLine(p.id, was)),
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;

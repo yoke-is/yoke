@@ -2087,7 +2087,7 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["bee"], people: ["m2"], back: {} }]);
   });
 
-  it("adds a channel back as read while its removal went on, when that answer was lost", async () => {
+  it.each([["after the answer", false], ["before the answer", true]] as const)("adds a channel back as read while its removal went on, when that answer was lost and a read shows it gone %s", async (_, early) => {
     await start();
     const read = async (channels: unknown[]) => {
       saved = { ...saved, channels: channels as typeof saved.channels };
@@ -2103,6 +2103,7 @@ describe("removing a channel from its settings", () => {
       remove()!.click();
       await flush();
       await read([general, launch, { ...ideas, people: ["m2"] }]);
+      if (early) await read([general, launch]);
       lose();
       await flush();
     } finally {
@@ -2132,6 +2133,26 @@ describe("removing a channel from its settings", () => {
     }
     expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe(lost.message);
     expect(find(".channel-people-undo")).toBeNull();
+  });
+
+  it("follows a channel whose first removal's answer was lost past a second one that was refused", async () => {
+    await start();
+    const refusals: unknown[] = [lost, { kind: "refused", message: "No." }];
+    const done = answering("channel_remove", async () => { throw refusals.shift(); });
+    try {
+      await press(remove());
+      await press(remove());
+    } finally {
+      done();
+    }
+    for (const channels of [[general, launch, { ...ideas, people: ["m2"] }], [general, launch]]) {
+      saved = { ...saved, channels };
+      told({ payload: "p" });
+      await flush();
+    }
+    drawBoth();
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
   });
 
   it("says the agents may not be saved when only their answer was lost", async () => {
