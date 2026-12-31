@@ -373,8 +373,9 @@ function needsPerson(p: Project, a: AgentState, remote = false, panel: string | 
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
-/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
- *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+/** A Front desk an earlier version saved still gets first the messages that name no agent and that
+ *  instant replies don't take: say so, with the way back to the Concierge, since the panel no longer
+ *  offers the choice. One no longer in the swarm takes none:
  *  the lead gets its messages. */
 function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
   const desk = agents.frontDesks[p.id];
