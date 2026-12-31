@@ -28,7 +28,7 @@ function browserFile(args: Record<string, unknown>) {
   const body = typeof args.png === "string"
     ? Uint8Array.from(atob(args.png), c => c.charCodeAt(0))
     : String(args.scene ?? "");
-  const type = typeof args.png === "string" ? "image/png" : "application/json";
+  const type = typeof args.png === "string" ? "image/png" : String(args.type ?? "application/json");
   const object = URL.createObjectURL(new Blob([body], { type }));
   const a = document.createElement("a");
   a.href = object;
@@ -131,6 +131,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "calendar_open": return browserFile({ name: "event.ics", scene: args.text, type: "text/calendar" }) as T;
       case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         showCount(args.count);

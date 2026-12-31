@@ -1,24 +1,25 @@
 // A reply thread, laid over the right of the chat where a task's details go: the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
-import { ArrowDown } from "lucide";
+import { ArrowDown, Pin } from "lucide";
 import { render, state } from "../app";
 import { followEnd, type FollowEnd } from "../followEnd";
 import { button, h, mount } from "../dom";
 import type { Project } from "../logic";
 import { icon } from "./icons";
 import { repliesLabel } from "../threadLogic";
-import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
-import { channelName, currentChannel } from "./channelsPanel";
+import { closeThreadList, dropThread, markThreadRead, openThread, pinnedThreads, pinThread } from "../threadOpen";
+import { channelName, currentChannel, hasChannels } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
+import { drawFollow } from "./threadFollow";
 import { threadName, type ThreadName } from "./threadName";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, which `more` offers to go to. */
-interface Drawn { end: FollowEnd; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { end: FollowEnd; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; pin: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** A message counts as seen once this much of its top shows, or all of a shorter one. */
 const SEEN_PX = 40;
@@ -58,8 +59,8 @@ function close() {
   render();
   // Back to the line that opened it.
   const line = root && document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`);
-  // A list of only unread threads no longer has the one just read.
-  (line || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
+  // A list of only unread threads no longer has the one just read, and a message with no reply has no line.
+  (line || root && document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`pin:${root}`)}"]`) || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
 }
 
 function make(project: string, root: string, beside: string): Drawn {
@@ -73,13 +74,20 @@ function make(project: string, root: string, beside: string): Drawn {
   panel.classList.add("thread-panel");
   const name = threadName(project, root);
   panel.querySelector(".side-panel-titles h3")!.replaceWith(name.el);
+  const pin = button([icon(Pin, 14)], () => {
+    pinThread(project, root, !pinnedThreads(project).includes(root));
+    render();
+  }, "thread-pin");
+  // One name in both states, which `aria-pressed` tells apart.
+  pin.setAttribute("aria-label", "Pin message");
+  panel.querySelector(".side-panel-close")!.before(pin);
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key: `${project}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: null, unseen: [], more, end };
+  const made: Drawn = { key: `${project}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, pin, link: null, beside, known: null, unseen: [], more, end };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
@@ -112,6 +120,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   d.name.show(p);
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
+  const pinned = pinnedThreads(p.id).includes(open.root);
+  d.pin.setAttribute("aria-pressed", String(pinned));
+  d.pin.title = pinned ? "Unpin message" : "Pin message, only for you";
+  // Pinned messages are listed beside the channels.
+  d.pin.hidden = !hasChannels(p.id);
   // Kept while it is there, so its "Link copied" and focus outlast a redraw.
   const link = threadSecretLink(p, open.root);
   if (!link || !d.link) {
@@ -119,6 +132,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (link) d.panel.querySelector(".side-panel-close")!.before(link);
     d.link = link;
   }
+  drawFollow(d.panel, d.list, p, open.root);
   mount(d.list, [...top, d.line, ...rest]);
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
@@ -131,13 +145,16 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);
   const show = open.show;
   open.show = undefined;
+  const focus = open.focus;
+  open.focus = false;
   queueMicrotask(() => {
-    if (!show && known && changed()) return;
-    if (show || !known) {
+    const moved = show || !known;
+    if (moved) {
       d.end.stay();
       goTo(d, show);
     }
-    offerNew(d);
+    if (moved || !changed()) offerNew(d);
+    if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
 }

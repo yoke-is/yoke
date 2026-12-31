@@ -14,8 +14,8 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
 }
 
 /// Forgets what Yoke keeps of project `id`'s agents and channels: the agents' names, accounts,
-/// autonomy, model choices and ticket routes, the project's autonomy policy, the connected sessions
-/// and the channels. Its agents' owners move to the past. The project is gone either way, so what
+/// autonomy, model choices and ticket routes, the project's autonomy policy, its links to other
+/// projects, the connected sessions and the channels. Its agents' owners move to the past. The project is gone either way, so what
 /// couldn't be cleared is logged.
 pub fn forget_records(b: &KitchenBridge, id: &str) {
     let (store, dir) = (b.store(), b.store().dir());
@@ -28,6 +28,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
             crate::session_members::forget_project(store, id, &by),
         ),
         ("agents' owners", crate::owners::forget_project(store, id)),
+        (
+            "commits' sessions",
+            crate::commit_sessions::forget_project(dir, id).map_err(Into::into),
+        ),
         (
             "agents' accounts",
             crate::hired_on::forget_project(store, id),
@@ -51,6 +55,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         (
             "Concierge's model",
             crate::concierge_model::forget_project(store, id),
+        ),
+        (
+            "links to other projects",
+            crate::project_links::project_removed(dir).map_err(Into::into),
         ),
     ] {
         if let Err(e) = done {
@@ -93,6 +101,9 @@ pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
     }
     if let Err(e) = crate::epic_deploy::forget_project(b.store().dir(), id) {
         eprintln!("yoke: couldn't forget where a forgotten project's epics deploy: {e}");
+    }
+    if let Err(e) = crate::urgent::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't forget a forgotten project's Urgent list: {e}");
     }
     Ok(())
 }
@@ -165,6 +176,8 @@ pub(crate) mod tests {
         crate::agent_models::remember(store, id, "claude", &opus).unwrap();
         let project = store.get_project(id).unwrap();
         crate::concierge_model::choose(store, &project, "opus").unwrap();
+        std::fs::create_dir_all(dir.join("commits")).unwrap();
+        std::fs::write(dir.join(format!("commits/{id}.jsonl")), "{}\n").unwrap();
     }
 
     /// Which of the records [`seed_records`] made still name project `id`.
@@ -194,6 +207,10 @@ pub(crate) mod tests {
             ("ticket routes", names("limit-move-tickets.json", None)),
             ("model choices", names("agent-models.json", None)),
             ("Concierge's model", names("concierge-models.json", None)),
+            (
+                "commits' sessions",
+                dir.join(format!("commits/{id}.jsonl")).exists(),
+            ),
         ]
         .into_iter()
         .filter_map(|(what, kept)| kept.then_some(what))
@@ -207,6 +224,7 @@ pub(crate) mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         let thumb = b"\x89PNG\r\n\x1a\nthumb";
         crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
@@ -240,6 +258,7 @@ pub(crate) mod tests {
                 url: None,
                 titled: true,
                 card: None,
+                follows: None,
             };
             crate::library::Library::add_for(b.store(), id, new, "Host", 1).unwrap();
         } else {
@@ -362,7 +381,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
-        assert_eq!(records(b, id).len(), 11, "{id}: {:?}", records(b, id));
+        assert_eq!(records(b, id).len(), 12, "{id}: {:?}", records(b, id));
         assert_sketch_kept(b, id);
     }
 }
