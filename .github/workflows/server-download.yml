@@ -1,6 +1,7 @@
 name: Server download
 
-# Attaches the self-hosted server (relay/selfhost) to each published release, built from its tag:
+# Attaches the server people can run themselves (relay/selfhost) to each published release, built
+# from its tag:
 # yoke-server-<version>.tar.gz, and yoke-server-<version>.tar.gz.sha256 in `shasum -a 256 -c` form.
 # docs/self-hosting.md says how to fetch and check them.
 #
