@@ -11,7 +11,6 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     sync::{
@@ -90,6 +89,7 @@ fn message(event: Event) -> Option<Value> {
         Event::Reply { at, text, from, .. } => {
             Some(json!({"at":at,"name":from.as_deref().unwrap_or("Concierge"),"body":text}))
         }
+        Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(&file) => None,
         Event::Posted { at, text, .. } => Some(json!({"at":at,"name":"Concierge","body":text})),
         Event::Bot { at, text, from, .. } => Some(json!({"at":at,"name":from,"body":text})),
         _ => None,
@@ -100,38 +100,11 @@ fn message(event: Event) -> Option<Value> {
 /// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
 /// deleted. A delete read from a moved project's server is recorded here the same way.
 pub(crate) fn undeleted(events: Vec<Event>) -> Vec<Event> {
-    let deleted: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Cancelled {
-                id, deleted: true, ..
-            } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    if deleted.is_empty() {
+    let gone = crate::chat::deleted_messages(&events);
+    if gone.is_empty() {
         return events;
     }
-    let kept_groups: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent {
-                id,
-                group_id: Some(g),
-                ..
-            } if !deleted.contains(id) => Some(g.clone()),
-            _ => None,
-        })
-        .collect();
-    let gone: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent { id, group_id, .. } if deleted.contains(id) => {
-                let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
-                (!kept).then(|| id.clone())
-            }
-            Event::Bot { id, .. } if deleted.contains(id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    let ids: HashSet<&str> = deleted.iter().map(String::as_str).collect();
+    let ids = gone.iter().map(String::as_str).collect();
     (events.into_iter())
         .filter(|e| match e {
             Event::Reply { id, file, text, .. } => {
@@ -538,6 +511,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let mut edit = reply("m1", "the secret\n\n<!-- yoke:reviews r.md -->");
         if let Event::Reply { file, .. } = &mut edit {
@@ -594,6 +568,7 @@ mod tests {
             file: "c1.md".into(),
             text: "Concierge note".into(),
             by_concierge: true,
+            answers: None,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![
@@ -603,5 +578,24 @@ mod tests {
             gone("c1"),
         ];
         assert!(bodies(thread).is_empty());
+    }
+
+    #[test]
+    fn the_page_leaves_out_yokes_note_that_a_message_may_not_have_arrived() {
+        let posted = |id: &str, file: String, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file,
+            text: text.into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let note = crate::chat::unconfirmed_note("AD");
+        let thread = vec![
+            sent("m1", "Fix the login page", None),
+            posted("n1", crate::chat::unconfirmed_file("m1"), &note),
+            posted("c1", "c1.md".into(), "Backup done"),
+        ];
+        assert_eq!(bodies(thread), ["Fix the login page", "Backup done"]);
     }
 }

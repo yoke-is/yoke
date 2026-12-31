@@ -10,10 +10,12 @@ const make = (place: string, title: string, ...extra: HTMLElement[]) =>
 const toggle = (s: HTMLElement) => s.querySelector<HTMLButtonElement>(":scope > h2 > button.needs-toggle")!;
 const isOpen = (s: HTMLElement) => !s.classList.contains("collapsed");
 
-it("starts Needs you open and Only you can do closed, the count showing in the heading either way", () => {
+it("starts Needs you and Only you can do open, and a closed one still shows its count in the heading", () => {
   const needs = make("inbox", NEEDS_YOU_TITLE);
   const only = make("inbox", ONLY_YOU_TITLE);
   expect([isOpen(needs), toggle(needs).getAttribute("aria-expanded")]).toEqual([true, "true"]);
+  expect([isOpen(only), toggle(only).getAttribute("aria-expanded")]).toEqual([true, "true"]);
+  toggle(only).click();
   expect([isOpen(only), toggle(only).getAttribute("aria-expanded")]).toEqual([false, "false"]);
   expect(toggle(only).textContent).toBe(`${ONLY_YOU_TITLE} 3`);
   expect(only.getAttribute("aria-label")).toBe(ONLY_YOU_TITLE);
@@ -23,10 +25,10 @@ it("starts Needs you open and Only you can do closed, the count showing in the h
 it("keeps the person's choice through a redraw, separately for each place", () => {
   toggle(make("inbox", ONLY_YOU_TITLE)).click();
   toggle(make("task", NEEDS_YOU_TITLE)).click();
-  expect(isOpen(make("inbox", ONLY_YOU_TITLE))).toBe(true);
+  expect(isOpen(make("inbox", ONLY_YOU_TITLE))).toBe(false);
   expect(isOpen(make("task", NEEDS_YOU_TITLE))).toBe(false);
   expect(isOpen(make("inbox", NEEDS_YOU_TITLE))).toBe(true);
-  expect(isOpen(make("person", ONLY_YOU_TITLE))).toBe(false);
+  expect(isOpen(make("task", ONLY_YOU_TITLE))).toBe(true);
 });
 
 it("keeps the choice after a reload", async () => {
@@ -34,7 +36,7 @@ it("keeps the choice after a reload", async () => {
   vi.resetModules();
   const fresh = await import("./needsDisclosure");
   const again = fresh.needsDisclosure("inbox", ONLY_YOU_TITLE, {}, h("h2", {}, ONLY_YOU_TITLE));
-  expect(again.classList.contains("collapsed")).toBe(false);
+  expect(again.classList.contains("collapsed")).toBe(true);
 });
 
 it("gives each toggle a focus key, so a keyboard toggle keeps focus through a redraw", () => {
@@ -43,10 +45,12 @@ it("gives each toggle a focus key, so a keyboard toggle keeps focus through a re
 
 it("marks a notice to stay shown while the section is closed", () => {
   const only = make("inbox", ONLY_YOU_TITLE, h("p", { class: `notice ${KEEP_SHOWN}` }, "Couldn't read the list."));
+  toggle(only).click();
   expect([isOpen(only), only.querySelector(`:scope > .${KEEP_SHOWN}`)?.textContent]).toEqual([false, "Couldn't read the list."]);
 });
 
 it("opens for a search without saving it as opened, and a close during that search holds through its redraws", () => {
+  toggle(make("inbox", ONLY_YOU_TITLE)).click();
   const only = make("inbox", ONLY_YOU_TITLE);
   revealNeedsDisclosure(only);
   expect([isOpen(only), toggle(only).getAttribute("aria-expanded")]).toEqual([true, "true"]);

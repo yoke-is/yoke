@@ -34,9 +34,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
       const { chat } = await import('/src/chat.ts');
-      const room = state.joined.room;
-      state.joined.name = 'Sam Rivera';
-      state.joined.host = null;
+      const room = state.joined[0].room;
+      state.joined[0].name = 'Sam Rivera';
+      state.joined[0].host = null;
       state.status.delete(room);
       chat.threads.set(room, [{ type: 'sent', id: 'hello', at: Date.now(), text: '@Sam-Rivera hello', to: 'Concierge', label: 'Concierge', author: { id: 'host', name: 'Dana', role: 'host' } }]);
       render();

@@ -180,7 +180,7 @@ async function checkMissingTask(browser, name) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
@@ -206,7 +206,7 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
@@ -296,7 +296,7 @@ async function checkChannels(browser, name, dir, viewport) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
     // On a slow computer the gap between two draws is long enough to see.
     const slow = name === 'chromium' ? await context.newCDPSession(page) : null;
@@ -306,7 +306,8 @@ async function checkChannels(browser, name, dir, viewport) {
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
     await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await list.locator('[data-channel="c-plans"]').waitFor();
-    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
+    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['plans', 'General', 'launch']);
+    assert.equal(await list.locator('.group-list [data-channel="c-plans"]').count(), 1, 'a channel for chosen people is a group');
     assert.equal(await list.locator('.channel-add').count(), 0);
     // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
     await page.waitForTimeout(1_000);
@@ -348,7 +349,7 @@ async function checkChannels(browser, name, dir, viewport) {
     await thread.getByText('The pricing page is ready to check.').waitFor({ state: 'detached' });
     assert.equal(await page.getByText('support role').count(), 0, 'a channel they are not in never shows');
     const reads = calls.sent.filter(f => f.type === 'dm').map(f => ({ to: f.to, ...guestSaid(f) }));
-    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member }]);
+    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member, browser: true }]);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the window');
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
@@ -505,7 +506,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     await cancelSignIn.getByRole('button', { name: 'Close' }).click();
     await cancelTab.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
     await cancelSignIn.getByRole('button', { name: 'Log in' }).click();
-    await cancelTab.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await cancelTab.locator('.app-bar').waitFor();
     assert.equal(await cancelTab.evaluate(() => window.pendingItemAtCallback), null, 'cancel drops the item from the next sign-in');
     await cancelTab.close();
 

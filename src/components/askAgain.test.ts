@@ -20,7 +20,7 @@ const app = {
   showNotice: vi.fn(),
   statusWriter: vi.fn(),
   selectedProject: () => p,
-  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: null as unknown },
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -54,7 +54,7 @@ describe("Ask again", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
   });
 
   it("shows at once that it is asking, then when it asked, and the wait starts over under that message", async () => {
@@ -283,6 +283,36 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("shows no count of Yoke's tries while the agent is at work on the message", async () => {
+    for (const [n, after] of [[1, 1000], [5, 20 * MINUTE]] as const) {
+      const m = await retried(n, after);
+      m.chat.stillAsking.set("p", new Set(["m1"]));
+      m.chat.atWork.set("p", new Set(["m1"]));
+      const el = m.draw();
+      expect(lines(el, "m1")).toHaveLength(1);
+      expect(lines(el, "m1")[0]).toMatch(/^(Dragon has it and is busy|Waiting for Dragon, who is busy), /);
+      expect(el.textContent).not.toMatch(/retry|of 13/i);
+      expect(el.querySelector<HTMLElement>(".working")!.title).toBe("Yoke last asked again on its own at 2:07 PM. It won't while Dragon is on this.");
+      // Gone quiet, Yoke asks on, and says so.
+      m.chat.atWork.set("p", new Set());
+      expect(lines(m.draw(), "m1")[0]).toBe(`${n === 1 ? "Retry" : "Still trying: retry"} ${n} of 13 at 2:07 PM`);
+      // The tries run out: that is said whatever the last poll listed.
+      m.chat.atWork.set("p", new Set(["m1"]));
+      m.chat.stillAsking.set("p", new Set());
+      expect(lines(m.draw(), "m1").some((l) => l.endsWith("Ask again"))).toBe(n === 5);
+    }
+    vi.useRealTimers();
+  });
+
+  it("keeps the line for a person's own Ask again while the agent is at work", async () => {
+    const m = await retried(1, 1000, (at) => [{ type: "asked_again", id: "m1", at: at + 500, resent: false, ticket: "t2" }]);
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!].sort((a, b) => a.at - b.at));
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atWork.set("p", new Set(["m1"]));
+    expect(lines(m.draw(), "m1")[0]).toBe("Asked again at 2:07 PM");
+    vi.useRealTimers();
+  });
+
   it("counts as many retries as the core makes", async () => {
     const { AUTO_RETRIES } = await import("../thread");
     const core = readFileSync("src-tauri/src/chat/ask_again.rs", "utf8");
@@ -313,7 +343,7 @@ describe("Ask again", () => {
 
   it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
     app.state.role = "guest";
-    Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });
+    Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" }] });
     const m = await load();
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon", author: { id: "g", name: "Sam", role: "guest" } }] as never);

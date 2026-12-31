@@ -1,70 +1,60 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.54",
+  "source": "28c1980559bb16f7a9677b9c4ed81a3fafcdb52d",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "catch-up",
+      "file": "catch-up.png",
+      "alt": "Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "What waits on you comes first.",
+          "x": 33.9,
+          "y": 12.4
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
+          "text": "Click a row to open that exact message.",
+          "x": 59.7,
+          "y": 20.6
         },
         {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
+          "text": "Below: what you wait for, and what was decided.",
+          "x": 36.3,
+          "y": 30.5
         }
       ]
     },
     {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
+      "id": "other-mac-login",
+      "file": "other-mac-login.png",
+      "alt": "Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code",
       "steps": [
         {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
+          "text": "Your other Macs, and how many Claude logins each has.",
+          "x": 42.8,
+          "y": 46.2
         },
         {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
+          "text": "Sign in in your browser, then paste the code here.",
+          "x": 63.8,
+          "y": 67.5
         }
       ]
     },
     {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
+      "id": "mention-viewers",
+      "file": "mention-viewers.png",
+      "alt": "An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer",
       "steps": [
         {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
+          "text": "In a project someone shared with you, type @ and part of a name.",
+          "x": 38.5,
+          "y": 77.1
         },
         {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Viewers are in the @ list too.",
+          "x": 41.9,
+          "y": 70.5
         }
       ]
     }

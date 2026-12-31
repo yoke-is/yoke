@@ -32,6 +32,14 @@ pub fn open_spoken_content() -> Result<(), BridgeError> {
     run_open(SPOKEN_CONTENT)
 }
 
+/// System Settings > General > Storage, where a person frees up space.
+pub const STORAGE: &str = "x-apple.systempreferences:com.apple.settings.Storage";
+
+/// Open System Settings at Storage, a fixed address too.
+pub fn open_storage() -> Result<(), BridgeError> {
+    run_open(STORAGE)
+}
+
 /// An address someone typed, fit to put in a `mailto:`: one `@`, a dot in the domain, no spaces,
 /// nothing a mail client reads as another header or recipient.
 pub fn is_email(s: &str) -> bool {

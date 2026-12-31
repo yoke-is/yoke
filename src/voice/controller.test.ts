@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { onUsed } from "../called";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { FINAL_WAIT_MS, joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
@@ -457,7 +458,7 @@ describe("hands-free sends (yoke-07q)", () => {
     }
   });
 
-  it("a send queued behind one in flight doesn't go empty once the attachment has gone", async () => {
+  it("a second empty press doesn't send again once the attachment has gone", async () => {
     const fb = fakeBackend();
     let attached = true;
     let finish: () => void = () => {};
@@ -480,6 +481,38 @@ describe("hands-free sends (yoke-07q)", () => {
     await flush();
     expect(c.view().draft).toBe("");
     expect(c.view().problem?.kind).toBe("send");
+  });
+
+  it.each([
+    [false, ["first.png"], ["later.png"]],
+    [true, ["first.png", "later.png"], []],
+  ] as const)("a later attachment needs its own Send (pressed: %s)", async (pressAgain, sentAfter, left) => {
+    const fb = fakeBackend();
+    const attached = ["first.png"];
+    const sent: string[] = [];
+    let finish = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => {
+        sent.push(attached.shift()!);
+        if (sent.length === 1) return new Promise<void>((done) => { finish = done; });
+      },
+      canSendEmpty: () => attached.length > 0,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.sendNow();
+    c.sendNow();
+    expect(sent).toEqual(["first.png"]);
+    attached.push("later.png");
+    if (pressAgain) c.sendNow();
+    finish();
+    await flush();
+    expect(sent).toEqual(sentAfter);
+    expect(attached).toEqual(left);
+    if (!pressAgain) c.sendNow();
+    await flush();
+    expect(sent).toEqual(["first.png", "later.png"]);
   });
 
   it("says press Send for words a failed send handed back", async () => {
@@ -851,6 +884,18 @@ describe("only the owner's voice (speaker check)", () => {
     advance(20_000);
     expect(sent).toEqual(["Ship the fix now please."]);
     expect(c.view().held).toBeNull();
+  });
+
+  it("words put back into the box wait for Send, ahead of what was said since", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "and the logs." });
+    c.handBack("Check the relay");
+    expect(c.view().draft).toBe("Check the relay and the logs.");
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await vi.waitFor(() => expect(sent).toEqual(["Check the relay and the logs."]));
   });
 
   it("It was me moves the latest held words into the box, where they wait for Send", async () => {
@@ -1491,6 +1536,49 @@ describe("one send at a time", () => {
     expect(c.view().problem?.message).toBe("nope");
   });
 
+  it("tells of each send that won't run, and of none that will", async () => {
+    const fb = fakeBackend();
+    let dropped = 0;
+    let waits = false;
+    let end!: { ok: () => void; fail: () => void };
+    const sent: string[] = [];
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => (sent.push(t), new Promise<void>((ok, fail) => (end = { ok, fail: () => fail({ kind: "send", message: "nope" }) }))),
+      waits: () => waits,
+      onSendDropped: () => void dropped++,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    const drops = async (f: () => unknown) => {
+      const before = dropped;
+      await f();
+      await flush();
+      return dropped - before;
+    };
+    const press = (words: string) => {
+      c.typed(words);
+      c.sendNow();
+    };
+
+    expect(await drops(() => press("first"))).toBe(0);
+    expect(await drops(() => press("queued"))).toBe(0);
+    expect(await drops(() => end.ok())).toBe(0);
+    expect(sent).toEqual(["first", "queued"]);
+    expect(await drops(() => press("behind a failure"))).toBe(0);
+    expect(await drops(() => end.fail())).toBe(1);
+    expect(await drops(() => press("  "))).toBe(1);
+    waits = true;
+    expect(await drops(() => press("held"))).toBe(1);
+    waits = false;
+    expect(await drops(() => c.holdSend())).toBe(1);
+    expect(await drops(() => c.handOff())).toBe(1);
+    const handing = c.handOff();
+    expect(await drops(() => press("during a hand-off"))).toBe(1);
+    await handing;
+    expect(sent).toEqual(["first", "queued"]);
+  });
+
   it("keeps a send that fails after a hand-off out of the next draft", async () => {
     const { c, settle } = await gated("send");
     c.typed("for project A");
@@ -1561,6 +1649,49 @@ describe("one send at a time", () => {
 
 describe("Speak in the background", () => {
   const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
+
+  it("counts voice as used once for each time the person asks for it, not each time the mic opens", async () => {
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    try {
+      const { c, fb } = await setup("send");
+      c.pickMode("speak");
+      await flush();
+      c.pickMode("speak");
+      for (let i = 0; i < 3; i++) {
+        c.setBackground(true);
+        await flush();
+        c.setBackground(false);
+        await flush();
+      }
+      expect([starts(fb.calls), counted]).toEqual([4, ["voice_used"]]);
+      c.setBackground(true);
+      await flush();
+      c.pickMode("speak");
+      c.setBackground(false);
+      await flush();
+      expect([starts(fb.calls), counted], "picked again while the mic is closed").toEqual([5, ["voice_used"]]);
+      c.pickMode("ptt");
+      await flush();
+      expect(counted).toHaveLength(1);
+      for (let i = 0; i < 2; i++) {
+        c.pttDown();
+        await flush();
+        c.pttUp();
+        await flush();
+      }
+      expect(counted).toHaveLength(3);
+      // Speak left on when Yoke quit, or picked in another message box, opens the mic by itself.
+      await setup("speak");
+      expect(counted).toHaveLength(3);
+      const refused = await setup("send", { startError: { kind: "mic-denied", message: "Off." } });
+      refused.c.pickMode("speak");
+      await flush();
+      expect(counted).toHaveLength(3);
+    } finally {
+      onUsed(null);
+    }
+  });
 
   it("closes the mic when Yoke loses focus and opens it again on focus", async () => {
     const { c, fb } = await setup("speak");
