@@ -765,6 +765,8 @@ pub struct GuestRoom {
     /// Until then a message for one of their agents may be over already, with the word of that
     /// still to come.
     caught_up: Option<Instant>,
+    /// Until when a private message saved before this launch waits to start, for the same reason.
+    saved_until: Instant,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -1244,6 +1246,7 @@ impl GuestRoom {
             dm_out: Default::default(),
             dm_relay: false,
             caught_up: None,
+            saved_until: Instant::now() + REPLAY_MOST,
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
@@ -2257,7 +2260,8 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
-        self.caught_up = Some(Instant::now() + REPLAY_MOST);
+        // Until Admit the relay sends nothing it kept.
+        self.caught_up = admitted.then(|| Instant::now() + REPLAY_MOST);
         self.other_account = false;
         self.not_let_in = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
@@ -2283,6 +2287,8 @@ impl GuestRoom {
         if now_in {
             // The host may have forgotten it with the last time this person was in.
             self.j.reads_said = 0;
+            // What the relay kept meanwhile is still to come.
+            self.saved_until = Instant::now() + REPLAY_MOST;
         }
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
         if self.j.admitted != admitted || self.j.host != host {
@@ -2648,7 +2654,10 @@ impl GuestRoom {
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if !self.is_host(f.from.as_deref()) {
             if f.kind == "error" && f.error.as_deref() == Some("bad_type") {
-                self.caught_up = Some(now);
+                // Before Admit, or without the room key, what it kept is still to come.
+                if self.let_in().is_ok() {
+                    (self.caught_up, self.saved_until) = (Some(now), now);
+                }
             } else if f.kind == "error" {
                 eprintln!(
                     "yoke: the relay refused a frame: {}",
