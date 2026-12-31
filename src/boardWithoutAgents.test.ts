@@ -67,6 +67,9 @@ it.each([[true, "Moved task-1 to In progress."], [false, "Moved task-1 to In pro
   lane.dispatchEvent(at("pointerup", 40));
   await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain(words));
   expect(el.querySelector(".board-toast")?.textContent?.includes("Concierge")).toBe(!noAgents);
+  // Its Undo says the same.
+  [...el.querySelectorAll<HTMLButtonElement>(".board-toast button")].find((x) => x.textContent === "Undo")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toBe(`Moved task-1 back to Backlog.${noAgents ? "" : " Couldn't tell the Concierge."}`));
 });
 
 it("an empty Board and a task's Approve name no Concierge", async () => {
