@@ -115,7 +115,8 @@
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
 //   limitpause          every agent but the Concierge is paused on a spend limit
-//   links=two|fail      a room's reusable links: two used ones, or the read fails
+//   links=two|fail      a room's reusable links: two used ones, or the read fails. In Use, a private page's links
+//                       too; there also shared (one for several people) and old (the relay has none of those yet)
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
 //                       move it to the live server
@@ -338,6 +339,7 @@ import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
+import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
@@ -383,10 +385,13 @@ function namedProducts(project: string) {
   const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
   return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
 }
-/** Each private product's links. `?links=two`: one used, one not; `?links=fail`: they can't be read. */
-const productLinks = new Map<string, { id: string; used: number | null; name: string }[]>();
+/** Each private product's links. `?links=two`: one used, one not; `?links=shared`: one for several people; `?links=fail`: they can't be read. */
+const productLinks = new Map<string, ProductLink[]>();
 function linksOf(product: string) {
-  const some = params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
+  const ago = (days: number) => Date.now() - days * 86_400_000;
+  const person = (n: number, name: string | null): LinkPerson => ({ id: String(n).repeat(32), at: ago(3 - n), name });
+  const some: ProductLink[] = params.get("links") === "shared" ? [{ id: "c".repeat(32), used: ago(3), name: "Press list", expires: ago(-4), limit: 25, taken: 4, people: [person(0, "Ada Park"), person(1, "<b>Sam</b> ".repeat(12)), person(2, null)] }]
+    : params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
   if (!productLinks.has(product)) productLinks.set(product, some);
   return productLinks.get(product)!;
 }
@@ -4486,12 +4491,21 @@ mockIPC(async (cmd, args) => {
       return [...linksOf(String(a.id))];
     case "product_link_make": {
       const random = () => crypto.randomUUID().replace(/-/g, "");
-      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
+      // A relay from before links for several people makes one for one person, which the app removes.
+      if (a.shared && params.get("links") === "old") throw { kind: "failed", message: "Links for several people aren't available yet." };
+      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name), ...(a.shared ? { expires: Date.now() + 7 * 86_400_000, limit: 25, taken: 0, people: [] } : {}) });
       return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
     }
     case "product_link_email":
       linksOf(String(a.id)).push({ id: crypto.randomUUID().replace(/-/g, ""), used: null, name: String(a.email) });
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`mail to ${a.email} about ${a.name}`);
+      return null;
+    case "product_link_close":
+      // Closed with nobody in by it, a link leaves the list.
+      productLinks.set(String(a.id), linksOf(String(a.id)).map((l) => (l.id === a.link ? { ...l, expires: Date.now() } : l)).filter((l) => !l.people || l.people.length || l.expires! > Date.now()));
+      return null;
+    case "product_link_person_remove":
+      productLinks.set(String(a.id), linksOf(String(a.id)).map((l) => (l.id === a.link ? { ...l, people: l.people!.filter((p) => p.id !== a.person) } : l)));
       return null;
     case "product_link_remove":
       productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
