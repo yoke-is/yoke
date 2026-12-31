@@ -81,6 +81,9 @@ pub enum Sealed {
         /// It also takes messages for that person's own agents (`Ask`).
         #[serde(default)]
         asks: bool,
+        /// It is a browser, which runs no agents: its `asks` says nothing of that person's Mac.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browser: bool,
     },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),
@@ -594,6 +597,21 @@ impl Store {
             .collect();
         out.sort_by_key(|s| s.message.when());
         Ok(out)
+    }
+
+    /// [`Self::conversation`] without the picture of each message in `have`: the asker has those,
+    /// and a kept message never changes.
+    pub fn conversation_beyond(
+        &self,
+        me: &str,
+        other: &str,
+        have: &[String],
+    ) -> io::Result<Vec<Shown>> {
+        let mut shown = self.conversation(me, other)?;
+        for s in shown.iter_mut().filter(|s| have.contains(&s.message.id)) {
+            s.message.picture = None;
+        }
+        Ok(shown)
     }
 
     /// Whether `other` has written to this person: what lets a Viewer answer.
@@ -1298,6 +1316,33 @@ mod tests {
             bo.conversations("bo").unwrap()[0].last.message.picture,
             None
         );
+    }
+
+    #[test]
+    fn a_picture_the_window_has_isnt_read_to_it_again() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        let send = |n: u64| {
+            let m = compose("ada", "bo", &format!("sketch {n}"), n)
+                .unwrap()
+                .with_picture(Some(format!("data:image/png;base64,AAA{n}")))
+                .unwrap();
+            bo.keep("bo", &m, n).unwrap();
+            m.id
+        };
+        let have: Vec<String> = (0..30).map(send).collect();
+        let pictures = |have: &[String]| -> Vec<String> {
+            let shown = bo.conversation_beyond("bo", "ada", have).unwrap();
+            assert!(shown.iter().all(|s| s.message.text.starts_with("sketch ")));
+            shown
+                .into_iter()
+                .filter_map(|s| s.message.picture)
+                .collect()
+        };
+        assert_eq!(pictures(&[]).len(), 30);
+        assert_eq!(pictures(&have), Vec::<String>::new());
+        send(30);
+        assert_eq!(pictures(&have), ["data:image/png;base64,AAA30"]);
     }
 
     #[test]

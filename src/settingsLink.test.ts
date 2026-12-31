@@ -13,6 +13,13 @@ describe("settingsPlaces", () => {
     ]);
   });
 
+  it("still finds the names the Macs section's parts had as sections", () => {
+    expect(settingsPlaces("See Settings → Your Macs, Settings → Paired Macs or Settings → Macs.")).toEqual([
+      "See ", { label: "Settings → Your Macs", section: "Your Macs" }, ", ", { label: "Settings → Paired Macs", section: "Paired Macs" },
+      " or ", { label: "Settings → Macs", section: "Macs" }, ".",
+    ]);
+  });
+
   it("leaves macOS's System Settings, another product's settings and plain text alone", () => {
     expect(settingsPlaces("Allow it in System Settings → Privacy & Security.")).toEqual(["Allow it in System Settings → Privacy & Security."]);
     expect(settingsPlaces("Open memory-stack.com and choose Settings → API Keys.")).toEqual(["Open memory-stack.com and choose Settings → API Keys."]);
@@ -51,7 +58,7 @@ const DIALOG_ONLY: Record<string, string> = {
   "src/components/blogShare.ts": "the image viewer's Share panel, which the viewer's own Close dismisses",
 };
 // A logic file's text reaches the screen through the component that draws it.
-const DRAWN_BY: Record<string, string> = { "src/limitBannerLogic.ts": "src/components/limitBanner.ts", "src/addAgent.ts": "src/components/dialogs.ts" };
+const DRAWN_BY: Record<string, string> = { "src/limitBannerLogic.ts": "src/components/limitBanner.ts", "src/addAgent.ts": "src/components/dialogs.ts", "src/startAgentsLogic.ts": "src/components/startAgents.ts" };
 // Other products' settings (Memory Stack's, the 1Password app's), named in Yoke's help text.
 const ELSEWHERE = ["API Keys", "Developer"];
 

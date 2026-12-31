@@ -1,6 +1,8 @@
 // The channels an invited person can read, as guest.rs keeps them on a Mac: the host's app hands
 // each person their own list and the keys of their private channels in a sealed `dm` frame, and a
 // private channel's messages come as `channel` frames sealed with that channel's key.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { cleanTicketLink } from './helpTickets';
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
 import { encode, open, parseKey, seal, validId } from './seal';
@@ -121,14 +123,25 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
   return `Only ${c.agents.map(a => `@${a}`).join(', ')} can be asked in ${c.name}. Write to one of them, or send this in General.`;
 }
 
+/** What the host's app is told of a message in `channel`, when that is private by the last list it
+ *  gave: `to_people` in room.rs, with the newest of its keys when it is being `written` now. */
+export function toPeople(record: RoomRecord, channel?: string, written = false): string | undefined {
+  if (!channel || !record.shared?.channels.find(c => c.id === channel)?.people) return undefined;
+  const key = written ? record.channel_keys?.[channel]?.at(-1) : undefined;
+  return 'channel_people' + (key ? `:${bytesToHex(sha256(new TextEncoder().encode(key))).slice(0, 16)}` : '');
+}
+/** As long as any of those. */
+export const LONGEST_TO = `channel_people:${'0'.repeat(16)}`;
+
 /** Whether it is time to tell the host's app again that this one reads private channels: the relay
  *  keeps the word a day, so one said to a host away longer is lost. A clock set back counts too. */
 export const readsDue = (record: RoomRecord, now: number) =>
   record.reads_said === undefined || Math.abs(now - record.reads_said) >= READS_EVERY;
 
-/** The frame that tells the host's app this one can read private channels. */
+/** The frame that tells the host's app this one can read private channels. `browser`: the person's
+ *  Mac speaks under the same member id, and this must not pass for its word. */
 export function readsFrame(record: RoomRecord, host: string) {
   const id = `dc-${encode(crypto.getRandomValues(new Uint8Array(12)))}`;
-  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host }));
+  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host, browser: true }));
   return { v: 1, type: 'dm', to: host, body: seal(parseKey(record.key)!, 'guest', 'dm', record.room, id, said) };
 }

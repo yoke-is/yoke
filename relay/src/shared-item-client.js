@@ -63,6 +63,9 @@ function showUnavailable(message = unavailable) {
   content.hidden = true;
   clearPanel();
   actions.replaceChildren();
+  // Whoever could post here before no longer can, so a reply waiting on a sign-in ends too.
+  session = null;
+  postAfterSignIn = false;
   retireReply();
   status.textContent = message;
 }
@@ -347,7 +350,8 @@ function withPills(text, refs, mentions = null) {
   // A hidden ref's label is the same for every one of them, so only its alias finds it.
   for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
-  const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
+  // As MESSAGE_ID in src/messageIdLogic.ts.
+  const message = '(?:Yoke msg |msg-)(s-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
   const parts = [];
   let at = 0;
@@ -647,11 +651,20 @@ function showProject(project) {
   banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;
@@ -791,7 +804,7 @@ function askForName() {
   const save = el('button', 'primary', 'Save and request');
   const choices = el('div', 'choices', save);
   const form = el('form', null,
-    el('p', null, 'The owner and Admins see it with your request, and so does everyone in a project you join or share later. It is saved to your Yoke account.'),
+    el('p', null, 'The owner and Admins see it with your request, and so does everyone in the projects you are in, now or later. It is saved to your Yoke account.'),
     el('label', 'name-field', 'Name', input), said, choices);
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -819,7 +832,8 @@ function askForName() {
         close.setAttribute('aria-describedby', 'join-why');
         close.focus();
       }
-    } else if (asker.dismissals !== dismissals) status.textContent = answer;
+    // Closed meanwhile: there is no box left to type another name in.
+    } else if (asker.dismissals !== dismissals) status.textContent = answer === BAD_NAME ? NO_NAME : answer;
     else {
       said.textContent = answer;
       if (answer === BAD_NAME) input.setAttribute('aria-invalid', 'true');
@@ -910,6 +924,8 @@ function signInHref(key) {
       // from nothing known. The same one keeps what was known while the relay can't be asked; Request
       // to join stays on offer then, and the relay keeps one request per account.
       if (asker.token !== token) asker.standing = null;
+      // A name typed for one account is never offered to another.
+      if (claims(asker.token)?.sub !== claims(token)?.sub) asker.typed = '';
       asker.token = token;
       showAccount(event.data.name);
       signIn = null;
@@ -1025,7 +1041,7 @@ async function post(key) {
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
     let error = await refusal(response);
-    if (error === 'tasks_on_server') {
+    if (error === 'tasks_on_server' && session) {
       response = await sendReply({ id, text: replyContext + '\n\n' + text });
       error = await refusal(response);
     }
@@ -1044,6 +1060,8 @@ async function post(key) {
       replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
+    // Someone who can't post signed in while it was on its way: what that put on the page stands.
+    if (!session) return replyNote('');
     if (response.status === 401) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;
