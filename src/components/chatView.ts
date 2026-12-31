@@ -31,8 +31,9 @@ import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChat
 import { isSelectionBlock } from "../drag/selection";
 import { openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
-import { channelOf, hostOnlyLine, splitChannelTags } from "../channelsLogic";
+import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";

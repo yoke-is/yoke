@@ -17563,6 +17563,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_channel_0_1_34_had_private_stays_the_hosts_when_its_room_cant_be_read_at_first() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let mut seq = 0;
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let new = [said("s1", "the plan")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        // Its log lacks that it was private, so only the room's keys tell.
+        let log = serde_json::json!({
+            "at": 1, "action": "channel_add", "channel": plans, "people": null,
+        });
+        std::fs::write(host_dir.join("channels/P.jsonl"), log.to_string()).unwrap();
+        let mut h = left_by_0_1_34(&host_dir, h, &plans);
+        kept_by_an_older_yoke(&host_dir, &plans, None);
+        let room = crate::room::path(&host_dir, "P");
+        let kept = std::fs::read(&room).unwrap();
+        std::fs::write(&room, "not json").unwrap();
+        crate::channels::written(&host_dir, "P").unwrap();
+        crate::channels::add(&host_dir, "P", "Other", None, None, "Dan").unwrap();
+        std::fs::write(&room, kept).unwrap();
+        let new = [replied("s1", "late")];
+        let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        assert_eq!(kinds, [crate::room::CHANNEL]);
+        assert!(lines(&g).is_empty());
+        let host_only = crate::channels::view(&host_dir, "P").unwrap().host_only;
+        assert!(host_only.contains_key("s1"));
+    }
+
+    #[test]
     fn a_message_an_older_yoke_held_in_private_is_its_peoples_or_doesnt_go() {
         // Whether this Yoke read the room before the channel was for others.
         for read_before in [true, false] {
