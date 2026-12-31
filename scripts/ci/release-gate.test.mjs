@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { canWrite, checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, inSite, missingRelayRoutes, neededWith, parseWaivers, readDeployed, readHandled, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds, run } from "./release-gate.mjs";
+import { canWrite, checkChangelogPage, compiledRelay, docsRelease, evaluate, evaluateNotes, inSite, missingRelayRoutes, neededWith, parseWaivers, readChangelog, readChangeTypes, readDeployed, readHandled, readNotes, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds, run } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -120,6 +122,79 @@ describe("evaluate", () => {
     expect(evaluate({ since: "v0.1.6", commits: [chore], waivers: parseWaivers(["docs=typo"]) }).report).toMatch(/unused waiver docs/);
     // A release of chores doesn't read the docs page, so its version line isn't checked.
     expect(evaluate({ since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.3", commits: [chore] }).blocked).toBe(false);
+  });
+});
+
+describe("new features in the release notes", () => {
+  const zoom = "- **Zoom in on a picture.** Pinch on a trackpad.";
+  const underFixes = `# Yoke v0.1.7\n\n## What's new\n\n### Fixes\n\n${zoom}\n- **Dragging works.** It didn't.\n`;
+  const pictured = `# Yoke v0.1.7\n\n## What's new\n\n### Pictures\n\n${zoom} <!-- demo:zoom -->\n\n### Fixes\n\n- **Dragging works.** It didn't.\n`;
+  // The page's own markup: a type button without an id, then each entry with both.
+  const entry = (sha, type) => `<button class="cl-type" data-type="feature"></button><li class="cl-entry" id="${sha.slice(0, 7)}-a-title" data-type="${type}" data-cats="chat">`;
+  const changelogHtml = entry(feat.sha, "feature") + entry(fix.sha, "bug_fix");
+  const facts = { ...base, changelogHtml, changeTypes: readChangeTypes(changelogHtml) };
+
+  it("blocks a release whose only new feature is listed under Fixes, naming the change", () => {
+    const r = evaluate({ ...facts, notes: underFixes });
+    expect(keys(r, "blocking")).toEqual(["feature-notes"]);
+    expect(r.report).toContain("Labelled Feature on yoke.is/changelog (1); features the release notes picture: 0\n  aaaaaaa Board: drag cards (#42)\n");
+    expect(r.report).toMatch(/BLOCKING feature-notes: the notes for v0\.1\.7 picture fewer features than the changelog labels Feature \(listed above\)\. A new feature goes under its own heading with a picture, never under Fixes, also in a same-day release\./);
+  });
+
+  it("passes once the feature has its own heading and picture, and not with the heading alone", () => {
+    const passed = evaluate({ ...facts, notes: pictured });
+    expect(passed.gaps).toEqual([]);
+    expect(passed.report).toContain("features the release notes picture: 1 (zoom)\n");
+    expect(keys(evaluate({ ...facts, notes: pictured.replace(" <!-- demo:zoom -->", "") }), "blocking")).toEqual(["feature-notes"]);
+  });
+
+  it("asks for a picture for each feature, not one for them all", () => {
+    const both = readChangeTypes(entry(feat.sha, "feature") + entry(fix.sha, "feature"));
+    expect(keys(evaluate({ ...facts, changeTypes: both, notes: pictured }), "blocking")).toEqual(["feature-notes"]);
+  });
+
+  it("lets a release of fixes and improvements go without pictures", () => {
+    const none = readChangeTypes(entry(feat.sha, "enhancement") + entry(fix.sha, "bug_fix"));
+    expect(evaluate({ ...facts, changeTypes: none, notes: underFixes }).gaps).toEqual([]);
+  });
+
+  it("counts only this release's changes", () => {
+    const older = readChangeTypes(changelogHtml + entry("9".repeat(40), "feature"));
+    expect(evaluate({ ...facts, changeTypes: older, notes: pictured }).gaps).toEqual([]);
+  });
+
+  it("is waived with a reason, and blocks also when there are no notes or changelog-sync failed", () => {
+    const waived = evaluate({ ...facts, notes: underFixes, waivers: parseWaivers(["feature-notes=aaaaaaa can't be reached in this release"]) });
+    expect([waived.blocked, keys(waived, "waived")]).toEqual([false, ["feature-notes"]]);
+    expect(waived.report).toMatch(/WAIVED {3}feature-notes: .*Reason: aaaaaaa can't be reached in this release/);
+    const r = evaluate({ ...facts, notes: null, changelogStrict: false });
+    expect(keys(r, "blocking")).toEqual(["feature-notes"]);
+    expect(r.report).toMatch(/v0\.1\.7 has no release notes, and has changes labelled Feature/);
+  });
+
+  it("checks the notes alone, and says how many changes have no label yet", () => {
+    const early = { since: "v0.1.6", release: "0.1.7", commits: [feat, fix, chore], changeTypes: readChangeTypes(entry(feat.sha, "feature")) };
+    const r = evaluateNotes({ ...early, notes: underFixes });
+    expect([r.blocked, keys(r)]).toEqual([true, ["feature-notes"]]);
+    expect(r.report).toContain("User-visible commits with no changelog entry, so no label: 1\n");
+    expect(evaluateNotes({ ...early, notes: pictured }).blocked).toBe(false);
+    expect(evaluateNotes({ ...early, notes: underFixes, waivers: parseWaivers(["feature-notes=not new"]) }).blocked).toBe(false);
+  });
+
+  it("reads the release's own notes, the file it is given instead, or null when the release has none", () => {
+    expect(readNotes("", "0.1.40")).toMatch(/^# Yoke v0\.1\.40\n/);
+    expect(readNotes("", "0.0.0")).toBe(null);
+    const dir = mkdtempSync(join(tmpdir(), "yoke-gate-notes-"));
+    try {
+      writeFileSync(join(dir, "notes.md"), underFixes);
+      expect(readNotes(join(dir, "notes.md"), "0.1.40")).toBe(underFixes);
+      expect(() => readNotes(join(dir, "missing.md"), "0.1.40")).toThrow(/ENOENT/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("refuses a changelog page that names no kinds, instead of reading it as no features", () => {
+    expect(() => readChangeTypes(page(feat.sha))).toThrow(/no entry says what kind of change it is/);
+    expect(() => readChangeTypes('<button class="cl-type" data-type="feature">')).toThrow(/no entry says/);
   });
 });
 
