@@ -199,7 +199,10 @@ const CODES_READ: usize = 8;
 /// sorted. A colour's code ends in a letter, which joins a key after it, and one inside a key splits
 /// it. So the text is read as written, with each code as the end of a word, and with the codes left
 /// out: whole, and from each code between two parts of a word on, for a key with one on both sides.
-fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range<usize>> {
+pub(crate) fn past_codes(
+    text: &str,
+    find: impl Fn(&str) -> Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
     let mut hits = find(text);
     let Some((coded, map)) = terminal_codes(text) else {
         return hits;
@@ -238,9 +241,9 @@ fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range
     hits
 }
 
-/// `text` with each of `hide`, byte ranges of it in any order, as one [`MARKER`]. A part of what
+/// `text` with each of `hide`, byte ranges of it in any order, as one `mark`. A part of what
 /// another one hid adds no second marker.
-fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
+pub(crate) fn marked(text: &str, mut hide: Vec<Range<usize>>, mark: &str) -> String {
     hide.sort_by_key(|r| r.start);
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
@@ -250,7 +253,7 @@ fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
         }
         if r.start >= done {
             out.push_str(&text[done..r.start]);
-            out.push_str(MARKER);
+            out.push_str(mark);
         }
         done = r.end;
     }
@@ -259,7 +262,7 @@ fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
 }
 
 pub fn redact(text: &str) -> String {
-    marked(text, past_codes(text, |t| spans(t, false)))
+    marked(text, past_codes(text, |t| spans(t, false)), MARKER)
 }
 
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
@@ -474,7 +477,7 @@ pub fn redact_for_memory(text: &str) -> String {
         }
         at += len;
     }
-    marked(text, hide)
+    marked(text, hide, MARKER)
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
@@ -520,7 +523,7 @@ pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<St
                     .filter(|s| s.start < end && s.end > *at)
                     .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
             );
-            marked(l, hide)
+            marked(l, hide, MARKER)
         })
         .collect()
 }
