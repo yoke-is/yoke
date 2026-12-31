@@ -149,8 +149,9 @@ async function run(engine) {
     await show('General');
     const gone = await show('launch');
     assert.equal(await page.locator(`.thread [data-msg="${launchAt.msg}"]`).count(), 0, `${engine.name()}: the message they were reading is gone`);
-    console.log(`${engine.name()}: ${launchAt.msg} deleted: scrollTop ${launchAt.scrollTop} -> ${gone.scrollTop}`);
-    assert.ok(Math.abs(gone.scrollTop - launchAt.scrollTop) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
+    console.log(`${engine.name()}: ${launchAt.msg} deleted: ${launchAt.left}px from the end -> ${gone.left}px`);
+    // By the distance to the end: older messages drawn above meanwhile change scrollTop, not what is in view.
+    assert.ok(Math.abs(gone.left - launchAt.left) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
 
     // Left at the end, a channel follows its end.
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
