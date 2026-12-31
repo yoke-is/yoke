@@ -17576,7 +17576,7 @@ pub(crate) mod tests {
         let log = serde_json::json!({
             "at": 1, "action": "channel_add", "channel": plans, "people": null,
         });
-        std::fs::write(host_dir.join("channels/P.jsonl"), log.to_string()).unwrap();
+        std::fs::write(host_dir.join("channels/P.jsonl"), format!("{log}\n")).unwrap();
         let mut h = left_by_0_1_34(&host_dir, h, &plans);
         kept_by_an_older_yoke(&host_dir, &plans, None);
         let room = crate::room::path(&host_dir, "P");
