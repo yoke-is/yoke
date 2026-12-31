@@ -36,6 +36,27 @@ describe("a sent message's pastes", () => {
     expect(document.querySelectorAll(".paste-pill")).toHaveLength(2);
   });
 
+  it("keep the keyboard on the button pressed, in its own copy of the message, when a redraw replaces it", async () => {
+    const [{ markdown }, { h, keepingFocus }] = await Promise.all([import("./markdownView"), import("../dom")]);
+    // An agent's question is in the chat and in the agent log, which draws it in a scope of its own.
+    const copy = (cls: string, scope: string) => h("div", { class: cls }, ...markdown(MESSAGE, undefined, undefined, scope));
+    const draw = () => keepingFocus(() => document.body.replaceChildren(copy("in-chat", "p:m5"), copy("in-log", "p:log:m5")));
+    draw();
+    for (const place of [".in-chat", ".in-log"]) {
+      const second = () => document.querySelectorAll<HTMLElement>(`${place} .paste-sent`)[1];
+      second().querySelector<HTMLButtonElement>(".paste-open")!.click();
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+      const fold = second().querySelector<HTMLButtonElement>(".paste-fold")!;
+      expect(document.activeElement).toBe(fold);
+      draw();
+      expect(fold.isConnected).toBe(false);
+      expect(document.activeElement).toBe(second().querySelector(".paste-fold"));
+      second().querySelector<HTMLButtonElement>(".paste-fold")!.click();
+      draw();
+      expect(document.activeElement).toBe(second().querySelector(".paste-open"));
+    }
+  });
+
   it("opened again from another pill, leaves one dialog and Escape free for the rest of the window", async () => {
     const { markdown } = await import("./markdownView");
     document.body.append(...markdown(MESSAGE, undefined, undefined, "p:m3"));
