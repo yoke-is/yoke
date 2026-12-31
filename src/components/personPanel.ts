@@ -17,7 +17,7 @@ import { ownPhoto } from "../profile";
 import { initials } from "../memberAvatarsLogic";
 import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
-import { isPersonMention } from "../peopleMentionLogic";
+import { isPersonMention, type Person } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
@@ -90,7 +90,11 @@ function asker(p: Project, e: ChatEvent): string {
 /** The agents' questions waiting on `who`'s answer in the chat, and for the project's owner its tasks
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
-  const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
+  // Someone else of the same name has handles of their own.
+  const named = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const hostKnown = named.some((m) => m.person.host);
+  const theirs = (x: Person) => (who.role === "host" ? !hostKnown || !!x.host : !x.host && (!who.id || !x.id || x.id === who.id));
+  const handles = named.filter((m) => theirs(m.person)).map((m) => m.handle);
   const events = chat.threads.get(p.id) ?? [];
   const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
   const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));

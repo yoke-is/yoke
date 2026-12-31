@@ -77,11 +77,12 @@ export interface GuestView {
   /** How many of those were open; an older Yoke doesn't say. */
   omitted_open_beads?: number;
   outbox: Pending[];
-  /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
-  host?: { name: string; photo?: string | null } | null;
-  /** Who else is in the project by name, as the host sent them with the tasks: the host too while
+  /** The host's own name, and where their photo is when they have one; none from an older Yoke. The
+   *  web app gives their member id here, as it has no direct messages for `host_id` to open. */
+  host?: { name: string; photo?: string | null; id?: string } | null;
+  /** Who else is in the project, as the host sent them with the tasks: the host too while
    *  `host` is missing. Only the web app gives it. */
-  people?: string[];
+  people?: import("./peopleMentionLogic").Person[];
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
   /** The channels this person can read, where each message is, and the names of the people the

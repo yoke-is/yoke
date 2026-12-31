@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), guest: false, names: {} as Record<string, string>, state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
 vi.mock("./app", () => app);
 vi.mock("./chat", () => ({ chat: { threads: new Map() } }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
+vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => ({ host_id: "host", host: { name: "Marlow" }, channels: { names: app.names } }) }));
+vi.mock("./people", () => ({ projectPeople: () => [{ id: "me", name: "Me", self: true }, { id: "kim", name: "Kim Lee" }] }));
 vi.mock("./room", () => ({ roomMembers: () => null }));
 
 const list = (unread: number) => ({ me: "me", conversations: [{ with: "ann", last: { id: "1", from: "ann", to: "me", text: "hi", at: 1, delivered: true, when: 1 }, unread }] });
@@ -42,6 +43,41 @@ describe("direct message state", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(dm.dmOpen("p")).toBe("bo");
     expect(dm.openThread()?.got?.messages).toEqual([]);
+  });
+
+  it("names someone an invited person knows only from the project's people, who wrote nothing in its chat", async () => {
+    const dm = await import("./dm");
+    app.guest = true;
+    try {
+      expect(["host", "kim", "gone"].map((id) => dm.dmName("p", id))).toEqual(["Marlow", "Kim Lee", dm.UNNAMED]);
+    } finally {
+      app.guest = false;
+    }
+  });
+
+  it("names someone by their group before the project's people, but not by a name that is only an id", async () => {
+    const dm = await import("./dm");
+    Object.assign(app, { guest: true, names: { kim: "Kim Park" } });
+    try {
+      expect(dm.dmName("p", "kim")).toBe("Kim Park");
+      app.names = { kim: "kim" };
+      expect(dm.dmName("p", "kim")).toBe("Kim Lee");
+    } finally {
+      Object.assign(app, { guest: false, names: {} });
+    }
+  });
+
+  it("names someone as the project's people do now, not as on a message they wrote before", async () => {
+    const dm = await import("./dm");
+    const { chat } = await import("./chat");
+    chat.threads.set("p", [{ author: { id: "kim", name: "Kimberly" } }, { author: { id: "gone", name: "Noor" } }] as never);
+    app.guest = true;
+    try {
+      expect(["kim", "gone"].map((id) => dm.dmName("p", id))).toEqual(["Kim Lee", "Noor"]);
+    } finally {
+      app.guest = false;
+      chat.threads.delete("p");
+    }
   });
 
   it("asks only for pictures it lacks, and shows every one, also after a close and reopen", async () => {

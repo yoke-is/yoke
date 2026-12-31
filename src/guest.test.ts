@@ -1680,6 +1680,19 @@ describe("pending turns", () => {
     expect(line).toBe("Waiting for the owner's approval");
   });
 
+  // Naming the owner beside "approval" read as if the person mentioned had to approve a mention.
+  it("says a held message to a person hasn't gone yet, and why", async () => {
+    app.state.role = "guest";
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = (text: string) => {
+      app.state.joined = [view({ room: "p", admitted: true, host_online: true, host: { name: "Ana Lee" }, outbox: [{ id: "o1", at: Date.now(), text, ack: { status: "held" } }] })];
+      return pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    };
+    expect(line("@Ana hello!")).toBe("Not sent yet: Ana Lee approves invited people's messages before anyone else sees them");
+    expect(line("Can I help?")).toBe("Waiting for Ana Lee's approval");
+    expect(line("Mail me@Ana.com")).toBe("Waiting for Ana Lee's approval");
+  });
+
   it("says why a held message waits when its agent took its day's requests from other people", async () => {
     app.state.role = "guest";
     const now = Date.now();

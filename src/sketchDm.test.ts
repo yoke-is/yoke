@@ -45,6 +45,14 @@ it("an invited person can pick the owner and whoever wrote in the chat or to the
   }
 });
 
+it("an invited person can pick someone the owner's Yoke names with an id, and the owner only once", () => {
+  Object.assign(app, { guest: true, joined: { member: "me", admitted: true, access: "collaborator", host_id: "host" }, people: [{ id: "host", name: "Marlow", host: true }, { id: "me", name: "Me", self: true }, { id: "m5", name: "Quiet Kim" }] });
+  expect(dmPeople(p).map((x) => [x.id, x.name])).toEqual([["host", "Marlow"], ["m5", "Quiet Kim"], ["m8", "Noor"]]);
+  // A Viewer can only answer, whoever they know by name.
+  app.joined.access = "viewer";
+  expect(dmPeople(p)).toEqual([]);
+});
+
 it("a group holds those of its people who can be written to, and says how many it has", () => {
   app.people = [{ name: "Marlow", self: true }, ada, bo];
   app.channels = [{ id: "general", name: "General" }, { id: "g1", name: "Engineering", people: ["m1", "m2", "waiting"] }, { id: "g2", name: "Left", people: ["gone"] }, { id: "g3", name: "Just me", people: [] }];
