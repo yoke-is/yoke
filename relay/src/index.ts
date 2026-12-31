@@ -1,6 +1,6 @@
 import { appleAppSiteAssociation, iphoneCallbackPage } from "./iphone";
 import type { PushEnv } from "./push";
-import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
+import { authLogo, connectGithubPage, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { link } from "./link";
 import { linkTransfer } from "./linkTransfer";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
@@ -27,15 +27,16 @@ import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
 import { Identity } from "./identity";
+import { HourCounts, countRequest, type HourEnv } from "./hourCounts";
 
 // Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, HourCounts, Identity };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
+export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv, HourEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
@@ -164,8 +165,11 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
  * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
  * the error itself stays in the Worker's log. */
 async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  // Its own id, which a room made by an early relay never kept.
+  const named = new Request(request);
+  named.headers.set("x-yoke-room", id);
   try {
-    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(named);
   } catch (e) {
     console.error("room failed:", e);
     // The code in a header too: a websocket client reads the headers, and may stop before the body.
@@ -207,6 +211,7 @@ const handler = {
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in/connect-github") return request.method === "GET" ? connectGithubPage(env, origin, search) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in/iphone") return request.method === "GET" ? iphoneCallbackPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/.well-known/apple-app-site-association") return request.method === "GET" ? appleAppSiteAssociation(env) : json({ error: "method_not_allowed" }, 405);
@@ -263,9 +268,7 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      const inner = new Request(url, request);
-      inner.headers.set("x-yoke-room", project[1]);
-      return toRoom(env, project[1], inner);
+      return toRoom(env, project[1], new Request(url, request));
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
@@ -278,7 +281,7 @@ const handler = {
       }
       // Each new video link can bring hundreds of writes to the bucket.
       if (env.ROOMS_RL && request.method === "POST" && /^\/videos\/[0-9a-f]{32}$/.test(m[2])) {
-        const key = `video:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `video:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each one asks Clerk, so each address gets a budget of them too.
@@ -302,6 +305,6 @@ const handler = {
 
 export default {
   fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    return browserAccess(request, () => handler.fetch(request, env, ctx));
+    return countRequest(request, browserAccess(request, () => handler.fetch(request, env, ctx)), env, ctx);
   },
 } satisfies ExportedHandler<Env>;

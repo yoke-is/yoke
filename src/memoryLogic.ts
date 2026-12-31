@@ -2,6 +2,7 @@
 import type { Bead } from "./boardLogic";
 import type { Turn } from "./thread";
 import catalog from "./memory/momentCatalog.json";
+import { spelled } from "./spelledName";
 
 /** A moment as Sparkle returns it, with `at` turned into epoch milliseconds by the core. */
 export interface Moment {
@@ -117,14 +118,14 @@ export function passes(it: Pick<Item, "human" | "via" | "source">, filter: Filte
     case "agents": return it.source === "agent";
     case "unknown": return it.source === "unknown";
   }
-  return it.source === "person" ? filter === `person:${it.human}` : it.source === "agent" && filter === `agent:${it.via}`;
+  return it.source === "person" ? filter === `person:${spelled(it.human ?? "")}` : it.source === "agent" && filter === `agent:${it.via}`;
 }
 
 /** Everyone who created one of `items`, by name, and whether any has nobody on record. */
 export function creatorsIn(items: Item[]): { people: string[]; agents: string[]; unknown: boolean } {
   const names = (source: Source, of: (it: Item) => string | null) =>
     [...new Set(items.filter((it) => it.source === source).map(of).filter((n) => n !== null))].sort((a, b) => a.localeCompare(b));
-  return { people: names("person", (it) => it.human), agents: names("agent", (it) => it.via), unknown: items.some((it) => it.source === "unknown") };
+  return { people: names("person", (it) => it.human && spelled(it.human)), agents: names("agent", (it) => it.via), unknown: items.some((it) => it.source === "unknown") };
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -276,7 +277,7 @@ export function chatKey(turns: Turn[], message: string | null, at?: number): str
 
 /** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked" or "Not recorded". */
 export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
-  if (it.human) return it.via ? `${it.human} via ${it.via}` : it.human;
+  if (it.human) return it.via ? `${spelled(it.human)} via ${it.via}` : spelled(it.human);
   if (it.source === "agent") return `${it.via ?? "An agent"}, unasked`;
   return "Not recorded";
 }

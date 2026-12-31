@@ -179,3 +179,12 @@ it("moves a link's label along its link to the nearest place clear of titles and
   expect(tight).toEqual({ x: 176, y: 0 });
   expect(placeTag({ x: 5, y: 6 }, [], size, [])).toEqual({ x: 5, y: 6 });
 });
+
+it("spells a person's name on the map as they do, and draws them once however it was recorded", () => {
+  const by = (key: string, name: string) => ({ ...saved(key), said: { by: name, at: 1, message: null } });
+  const graph = mapGraph(savedItems([by("old", "drodio"), by("new", "DROdio"), by("other", "Pat")], new Set()), [], [], [], "Search");
+  const people = [...graph.nodes.values()].filter((n) => n.kind === "person");
+  expect(people.map((n) => [n.label, n.title]).sort()).toEqual([["DROdio", "DROdio"], ["Pat", "Pat"]]);
+  const theirs = people.find((n) => n.label === "DROdio")!.id;
+  expect(graph.edges.filter((e) => e.from === theirs && e.kind === "attribution").map((e) => e.to).sort()).toEqual(["item:mem:new", "item:mem:old"]);
+});

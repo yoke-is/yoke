@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadFinder, categoryOf, kindLabel, kindsIn, passesKind, keptKey, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine, missingNote } from "./memoryLogic";
+import { beadFinder, categoryOf, creatorsIn, passes, type Item, kindLabel, kindsIn, passesKind, keptKey, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine, missingNote } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -261,4 +261,16 @@ describe("moment kinds", () => {
     const [it] = savedItems([{ key: "k", text: "Staging resets on Sunday", priority: null, said: null }], new Set(), "all");
     expect([it.kind, kindLabel(it.kind)]).toEqual(["memory", "Memory"]);
   });
+});
+
+it("spells who a memory is credited to as they do", () => {
+  expect(creditLine({ human: "drodio", via: null, source: "person" })).toBe("DROdio");
+  expect(creditLine({ human: "drodio", via: "ranker", source: "person" })).toBe("DROdio via ranker");
+});
+
+it("offers a person once, spelled as they do, and finds what every spelling of them recorded", () => {
+  const by = (human: string) => ({ human, via: null, source: "person" }) as Item;
+  const items = [by("drodio"), by("DROdio"), by("Pat")];
+  expect(creatorsIn(items).people).toEqual(["DROdio", "Pat"]);
+  expect(items.filter((it) => passes(it, "person:DROdio"))).toHaveLength(2);
 });

@@ -106,8 +106,15 @@ impl Ends for Live<'_> {
 }
 
 /// Undo of [`pair`]: the server revokes this Mac's node key and the node forgets the server,
-/// making a new key, since the server never takes a revoked one again. Pairing again works.
-pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Result<(), String> {
+/// making a new key, since the server never takes a revoked one again. Pairing again works. The
+/// node forgets it only while it is still `user`'s, so a pairing made since for someone else stays.
+pub fn unpair(
+    base: &str,
+    token: &str,
+    home: &std::path::Path,
+    node: &str,
+    user: &str,
+) -> Result<(), String> {
     if !node.starts_with("n-")
         || node.len() != 18
         || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
@@ -119,7 +126,7 @@ pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Re
         NOT_UNPAIRED,
     )?;
     let dir = crate::yoked::contract::dir(home);
-    crate::node_local::ask(&dir, "node.unpaired", json!({})).map(|_| ())
+    crate::node_local::ask(&dir, "node.unpaired", json!({ "user": user })).map(|_| ())
 }
 
 /// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
@@ -301,7 +308,8 @@ pub(crate) fn follow_owing(
     told
 }
 
-/// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
+/// The person's Macs, as the server lists them; `this_node` marks this Mac's. Revoked ones are
+/// left out, except this Mac's own while it still holds that pairing: it has to be unpaired here.
 pub fn macs(base: &str, token: &str, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
     let v = answer(
         request("GET", base, "/api/nodes", token)?.call(),
@@ -314,10 +322,10 @@ pub fn macs(base: &str, token: &str, this_node: Option<&str>) -> Result<Vec<Mac>
 fn listed(v: &Value, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
     let mut all: Vec<Mac> =
         serde_json::from_value(v["nodes"].clone()).map_err(|_| UNREADABLE.to_string())?;
-    all.retain(|m| m.revoked.is_none());
     for m in &mut all {
         m.this_mac = Some(m.id.as_str()) == this_node;
     }
+    all.retain(|m| m.revoked.is_none() || m.this_mac);
     Ok(all)
 }
 
@@ -489,7 +497,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
             assert_eq!(
-                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                unpair("https://yoke.is", "t", home.path(), bad, "user_a").unwrap_err(),
                 NOT_UNPAIRED
             );
         }
@@ -498,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_leaves_out_revoked_macs_and_marks_this_one() {
+    fn the_list_leaves_out_other_revoked_macs_and_marks_this_one() {
         let v = json!({"nodes": [
             {"id": "n-1", "key": "k", "machine": "m", "name": "Studio", "paired": 2, "online": true, "seen": 5},
             {"id": "n-3", "key": "k", "machine": "m2", "name": "Air", "paired": 2, "online": false, "seen": null},
@@ -510,6 +518,11 @@ mod tests {
             .map(|m| (m.name.as_str(), m.online, m.this_mac))
             .collect();
         assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
+        // This Mac still holds the pairing the server revoked: listed, so it can be unpaired.
+        let half = listed(&v, Some("n-2")).unwrap();
+        let old = half.iter().find(|m| m.name == "Old").unwrap();
+        assert!(old.this_mac && old.revoked.is_some());
+        assert_eq!(half.len(), 3);
         assert!(listed(&json!({"error": "x"}), None).is_err());
     }
 

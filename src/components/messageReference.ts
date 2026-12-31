@@ -8,17 +8,21 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
   const id = key.split("#")[0];
   const pill = button([icon(MessageSquare, 12), `msg-${id.slice(-7)}`], () => show(key), "chip msg-pill");
   const reply = key.split("#")[1];
+  // The label is too short to tell whether only the host sees that message (`hostOnlyParts` in drag/gesture.ts).
+  pill.dataset.cites = id;
   pill.title = `Show Yoke message ${id}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`} in chat`;
   pill.setAttribute("aria-label", `${pill.textContent}. ${pill.title}`);
   return pill;
 }
 
-/** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. */
-export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
+/** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. One
+ *  `known` turns down stays text. */
+export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t], known: (id: string) => boolean = () => true): (Node | string)[] {
   const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {
+    if (!known(match[1])) continue;
     parts.push(...decorate(text.slice(at, match.index)));
     const id = match[1];
     const pill = messagePill(id, show);
