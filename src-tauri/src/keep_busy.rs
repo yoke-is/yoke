@@ -16,7 +16,9 @@
 //! them on every Mac with one short command (`keep_line`).
 
 use crate::preamble::{pull_next, pull_order, ROOM_OK};
+use crate::presence::AGENT_RETRY;
 use crate::quote::sh_quote;
+use std::time::Duration;
 
 pub const IDLE_CHECK: &str = "idle-check";
 pub const IDLE_EVERY: &str = "5m";
@@ -104,6 +106,13 @@ fn prelude(at: u8) -> String {
 yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
+}
+
+/// Whether to write the scripts on a Mac now. `current`: it has this version's, naming the kitchen
+/// the app runs there. `last`: whether the last write there worked, and how long ago it was. A
+/// failed one waits `AGENT_RETRY`; one that worked doesn't hold back the next kitchen's.
+pub(crate) fn write_due(current: bool, last: Option<(bool, Duration)>) -> bool {
+    !current && !last.is_some_and(|(worked, ago)| !worked && ago < AGENT_RETRY)
 }
 
 /// The script that writes the progress picture script, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
@@ -596,5 +605,30 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             .map(|l| l[1].as_str())
             .collect();
         assert_eq!(who, ["sous"], "{out:?}");
+    }
+
+    #[test]
+    fn a_mac_gets_the_scripts_at_first_and_when_its_kitchen_changes() {
+        assert!(write_due(false, None));
+        // However recently they were written for the kitchen before.
+        assert!(write_due(false, Some((true, Duration::ZERO))));
+    }
+
+    #[test]
+    fn a_mac_with_the_current_scripts_is_left_alone() {
+        for last in [None, Some(true), Some(false)] {
+            assert!(!write_due(
+                true,
+                last.map(|worked| (worked, AGENT_RETRY * 100))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again_only_after_the_wait() {
+        let just_before = AGENT_RETRY - Duration::from_millis(1);
+        assert!(!write_due(false, Some((false, Duration::ZERO))));
+        assert!(!write_due(false, Some((false, just_before))));
+        assert!(write_due(false, Some((false, AGENT_RETRY))));
     }
 }

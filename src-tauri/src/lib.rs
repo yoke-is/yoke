@@ -11452,11 +11452,8 @@ pub fn run() {
             };
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
-                let done = b.keep_busy_is_current(h)
-                    || scripts
-                        .get(h)
-                        .is_some_and(|(ok, at)| !*ok && at.elapsed() < presence::AGENT_RETRY);
-                if done || !go() {
+                let last = scripts.get(h).map(|(ok, at)| (*ok, at.elapsed()));
+                if !keep_busy::write_due(b.keep_busy_is_current(h), last) || !go() {
                     continue;
                 }
                 let wrote = b.publish_keep_busy(h);
