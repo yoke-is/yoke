@@ -158,6 +158,8 @@ enum Early {
     Cancelled,
     /// No code came of it while its mailbox was there.
     NoAnswer,
+    /// A newer exchange ended the one whose code was on the old Mac's screen.
+    Replaced,
     Refused(Refused),
 }
 
@@ -259,7 +261,8 @@ pub struct ShownRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shows {
     pub side: Side,
-    /// The code to compare, until the person confirms it or the link ends.
+    /// The code to compare, until both Macs have confirmed or the link ends: a Mac confirmed first
+    /// keeps it up for the other to be compared with.
     pub code: Option<String>,
     pub confirmed: bool,
     pub rows: Vec<ShownRow>,
@@ -505,19 +508,24 @@ impl Session {
         {
             (p.since, p.answer) = (None, None);
         }
+        // A reveal answers this Mac's answer, so one read along with its commit is an older exchange's.
+        let mut stale = false;
         for (n, text) in mail.unwrap_or_default().frames {
             self.after = self.after.max(n);
             match Frame::read(&text) {
                 Some(Frame::Commit(commit)) => {
+                    stale = true;
                     let answer = p.end.commit(&commit, w.count, w.now);
                     if let Some(answer) = answer.map_err(Early::Refused)? {
                         // The code on screen was for the exchange this one ends (§6).
-                        self.link = None;
+                        if self.link.take().is_some() {
+                            self.early = Some(Early::Replaced);
+                        }
                         (p.since, p.answer) = (Some(w.now), Some(answer));
                         self.rest_until = 0;
                     }
                 }
-                Some(Frame::Reveal(reveal)) if p.since.is_some() => {
+                Some(Frame::Reveal(reveal)) if p.since.is_some() && !stale => {
                     let code = p.end.reveal(&reveal).map_err(Early::Refused)?;
                     let code = code.map(str::to_string);
                     if let Some((code, shown)) =
@@ -533,6 +541,10 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+        if self.early.is_some() {
+            // The answer, and so the next code, waits for Link again: the person is told first.
+            return Ok(());
         }
         if let Some(answer) = p.answer.clone().filter(|_| w.now >= self.rest_until) {
             let put = w.line.put(Side::Old, Frame::Answer(answer).text());
@@ -608,7 +620,7 @@ impl Session {
                 if let Some(mut l) = link.take() {
                     l.mac.cancel(&mut c);
                     self.ending.push(l.mac);
-                } else if self.early.is_none() {
+                } else if matches!(self.early, None | Some(Early::Replaced)) {
                     let begun = match &mut self.pair {
                         Pair::New(p) => {
                             p.dropped(w);
@@ -658,7 +670,9 @@ impl Session {
         Shows {
             side: self.side(),
             code: link
-                .filter(|l| !l.confirmed && over.is_none())
+                .filter(|l| {
+                    over.is_none() && !(l.confirmed && view.as_ref().is_some_and(|v| v.met))
+                })
                 .map(|l| l.code.clone()),
             confirmed,
             unreached: self.unreached && link.is_none(),
@@ -670,6 +684,7 @@ impl Session {
                 (Some(over), _) => Some(over_name(over)),
                 (None, Some(Early::Cancelled)) => Some("cancelled"),
                 (None, Some(Early::NoAnswer)) => Some("no_answer"),
+                (None, Some(Early::Replaced)) => Some("replaced"),
                 (None, Some(Early::Refused(r))) => Some(refused_name(r)),
                 (None, None) => None,
             },

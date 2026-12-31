@@ -38,10 +38,13 @@ try {
   await shot('2-new-code');
   await press('Confirm');
   await dialog.getByText('press Confirm there too').waitFor();
+  await page.evaluate(() => { window.__link.turn++; });
+  assert.equal(await code.textContent(), '402 917', 'the code stays until the other Mac confirms');
+  await fits('the code once confirmed');
+  await shot('2b-new-confirmed');
   await page.keyboard.press('Escape');
   assert.equal(await dialog.count(), 1, 'Escape stops nothing once it is confirmed');
   const long = 'The quarterly planning and customer research project for the northern region';
-  await page.evaluate(() => { window.__link.turn++; });
   await show([
     { name: 'Orchard', state: 'copied', chunks: null }, { name: long, state: 'copying', chunks: [3, 8] },
     { name: 'Field notes', state: 'held', chunks: null }, { name: null, state: 'waiting', chunks: null },
@@ -97,6 +100,12 @@ try {
   await press("They don't match");
   await dialog.getByText('Someone may be in the way').waitFor();
   await shot('8-mismatch');
+
+  // A newer exchange ended the one whose code was up.
+  await page.evaluate(() => window.__link.end('replaced', true));
+  await dialog.getByText('The code changed').waitFor();
+  await fits('the changed code');
+  await shot('9-code-changed');
 
   // A Yoke that doesn't link devices offers neither way in.
   await open('');

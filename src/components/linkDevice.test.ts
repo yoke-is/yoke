@@ -64,13 +64,26 @@ it.each(["new", "old"] as const)("on the %s Mac waits, shows the code, and confi
   await poll();
   expect(dialog()!.querySelector("output")!.textContent).toBe("012 345");
   expect(buttons()).toEqual(["Close", "Cancel", "They don't match", "Confirm"]);
-  now = view({ side, confirmed: true });
+  now = view({ side, code: "012345", confirmed: true });
   if (side === "old") dialog()!.querySelector("input")!.value = " Ann's iMac ";
   press("Confirm");
   await settle();
   expect(calls.at(-1)).toEqual(["device_link_confirm", { code: "012345", name: side === "old" ? "Ann's iMac" : "" }]);
   expect(text()).toContain("Waiting for your other Mac");
+  expect(dialog()!.querySelector("output")!.textContent).toBe("012 345");
+  expect(text()).toContain("If it shows this same code, press Confirm there too. If it shows another, press Cancel.");
+  expect(buttons()).toEqual(["Cancel"]);
+});
+
+it("says the code changed, and shows the next only after Link again", async () => {
+  now = view({ side: "old", code: "012345" });
+  await open("old");
+  now = view({ side: "old", over: "replaced", link_again: true });
+  await poll();
+  expect(dialog()!.querySelector("h2")!.textContent).toBe("The code changed");
+  expect(text()).toContain("compare the new code on both Macs");
   expect(dialog()!.querySelector("output")).toBeNull();
+  expect(buttons()).toEqual(["Close", "Close", "Link again"]);
 });
 
 it("says when Yoke's server can't be reached", async () => {

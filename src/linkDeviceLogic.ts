@@ -17,7 +17,7 @@ export interface LinkRow {
 
 export interface LinkView {
   side: LinkSide;
-  /** The code to compare, until it is confirmed or the link ends. */
+  /** The code to compare, until both Macs have confirmed or the link ends. */
   code: string | null;
   confirmed: boolean;
   rows: LinkRow[];
@@ -79,6 +79,7 @@ export function overWords(v: LinkView): { title: string; say: string } {
     case "mismatch": return stopped("The codes don't match. Someone may be in the way.");
     case "by_other": return stopped("Your other Mac ended it.");
     case "not_confirmed": return stopped("The code wasn't confirmed within 5 minutes.");
+    case "replaced": return { title: "The code changed", say: "Press Link again, then compare the new code on both Macs." };
     case "no_answer": return stopped("Your other Mac didn't answer in time.");
     case "no_open": return stopped("The two Macs didn't reach each other in time.");
     case "expired": return stopped("A link lasts 30 minutes, and this one's time is up.");

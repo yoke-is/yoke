@@ -355,7 +355,7 @@ const mockLink = {
   },
   confirm() {
     const turn = this.turn;
-    this.view = { ...this.view!, code: null, confirmed: true, waiting: true };
+    this.view = { ...this.view!, confirmed: true, waiting: true };
     setTimeout(() => { if (this.view && turn === this.turn) this.show(this.rows); }, 1000);
   },
   show(rows: LinkRow[], more: Partial<LinkView> = {}) {

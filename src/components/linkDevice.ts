@@ -120,6 +120,8 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     actions(cancel(), !v && error ? act("Try again", "link-open", () => void press("device_link_open", { side }), "btn primary") : null),
   ];
 
+  const codeShown = (code: string) => h("output", { class: "link-device-code", "aria-label": `Code ${[...code].join(" ")}` }, spacedCode(code));
+
   const codeBody = (code: string) => {
     const confirm = () => {
       const named = name.value.trim();
@@ -134,7 +136,7 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     return [
       closeX(close),
       title("Do both Macs show this code?"),
-      h("output", { class: "link-device-code", "aria-label": `Code ${[...code].join(" ")}` }, spacedCode(code)),
+      codeShown(code),
       say("If your other Mac shows the same code, press Confirm on both. Nothing is copied until you have."),
       side === "old"
         ? h("label", { class: "link-device-name" }, h("span", {}, "Name for your new Mac"), name, h("span", { class: "link-device-say" }, "Each project's Owner sees it."))
@@ -154,9 +156,10 @@ export function openLinkDevice(call: Call, side: LinkSide) {
   const listFailed = (v: LinkView, over: boolean) => !v.list_failed ? null
     : h("p", { class: "error", role: "alert" }, `${LIST_FAILED}. `, side === "new" && !over ? act("Try again", "link-list", () => void press("device_link_retry", { project: null }), "link") : null);
 
-  const unmetBody = () => [
+  const unmetBody = (v: LinkView) => [
     title(WAITING),
-    status("If you haven't yet, press Confirm there too. Nothing is copied until both are confirmed."),
+    v.code ? codeShown(v.code) : null,
+    status("If it shows this same code, press Confirm there too. If it shows another, press Cancel. Nothing is copied until both are confirmed."),
     actions(cancel()),
   ];
 
@@ -191,7 +194,7 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     const scrolled = card.querySelector(".link-device-rows")?.scrollTop ?? 0;
     // Built in here: the name's field moves into the new body, and would lose focus before it is noted.
     keepingFocus(() => {
-      const body: (HTMLElement | null)[] = !v ? waitingBody(null) : v.over ? overBody(v) : v.code ? codeBody(v.code) : v.confirmed ? (v.met ? copyingBody(v) : unmetBody()) : waitingBody(v);
+      const body: (HTMLElement | null)[] = !v ? waitingBody(null) : v.over ? overBody(v) : v.confirmed ? (v.met ? copyingBody(v) : unmetBody(v)) : v.code ? codeBody(v.code) : waitingBody(v);
       if (error) body.splice(-1, 0, h("p", { class: "error", role: "alert" }, error));
       card.replaceChildren(...body.filter((x) => x !== null));
     });

@@ -298,7 +298,12 @@ fn both_macs_show_one_code_and_nothing_goes_until_both_confirm_in_either_order()
         assert_eq!((t.answers(), t.kept().len()), (0, 0), "{first:?}");
         assert_eq!(t.overs(), (None, None));
         let waits = t.shows(first);
-        assert!(waits.waiting && waits.confirmed && waits.code.is_none());
+        assert!(waits.waiting && waits.confirmed);
+        assert_eq!(
+            waits.code,
+            Some(code),
+            "still there to compare the other's with"
+        );
         assert!(!waits.met, "{first:?}");
         let second = if first == Of::New { Of::Old } else { Of::New };
         t.confirm(second);
@@ -310,6 +315,7 @@ fn both_macs_show_one_code_and_nothing_goes_until_both_confirm_in_either_order()
             assert_eq!(states(&s), [State::Copied; 2]);
             assert_eq!(called(&s), [Some("Project Ada"), Some("Project Bo")]);
             assert_eq!((s.copied, s.link_again, s.met), (2, false, true));
+            assert_eq!(s.code, None);
         }
         assert_eq!((t.counted(Of::New), t.counted(Of::Old)), (0, 0));
     }
@@ -463,7 +469,7 @@ fn no_old_mac_ends_the_new_ones_wait_after_five_minutes() {
 }
 
 #[test]
-fn a_newer_exchange_takes_the_old_code_off_the_screen_and_a_press_on_it_does_nothing() {
+fn a_newer_exchange_says_the_code_changed_before_it_shows_another() {
     let (relay, post): (Relay, Post) = Default::default();
     let mut t = Two::coded(&relay, &post, 1);
     let first = t.code(Of::Old).unwrap();
@@ -471,7 +477,12 @@ fn a_newer_exchange_takes_the_old_code_off_the_screen_and_a_press_on_it_does_not
     t.new.s = session(t.dir.path(), Of::New, DeviceKey::random());
     t.step(Of::New);
     t.step(Of::Old);
-    assert_eq!(t.code(Of::Old), None, "gone before there is another");
+    let changed = |s: Shows| (s.code, s.over, s.link_again);
+    assert_eq!(changed(t.shows(Of::Old)), (None, Some("replaced"), true));
+    t.run(30 * SEC);
+    assert_eq!(changed(t.shows(Of::Old)), (None, Some("replaced"), true));
+    assert_eq!(t.code(Of::New), None, "answered only after Link again");
+    t.press(Of::Old, Press::Again);
     t.run(5 * SEC);
     let second = t.code(Of::Old).unwrap();
     assert_eq!(t.code(Of::New), Some(second.clone()));
@@ -484,6 +495,18 @@ fn a_newer_exchange_takes_the_old_code_off_the_screen_and_a_press_on_it_does_not
     t.confirm(Of::New);
     t.run(MIN);
     assert_eq!(t.overs(), FINISHED);
+}
+
+#[test]
+fn a_window_closed_after_its_code_changed_ends_the_newer_exchange_too() {
+    let (relay, post): (Relay, Post) = Default::default();
+    let mut t = Two::coded(&relay, &post, 1);
+    t.new.s = session(t.dir.path(), Of::New, DeviceKey::random());
+    t.run(2 * SEC);
+    assert_eq!(t.shows(Of::Old).over, Some("replaced"));
+    t.press(Of::Old, Press::Close);
+    t.run(2 * SEC);
+    assert_eq!(t.overs(), (Some("no_answer"), Some("cancelled")));
 }
 
 #[test]
@@ -657,12 +680,27 @@ fn link_again_on_the_old_mac_keeps_counting_the_codes_its_window_answered() {
         if i == 3 {
             break;
         }
+        t.press(Of::Old, Press::Again);
+        t.run(5 * SEC);
         // Confirmed on both, so none counts as a mismatch, then cancelled.
         t.confirm(Of::New);
         t.new.s = session(t.dir.path(), Of::New, DeviceKey::random());
     }
     let s = t.shows(Of::Old);
     assert_eq!((s.over, s.link_again), (Some("too_many_codes"), false));
+}
+
+#[test]
+fn an_old_mac_opened_again_shows_no_code_of_the_exchange_before() {
+    let (relay, post): (Relay, Post) = Default::default();
+    let mut t = Two::coded(&relay, &post, 1);
+    let code = t.code(Of::New).unwrap();
+    t.press(Of::New, Press::Mismatch { code });
+    t.run(2 * SEC);
+    t.reopen_old();
+    t.step(Of::Old);
+    let s = t.shows(Of::Old);
+    assert_eq!((s.code, s.over), (None, None));
 }
 
 #[test]
@@ -905,7 +943,7 @@ fn a_press_is_drawn_when_it_returns() {
     let code = links.shows().unwrap().code.unwrap();
     let name = String::new();
     let s = links.press(Press::Confirm { code, name }).unwrap();
-    assert!(s.confirmed && s.code.is_none());
+    assert!(s.confirmed && s.code.is_some());
     assert!(sent.1.lock().unwrap().is_empty());
     links.leave();
     // A confirmed link is noted once, when it ends.

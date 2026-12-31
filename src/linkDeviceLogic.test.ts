@@ -47,6 +47,7 @@ it("says how each link ended", () => {
   expect(overWords({ ...view("finished", []), side: "old" }).say).toBe("This Mac has no projects you were invited to.");
   expect(overWords(view("locked")).say).toBe("3 codes didn't match or weren't confirmed. Try again in an hour.");
   expect(overWords(view("mismatch")).say).toBe("The codes don't match. Someone may be in the way.");
+  expect(overWords(view("replaced"))).toEqual({ title: "The code changed", say: "Press Link again, then compare the new code on both Macs." });
   expect(overWords(view("too_many_tries")).say).toBe("Too many tries. Try again in half an hour.");
   const all = ["cancelled", "mismatch", "by_other", "not_confirmed", "no_answer", "no_open", "expired", "too_many_tries", "too_many_projects", "unreadable", "locked", "count_unreadable", "too_many_codes", "broken"];
   const said = all.map((o) => overWords(view(o)));
