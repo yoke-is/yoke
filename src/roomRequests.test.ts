@@ -3,7 +3,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
-  call: vi.fn(), render: vi.fn(), inboxShown: vi.fn(() => false), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice: vi.fn(),
+  call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), inboxShown: vi.fn(() => false), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice: vi.fn(),
   state: { relayUp: true, role: "host", projects: [] as { id: string; name: string }[], mode: { kind: "view" }, view: "chat" },
 }));
 vi.mock("./app", () => app);

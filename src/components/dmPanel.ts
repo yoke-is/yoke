@@ -5,7 +5,7 @@ import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
 import { settingsInFront } from "../settingsFront";
-import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
+import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { openViewer } from "./attachmentViewer";
@@ -82,6 +82,27 @@ whenKnown((account) => {
     unsent.set(account + k, had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
   }
 });
+
+/** Project `from` goes by `to` from now on, as when its host moved it to a new room: the conversation
+ *  open there goes on in the same box, and words not sent in any of its conversations go along. */
+export function followDms(from: string, to: string) {
+  moveDms(from, to);
+  const moved = (key: string) => (key.startsWith(`${from}|`) ? to + key.slice(from.length) : key);
+  for (const d of new Set([...onTheWay, ...(drawn ? [drawn] : [])])) {
+    const key = moved(d.key);
+    if (key === d.key) continue;
+    d.draft = d.draft.slice(0, -d.key.length) + key;
+    d.key = key;
+  }
+  for (const [k, kept] of [...unsent]) {
+    const account = k.slice(0, k.indexOf("|") + 1);
+    const key = account + moved(k.slice(account.length));
+    if (key === k) continue;
+    unsent.delete(k);
+    const had = unsent.get(key);
+    unsent.set(key, had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
+  }
+}
 
 function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
