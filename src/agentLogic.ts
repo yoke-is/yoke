@@ -63,15 +63,15 @@ function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
- * blocked, but nothing waits on an answer: the agent's own screen sits idle
- * and done, and its queued work waits until it is restarted or released.
+ * blocked. Its screen usually sits idle and done, though it can still show a prompt;
+ * its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   const kind = blockKind(a);
   return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
-const STARTUP_WORDS = /delivery mod|startup check-in|waiting at a popup/i;
+const STARTUP_WORDS = /startup check-in|waiting at a popup/i;
 
 /** Whether kitchen holds the agent at a permission prompt. */
 export function heldAtPrompt(a: Pick<AgentState, "blocked">): boolean {
@@ -79,16 +79,21 @@ export function heldAtPrompt(a: Pick<AgentState, "blocked">): boolean {
   return kind ? kind === "approval" : !!a.blocked && /needs approval/i.test(blockReason(a));
 }
 
-/** Whether kitchen holds the agent because it never finished starting. */
+/** Whether kitchen holds the agent because it never came up. Kitchen gives the same kind to one it left
+ *  running, such as one in the middle of a turn, so the words decide; `held_at_start` in
+ *  `src-tauri/src/concierge_start.rs` goes by the same ones. */
 export function heldAtStart(a: Pick<AgentState, "blocked">): boolean {
   const kind = blockKind(a);
-  return kind ? kind === "startup" : !!a.blocked && STARTUP_WORDS.test(blockReason(a));
+  return (!kind || kind === "startup") && !!a.blocked && STARTUP_WORDS.test(blockReason(a));
 }
 
 /** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
 const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
   ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
+  ["startup", /when the turn ends/i, () => "Can't take tickets yet: it restarts by itself when its turn ends"],
+  ["startup", /hasn't seen it end/i, () => "Needs a restart to take tickets: its interrupted turn was never seen to end"],
+  ["startup", /its folder .* no longer exists\. Recreate the folder/is, () => "Can't take tickets: its folder is gone. It restarts once the folder is back"],
   ["startup", STARTUP_WORDS, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
   ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
@@ -118,6 +123,36 @@ export function heldDetails(a: Pick<AgentState, "blocked">, tip = false): string
   const reason = inYokeWords(blockReason(a));
   const line = heldLine(a, tip);
   return reason && line && !line.includes(reason) ? reason : "";
+}
+
+/** Held for a turn that was never seen to end, so only a restart brings it back; `needs_restart` in
+ *  `src-tauri/src/agent_restart.rs` goes by the same words. */
+export function needsRestart(a: Pick<AgentState, "blocked">): boolean {
+  return /hasn't seen it end/i.test(blockReason(a));
+}
+
+/** How a Restart from an agent's row ended, as `agent_restart` answers. */
+export type RestartEnd = { state: "back" | "starting" | "down" | "stopped" | "unknown" } | { state: "held"; left: boolean; why: string | null; blocked: AgentState["blocked"] };
+
+/** What to tell the person once a Restart is over; null when the agent is back, which its row shows. */
+export function restartSays(shown: string, end: RestartEnd): string | null {
+  switch (end.state) {
+    case "back":
+      return null;
+    case "starting":
+      return `${shown} is still starting. Its row shows when it's back.`;
+    case "held": {
+      const why = end.why ? `: ${inYokeWords(end.why)}` : "";
+      if (end.left) return `${shown} wasn't restarted, and is as it was${why}.`;
+      return why ? `${shown} was stopped and didn't start again${why}. Its conversation is kept.` : `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
+    }
+    case "down":
+      return `${shown} stopped, but it hasn't started again. Its conversation is kept.`;
+    case "stopped":
+      return `Everything was stopped before ${shown} was back.`;
+    case "unknown":
+      return `Yoke couldn't see whether ${shown} is back. Check its row in a minute.`;
+  }
 }
 
 /** A ticket in progress or queued: retiring it now loses work. */
@@ -408,7 +443,7 @@ export type LightColor = "red" | "amber" | "green" | "gray";
 export interface TaskFacts {
   column?: Column | null;
   needsYou?: boolean;
-  /** A question it asked in the thread waits on the person's answer. */
+  /** A question it asked in the thread, or a prompt on its screen, waits on the person's answer. */
   asked?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;

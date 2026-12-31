@@ -3,8 +3,8 @@ export const AUTONOMY_LEVELS = [
   { code: "intern", name: "Intern", description: "Research and propose a plan; ask before taking action or merging.", merge: "low", act: "low", deploy: false },
   { code: "apprentice", name: "Apprentice", description: "Handle low-risk work; ask before changing product behavior or merging it.", merge: "medium", act: "medium", deploy: false },
   { code: "teammate", name: "Teammate", description: "Choose reversible approaches; ask before high-risk actions and medium-risk merges.", merge: "medium", act: "high", deploy: false },
-  { code: "senior", name: "Senior", description: "Handle reversible work and medium-risk merges; ask before high-risk merges and every deploy.", merge: "high", act: "very-high", deploy: false },
-  { code: "yolo", name: "YOLO", description: "Merge and deploy reversible work automatically; always ask before unrecoverable loss or irreversible commitments.", merge: "very-high", act: "very-high", deploy: true },
+  { code: "senior", name: "Senior", description: "Handle reversible work and medium-risk merges, and clear finished work's build output; ask before high-risk merges and every deploy.", merge: "high", act: "very-high", deploy: false },
+  { code: "yolo", name: "YOLO", description: "Merge and deploy reversible work and clear finished work's build output automatically; always ask before unrecoverable loss or irreversible commitments.", merge: "very-high", act: "very-high", deploy: true },
 ] as const;
 /** Put an autonomy slider at level `index`: its handle and the ink up to it (`.autonomy-slider`). */
 export function slideTo(slider: HTMLInputElement, index: number) {
@@ -33,7 +33,7 @@ export function autonomyState(saved: RiskSettings) {
 export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean, owners: boolean, others: boolean): string[] {
   const profile = AUTONOMY_LEVELS[index];
   const name = (code: RiskCode) => ({ low: "Low", medium: "Medium", high: "High", "very-high": "Very high" })[code];
-  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : "", others !== (profile.code === "yolo") ? `Messages to your own agents: ${others ? "start at once" : "wait for you"}` : ""].filter(Boolean);
+  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : "", others !== (profile.code === "yolo") ? `Messages to your own agents: ${others ? "start without your Approve" : "wait for you"}` : ""].filter(Boolean);
 }
 /** True while the saved policy is still the default nobody chose: no profile picked and no override set. */
 export function untouchedAutonomy(saved: RiskSettings): boolean {

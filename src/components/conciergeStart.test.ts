@@ -3,16 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Site", folder: "/s", kitchen: { host: "local", name: "site" }, chief: "AD" };
 const lead = (over: object) => ({ kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null, ...over }] });
-const FAILED = lead({ state: "blocked", blocked: { kind: "startup", reason: "no check-in within 30 s" } });
+const FAILED = lead({ state: "blocked", blocked: { kind: "startup", reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } });
 let status: unknown;
 let signedIn = true;
 let startFails: string | null = null;
 let signInFails = false;
+let canStart: unknown = true;
 const state = { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] };
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "setup_status") return ["claude", "sign_in"].map((id) => ({ id, done: id === "claude" || signedIn, detail: "sign in to Claude, then come back" }));
   if (cmd === "kitchen_status") { if ((status as { kind?: string }).kind) throw status; return status; }
   if (cmd === "setup_install" && signInFails) throw { kind: "failed", message: "no Terminal" };
+  if (cmd === "concierge_can_start") { if (canStart === "fails") throw { kind: "unreachable", message: "away" }; return canStart; }
   if (cmd === "concierge_start_again") { if (startFails) { status = { kind: "concierge_down", message: "off" }; throw { kind: "failed", message: startFails }; } status = lead({}); }
   return null;
 });
@@ -41,6 +43,8 @@ describe("a new project's chat", () => {
     signedIn = true;
     startFails = null;
     signInFails = false;
+    canStart = true;
+    p.kitchen.name = "site";
     (await import("../stopSignal")).observeStop(false);
     const { chat } = await import("../chat");
     const view = await import("./chatView");
@@ -105,6 +109,53 @@ describe("a new project's chat", () => {
     await vi.advanceTimersByTimeAsync(3_100);
     expect(call).toHaveBeenCalledWith("concierge_start_again", { id: "p" });
     expect(says()).toBeNull();
+  });
+
+  it("gives no button where the Concierge can't be started again safely, and starts nothing after a sign-in", async () => {
+    canStart = false;
+    signedIn = false;
+    set(FAILED);
+    draw();
+    for (let i = 0; i < 21; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    signedIn = true;
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(says()).toMatch(/^AD didn't start\..*file a ticket from Help/);
+    expect(press()).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("concierge_start_again", { id: "p" });
+  });
+
+  it("checks again whether it can be started, when the check failed", async () => {
+    canStart = "fails";
+    set(FAILED);
+    draw();
+    for (let i = 0; i < 21; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    expect(says()).toMatch(/Yoke couldn't check/);
+    expect(press()).toBeNull();
+    canStart = true;
+    for (let i = 0; i < 5; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    expect(press()!.textContent).toBe("Start it again");
+  });
+
+  it("says nothing of a Concierge, and asks for no status, in a project without agents", async () => {
+    p.kitchen.name = "no-swarm:p";
+    set({ kitchen_id: "", agents: [] });
+    draw();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(says()).toBeNull();
+    expect(call.mock.calls.filter(([c]) => ["kitchen_status", "concierge_can_start"].includes(c))).toEqual([]);
+  });
+
+  it("leaves Hand it out on screen, whatever the Concierge waits on", async () => {
+    const buttons = () => [...draw().querySelectorAll(".concierge-start .btn, .restart-chat .btn")].map((b) => b.textContent);
+    const held = (over: object) => set({ ...lead(over), awaiting_release: true });
+    await vi.advanceTimersByTimeAsync(90_000);
+    held({});
+    expect(says()).toBeNull();
+    expect(buttons()).toEqual(["Hand it out"]);
+    held({ state: "blocked", blocked: { kind: "approval", reason: "Needs approval: Bash" } });
+    expect(buttons()).toEqual(["See its screen", "Hand it out"]);
   });
 
   it("drops why a start failed once the swarm is up another way", async () => {

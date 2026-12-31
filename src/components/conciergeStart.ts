@@ -6,7 +6,7 @@ import { firstWait, FIRST_WAIT_MS, notUp, startNote, type Claude, type Fix, type
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { isGuestIn } from "../role";
-import type { KitchenStatus, Project, UiError } from "../logic";
+import { peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { pickupConfirmed, pickupUnsure, type Turn } from "../thread";
 import { startSetup, type Step } from "../setup";
 import { connectionsRunning } from "../stopSignal";
@@ -21,6 +21,8 @@ const AHEAD_MS = 20_000;
 const CLAUDE_FRESH_MS = 30_000;
 /** A sign-in left alone this long is no longer waited for. */
 const SIGN_IN_WAIT_MS = 15 * 60_000;
+/** How long after a failed check of whether it can be started the next is asked for. */
+const CHECK_AGAIN_MS = 10_000;
 
 interface Watch {
   since: number | null;
@@ -28,6 +30,8 @@ interface Watch {
   /** Why the last press didn't work, with the app's own words apart. */
   error: { says: string; details?: string; starting?: boolean } | null;
   signingIn: number | null;
+  /** Whether Yoke can start it again safely there: null before that is asked, undefined until it answers. */
+  canStart: boolean | "unchecked" | undefined | null;
 }
 const watches = new Map<string, Watch>();
 let claude: { is: Claude; at: number; asking: boolean } = { is: null, at: 0, asking: false };
@@ -42,7 +46,7 @@ const waiting = (p: Project) => firstWait(chat.threads.get(p.id) ?? [], threadTu
 
 /** Whether the Concierge of `p` has written nothing yet: the note above the chat tells of the wait for
  *  its first answer, so no message counts Yoke's tries. */
-export const firstAnswerDue = (p: Project): boolean => chat.threads.has(p.id) && waiting(p) !== undefined;
+export const firstAnswerDue = (p: Project): boolean => !peopleOnly(p, state.status.get(p.id)) && chat.threads.has(p.id) && waiting(p) !== undefined;
 
 /** What a press that failed says: a refusal's own words, else `says`, with the error under Details. */
 const failure = (e: unknown, says: string) => ((e as UiError).kind === "refused" ? { says: (e as UiError).message } : { says, details: (e as UiError).message ?? String(e) });
@@ -74,7 +78,7 @@ function lookLater(p: Project) {
       else await lookAtClaude();
       if (w.signingIn && claude.is === "ready") {
         w.signingIn = null;
-        if (notUp(state.status.get(p.id))) void startAgain(p, w);
+        if (notUp(state.status.get(p.id)) && w.canStart === true) void startAgain(p, w);
       }
     }
     if (!w?.restarting) {
@@ -83,6 +87,15 @@ function lookLater(p: Project) {
     }
     render();
   }, LOOK_MS);
+}
+
+/** Asks whether Yoke can start `p`'s Concierge again safely. */
+async function askCanStart(p: Project, w: Watch) {
+  w.canStart = undefined;
+  w.canStart = await call<boolean>("concierge_can_start", { id: p.id }).then((can) => can === true, () => "unchecked" as const);
+  // The next look asks again.
+  if (w.canStart === "unchecked") setTimeout(() => { if (w.canStart === "unchecked") w.canStart = null; }, CHECK_AGAIN_MS);
+  render();
 }
 
 async function startAgain(p: Project, w: Watch) {
@@ -125,9 +138,9 @@ async function press(p: Project, fix: Fix, w: Watch) {
 
 /** What a new project's chat says of its Concierge now, null when nothing. */
 function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } | null {
-  const asked = chat.threads.has(p.id) ? waiting(p) : undefined;
+  const asked = firstAnswerDue(p) ? waiting(p) : undefined;
   if (asked === undefined || !connectionsRunning()) return null;
-  const w = watches.get(p.id) ?? { since: null, restarting: false, error: null, signingIn: null };
+  const w = watches.get(p.id) ?? { since: null, restarting: false, error: null, signingIn: null, canStart: null };
   watches.set(p.id, w);
   const now = Date.now();
   const status = state.status.get(p.id);
@@ -135,15 +148,18 @@ function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } 
   if (notUp(status)) w.since ??= now;
   else if (sous) {
     w.since = null;
+    w.canStart = null;
     if (w.error?.starting) w.error = null;
   }
   const from = asked ? Math.max(asked.at, startedAt.get(p.id) ?? 0) : null;
   const here = checksClaude(p);
   const name = sous ? agentName(p, sous, agents.aliases[p.id]) : "Concierge";
   const events = chat.threads.get(p.id) ?? [];
-  const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, restarting: w.restarting, taken: !!asked && (pickupConfirmed(events, asked.id) || pickupUnsure(events, asked.id)) });
+  const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, canStart: w.canStart ?? undefined, restarting: w.restarting, taken: !!asked && (pickupConfirmed(events, asked.id) || pickupUnsure(events, asked.id)) });
   // Why the sign-in didn't open is over once Claude is signed in.
   if (w.error && !w.error.starting && note?.fix !== "sign_in") w.error = null;
+  // Its work waits for the person's Hand it out, so asking again would do nothing.
+  if (note?.fix === "ask" && status && status !== "loading" && "agents" in status && status.awaiting_release) return null;
   return note && { note, asked, w };
 }
 
@@ -156,7 +172,7 @@ export const saysWhy = (p: Project): boolean => noteNow(p)?.note.state === "stuc
 /** Looks at the project again while its first answer is due, and at Claude in time for the note to
  *  say whether that is why. */
 function follow(p: Project) {
-  const asked = chat.threads.has(p.id) ? waiting(p) : undefined;
+  const asked = firstAnswerDue(p) ? waiting(p) : undefined;
   const status = state.status.get(p.id);
   if (asked === undefined) watches.delete(p.id);
   if (asked === undefined || isGuestIn(p.id) || !connectionsRunning()) return;
@@ -164,6 +180,7 @@ function follow(p: Project) {
   const down = notUp(status);
   if (!down && !asked && !w?.signingIn) return;
   lookLater(p);
+  if (w && down && w.canStart === null && !(status && status !== "loading" && "kind" in status && status.kind === "preparing")) void askCanStart(p, w);
   const from = Math.min(asked ? Math.max(asked.at, startedAt.get(p.id) ?? 0) : Infinity, w?.since ?? Infinity);
   const ended = !!status && status !== "loading" && ("kind" in status ? status.kind === "concierge_down" : status.agents.some((a) => a.role === "sous" && a.state === "exited"));
   if (checksClaude(p) && (ended || Date.now() - from > FIRST_WAIT_MS - AHEAD_MS) && Date.now() - claude.at > CLAUDE_FRESH_MS) void lookAtClaude();

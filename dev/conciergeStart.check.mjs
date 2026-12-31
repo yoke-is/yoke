@@ -1,6 +1,7 @@
 // Headless check of a new project's chat before its Concierge has answered: a slow start says it is
 // getting ready, a failed start and a signed-out Claude say why after a minute, each with one press
-// that fixes it, and none counts Yoke's tries.
+// that fixes it, and none counts Yoke's tries. Where it can't be started again safely there is no button,
+// and Hand it out stays on screen while its work waits for that.
 //   python3 scripts/check-ui.py -- node dev/conciergeStart.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -12,7 +13,7 @@ try {
   const errors = [];
   const open = async (concierge, age, scheme = 'light') => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme })).newPage();
-    page.setDefaultTimeout(20_000);
+    page.setDefaultTimeout(Number(process.env.WAIT_MS ?? 20_000));
     page.on('pageerror', (e) => errors.push(e.message));
     const url = new URL(process.env.YOKE_MOCK_URL);
     url.search = new URLSearchParams({ signedin: '1', silent: '1', update: 'none', concierge });
@@ -28,7 +29,7 @@ try {
     }, { id, at: Date.now() - age });
     await page.reload();
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.locator('.concierge-start').waitFor();
+    await page.locator('.concierge-start, .restart-held').first().waitFor();
     await page.locator('[data-msg="01FIRST"]').waitFor();
     return page;
   };
@@ -56,6 +57,18 @@ try {
     await up(failed);
   }
 
+  const stuck = await open('stuck', 70_000);
+  await stuck.getByText('file a ticket from Help').waitFor();
+  assert.match(await says(stuck).innerText(), /didn't start\..*open its screen from Agents/);
+  assert.equal(await stuck.locator('.concierge-start button').count(), 0);
+  await uncounted(stuck);
+  await shot(stuck, 'cant-start');
+
+  const held = await open('held', 70_000);
+  await held.locator('main.chat').getByRole('button', { name: 'Hand it out' }).waitFor();
+  assert.equal(await held.locator('.concierge-start').count(), 0);
+  await shot(held, 'hand-it-out');
+
   const out2 = await open('signedout', 70_000);
   const signIn = out2.getByRole('button', { name: 'Sign in to Claude' });
   await signIn.waitFor();
@@ -67,7 +80,7 @@ try {
   await up(out2);
 
   assert.deepEqual(errors, []);
-  console.log('PASS: slow start, failed start and signed-out Claude');
+  console.log('PASS: slow start, failed start, one without a button, work not handed out and signed-out Claude');
 } finally {
   await browser.close();
 }

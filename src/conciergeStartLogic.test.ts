@@ -6,9 +6,9 @@ import { turns, type ChatEvent } from "./thread";
 const at = 1_000_000;
 const lead = (over: object): KitchenStatus => ({ kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null, ...over }] }) as KitchenStatus;
 const starting = lead({ state: "starting" });
-const failed = lead({ state: "blocked", blocked: { kind: "startup", reason: "no check-in within 30 s" } });
+const failed = lead({ state: "blocked", blocked: { kind: "startup", reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } });
 const note = (over: Partial<Parameters<typeof startNote>[0]>) =>
-  startNote({ name: "AD", status: starting, since: at, asked: at, now: at + 5_000, claude: "ready", host: true, ...over });
+  startNote({ name: "AD", status: starting, since: at, asked: at, now: at + 5_000, claude: "ready", host: true, canStart: true, ...over });
 
 describe("a new project's Concierge", () => {
   it("is getting ready for the first minute, and keeps a message sent meanwhile", () => {
@@ -37,6 +37,28 @@ describe("a new project's Concierge", () => {
     for (const kind of ["unclaimed", "unconfirmed"])
       expect(note({ now: at + 60_000, status: lead({ state: "blocked", blocked: { kind, reason: "Claude stopped picking up tickets" } }) })).toMatchObject({ fix: "look", says: "AD is up, but isn't taking messages right now. Your message is saved.", details: "Claude stopped picking up tickets" });
     expect(late({ status: lead({ state: "paused", paused: "rate_limit" }) })[0]).toBe("look");
+  });
+
+  it("where it can't be started again safely, gives no button and says what to do", () => {
+    const stuck = (status: Parameters<typeof startNote>[0]["status"], canStart?: boolean | "unchecked") => { const n = note({ now: at + 60_000, status, canStart })!; return [n.fix, n.says]; };
+    expect(stuck(failed, false)).toEqual([undefined, "AD didn't start. Claude opened, but never said it was ready. Your message is saved. It may be waiting at a one-time prompt: open its screen from Agents and answer it. If there is none, file a ticket from Help to get it started."]);
+    for (const status of [lead({ state: "exited" }), { kind: "concierge_down", message: "off" }]) {
+      const [fix, says] = stuck(status, false);
+      expect(fix).toBeUndefined();
+      expect(says).toMatch(/Your message is saved\. This version of Yoke can't start it again safely yet\. File a ticket from Help to get it started\.$/);
+    }
+    expect(stuck(failed, "unchecked")).toEqual([undefined, expect.stringMatching(/Yoke couldn't check whether it can start it again\. It will check again in a few seconds\.$/)]);
+    expect(stuck(failed)).toEqual([undefined, "AD didn't start. Claude opened, but never said it was ready. Your message is saved."]);
+    // Nothing promises that it goes on by itself once signed in.
+    expect(note({ now: at + 60_000, status: failed, claude: "signed_out", signingIn: true, canStart: false })!.says).toBe("Finish signing in to Claude in the Terminal window. Your message is saved.");
+  });
+
+  it("is up when it is held in the middle of a turn, so it isn't started again", () => {
+    for (const reason of ["sous's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.", "sous's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart sous on the delivery mod.", "sous's Claude started before kitchen's delivery mod, and kitchen left it running because its folder /s no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out sous."]) {
+      const status = lead({ state: "blocked", blocked: { kind: "startup", reason } });
+      expect(notUp(status)).toBe(false);
+      expect(note({ now: at + 60_000, status })).toMatchObject({ fix: "look", says: "AD is up, but isn't taking messages right now. Your message is saved." });
+    }
   });
 
   it("explains a program that closed as soon as Yoke has looked at Claude", () => {

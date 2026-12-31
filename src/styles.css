@@ -62,8 +62,8 @@ input, select { font: inherit; color: inherit; }
 .side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
 .side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
 .side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
-.side-panel-head .secret-link-button, .side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
-.side-panel-head .secret-link-button:not(.copied):is(:hover, :focus-visible), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
+.side-panel-head .secret-link-button, .thread-pin, .side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.side-panel-head .secret-link-button:not(.copied):is(:hover, :focus-visible), .thread-pin:is(:hover, :focus-visible, [aria-pressed="true"]), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
 .side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
 .side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
@@ -116,11 +116,13 @@ input, select { font: inherit; color: inherit; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
-.side .lockup { width: 92px; margin: 4px 10px 14px; object-fit: contain; object-position: left; }
+.side .lockup { width: 92px; object-fit: contain; object-position: left; }
 :root[data-theme="dark"] .lockup { content: url("./assets/yoke-logo-dark.svg"); }
 :root[data-theme="dark"] .lockup-line { content: url("./assets/yoke-lockup-line-dark.svg"); }
-.side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
+.side .lockup-line { width: auto; height: 22px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
+.side-top .side-home { display: flex; min-width: 0; margin: 2px 4px 10px 6px; padding: 4px; border-radius: var(--radius-control); }
+.side-top .side-home:hover { background: var(--side-hover); }
 .side-top .lockup { min-width: 0; }
 .side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
 /* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
@@ -196,10 +198,13 @@ input, select { font: inherit; color: inherit; }
 .need-mark { flex: none; width: 8px; height: 8px; margin-left: 6px; border-radius: 2px; background: var(--bad); }
 .project-switch > .icon { grid-column: 4; grid-row: 1; width: 14px; height: 14px; color: var(--muted); transition: transform .12s; }
 .project-switch[aria-expanded="true"] > .icon { transform: rotate(180deg); }
-.project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgb(var(--shade) / 0.14); }
+.project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; scroll-padding: 36px 0 44px; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgb(var(--shade) / 0.14); }
 /* Stays at the top while the projects scroll under it. */
 .project-menu .menu-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 2px; padding: 6px 8px 4px 12px; background: var(--white); }
 .project-menu .menu-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Stays in view however many projects there are. */
+.project-menu .menu-foot { position: sticky; bottom: -4px; z-index: 1; margin: 2px -4px -4px; padding: 4px; border-top: 1px solid var(--rule); background: var(--white); }
+.project-menu .rename-proj .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-menu .proj:hover { background: var(--side-hover); }
 .side .grow { flex: 1; min-height: 8px; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
@@ -207,7 +212,7 @@ input, select { font: inherit; color: inherit; }
 .side .add .icon { width: 20px; color: var(--faint); }
 .side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
-.signin .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.signin .help[role="status"]:focus { outline: none; }
 /* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
 .lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
 .lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
@@ -258,6 +263,14 @@ input, select { font: inherit; color: inherit; }
 .update-prompt .update-auto { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 12px; line-height: 1.45; }
 .update-prompt .update-auto input { flex: none; margin: 3px 0 0; accent-color: var(--amber); }
 .update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.usage-note .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.usage-dialog { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 18px 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); color: var(--ink); font-size: 13px; line-height: 1.45; }
+.usage-dialog::backdrop { background: rgb(var(--shade) / 0.27); }
+.usage-dialog h2 { margin: 0 28px 10px 0; font-size: 15px; }
+.usage-dialog .check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.usage-dialog .check input { accent-color: var(--amber); }
+.usage-dialog .help { margin: 10px 0 0; color: var(--ink-2); }
+.usage-dialog .row { margin-top: 12px; }
 .whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgb(var(--shade) / 0.32); }
 /* Taller content than the window scrolls inside the dialog rather than spilling out of reach. */
 .whats-new { position: relative; width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); overflow-y: auto; display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgb(var(--shade) / 0.22); }
@@ -400,9 +413,10 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
-.dialog .hire .signin, .accounts .account .signin { display: grid; gap: 8px; }
-.dialog .hire .signin:empty, .accounts .account .signin:empty { display: none; }
-.dialog .hire .signin p, .accounts .account .signin p { margin: 0; }
+.dialog .hire .signin, .accounts .account .signin, .mac-logins .signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.mac-logins .signin .row { flex-wrap: wrap; }
+.dialog .hire .signin:empty, .accounts .account .signin:empty, .mac-logins .signin:empty { display: none; }
+.dialog .hire .signin p, .accounts .account .signin p, .mac-logins .signin p { margin: 0; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
@@ -492,7 +506,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset) 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
-.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); }
+/* On one line the list shows no scrollbar: WebKit draws it over the rows, where it takes their presses. */
+.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px var(--channel-inset); border-right: 0; border-bottom: 1px solid var(--rule); scrollbar-width: none; }
+main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels::-webkit-scrollbar,
+.compact-guest .thread-box > .channels::-webkit-scrollbar { display: none; }
 .compact-guest .channels-head { display: none; }
 .compact-guest .channels ul { display: flex; gap: 6px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
@@ -503,12 +520,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
    its room for the sketch and the message box without hiding the list. */
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
-.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: none; flex-wrap: nowrap; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
@@ -525,12 +542,12 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) > .thread { contain: size; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: none; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
-.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; flex-wrap: nowrap; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row-line, .channel-row, .dm-row) { flex: 0 0 auto; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.channel-row, .dm-row) { padding-block: 1px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
@@ -540,6 +557,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 :is(.channel-add, .group-add):is(:hover, [aria-expanded="true"]) { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list, .group-list { margin-bottom: 14px; }
+/* Many pins scroll in a box of their own, so the channels stay near. */
+.pin-list ul { max-height: 240px; overflow-y: auto; }
+.thread-pin[hidden] { display: none; }
+.thread-pin[aria-pressed="true"] .icon { fill: currentColor; }
 .channel-hash > .icon { vertical-align: -2px; }
 .new-chat { display: flex; align-items: center; gap: 5px; margin: 0 0 8px auto; padding: 4px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .new-chat:hover { background: var(--side-hover); }
@@ -573,17 +594,21 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-list > * { max-width: 720px; margin-inline: auto; }
 .threads-list h2 { margin-block: 0 12px; font-size: 17px; }
 .threads-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 13px; }
-.threads-item { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
-.threads-item:hover { background: var(--side-hover); }
+:is(.threads-item, .catch-up-item) { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+:is(.threads-item, .catch-up-item):hover { background: var(--side-hover); }
+.threads-item.names-you { background: color-mix(in srgb, var(--mention) 10%, var(--white)); }
+.threads-item.names-you:hover { background: color-mix(in srgb, var(--mention) 18%, var(--white)); }
 .threads-item.current { background: var(--side-sel); }
 .threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads-when { flex: none; }
 .threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-item .threads-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .threads-last { color: var(--muted); font-size: 13px; }
 .threads-last b { font-weight: 500; }
-.threads-item.unread .threads-about { font-weight: 700; }
+:is(.threads-item, .catch-up-item).unread .threads-about { font-weight: 700; }
 .threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-count { display: flex; flex-wrap: wrap; align-items: center; gap: inherit; }
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
 .threads-needs-you { background: var(--bad, #a61b1b); }
@@ -591,7 +616,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-asking .threads-foot { padding-right: 84px; }
 button.threads-needs-you { position: absolute; right: 14px; bottom: 11px; border: 0; padding: 3px 8px; font-family: inherit; line-height: 1.3; cursor: pointer; }
 button.threads-needs-you:hover { text-decoration: underline; }
-.threads-more, .threads-owed { display: block; }
+.threads-more, .catch-up-more, .threads-owed { display: block; }
 .threads-list .threads-owed { width: 100%; margin-bottom: 12px; text-align: left; color: var(--bad, #a61b1b); }
 .window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
@@ -650,6 +675,8 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-settings-form .channel-agents-choice, .channel-settings-form .channel-people-choice { font-size: 13px; gap: 4px; }
 .channel-settings-actions { display: flex; gap: 8px; }
 .channel-settings-undo { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.channel-remove-part { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.channel-removed { margin: 6px 4px 0; color: var(--muted); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 /* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
 .thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px calc(var(--chat-right) + var(--chat-inset) - var(--rail-w) - var(--rail-gap)) 8px var(--chat-inset); position: relative; scrollbar-width: none; }
@@ -662,9 +689,11 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 /* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
 .rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
-.rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; z-index: 1; }
-/* The current prompt's amber dot slides over the red and blue marks' dots, whose layer comes after it. */
-.rail-answers { background: none; pointer-events: none; }
+.rail-line i.reading { opacity: 1; }
+.rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; z-index: 1; pointer-events: auto; cursor: grab; }
+.rail.scrub i.cur { cursor: grabbing; }
+/* Questions and mentions stay visible over the scroll thumb. */
+.rail-answers { background: none; pointer-events: none; z-index: 2; }
 /* Shifted right so a mark's dot, at the button's right end, is centred on the 2px line and inside the button. */
 .rail-answer { position: absolute; right: -3px; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
@@ -717,6 +746,8 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
 .person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+.person-face { cursor: pointer; }
+.person-face:hover { opacity: 0.85; }
 /* A person's side panel and their People page (personPanel.ts). */
 /* The card a name or picture in chat opens on hover (personCard.ts), over the thread panel and under toasts. */
 .person-card { position: fixed; z-index: 40; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 220px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgb(var(--shade) / 0.16); color: var(--ink); font-size: 13px; }
@@ -919,6 +950,11 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .reading-card .reading-hold { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .reading-card h4.reading-proposal { margin: 10px 0 0; }
 .reading-answers { margin: 8px 0 0; }
+/* A time people settled on, which the reader can add to their own calendar. */
+.meeting-card { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.meeting-what { display: grid; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.meeting-card .meeting-said { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
+.meeting-card .meeting-said[role=alert] { color: var(--bad, #a61b1b); }
 .reading-answers p { margin: 0 0 6px; }
 .reading-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .reading-choice { display: inline-flex; align-items: center; gap: 6px; }
@@ -1030,6 +1066,8 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14); box-shadow: 0 0 0 2px rgb(var(--tint) / 0.14); }
 .msg button.person-mention[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--rule); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
+.received { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.working.handoff .link { flex: none; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
 .working .dots i:nth-child(2) { opacity: .6; }
@@ -1110,6 +1148,9 @@ main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-he
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
 main.chat > .notice { box-sizing: border-box; width: calc(100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
+main.chat > .notice { display: flex; align-items: flex-start; gap: 10px; flex: none; }
+.chat-notice-words { min-width: 0; max-height: 25vh; overflow-y: auto; overflow-wrap: anywhere; }
+main.chat > .notice > .banner-close { margin-block: -4px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -1142,7 +1183,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A regular button is black; amber (.primary) only calls one out, and red (.danger) deletes. Buttons with
    a rule of their own keep to the same three (dev/buttonColours.check.mjs). */
 .btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
-:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .registry-actions button):disabled { opacity: 0.55; }
+:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .project-dialog-actions button):disabled { opacity: 0.55; }
 .btn.danger { background: var(--danger); }
 /* Ink on amber is about 11:1 contrast. */
 .btn.primary { background: var(--amber); color: var(--on-light); }
@@ -1196,7 +1237,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A saved width can't cover the main view in a smaller window: VIEW_MIN of it shows (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel, .window:not(.compact-guest) > .side-panel.thread-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 64px)); }
-.window > .side-panel { z-index: 7; }
+/* Until the person drags it wider, it takes only what the view beside it can spare: 320px stay for the
+   view (BESIDE_PANEL in panes.ts, which narrows the sidebar for it), down to PANEL_MIN. */
+.window > .side-panel { z-index: 7; --panel-room: max(280px, 100vw - var(--side-w, 232px) - 320px); width: var(--side-panel-w, min(420px, var(--panel-room))); }
 /* A wide panel lies over the view's right side instead of squeezing it to a strip. */
 .window.side-open:not(.compact-guest) > main { min-width: min(320px, calc((100vw - var(--side-w, 232px)) / 2)); }
 /* A thread is laid over the chat where a task's details go (board.css), at the same width. */
@@ -1217,6 +1260,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-new-slot { flex: none; position: relative; height: 0; }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
+.thread-name { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 24px; }
+.thread-name input { flex: 1; min-width: 0; box-sizing: border-box; height: 28px; margin: -2px 0 -2px -7px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: 600 16px/1.2 var(--text); }
+.thread-name input:focus-visible { outline-offset: -2px; }
+.thread-rename { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.thread-rename[hidden] { display: none; }
+.thread-rename:is(:hover, :focus-visible) { color: var(--ink); background: rgb(var(--tint) / 0.06); }
+.thread-rename .icon { width: 14px; height: 14px; }
+.thread-name-note { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.thread-name-note:empty { display: none; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
 .thread-count::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 .thread-count[hidden] { display: none; }
@@ -1233,7 +1285,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-faces .thread-agent { border-radius: var(--radius-control); background: var(--side); }
 .thread-faces .thread-agent :is(.kind, svg) { width: 16px; height: 16px; }
 /* A line of the log needs more room than other panels do; it takes it where the window has it. */
-.side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, clamp(420px, 44vw, 720px)); }
+.side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, min(clamp(420px, 44vw, 720px), var(--panel-room, 100vw))); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 /* It reads like a log file: the type and ground of an agent's live screen (agents.css), newest line first. */
 .agent-chat-log { container: agent-log / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; background: var(--screen); color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
@@ -1279,6 +1331,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+.add-form .add-without-agents:not([hidden]) { display: flex; flex-direction: column; gap: 4px; }
+.add-form .add-without-agents label { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
+.add-form .add-without-agents p { margin: 0; }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
@@ -1303,6 +1358,12 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start h2 { margin: 0; font-size: 20px; }
 .chat-start p { margin: 0; }
 .chat-start .actions { gap: 10px; margin-top: 6px; }
+.chat-guide { display: grid; gap: 10px; max-width: 560px; }
+.chat-guide-try { display: flex; align-items: center; gap: 8px; }
+.chat-guide ul { display: grid; gap: 6px; justify-items: start; margin: 0 0 6px; padding: 0; list-style: none; }
+.chat-example { padding: 6px 10px; border-radius: var(--radius-control); background: var(--side); color: var(--ink); font: inherit; text-align: left; }
+.chat-example:hover { background: var(--side-sel); }
+.chat-start:has(.chat-guide) { margin-top: 24px; }
 .waiting-room .chat-start { max-width: 520px; padding: 0 22px; }
 
 /* Guest mode: the first-launch fork, and messages still on their way to the host */
@@ -1314,6 +1375,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .note { margin-top: 4px; }
 
 /* Host setup checklist */
+.setup-kinds { margin: 8px 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.form-view .setup .setup-agents { margin-top: 28px; }
+.no-agents .actions { flex-wrap: wrap; }
 .setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }
@@ -1557,7 +1621,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .image-tool, .image-choose { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover, .image-choose:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"], .image-choose[aria-pressed="true"] { background: var(--amber); color: var(--on-light); }
-.image-tool:disabled, .image-choose:disabled { cursor: default; opacity: 0.5; }
+.image-tool[aria-disabled="true"], .image-choose[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .image-reactions { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 6px; border-radius: 4px; background: var(--side); color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
 .image-reactions .icon + span { margin-right: 4px; }
 .image-reactions span:last-child { margin-right: 0; }
@@ -1597,6 +1661,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-options button:disabled:hover { background: transparent; }
 .viewer-share-caption { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
 .viewer-share-caption textarea { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; resize: vertical; }
+/* Wraps to the panel's width instead of widening it. */
+.viewer-share-help { width: 0; min-width: 100%; margin: 0; padding: 0 9px 5px; color: var(--muted); font-size: 12.5px; }
 .viewer-share-blogs { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
 .viewer-share-blogs .help { margin: 0; color: var(--muted); }
 .viewer-share-blogs[hidden], .viewer-share-blogs [hidden] { display: none; }
@@ -1672,7 +1738,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shortcut-sheet h3 { margin: 0; font: 600 11px/1 var(--text); color: var(--muted); }
 .shortcut-sheet dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 0; }
 .shortcut-sheet dt { color: var(--ink); }
-.shortcut-sheet dd { margin: 0; justify-self: end; }
+.shortcut-sheet dd { display: flex; gap: 4px; margin: 0; justify-self: end; }
+.shortcut-sheet .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .agent-log-earlier, .chat-earlier { display: block; margin: 6px auto 12px; font-size: 12px; color: var(--muted, #6b6a66); cursor: pointer; }
 .agent-request-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); }
 .agent-request-status { color: var(--muted); font-size: 12px; }
@@ -1748,7 +1815,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .btn.primary.share-send.sent, .btn.primary.share-send.sent:hover { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.share-person-role { color: var(--muted); font-size: 12px; }
+.share-person-role, .share-person-came { color: var(--muted); font-size: 12px; }
 .share-person-email { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .share-history summary { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
 .share-revoke-all { margin-top: 8px; }
@@ -1809,9 +1876,11 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .shipped-people p { margin: 0; }
 .shipped-people button.link { flex: none; padding: 0; }
 .shipped-people button.link:disabled { color: var(--muted); }
-.shipped-people .row { display: flex; align-items: center; gap: 8px; }
+.shipped-people .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shipped-members { display: flex; align-items: center; gap: 6px; }
+.shipped-way { display: inline-flex; align-items: center; gap: 6px; }
 .shipped-add { display: grid; gap: 6px; }
-.shipped-add .row { justify-content: space-between; }
+.shipped-add .row { flex-wrap: nowrap; justify-content: space-between; }
 .shipped-add input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
@@ -1860,6 +1929,17 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .side .inbox-badge { margin-left: auto; background: var(--white); }
 .side .inbox-badge.unread { background: var(--bad); color: var(--white); }
 .inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
+/* Too many Urgent tasks (components/urgentTasks.ts). */
+.urgent-ask { margin: 8px 0 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.urgent-ask p { margin: 0; overflow-wrap: anywhere; }
+.urgent-rows { list-style: none; margin: 8px 0 0; padding: 0; }
+.urgent-rows > li { display: flex; align-items: baseline; gap: 16px; padding: 6px 0; border-top: 1px solid var(--rule); }
+.urgent-about { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.urgent-title { overflow-wrap: anywhere; }
+.urgent-ask .muted { color: var(--muted); }
+.urgent-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-top: 10px; }
+.urgent-ask .urgent-answer { margin-top: 8px; }
+.urgent-ask .urgent-problem { margin-top: 8px; color: var(--bad); }
 /* Merge approvals (components/mergeApprovals.ts). */
 .merge-asks { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
 .merge-ask { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
@@ -1883,6 +1963,9 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 .inbox .inbox-item > .inbox-ago { grid-column: 6; }
+/* Rows in no project have no priority or project before the person, so their text starts sooner. */
+@media (min-width: 701px) { .inbox .support-inbox-item .inbox-text, .inbox .ticket-inbox-item .inbox-text { grid-column: 3 / 6; } }
+.inbox .ticket-more { margin: 6px 8px; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }
@@ -1901,6 +1984,16 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
 .inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
 .inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
+/* An ask that is out: no "who" column, and the note's field under the row while it is written. */
+.inbox .shipped-row { grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto; }
+.inbox .shipped-ask { text-align: left; overflow-wrap: anywhere; white-space: normal; }
+/* Outlined: a question worth a look, quieter than what waits on the person above it. */
+.inbox .shipped-answer { padding: 5px 12px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font-weight: 600; }
+.inbox .shipped-answer:hover:not([aria-disabled="true"]) { background: var(--side); }
+.inbox .shipped-row [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.inbox .shipped-reopen { grid-column: 1 / -1; display: flex; gap: 6px; align-items: flex-end; }
+.inbox .shipped-note { flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); font: inherit; resize: vertical; }
+@media (max-width: 700px) { .inbox .shipped-row { grid-template-columns: max-content max-content minmax(0, 1fr); } .inbox .shipped-reopen { flex-wrap: wrap; } .inbox .shipped-note { flex-basis: 100%; } }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */

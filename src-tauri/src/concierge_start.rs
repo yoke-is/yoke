@@ -1,11 +1,12 @@
 //! Starts a new project's Concierge again when it never got going: its Claude was signed out, or
 //! it opened and never said it was ready.
 //!
-//! It suspends the swarm and reopens it, as Stop and Resume do, which keeps the messages waiting
-//! for it. `kitchen open --resume` can replace an agent whose saved conversation is gone, so this
-//! is only for a Concierge with nothing to lose: it is stuck at its start, has written nothing in
-//! the chat of any project it works for, and leads no other agent.
+//! It suspends the swarm, then has Kitchen start the Concierge over and hand it the messages that
+//! waited. `kitchen start-over` gives it a new conversation, so this is only for a Concierge with
+//! nothing to lose: it never came up, has written nothing in the chat of any project it works for,
+//! and leads no other agent. Nothing is suspended where that Mac's Kitchen can't start it over.
 
+use crate::agents_start::{self, Started};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Threads};
 use crate::store::{KitchenRef, Project};
@@ -13,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
-/// The swarms suspended here and not open again yet, in the app's folder: a reopen that failed can
+/// The swarms suspended here and not open again yet, in the app's folder: a start that failed can
 /// be tried again after a relaunch too, and a swarm someone else suspended never is.
 const FILE: &str = "concierge-reopen.json";
 
-/// Held while a swarm is suspended and reopened, and to change `FILE`.
+/// Held while a swarm is suspended and started over, and to change `FILE`.
 static TURN: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -53,7 +54,7 @@ fn save(
     crate::setup::write_private(&path(b), &serde_json::to_value(all)?)
 }
 
-/// Whether `k` is down because starting its Concierge again suspended it and couldn't reopen it.
+/// Whether `k` is down because starting its Concierge again suspended it and couldn't start it.
 pub fn left_down(b: &KitchenBridge, k: &KitchenRef) -> bool {
     suspended(b).iter().any(|s| s.kitchen == *k)
 }
@@ -82,15 +83,17 @@ fn refused(why: &str) -> BridgeError {
     BridgeError::Refused(why.into())
 }
 
-/// Whether kitchen holds the agent at its start. An older kitchen gives only the words.
+/// Whether kitchen holds the agent because it never came up. Kitchen gives the same kind to one it
+/// left running, such as one in the middle of a turn, so the words decide: any others leave it be.
+/// `heldAtStart` in `src/agentLogic.ts` goes by the same ones.
 fn held_at_start(a: &AgentState) -> bool {
     let Some(b) = &a.blocked else { return false };
-    if let Some(kind) = b.get("kind").and_then(|k| k.as_str()) {
-        return kind == "startup";
+    if (b.get("kind").and_then(|k| k.as_str())).is_some_and(|kind| kind != "startup") {
+        return false;
     }
     let reason = b.get("reason").and_then(|r| r.as_str()).or(b.as_str());
     let reason = reason.unwrap_or_default().to_lowercase();
-    ["delivery mod", "startup check-in", "waiting at a popup"]
+    ["startup check-in", "waiting at a popup"]
         .iter()
         .any(|w| reason.contains(w))
 }
@@ -104,6 +107,11 @@ fn spoke(t: &Threads, thread: &str) -> Result<bool, BridgeError> {
     }))
 }
 
+/// Whether Start it again can be offered for `project`. Starts nothing.
+pub fn offered(b: &KitchenBridge, project: &Project) -> Result<bool, BridgeError> {
+    agents_start::can_start_over(b, &project.kitchen.host)
+}
+
 /// Starts `project`'s Concierge again. `Ok` too when it turns out to be up already.
 pub fn again(
     b: &KitchenBridge,
@@ -112,62 +120,123 @@ pub fn again(
     project: &Project,
 ) -> Result<(), BridgeError> {
     let k = &project.kitchen;
-    stop.unless_stopped_in_turn(k, || once(b, t, project, k))
-        .unwrap_or_else(|| {
-            Err(refused(
-                "Everything is stopped. Resume first, then try again.",
-            ))
-        })
+    let stopped = || refused("Everything is stopped. Resume first, then try again.");
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let suspended = stop.unless_stopped_in_turn(k, || suspend(b, t, project, &turn));
+    let id = match suspended.unwrap_or_else(|| Err(stopped().into())) {
+        Ok(Some(id)) => id,
+        Ok(None) => return Ok(()),
+        Err(Failed::Untouched(e)) => return Err(e),
+        Err(Failed::Suspending(e)) => {
+            log(b, project, false);
+            return Err(e);
+        }
+    };
+    // Outside Stop's turn: it can take a minute, which a Stop pressed meanwhile must not wait for.
+    let started = agents_start::start_over(b, stop, k, &id);
+    let up = match &started {
+        Started::Up { .. } => true,
+        // It came up, and its status says what it waits on.
+        Started::Refused { code, .. } => {
+            matches!(
+                code.as_str(),
+                "lead_blocked" | "lead_paused" | "lead_not_ready"
+            )
+        }
+        _ => false,
+    };
+    log(b, project, up);
+    if up {
+        if let Err(e) = save(b, k, None, &turn) {
+            eprintln!("yoke: {FILE} not written: {e}");
+        }
+        return Ok(());
+    }
+    Err(match started {
+        Started::Stopped => stopped(),
+        Started::Unsupported => refused(CANT),
+        Started::Refused { text, .. } => BridgeError::Failed(text),
+        Started::Busy { .. } => refused("It is still starting. Give it a minute."),
+        Started::Mismatch { problem }
+        | Started::Unreachable { problem }
+        | Started::Unknown { problem }
+        | Started::Failed { problem } => BridgeError::Failed(problem),
+        Started::Up { .. } => unreachable!("it is up"),
+    })
 }
 
-fn once(
+/// Said where that Mac's Kitchen can't start a Concierge over; nothing was changed.
+const CANT: &str = "This version of Yoke can't start it again safely yet. File a ticket from Help to get it started.";
+
+/// Why nothing is suspended for a start.
+enum Failed {
+    /// Nothing was asked of the swarm.
+    Untouched(BridgeError),
+    /// The suspend failed, or its answer was lost.
+    Suspending(BridgeError),
+}
+
+impl<E: Into<BridgeError>> From<E> for Failed {
+    fn from(e: E) -> Failed {
+        Failed::Untouched(e.into())
+    }
+}
+
+/// Suspends `project`'s swarm for a new start and gives its id, or none when its Concierge is up.
+/// One an earlier start left down needs no suspend. Changes nothing where Kitchen can't start it over.
+fn suspend(
     b: &KitchenBridge,
     t: &Threads,
     project: &Project,
-    k: &KitchenRef,
-) -> Result<(), BridgeError> {
-    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let id = match b.status(project) {
-        Ok(st) => {
-            let sous = (st.sous()).ok_or_else(|| refused("This project has no Concierge."))?;
-            if sous.state != "exited" && !held_at_start(sous) {
-                return match sous.state.as_str() {
-                    "starting" => Err(refused("It is still starting. Give it a minute.")),
-                    _ if sous.blocked.is_some() => Err(refused(
-                        "It is up, so Yoke won't start it over. Its screen shows what it waits on.",
-                    )),
-                    _ => Ok(()),
-                };
-            }
-            if st.agents.len() > 1 {
-                return Err(refused(
-                    "Other agents work in this project, so Yoke won't start its Concierge over.",
-                ));
-            }
-            for p in b.store().load_projects()?.unwrap_or_default() {
-                if p.kitchen == *k && spoke(t, &p.id)? {
-                    return Err(refused(
-                        "This Concierge has already worked for you, so Yoke won't start it over.",
-                    ));
-                }
-            }
-            // Saved first: a suspend that times out may still have taken effect.
-            save(b, k, Some(&st.kitchen_id), &turn)?;
-            b.suspend_kitchen(&k.host, &st.kitchen_id)
-                .map(|()| st.kitchen_id)
-        }
+    turn: &MutexGuard<()>,
+) -> Result<Option<String>, Failed> {
+    let k = &project.kitchen;
+    let can = || match offered(b, project) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(refused(CANT)),
+        Err(e) => Err(e),
+    };
+    let st = match b.status(project) {
+        Ok(st) => st,
         Err(e) => match suspended(b).into_iter().find(|s| s.kitchen == *k) {
-            Some(s) if crate::kitchen_revive::not_open(&e) == Some(true) => Ok(s.id),
-            _ => return Err(e),
+            Some(s) if crate::kitchen_revive::not_open(&e) == Some(true) => {
+                can()?;
+                return Ok(Some(s.id));
+            }
+            _ => return Err(e.into()),
         },
     };
-    let done = id.and_then(|id| b.reopen_kitchen(k, Some(&id)));
-    log(b, project, done.is_ok());
-    done?;
-    if let Err(e) = save(b, k, None, &turn) {
-        eprintln!("yoke: {FILE} not written: {e}");
+    let sous = (st.sous()).ok_or_else(|| refused("This project has no Concierge."))?;
+    if sous.state != "exited" && !held_at_start(sous) {
+        return match sous.state.as_str() {
+            "starting" => Err(refused("It is still starting. Give it a minute.").into()),
+            _ if sous.blocked.is_some() => Err(refused(
+                "It is up, so Yoke won't start it over. Its screen shows what it waits on.",
+            )
+            .into()),
+            _ => Ok(None),
+        };
     }
-    Ok(())
+    if st.agents.len() > 1 {
+        return Err(refused(
+            "Other agents work in this project, so Yoke won't start its Concierge over.",
+        )
+        .into());
+    }
+    for p in b.store().load_projects()?.unwrap_or_default() {
+        if p.kitchen == *k && spoke(t, &p.id)? {
+            return Err(refused(
+                "This Concierge has already worked for you, so Yoke won't start it over.",
+            )
+            .into());
+        }
+    }
+    can()?;
+    // Saved first: a suspend that times out may still have taken effect.
+    save(b, k, Some(&st.kitchen_id), turn)?;
+    b.suspend_kitchen(&k.host, &st.kitchen_id)
+        .map_err(Failed::Suspending)?;
+    Ok(Some(st.kitchen_id))
 }
 
 /// The project's audit log says that its Concierge was started again, or that it couldn't be.
@@ -202,7 +271,7 @@ mod tests {
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
 
-    const STUCK: &str = r#"{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{"kind":"startup","reason":"no check-in"}}"#;
+    const STUCK: &str = r#"{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{"kind":"startup","reason":"No startup check-in within 30 seconds; the agent may be waiting at a popup."}}"#;
     const OLD_STUCK: &str = r#"{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{"reason":"startup check-in never came"}}"#;
 
     struct Fake {
@@ -213,16 +282,27 @@ mod tests {
     }
 
     impl Fake {
-        /// A project whose swarm has `agents`. It is down after a suspend until an open works, and
-        /// an `open-fails` file makes opens fail.
+        /// A project whose swarm has `agents`. It is down after a suspend until it is started over,
+        /// after which its lead is up. Files beside it change how it answers: `start-fails` makes
+        /// starts fail, `old-kitchen` takes `start-over` away, `at-prompt` starts the lead at one.
         fn new(agents: &str) -> Fake {
             let rig = Rig::with_status(&format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#));
             rig.kitchen_cases(
-                r#"  status) [ -e "$(dirname "$0")/down" ] || exit 99
-    echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1 ;;
+                r#"  ls) d=$(dirname "$0"); up=true; [ -e "$d/down" ] && up=false
+    ops='"suspend","start-over","start-delivery"'; [ -e "$d/old-kitchen" ] && ops='"suspend","start-delivery"'
+    echo "{\"operations\":[$ops],\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}" ;;
+  status) d=$(dirname "$0")
+    if [ -e "$d/down" ]; then
+      echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1
+    fi
+    [ -e "$d/started" ] || exit 99
+    held=null; [ -e "$d/at-prompt" ] && held='{"kind":"approval","reason":"Needs approval: Bash"}'
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":true,\"alive\":true,\"blocked\":$held}]}" ;;
   suspend) : > "$(dirname "$0")/down"; exit 0 ;;
-  open) [ -e "$(dirname "$0")/open-fails" ] && { echo "Claude is not logged in" >&2; exit 1; }
-    rm -f "$(dirname "$0")/down"; exit 0 ;;"#,
+  start-over) d=$(dirname "$0")
+    [ -e "$d/start-fails" ] && { echo '{"code":"not_signed_in","text":"Claude is not logged in"}'; exit 0; }
+    rm -f "$d/down"; : > "$d/started"; echo '{"code":"started_over","attempt":"a1"}' ;;
+  start-delivery) echo '{"code":"released"}' ;;"#,
             );
             let k = KitchenRef {
                 host: LOCAL.into(),
@@ -244,14 +324,19 @@ mod tests {
         fn changes(&self) -> Vec<String> {
             let calls = self.rig.calls().into_iter().map(|c| c.join(" "));
             calls
-                .filter(|c| c.starts_with("suspend") || c.starts_with("open"))
+                .filter(|c| {
+                    ["suspend", "start-", "open", "resume"]
+                        .iter()
+                        .any(|w| c.starts_with(w))
+                })
                 .collect()
         }
     }
 
-    const BOTH: [&str; 2] = [
+    const ALL: [&str; 3] = [
         "suspend --kitchen-id i1",
-        "open --kitchen-id i1 --resume --detach --no-wait",
+        "start-over --kitchen-id i1",
+        "start-delivery a1 --kitchen-id i1",
     ];
 
     #[test]
@@ -263,7 +348,7 @@ mod tests {
         ] {
             let f = Fake::new(agent);
             assert_eq!(f.again(), Ok(()));
-            assert_eq!(f.changes(), BOTH);
+            assert_eq!(f.changes(), ALL);
             assert!(!left_down(&f.rig.bridge, &f.p.kitchen));
             let log = crate::audit::read(f.rig.bridge.store().dir(), &f.p.id).unwrap();
             assert!(log.entries[0].action.starts_with("Started the Concierge"));
@@ -271,9 +356,9 @@ mod tests {
     }
 
     #[test]
-    fn one_that_failed_to_open_is_only_opened_the_next_time() {
+    fn one_that_failed_to_start_is_only_started_the_next_time() {
         let f = Fake::new(STUCK);
-        let fails = f.rig.dir.path().join("open-fails");
+        let fails = f.rig.dir.path().join("start-fails");
         std::fs::write(&fails, "").unwrap();
         assert!(f.again().unwrap_err().contains("not logged in"));
         assert!(left_down(&f.rig.bridge, &f.p.kitchen));
@@ -281,11 +366,49 @@ mod tests {
         assert!(log.entries[0].action.contains("didn't start"));
         std::fs::remove_file(&fails).unwrap();
         assert_eq!(f.again(), Ok(()));
-        assert_eq!(f.changes(), [BOTH[0], BOTH[1], BOTH[1]]);
+        assert_eq!(f.changes(), [ALL[0], ALL[1], ALL[1], ALL[2]]);
         // Suspended by someone else later, it isn't Yoke's to open.
         std::fs::write(f.rig.dir.path().join("down"), "").unwrap();
         assert!(f.again().unwrap_err().contains("is not open"));
-        assert_eq!(f.changes().len(), 3);
+        assert_eq!(f.changes().len(), 4);
+    }
+
+    #[test]
+    fn where_kitchen_cant_start_it_over_nothing_is_suspended() {
+        let f = Fake::new(STUCK);
+        let old = f.rig.dir.path().join("old-kitchen");
+        std::fs::write(&old, "").unwrap();
+        assert!(!offered(&f.rig.bridge, &f.p).unwrap());
+        assert!(f.again().unwrap_err().contains("File a ticket"));
+        assert_eq!(f.changes(), Vec::<String>::new());
+        assert!(!left_down(&f.rig.bridge, &f.p.kitchen));
+        std::fs::remove_file(&old).unwrap();
+        assert!(offered(&f.rig.bridge, &f.p).unwrap());
+        assert_eq!(f.again(), Ok(()));
+    }
+
+    #[test]
+    fn one_that_starts_at_a_prompt_is_up_and_its_messages_wait() {
+        let f = Fake::new(STUCK);
+        std::fs::write(f.rig.dir.path().join("at-prompt"), "").unwrap();
+        assert_eq!(f.again(), Ok(()));
+        assert_eq!(f.changes(), ALL[..2]);
+        assert!(!left_down(&f.rig.bridge, &f.p.kitchen));
+    }
+
+    #[test]
+    fn one_held_while_it_runs_is_left_alone() {
+        for reason in [
+            "sous's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.",
+            "sous's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it can't restart sous on the delivery mod.",
+            "sous's Claude started before kitchen's delivery mod, and kitchen left it running because its folder /work/chef no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out sous.",
+        ] {
+            let f = Fake::new(&format!(
+                r#"{{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{{"kind":"startup","reason":"{reason}"}}}}"#
+            ));
+            assert!(f.again().unwrap_err().contains("It is up"), "{reason}");
+            assert!(f.changes().is_empty(), "{reason}");
+        }
     }
 
     #[test]
@@ -312,7 +435,7 @@ mod tests {
     fn a_read_from_before_a_failed_start_leaves_the_swarm_startable() {
         let f = Fake::new(STUCK);
         let (b, k) = (&f.rig.bridge, &f.p.kitchen);
-        let fails = f.rig.dir.path().join("open-fails");
+        let fails = f.rig.dir.path().join("start-fails");
         std::fs::write(&fails, "").unwrap();
         assert!(b.status(&f.p).is_ok());
         assert!(f.again().is_err());

@@ -1,10 +1,10 @@
 // Someone who never joins a project: what its room learns about them on the way is not kept, or is
 // deleted with their account. Mostly older teams' rooms, which ask Clerk's team list about every caller.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/mail";
-import { JOIN_REQUESTS_MAX } from "../src/room";
-import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { JOIN_REQUESTS_MAX, RETRY_MS } from "../src/room";
+import { addresses, banned, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(() => {
   mockClerk();
@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init));
 });
-afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); });
+afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); banned.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "7".repeat(32);
@@ -369,6 +369,174 @@ it("a member who connects once their account is deleted is taken out, and one wh
   s.ws.close();
 });
 
+describe.each(["banned", "locked"])("deleting the account of someone Clerk has %s", (state) => {
+  it("ends the invites waiting for their verified addresses, and nobody else's", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    expect((await ask(p, ann)).status).toBe(201);
+    for (const email of [`${ann.user}@example.com`, "ann@work.test", "not-hers@work.test"]) expect((await p.invite(email)).status).toBe(201);
+    addresses.set(ann.user, [
+      { id: "w", email_address: "Ann@Work.test", verification: { status: "verified" } },
+      { id: "x", email_address: "not-hers@work.test", verification: { status: "unverified" } },
+    ]);
+    if (state === "banned") banned.add(ann.user);
+    else named.set(ann.user, { first_name: "Ann", locked: true } as { first_name: string });
+    await deleteAccount(ann);
+    expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "not-hers@work.test" }]);
+    expect(await held(p, ann)).toEqual([]);
+  });
+});
+
+it.each(["deleting their account", "removing them"])("%s ends no invite at a member's unverified account email", async (how) => {
+  const p = await project();
+  const ann = await person("ann");
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (!String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) || init?.method === "DELETE") return answer(input, init);
+    return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [
+      { id: "m", email_address: "someone@work.test", verification: { status: "unverified" } },
+      { id: "p", email_address: "ann@work.test", verification: { status: "verified", strategy: "email_code" } },
+    ] });
+  });
+  await p.join(ann, "viewer");
+  for (const email of ["someone@work.test", "ann@work.test"]) expect((await p.invite(email)).status).toBe(201);
+  if (how === "removing them") expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+  else await deleteAccount(ann);
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "someone@work.test" }]);
+});
+
+describe("a member whose own list couldn't be reached as they joined", () => {
+  const listed = (who: Someone) => runInDurableObject(directory(who), (_, ctx) => ctx.storage.sql.exec<{ room: string }>("SELECT room FROM listed").toArray().map((r) => r.room));
+  const unlisted = async (p: Project) => (await sql<{ id: string }>(p, "SELECT id FROM unlisted")).map((r) => r.id);
+  /** A member `who` let in while their directory failed, with the room's next try due. */
+  const joined = async () => {
+    const p = await project();
+    const ann = await person("ann");
+    const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<boolean> });
+    const failing = vi.spyOn(proto, "noteProject").mockRejectedValue(new Error("storage"));
+    const from = Date.now();
+    expect((await call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).body).toMatchObject({ admitted: true });
+    expect(await listed(ann)).toEqual([]);
+    const alarm = await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm());
+    expect(alarm).toBeGreaterThanOrEqual(from + RETRY_MS);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    const retry = async () => {
+      await sql(p, "UPDATE unlisted SET due = 0");
+      await runDurableObjectAlarm(p.stub);
+    };
+    return { p, ann, failing, retry };
+  };
+
+  it("is listed by a later try, so their account's deletion reaches the room", async () => {
+    const { p, ann, failing, retry } = await joined();
+    await retry();
+    expect(await sql(p, "SELECT id FROM unlisted WHERE due > ?", Date.now())).toEqual([{ id: ann.user }]);
+    failing.mockRestore();
+    await retry();
+    expect(await listed(ann)).toEqual([p.room]);
+    expect(await unlisted(p)).toEqual([]);
+    await deleteAccount(ann);
+    expect(await held(p, ann)).toEqual([]);
+  });
+
+  it("is taken out by that try when they deleted their account first", async () => {
+    const { p, ann, failing, retry } = await joined();
+    failing.mockRestore();
+    await deleteAccount(ann);
+    expect(await held(p, ann)).not.toEqual([]);
+    await retry();
+    expect(await held(p, ann)).toEqual([]);
+  });
+
+  it("has their name scrubbed from the log when they are removed while that try is under way", async () => {
+    const { p, ann, failing } = await joined();
+    failing.mockRestore();
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as Directory);
+    const note = proto.noteProject;
+    let answers = false;
+    const noting = vi.spyOn(proto, "noteProject").mockImplementation(async function (this: Directory, room) {
+      while (!answers) await new Promise((r) => setTimeout(r, 5));
+      return note.call(this, room);
+    });
+    await sql(p, "UPDATE unlisted SET due = 0");
+    const trying = runDurableObjectAlarm(p.stub);
+    await vi.waitFor(() => expect(noting).toHaveBeenCalled());
+    expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+    answers = true;
+    await trying;
+    expect(await unlisted(p)).toEqual([]);
+    // Their list forgets a project they are out of; the note for the deletion stays.
+    expect((await call(ann, "GET", "/api/projects")).body).toMatchObject({ projects: [] });
+    await deleteAccount(ann);
+    expect(await sql(p, "SELECT data FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL", ann.user)).toEqual([]);
+  });
+
+  it("is tried again too when it is a connection that couldn't list them", async () => {
+    const { p, ann } = await joined();
+    // As a member let in before the room kept this.
+    await sql(p, "DELETE FROM unlisted");
+    await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+    const s = await socket(p.room, ann, 0, false);
+    await vi.waitFor(async () => expect(await unlisted(p)).toEqual([ann.user]));
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    s.ws.close();
+  });
+
+  it.each(["before", "after"])("has their name scrubbed from the log when they are removed and delete their account %s the next try", async (when) => {
+    const { p, ann, failing, retry } = await joined();
+    const names = () => sql(p, "SELECT data FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL", ann.user);
+    expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await names()).not.toEqual([]);
+    failing.mockRestore();
+    if (when === "before") await deleteAccount(ann);
+    await retry();
+    if (when === "after") {
+      // Noted for the deletion alone, however often they list their projects.
+      expect((await call(ann, "GET", "/api/projects")).body).toMatchObject({ projects: [] });
+      expect(await listed(ann)).toEqual([]);
+      await deleteAccount(ann);
+    }
+    expect(await names()).toEqual([]);
+    expect(await unlisted(p)).toEqual([]);
+  });
+
+  /** Someone joining, whose directory answers only once `answer` is called. */
+  const joining = async (moved = true) => {
+    const p = await project({ moved });
+    const ann = await person("ann");
+    const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<boolean> });
+    let answers = false;
+    const noting = vi.spyOn(proto, "noteProject").mockImplementation(async () => {
+      while (!answers) await new Promise((r) => setTimeout(r, 5));
+      return true;
+    });
+    const redeemed = call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret });
+    await vi.waitFor(() => expect(noting).toHaveBeenCalled());
+    return { p, ann, redeemed, answer: () => { answers = true; } };
+  };
+
+  it("is tried again even when the room restarts before it is listed", async () => {
+    const { p, ann, redeemed, answer } = await joining();
+    // What a restart here would leave: the member to list, and the alarm that does it.
+    expect(await unlisted(p)).toEqual([ann.user]);
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    answer();
+    expect((await redeemed).status).toBe(201);
+    expect(await unlisted(p)).toEqual([]);
+  });
+
+  it("isn't logged as a failure when the project is deleted meanwhile", async () => {
+    const logged = vi.spyOn(console, "error");
+    const { p, redeemed, answer } = await joining(false);
+    expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+    answer();
+    expect((await redeemed).status).toBe(201);
+    expect(logged).not.toHaveBeenCalled();
+  });
+});
+
 it("a deleted member's other addresses are asked of the Clerk instance that knew them", async () => {
   const p = await team();
   const ann = await onTeam("ann");
@@ -544,4 +712,153 @@ it("an ask whose note throws is told so, and neither one waiting for it nor the 
   expect((await first).status).toBe(503);
   expect(await waiting).toEqual({ status: 200, body: { status: "none" } });
   expect((await ask(p, ann)).status).toBe(201);
+});
+
+describe("a request to join whose room restarts while it is noted", () => {
+  /** Ann's request is written, and the room goes away before her directory answers. */
+  const cutShort = async () => {
+    const p = await shared(await project());
+    const ann = await onTeam("ann");
+    await runInDurableObject(p.stub, (room, ctx) => {
+      void ctx.storage.deleteAlarm();
+      vi.spyOn(room as unknown as { noteAsked(user: string): Promise<boolean> }, "noteAsked").mockImplementationOnce(() => new Promise(() => {}));
+    });
+    void ask(p, ann).catch(() => {});
+    await vi.waitFor(async () => expect(await kept(p, ann)).toEqual(["join_requests"]));
+    return { p, ann };
+  };
+  const restart = (p: Project) => runInDurableObject(p.stub, (room) => void (room as unknown as { noting: Map<string, unknown> }).noting.clear());
+
+  it("still runs out", async () => {
+    const { p, ann } = await cutShort();
+    await sql(p, "UPDATE join_requests SET created = 0");
+    expect(await runDurableObjectAlarm(p.stub), "an alarm is set").toBe(true);
+    expect(await kept(p, ann)).toEqual([]);
+  });
+
+  it("goes with their account, and still runs out, once they ask again", async () => {
+    const { p, ann } = await cutShort();
+    await restart(p);
+    await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+    expect((await ask(p, ann)).status).toBe(200);
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).not.toBeNull();
+    await deleteAccount(ann);
+    expect(await kept(p, ann)).toEqual([]);
+  });
+});
+
+it("a request to join is run out by the room itself, with nothing else to wake it", async () => {
+  const p = await shared(await project());
+  const ann = await onTeam("ann");
+  await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+  expect((await ask(p, ann)).status).toBe(201);
+  await sql(p, "UPDATE join_requests SET created = 0");
+  expect(await runDurableObjectAlarm(p.stub)).toBe(true);
+  expect(await kept(p, ann)).toEqual([]);
+});
+
+describe("an account email Clerk never verified", () => {
+  /** Ann's account email is `mine@`, unverified, beside a verified one when `also`; an invite waits for each. */
+  const setUp = async (also: boolean, join: boolean) => {
+    const p = await shared(await project());
+    const ann = await onTeam("ann");
+    const mine = `mine-${ann.user}@example.com`.toLowerCase(), proven = `proven-${ann.user}@example.com`.toLowerCase();
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (!String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) || init?.method === "DELETE") return answer(input, init);
+      return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", ...(banned.has(ann.user) && { banned: true }), email_addresses: [
+        { id: "m", email_address: mine, verification: { status: "unverified", strategy: "email_code" } },
+        ...(also ? [{ id: "p", email_address: proven, verification: { status: "verified", strategy: "email_code" } }] : []),
+      ] });
+    });
+    if (join) await p.join(ann, "viewer");
+    else expect((await ask(p, ann)).status).toBe(201);
+    for (const address of [mine, proven]) expect((await p.invite(address)).status).toBe(201);
+    return { p, ann, mine, proven, waiting: async () => (await sql<{ address: string }>(p, "SELECT address FROM address_invites ORDER BY address")).map((r) => r.address) };
+  };
+
+  it.each([
+    ["who asked to join", true, false], ["who joined", true, true],
+    ["who asked to join, with no verified address", false, false], ["who joined, with no verified address", false, true],
+  ])("ends no invite when the account of someone %s is deleted", async (_, also, join) => {
+    const { p, ann, mine, proven, waiting } = await setUp(also, join);
+    await deleteAccount(ann);
+    expect(await waiting()).toEqual(also ? [mine] : [mine, proven]);
+    expect(await sql(p, "SELECT id FROM people WHERE id = ?", ann.user)).toEqual([]);
+  });
+
+  it.each(["banned", "gone"])("is told apart from a verified one for someone Clerk calls %s", async (how) => {
+    const { p, ann, mine, proven, waiting } = await setUp(true, true);
+    await sql(p, "UPDATE people SET addresses = '[]' WHERE id = ?", ann.user);
+    if (how === "banned") banned.add(ann.user);
+    else {
+      // Deleted there, so the account email the room kept is all that says who they were.
+      const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+        String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) ? Response.json({}, { status: 404 }) : answer(input, init));
+    }
+    await p.stub.forgetJoined(ann.user);
+    expect(await waiting()).toEqual([how === "banned" ? mine : proven]);
+  });
+
+  it.each([["leave", true], ["remove", true], ["leave", false], ["remove", false]])("ends no invite when they go by %s (another one verified: %s)", async (how, also) => {
+    const { p, ann, mine, proven, waiting } = await setUp(also, true);
+    expect((how === "leave" ? await p.api(ann, "POST", "/leave") : await p.api(p.host, "DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await waiting()).toEqual(also ? [mine] : [mine, proven]);
+  });
+
+  it.each(["leave", "remove"])("ends its invite when they go by %s and the room never learned which are verified", async (how) => {
+    const { p, ann, proven, waiting } = await setUp(false, true);
+    // As an older relay, or Clerk's team list, leaves it.
+    await sql(p, "UPDATE people SET addresses = '[]' WHERE id = ?", ann.user);
+    expect((how === "leave" ? await p.api(ann, "POST", "/leave") : await p.api(p.host, "DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await waiting()).toEqual([proven]);
+  });
+
+  it("ends no invite when Clerk no longer knows them but had said none is verified", async () => {
+    const { p, ann, mine, proven, waiting } = await setUp(false, true);
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) ? Response.json({}, { status: 404 }) : answer(input, init));
+    await p.stub.forgetJoined(ann.user);
+    expect(await waiting()).toEqual([mine, proven]);
+  });
+
+  it("ends the invite at one they verified after the room last asked, when their account is deleted", async () => {
+    const { ann, mine, waiting } = await setUp(false, true);
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) && init?.method !== "DELETE"
+        ? Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [{ id: "m", email_address: mine, verification: { status: "verified", strategy: "email_code" } }] })
+        : answer(input, init));
+    await deleteAccount(ann);
+    expect(await waiting()).not.toContain(mine);
+  });
+});
+
+it("a deletion gives up, touching nothing more, when a room goes on noting itself", async () => {
+  const p = await shared(await project());
+  const ann = await onTeam("ann");
+  expect((await ask(p, ann)).status).toBe(201);
+  const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { tryMarkDeleted(): Promise<boolean> });
+  let tries = 0;
+  // Past the limit it would say yes, so a deletion without one ends too, and is told apart.
+  const mark = vi.spyOn(proto, "tryMarkDeleted").mockImplementation(async () => ++tries > 5);
+  expect(await call(ann, "DELETE", "/api/account")).toEqual({ status: 502, body: { error: "joined_projects_failed" } });
+  expect(tries).toBe(5);
+  mark.mockRestore();
+  expect(await directory(ann).accountDeleted()).toBe(false);
+  await deleteAccount(ann);
+});
+
+it("a room that doesn't know its id takes only its own", async () => {
+  const [p, other] = [await shared(await project()), await project()];
+  const ann = await onTeam("ann");
+  await sql(p, "DELETE FROM meta WHERE k = 'room'");
+  const read = (room: string) => p.stub.fetch(`https://room/shares/${SHARE}/join`, { headers: { "x-yoke-room": room, authorization: `Bearer ${ann.token}` } });
+  const id = () => sql(p, "SELECT v FROM meta WHERE k = 'room'");
+  expect((await read(other.room)).status).toBe(200);
+  expect(await id()).toEqual([]);
+  expect((await read(p.room)).status).toBe(200);
+  expect(await id()).toEqual([{ v: p.room }]);
 });

@@ -42,6 +42,11 @@ export function notUp(st: KitchenStatus | UiError | "loading" | undefined): bool
   return !!a && (["starting", "exited"].includes(a.state) || heldAtStart(a));
 }
 
+/** What to do where Yoke can't start it again safely, so there is no button. */
+const CANT_START = " This version of Yoke can't start it again safely yet. File a ticket from Help to get it started.";
+const AT_PROMPT = " It may be waiting at a one-time prompt: open its screen from Agents and answer it. If there is none, file a ticket from Help to get it started.";
+const UNCHECKED = " Yoke couldn't check whether it can start it again. It will check again in a few seconds.";
+
 /** What the chat says of a new project's Concierge: that it is getting ready, or, a minute on, why
  *  there is still no answer and what fixes it. Null when there is nothing to say.
  *  `since`: when it was first seen not up. `asked`: when the first message still waiting was sent.
@@ -57,6 +62,9 @@ export function startNote(f: {
   host: boolean;
   signingIn?: boolean;
   restarting?: boolean;
+  /** Whether Yoke can start it again safely there: undefined while that is being asked, "unchecked" when
+   *  asking failed. */
+  canStart?: boolean | "unchecked";
   /** The first message reached the Concierge, or may have. */
   taken?: boolean;
 }): StartNote | null {
@@ -76,7 +84,7 @@ export function startNote(f: {
   const saved = f.asked === null ? "" : " Your message is saved.";
   if (f.claude === "signed_out") {
     return f.signingIn
-      ? { state: "stuck", says: `Finish signing in to Claude in the Terminal window. ${Name} goes on by itself after that.${saved}`, fix: "sign_in" }
+      ? { state: "stuck", says: `Finish signing in to Claude in the Terminal window.${down && f.canStart !== true ? "" : ` ${Name} goes on by itself after that.`}${saved}`, fix: "sign_in" }
       : { state: "stuck", says: `Claude isn't signed in on this Mac, so ${name} can't answer.${saved}`, fix: "sign_in" };
   }
   if (f.claude === "missing") return { state: "stuck", says: `Claude Code isn't on this Mac any more, so ${name} can't start.${saved}`, fix: "setup" };
@@ -84,7 +92,8 @@ export function startNote(f: {
     if (!closed && (!a || a.state === "starting")) return { state: "stuck", says: `${Name} is taking longer than a minute to start.${saved}`, ...(a ? { fix: "look" as const } : {}) };
     const details = a ? inYokeWords(blockReason(a)) : "";
     const why = closed ? "Yoke tried to start it again, and couldn't." : ended ? "Its program closed before it could answer." : "Claude opened, but never said it was ready.";
-    return { state: "stuck", says: `${Name} didn't start. ${why}${saved}`, fix: "start", ...(details ? { details } : {}) };
+    const instead = f.canStart === false ? (closed || ended ? CANT_START : AT_PROMPT) : f.canStart === "unchecked" ? UNCHECKED : "";
+    return { state: "stuck", says: `${Name} didn't start. ${why}${saved}${instead}`, ...(f.canStart === true ? { fix: "start" as const } : {}), ...(details ? { details } : {}) };
   }
   if (a!.blocked) {
     const details = inYokeWords(blockReason(a!));
