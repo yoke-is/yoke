@@ -398,6 +398,23 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     })
 }
 
+/// The highlighted option of a menu whose footer says "enter confirm", as Codex's hooks menu does:
+/// its number, and its line as it is on screen. None for a menu without that footer, whose options
+/// all act on their number.
+pub fn to_confirm(screen: &[String]) -> Option<(usize, String)> {
+    let last = screen.iter().rposition(|l| option(l).is_some())?;
+    if !screen[last + 1..]
+        .iter()
+        .any(|l| inner(l).starts_with("enter confirm"))
+    {
+        return None;
+    }
+    let row = screen[..=last]
+        .iter()
+        .rfind(|l| cursor(l) && option(l).is_some())?;
+    Some((option(row)?.0, inner(row).to_string()))
+}
+
 /// A stable digest of `parts` (ids are kept on disk and on the phone, so
 /// they must not change with the toolchain).
 pub(crate) fn hash(parts: &[&str]) -> String {
