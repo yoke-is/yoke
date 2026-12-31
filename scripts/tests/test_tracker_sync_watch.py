@@ -18,7 +18,7 @@ spec.loader.exec_module(watch)
 LOCKED = "fetch failed: cannot update manifest: database is read only"
 # The script, with its waits between tries cut short.
 QUICK = "import runpy, sys, time; wait = time.sleep; time.sleep = lambda s: wait(min(s, 0.05)); del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')"
-SENT_KEEPING_HISTORY = "DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=2000 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false dolt push origin main"
+SENT_KEEPING_HISTORY = "DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS=0 DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE=false dolt push origin main"
 CONFLICT = "Error: merge origin/main: merge conflicts in issues require operator resolution; merge aborted"
 
 # One program under several names. world.json holds what each answers; calls.log what was asked.

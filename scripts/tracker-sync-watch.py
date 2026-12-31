@@ -32,7 +32,8 @@ LOCKED = re.compile(r"read only|locked by another|database is locked")
 MIGRATE = re.compile(r"this bd release uses schema v|requires v\d+ \(\d+ pending|bd migrate schema")
 
 # dolt push starts a list's shared Git history over at 64 commits, or when old data is dropped, unless told not to.
-KEEP_HISTORY = {"DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS": "2000", "DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE": "false"}
+# 0 is no limit: any other number only puts it off.
+KEEP_HISTORY = {"DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS": "0", "DOLT_GIT_REMOTE_RESET_HISTORY_ON_PRUNE": "false"}
 
 
 class Failed(Exception):

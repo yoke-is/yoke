@@ -16,6 +16,8 @@ It is for the project's maintainers and needs `dolt`, `bd` and a signed-in `gh`.
    history over every 64 commits, and every Mac then downloads the whole list again, so with a `dolt`
    too old to keep it nothing is sent, and the report says to update it. A list shared another way is
    pushed with `bd`. With no `dolt` at all the run can't compare, sends nothing, and reports that.
+   The limit is 0, which means none. One push from any Mac with a limit the history has reached still
+   starts it over for all of them, so every tool that pushes the list needs the same setting.
 3. After a second failed run in a row, it reports the counts, the last check that found nothing
    overdue, and the error's last line. A list that can't be compared is reported once that has lasted
    30 minutes: no network, or a held store whose copy of the shared list has no change from the last
