@@ -1,6 +1,7 @@
 import { focusKeyed, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { spelled } from "../spelledName";
+import { composing } from "../sendKey";
 import { memberAvatar, photoAt } from "../photos";
 import { pointTo } from "./activeOption";
 
@@ -205,7 +206,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
     if (close && !input.value.trim() && (document.activeElement as HTMLElement | null)?.dataset.focusKey !== key) close();
   }));
   input.addEventListener("keydown", event => {
-    if (busy || event.isComposing) return;
+    if (busy || composing(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (list.hidden) show();

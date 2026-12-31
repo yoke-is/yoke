@@ -314,3 +314,42 @@ it("keeps a filter chosen while a rename is being saved, and starts no second ch
   expect([$(".lib-chosen").textContent, titles(), labelsOn("b")]).toEqual(["LabelledQ1", ["Shot"], ["Image", "Release", "Q1"]]);
   call.mockImplementation(answer);
 });
+
+/** Presses Return on `field`, then Escape, as an input method's word takes them; then Return alone. */
+const typeWord = (field: HTMLInputElement, word: string) => {
+  const press = (key: string, keyCode = 0) => field.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true }));
+  const edits = () => call.mock.calls.filter(([c]) => c === "library_edit").map(([, a]) => a.change);
+  field.value = word;
+  press("Enter", 229);
+  press("Escape", 229);
+  expect([field.isConnected, edits()]).toEqual([true, []]);
+  press("Enter");
+  return edits;
+};
+
+it.each([
+  ["title", "Title", { title: "東京" }],
+  ["labels", "Labels", { labels: ["東京"] }],
+])("saves an item's %s on Return, not on the one that takes an input method's word", async (_, field, change) => {
+  named("Label Page").click();
+  const edits = typeWord($(`.lib-editor [aria-label="${field}"]`) as HTMLInputElement, "東京");
+  await settle();
+  expect(edits()).toEqual([expect.objectContaining(change)]);
+});
+
+it("renames a label on Return, not on the one that takes an input method's word", async () => {
+  named("Labels").click();
+  named("Rename the label Q1").click();
+  typeWord(named("New name for the label Q1") as HTMLInputElement, "東京");
+  await settle();
+  expect(labelsOn("b")).toEqual(["Image", "Launch", "東京"]);
+});
+
+it("closes the list of labels on Escape, not on the one an input method's word takes", () => {
+  named("Labels").click();
+  const search = named("Find a label");
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }));
+  expect(search.isConnected).toBe(true);
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(search.isConnected).toBe(false);
+});

@@ -52,6 +52,14 @@ it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores fo
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
   key("k", { ctrlKey: true }); expect(input()).toBeNull();
 });
+it("opens a result on Return, not on the one that takes an input method's word, whose other keys do nothing either", () => {
+  openCommandPalette(); search("pool house");
+  const first = input().getAttribute("aria-activedescendant");
+  for (const k of ["ArrowDown", "Tab", "Enter", "Escape"]) key(k, { keyCode: 229 });
+  expect([document.activeElement, input().getAttribute("aria-activedescendant")]).toEqual([input(), first]);
+  expect(app.select).not.toHaveBeenCalled();
+  key("Enter"); expect(app.select).toHaveBeenCalledWith("remote");
+});
 it("closes on Escape before a listener added to the window later, as a sketch's search adds one", () => {
   const behind = vi.fn((e: KeyboardEvent) => e.stopPropagation()); window.addEventListener("keydown", behind, true);
   try {

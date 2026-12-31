@@ -1,5 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
-import { sendKeySection } from "./sendKey";
+import { composing, sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { MOVED_SECTIONS } from "./settingsLink";
 import { settingsSearch } from "./settingsSearch";
@@ -638,7 +638,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     );
   };
   tryText.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") sendTry();
+    if (ev.key === "Enter" && !composing(ev)) sendTry();
   });
 
   function draw() {

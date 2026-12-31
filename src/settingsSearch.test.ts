@@ -40,8 +40,8 @@ function mounted(html: string) {
     input.value = text;
     input.dispatchEvent(new Event("input"));
   };
-  const key = (target: Element, k: string) => {
-    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+  const key = (target: Element, k: string, keyCode = 0) => {
+    const e = new KeyboardEvent("keydown", { key: k, keyCode, bubbles: true, cancelable: true });
     target.dispatchEvent(e);
     return e;
   };
@@ -71,6 +71,16 @@ it("Escape clears a query and brings the sections back; with the box empty it go
     expect(t.key(t.input, "Escape").defaultPrevented).toBe(false);
     expect(t.input.value).toBe("google");
     sheet.remove();
+  } finally { t.done(); }
+});
+
+it("leaves the keys that an input method's word takes alone", () => {
+  const t = mounted('<h2>Read aloud</h2><label>Default voice <select></select></label>');
+  try {
+    t.type("default");
+    t.input.focus();
+    for (const k of ["Enter", "ArrowDown", "Escape"]) expect(t.key(t.input, k, 229).defaultPrevented, k).toBe(false);
+    expect([document.activeElement, t.input.value, t.section.querySelector(".settings-search-highlight")]).toEqual([t.input, "default", null]);
   } finally { t.done(); }
 });
 

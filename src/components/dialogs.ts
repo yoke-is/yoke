@@ -11,6 +11,7 @@ import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import { holdForPress } from "../pressHold";
+import { composing } from "../sendKey";
 import { noAgentsYet } from "./noAgents";
 import { isRemote, isRemoteAgent, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, ownProjects } from "../role";
@@ -923,6 +924,7 @@ function botsForm(): HTMLElement {
       void save(() => call("rename_bot_alias", { from: alias, to }), `Renamed @${alias} to @${to}.`);
     };
     input.addEventListener("keydown", (e) => {
+      if (composing(e)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         commit();

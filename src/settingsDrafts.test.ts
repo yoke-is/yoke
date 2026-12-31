@@ -96,6 +96,17 @@ it("keeps what is typed in forms that add or send, until they do", async () => {
   for (const name of forms) expect(last.box(name).value, name).toBe("");
 });
 
+it("sends the bot a message on Return, not on the one that takes an input method's word", async () => {
+  const s = await open();
+  s.type("Message to the bot", "東京");
+  const press = async (keyCode: number) => {
+    s.box("Message to the bot").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true }));
+    await settle();
+    return call.mock.calls.filter(([cmd]) => cmd === "bot_send").length;
+  };
+  expect([await press(229), await press(13)]).toEqual([0, 1]);
+});
+
 it("never keeps a key", async () => {
   const first = await open();
   for (const name of ["builder_index_key", "blog_key"]) first.type(name, "s3cret");

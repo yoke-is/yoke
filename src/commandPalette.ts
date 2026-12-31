@@ -7,6 +7,7 @@ import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { button, focusKeyed, h } from "./dom";
+import { composing } from "./sendKey";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
@@ -342,7 +343,7 @@ export function installCommandPalette(beforeActivate?: () => void) {
   window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   // On the window from the start: a sketch's search, once open, takes Escape there before the document hears it.
   window.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
+    if (composing(e)) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }

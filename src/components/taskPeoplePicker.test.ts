@@ -18,7 +18,7 @@ function setup(names: string[] = ["Sam Ortiz", "Bo Chen"]) {
     input.value = text;
     input.dispatchEvent(new Event("input"));
   };
-  const press = (key: string) => input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const press = (key: string, keyCode = 0) => input.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true }));
   return { root, input, pick, type, press };
 }
 
@@ -53,4 +53,15 @@ it("navigates across groups and closes suggestions on Escape or blur", async () 
   await Promise.resolve();
   expect(input.getAttribute("aria-expanded")).toBe("false");
   expect(pick).not.toHaveBeenCalled();
+});
+
+it("picks on Return, not on the one that takes an input method's word, whose other keys do nothing either", () => {
+  const { root, input, pick, type, press } = setup(["東京 Sam", "東京 Bo"]);
+  type("東京");
+  press("ArrowDown");
+  const on = root.querySelector('[aria-selected="true"]')?.textContent;
+  for (const key of ["ArrowDown", "Enter", "Escape"]) press(key, 229);
+  expect([pick.mock.calls, input.getAttribute("aria-expanded"), root.querySelector('[aria-selected="true"]')?.textContent]).toEqual([[], "true", on]);
+  press("Enter");
+  expect(pick).toHaveBeenCalledExactlyOnceWith(on);
 });

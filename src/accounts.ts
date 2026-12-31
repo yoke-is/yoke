@@ -5,6 +5,7 @@ import { plainSentence, plainWords } from "./logic";
 import { settingsHelp } from "./settingsDetails";
 import { keptEntry } from "./settingsDrafts";
 import type { Call } from "./settings";
+import { composing } from "./sendKey";
 import { agentTypeIcon } from "./components/agentTypeIcon";
 import { signinPanel } from "./components/signinPanel";
 import { shownAsSaved, signinText, type Signin } from "./addAgent";
@@ -268,7 +269,7 @@ function nameField(a: AccountView, r: Rename): HTMLElement {
   };
   let keyboard = false;
   input.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== "Escape") return;
+    if (composing(e) || (e.key !== "Enter" && e.key !== "Escape")) return;
     // Escape ends the rename, not Settings.
     e.stopPropagation();
     e.preventDefault();

@@ -11,6 +11,7 @@ import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain, focusKeyed } from "./dom";
 import { browserGuest } from "./platform";
 import { holdWhileSelecting, selectingDone } from "./pressHold";
+import { composing } from "./sendKey";
 import { ARCI, ARCI_HELP } from "./arciLogic";
 import { cardComposer, type CardComposer } from "./cardComposer";
 import { voiceMoved } from "./voice/holder";
@@ -3537,6 +3538,7 @@ class Board {
     const t = focusKeyed(h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title }), `title:${b.id}`);
     t.value = title;
     t.addEventListener("keydown", (e) => {
+      if (composing(e)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         t.blur();

@@ -70,8 +70,8 @@ const suggested = () => ($(".emoji-suggestions").hidden ? [] : [...document.quer
 const chosen = () => $('.emoji-suggestions [aria-selected="true"]')?.textContent;
 const sends = () => app.call.mock.calls.filter(([cmd]) => cmd === "chat_send").length;
 const open = () => $<HTMLButtonElement>(".emoji-button").click();
-const inPicker = (key: string) => {
-  const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+const inPicker = (key: string, keyCode = 0) => {
+  const e = new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true });
   $(".emoji-search").dispatchEvent(e);
   return e;
 };
@@ -227,6 +227,18 @@ describe("emoji in the message box", () => {
     expect(document.activeElement).toBe(box);
     expect($(".emoji-picker")).toBeNull();
     expect(sends()).toBe(0);
+  });
+
+  it("picks on Return, not on the one that takes an input method's word, whose other keys do nothing either", async () => {
+    const { box, type } = await load();
+    await type("hello ");
+    open();
+    find("rocket");
+    const on = $(".emoji-search").getAttribute("aria-activedescendant");
+    for (const k of ["ArrowRight", "Enter", "Escape"]) expect(inPicker(k, 229).defaultPrevented).toBe(false);
+    expect([box.value, $(".emoji-search").getAttribute("aria-activedescendant")]).toEqual(["hello ", on]);
+    inPicker("Enter");
+    expect(box.value).toBe("hello 🚀");
   });
 
   it("moves with the arrows, names what it is on, and Escape leaves the draft as it was", async () => {

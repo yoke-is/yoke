@@ -2,6 +2,7 @@
 import { Pencil, Tag, Trash2, X } from "lucide";
 import { render } from "../app";
 import { button, focusKeyed, h } from "../dom";
+import { composing } from "../sendKey";
 import { labelCounts, labelsOf, sameLabel, toggled, toRelabel, type LabelCount, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton } from "./icons";
 
@@ -98,7 +99,7 @@ export function labelsPanel(f: LabelFilter, all: LibraryItem[], may: (i: Library
   const panel = h("div", { class: "lib-panel lib-labels-panel", role: "group", "aria-label": "Labels" }, f.search,
     found.length ? h("ul", {}, ...found.map(row)) : h("p", { class: "lib-muted" }, none));
   panel.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape") return;
+    if (ev.key !== "Escape" || composing(ev)) return;
     ev.preventDefault();
     ev.stopPropagation();
     f.open = false;
@@ -124,6 +125,7 @@ function renameForm(f: LabelFilter, l: LabelCount, relabel: (l: LabelCount, to: 
   save.disabled = f.saving;
   const form = h("div", { class: "lib-row" }, to, save, button("Cancel", end, "lib-btn"));
   form.addEventListener("keydown", (ev) => {
+    if (composing(ev)) return;
     if (ev.key === "Enter" && ev.target === to) {
       ev.preventDefault();
       save.click();

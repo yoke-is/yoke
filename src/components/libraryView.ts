@@ -9,6 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
+import { composing } from "../sendKey";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
@@ -512,6 +513,7 @@ function editor(p: Project, i: LibraryItem, e: Editing): HTMLElement {
   }, "lib-btn");
   const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.box ?? null, labelsField(p, e), h("div", { class: "lib-panel-row" }, save, cancel));
   form.addEventListener("keydown", (ev) => {
+    if (composing(ev)) return;
     if (ev.key === "Escape") {
       ev.stopPropagation();
       cancel.click();
@@ -574,10 +576,10 @@ function inputs(p: Project) {
     if (chosen && memoryAllowed(p) && connectionsRunning()) void addMemoryFile(p, chosen);
   });
   url.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") void addUrl(p);
+    if (ev.key === "Enter" && !composing(ev)) void addUrl(p);
   });
   paste.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey) && !composing(ev)) void addPaste(p);
   });
   const kept = {
     paste: keptEntry(projectBox("library-paste", p.id), paste),
