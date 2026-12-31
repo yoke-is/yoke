@@ -178,7 +178,11 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     let a = serde_json::from_slice::<Value>(&saved).unwrap()["m2"].take();
     assert_eq!(
         (&a["was"], &a["folder"]),
-        (&json!(["a1", "m1"]), &json!(m.work))
+        // The node keeps a folder by its real path.
+        (
+            &json!(["a1", "m1"]),
+            &json!(fs::canonicalize(&m.work).unwrap())
+        )
     );
 }
 
