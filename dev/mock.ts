@@ -136,6 +136,7 @@
 //   models              the Concierge's replies name the model that wrote them
 //   nodemacs=paired|revoked|fail  Settings → Macs, paired ones (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
+//   noderevoke=fail     Settings → Macs, paired ones: Remove on another Mac fails and the Mac stays listed
 //   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
 //                       Claude login; signin=fail refuses the sign-in on the other as a login it has;
 //                       othermacs=picture names both as a release picture may show them, and both can
@@ -370,6 +371,8 @@ let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? nu
   : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
 /** Settings → Macs, paired with your account: the server revoked this Mac's key, and it still holds the pairing. */
 let mockNodeRevoked = params.get("nodemacs") === "revoked";
+/** The other Macs taken off the account with Remove. */
+const mockMacsRemoved = new Set<string>();
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -2403,7 +2406,7 @@ mockIPC(async (cmd, args) => {
         ...(mockNodePaired ? [{ id: "node-this", name: "Ana's MacBook Pro", online: !mockNodeRevoked, seen: Date.now(), this_mac: true, ...(mockNodeRevoked ? { revoked: { at: Date.now(), reason: "revoked" } } : {}) }] : []),
         { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
         { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
-      ];
+      ].filter((m) => !mockMacsRemoved.has(m.id));
     }
     case "node_pair": {
       if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
@@ -2412,6 +2415,11 @@ mockIPC(async (cmd, args) => {
       mockNodePaired = true;
       mockNodeRevoked = false;
       return "node-this";
+    }
+    case "node_revoke": {
+      if (params.get("noderevoke") === "fail") throw { kind: "refused", message: "Yoke couldn't remove that Mac. It is still paired. Try again." };
+      mockMacsRemoved.add(String(a.id));
+      return null;
     }
     case "machine_pair":
     case "machine_update": {
