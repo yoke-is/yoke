@@ -3392,7 +3392,8 @@ impl HostRoom {
             return Err(Shut::Viewer);
         }
         // Nothing an invited person sends starts the host's agents until the host approves it,
-        // unless the agent asked lets it through.
+        // unless the agent asked lets it through. Nor are they told that its channel is gone or closed
+        // to them: that is for those let in, and is checked once they are.
         if !m.admitted {
             return Err(Shut::Waiting);
         }
