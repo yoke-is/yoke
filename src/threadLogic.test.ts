@@ -111,8 +111,10 @@ describe("a thread's name", () => {
 
   it("is one plain line, cut after a whole word when it is long", () => {
     expect(name(sent("a", 1), named("a", 2, mark("  **Card**   `payments`\u202e ")))).toBe("Card payments");
-    expect(name(sent("a", 1), named("a", 2, mark("Why the checkout page crashes for people who pay with an old card")))).toBe("Why the checkout page crashes for people who pay with an…");
-    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(80))))]).toHaveLength(60);
+    const sentence = "The checkout page crashes for people who pay with an old card, and the fix goes out today";
+    expect(name(sent("a", 1), named("a", 2, mark(sentence)))).toBe(sentence);
+    expect(name(sent("a", 1), named("a", 2, mark(`${sentence} once the last two tests on the payment form have passed`)))).toBe(`${sentence} once the last two tests on the payment form have…`);
+    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(200))))]).toHaveLength(140);
   });
 
   it("is the first words of the first message until there is one", () => {
@@ -147,6 +149,14 @@ describe("a thread's line", () => {
     expect(line(sent("a", 1))).toBeNull();
     expect(line({ type: "posted", id: "a", at: 1, file: "a.md", text: "Backup done" })).toBeNull();
     expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
+  });
+
+  it("leaves out the front line's reply to the first message, which shows in the channel", () => {
+    const front = (id: string, at: number, is_final: boolean) => ({ type: "reply", id, at, file: `front-${id}`, seq: null, is_final, text: "Passing it on." });
+    expect(line(sent("a", 1), front("a", 2, false))).toBeNull();
+    expect(line(sent("a", 1), front("a", 2, true), said("a", 3))).toMatchObject({ count: 1, last: 3 });
+    // A reply in the thread has its own there.
+    expect(line(sent("a", 1), said("a", 2), sent("b", 3, of("a")), front("b", 4, true))).toMatchObject({ count: 3, last: 4 });
   });
 });
 

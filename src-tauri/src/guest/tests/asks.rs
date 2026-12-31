@@ -192,6 +192,30 @@ impl Two {
         Ok(id)
     }
 
+    /// Kim's message to scout in `channel`, written there in private, as Kim's Yoke sends it.
+    fn kim_sends(&mut self, text: &str, channel: &str) {
+        let body = serde_json::json!({
+            "text": text, "to": crate::room::to_people(None), "channel": channel,
+            "agent": {"member": "m1", "name": "scout"},
+        });
+        let key = self.g.lock().unwrap().key.clone();
+        let f = Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(key.seal(
+                Sender::Guest,
+                "send",
+                ROOM,
+                "k1",
+                body.to_string().as_bytes(),
+            )),
+            ..Default::default()
+        };
+        let f = relayed(vec![f], "m2", &mut self.seq).remove(0);
+        let out = self.h.on_frame(f, &self.sous, &self.relay);
+        self.deliver(out);
+    }
+
     fn step(&self, node: &FakeNode) -> Done {
         step(&self.g, node, &|| true)
     }
@@ -252,7 +276,10 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     t.trade();
     assert_eq!(
         t.last(),
-        pair_of("note", "scout has this and will answer here.")
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
     );
     node.answers("It is green.");
     t.step(&node);
@@ -264,7 +291,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
             (
                 "note".into(),
                 "scout (Sam's agent)".into(),
-                "scout has this and will answer here.".to_string()
+                "Sam's Mac has this for scout. The answer comes here.".to_string()
             ),
             (
                 "bot".into(),
@@ -318,7 +345,7 @@ fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
     assert_eq!(t.last(), pair_of("note", "Sam declined this for scout."));
     let under_way = |t: &Two| {
         (t.thread().iter())
-            .filter(|l| l.2 == "scout has this and will answer here.")
+            .filter(|l| l.2 == "Sam's Mac has this for scout. The answer comes here.")
             .count()
     };
     assert_eq!(under_way(&t), 1, "Approve says it started");
@@ -532,6 +559,65 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
         std::fs::read_to_string(t.d.path().join("host").join("room-owner-actions.jsonl"))
     });
     assert!(log.unwrap().contains("\"do\":\"stop_owner_agent\""));
+}
+
+#[test]
+fn the_hosts_stop_reaches_a_message_its_owner_is_still_asked_about() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    // Looked at again soon, not as late as a node that can't be asked.
+    assert!(!t.step(&node).troubled);
+    t.trade();
+    // Sam may still say no, so it doesn't say that scout has it.
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
+    );
+    let frames = t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
+    t.deliver(frames);
+    t.step(&node);
+    let run = node.messages.borrow()[0].0.clone();
+    assert_eq!(*node.stopped.borrow(), [run]);
+    assert_eq!(node.words(), ["one"], "it was sent again after the Stop");
+}
+
+#[test]
+fn an_owner_is_asked_about_one_message_at_a_time() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    {
+        let mut g = t.g.lock().unwrap();
+        g.offer("rover", &[("rover".into(), "claude".into())])
+            .unwrap();
+        g.pin_offer("rover", Some("node-2".into()));
+    }
+    t.trade();
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    let rover = OwnerAgentRef {
+        name: "rover".into(),
+        ..scout()
+    };
+    let kim = Author::guest("m2", "Kim");
+    let (_, frames) =
+        t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
+            .unwrap();
+    t.deliver(frames);
+    t.step(&node);
+    t.step(&node);
+    assert_eq!(
+        node.words(),
+        ["one", "one"],
+        "rover's opened a second prompt"
+    );
+    *node.taken.borrow_mut() = Taken::Yes;
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "one", "one", "two"]);
 }
 
 #[test]
@@ -906,6 +992,84 @@ fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_perso
 }
 
 #[test]
+fn a_private_message_to_an_owners_agent_stays_with_someone_taken_out_after_it_came() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    let both = vec!["m1".to_string(), "m2".into()];
+    let (c, _) =
+        crate::channels::add(&host, "P", "Plans", None, Some(both.clone()), "Dan").unwrap();
+    t.kim_sends("just us", &c.id);
+    let line = t.sous.events.borrow()[0].clone();
+    crate::chat::Threads::new(&host)
+        .add_from_server("P", std::slice::from_ref(&line))
+        .unwrap();
+    for people in [Some(vec!["m2".to_string()]), None] {
+        crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
+    }
+    let view = crate::channels::view(&host, "P").unwrap();
+    let written = crate::channels::written(&host, "P").unwrap();
+    let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
+    assert_eq!(spell.people, ["m2"]);
+    assert!(spell
+        .readers()
+        .into_iter()
+        .eq(both.iter().map(String::as_str)));
+}
+
+#[test]
+fn an_owners_agents_answer_is_for_no_one_taken_out_of_the_channel_before_it() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    t.h.room.members.push(crate::room::Member {
+        id: "m3".into(),
+        name: "Cy".into(),
+        admitted: true,
+        ..Default::default()
+    });
+    let people = |ids: &[&str]| Some(ids.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+    let all = people(&["m1", "m2", "m3"]);
+    let (c, _) = crate::channels::add(&host, "P", "Plans", None, all, "Dan").unwrap();
+    let threads = crate::chat::Threads::new(&host);
+    t.kim_sends("just us", &c.id);
+    threads
+        .add_from_server("P", &t.sous.events.borrow())
+        .unwrap();
+    let before = t.sous.events.borrow().len();
+    crate::channels::set_people(&host, "P", &c.id, people(&["m1", "m2"]), "Dan").unwrap();
+    let node = FakeNode::new(true);
+    t.step(&node);
+    t.trade();
+    node.answers("the plan");
+    t.step(&node);
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "the plan"));
+    threads
+        .add_from_server("P", &t.sous.events.borrow()[before..])
+        .unwrap();
+    crate::channels::set_people(&host, "P", &c.id, None, "Dan").unwrap();
+    let events = threads.load("P").unwrap();
+    let view = crate::channels::view(&host, "P").unwrap();
+    let written = crate::channels::written(&host, "P").unwrap();
+    let written = written.through(&view, &events);
+    let mut after = 0;
+    for (at, e) in events.iter().enumerate() {
+        assert_eq!(
+            crate::channels::message_of(e),
+            crate::channels::message_of(&events[0])
+        );
+        let spell = crate::channels::private_at(&view, &written, at, e).unwrap();
+        let readers = spell.readers().into_iter().collect::<Vec<_>>();
+        if at < before {
+            assert_eq!(readers, ["m1", "m2", "m3"], "{e:?}");
+        } else {
+            assert_eq!(readers, ["m1", "m2"], "{e:?}");
+            after += 1;
+        }
+    }
+    assert!(after > 0);
+}
+
+#[test]
 fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peoples() {
     let (both, kim) = (vec!["m1".to_string(), "m2".into()], vec!["m2".to_string()]);
     let sam = vec!["m1".to_string()];
@@ -1206,7 +1370,10 @@ fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
         t.trade();
         assert_eq!(
             t.last(),
-            pair_of("note", "scout has this and will answer here.")
+            pair_of(
+                "note",
+                "Sam's Mac has this for scout. The answer comes here."
+            )
         );
     }
     t.step(&node);

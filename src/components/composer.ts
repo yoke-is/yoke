@@ -12,7 +12,8 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
-import { isRemoteAgent, type Project } from "../logic";
+import { isRemoteAgent, peopleOnly, type Project } from "../logic";
+import { listedOwnerAgents } from "./ownerAgents";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -20,7 +21,7 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -34,7 +35,7 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
-import { answersAgent } from "../chat";
+import { answersAgent, answersFindings } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -50,6 +51,7 @@ import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choo
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { pointBoxTo } from "./activeOption";
 import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
@@ -325,22 +327,23 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
-/** Files, pastes and task mentions not already going out can be sent without words. */
-function canSendEmpty(id: string | undefined): boolean {
+/** Files, pastes and task mentions not already going out can be sent without words. `placed` leaves
+ *  out a sketch whose channel nobody knows. */
+function canSendEmpty(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
     || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x) && !(placed && isUnplaced(x)));
 }
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
- *  way carries isn't the next one's. */
-function carries(id: string | undefined): boolean {
+ *  way carries isn't the next one's. `placed` is canSendEmpty's. */
+function carries(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return canSendEmpty(id)
+  return canSendEmpty(id, placed)
     || (refs.has(id) && refs.get(id) !== g?.about)
     || (!!reply && reply !== g?.reply);
 }
@@ -373,12 +376,13 @@ onOpened((id) => {
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
- *  empty, and the channel on screen for anything that came without saying. */
+ *  empty, and the channel on screen for anything that came without saying. A sketch whose channel
+ *  nobody knows, alone in the box, is noted nowhere: Send asks about it wherever the chat is. */
 function noteBox() {
   const p = current;
   if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
   if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
-  else if (!isWritten(p.id)) wroteIn(p.id);
+  else if (!isWritten(p.id) && (built.text.value.trim() || carries(p.id, true))) wroteIn(p.id);
 }
 
 /** What the box's place asks when the channel on screen, or the one written for, is gone. */
@@ -626,17 +630,19 @@ function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
-  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  // With no agent named, a message in a project on the server is to its people: it has no Concierge.
-  const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
+  const alone = peopleOnly(p, state.status.get(p.id));
+  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
+  // With no agent named, a message in a project on the server, or in one without agents, is to
+  // its people: it has no Concierge.
+  const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
-  // be refused.
+  // Words that answer an agent and name none can go to the Concierge instead, or be refused: an
+  // invited person's, or anyone's to a researcher's findings.
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
-  const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
+  const name = (guest ? answersAgent : answersFindings)(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -1182,7 +1188,7 @@ function build(): Built {
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
-  const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
+  const list = h("div", { class: "mentions", id: "mention-menu", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
   emoji.attach(text, box);
   let rows: MenuRow[] = [];
@@ -1201,6 +1207,7 @@ function build(): Built {
     opened = new Set();
     openAt = -1;
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   }
   /** What a row is, so a redraw keeps the highlight on it. */
   function rowKey(row: MenuRow | undefined): string | undefined {
@@ -1260,7 +1267,12 @@ function build(): Built {
   }
   function markChoice() {
     const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options.forEach((li, i) => {
+      // Its place and what it is, so another row in that place is another one to a screen reader.
+      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
+      li.setAttribute("aria-selected", String(i === selected));
+    });
+    pointBoxTo(text, list, options[selected]);
     options[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
@@ -1305,6 +1317,8 @@ function build(): Built {
   }
 
   text.addEventListener("input", () => suggest());
+  // Sent or replaced with the box still focused: the @ the menu was for is gone.
+  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   text.addEventListener("input", (e) => {
     const now = text.value;
     const p = current;

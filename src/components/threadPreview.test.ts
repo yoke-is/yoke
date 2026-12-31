@@ -97,6 +97,15 @@ describe("the preview of a thread", () => {
     expect(document.getElementById(bar().getAttribute("aria-describedby")!)).toBe(card());
   });
 
+  it("leaves out the front line's reply, which the channel shows", async () => {
+    const t = await start();
+    t.chat.threads.set("p", [base[0], { type: "reply", id: "a", at: 2, file: "front-a", seq: null, is_final: true, text: "Passing it on." }, ...base.slice(1)] as never);
+    t.draw();
+    pointer("pointerenter", bar());
+    await wait(600);
+    expect(rows()).toEqual([["AD", "This one.\n\n[Image: Logo]"], ["Sam Lee", "Nice"], ["AD", "Thanks."]]);
+  });
+
   it("doesn't open for a pointer that left, a finger or a press being dragged across", async () => {
     await start();
     pointer("pointerenter", bar());
@@ -570,6 +579,50 @@ describe("the preview of a thread", () => {
     t.setThread("p", "a");
     t.draw();
     expect(shown).toEqual(pills(document.querySelector('.thread-panel [data-msg="a#0"] .reply-body')!));
+  });
+
+  it("opens from a thread's count in the Threads list, whatever channel it is in, and leaves it unread", async () => {
+    app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }], placed: { a: "bugs", b: "bugs" } } : null)) as never);
+    const t = await start();
+    await wait(0);
+    app.call.mockImplementation(async () => null);
+    const { threadsView } = await import("./chatView");
+    const draw = () => t.root.replaceChildren(threadsView(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const row = () => document.querySelector<HTMLElement>('.threads-item[data-thread="a"]')!;
+    const count = () => row().querySelector<HTMLElement>(".threads-count")!;
+    const hover = async () => { pointer("pointerenter", count()); pointer("pointermove", count()); await wait(600); };
+    expect([row().querySelector(".threads-channel")!.textContent, count().textContent]).toEqual(["#Bugs", expect.stringContaining("3 repliesNew")]);
+    await hover();
+    expect(rows()).toEqual([["AD", "This one.\n\n[Image: Logo]"], ["Sam Lee", "Nice"], ["AD", "Thanks."]]);
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    draw();
+    await wait(50);
+    expect(rows().at(-1), "with the row that replaced it").toEqual(["AD", "One more."]);
+    key("Escape");
+    pointer("pointerover", document.body, { clientX: 500, clientY: 500 });
+    key("Tab");
+    row().focus();
+    await wait(600);
+    expect(card(), "from the keyboard").not.toBeNull();
+    expect(row().classList.contains("unread")).toBe(true);
+    card()!.click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+    expect(card()).toBeNull();
+  });
+
+  it("opens for each line that Tab goes to straight from another, and closes with none after it", async () => {
+    const t = await start([...base, sent("c", 7, "Which font?"), answer("c", later + 1, "Inter.")]);
+    const { threadsView } = await import("./chatView");
+    t.root.replaceChildren(threadsView(p as never));
+    const tab = async (to: HTMLElement) => { key("Tab"); to.focus(); await wait(600); };
+    for (const [root, last] of [["a", "Thanks."], ["c", "Inter."], ["a", "Thanks."]]) {
+      await tab(document.querySelector<HTMLElement>(`.threads-item[data-thread="${root}"]`)!);
+      expect(rows().at(-1)?.[1], root).toBe(last);
+    }
+    await tab(document.querySelector<HTMLElement>(".threads-picks button")!);
+    expect(card()).toBeNull();
   });
 
   it("closes under a dialog, which then has Escape", async () => {
