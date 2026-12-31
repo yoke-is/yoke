@@ -28,7 +28,6 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
     const sketch = page.locator('.inline-sketch');
     await sketch.locator('.excalidraw').waitFor();
-    await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
     await page.waitForFunction(() => document.querySelector('.inline-sketch.expanded'));
     // The way to past sketches takes no row of its own, whatever the status beside it says.
     const oneRow = async (when) => {
@@ -36,7 +35,10 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
       const [past, send] = await Promise.all(['View all past sketches', 'Send to chat'].map((name) => sketch.getByRole('button', { name, exact: true }).boundingBox()));
       assert.ok(Math.abs(past.y + past.height / 2 - send.y - send.height / 2) < 4, `${when}: past sketches and Send share a row, got ${JSON.stringify([past, send])}`);
     };
-    await oneRow('before drawing');
+    // The longest status there is before anything is drawn or written.
+    await sketch.getByText('Draft · not sent. Undo and Clear are in the canvas tools.', { exact: true }).waitFor();
+    await oneRow('untouched');
+    await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
     const strip = sketch.locator('.sketch-history');
     if (kept) {
       await strip.waitFor();
