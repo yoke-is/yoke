@@ -125,7 +125,7 @@ import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
 import { followedIn } from "./threadFollow";
 import { splitLibraryRefs } from "../libraryRefLogic";
-import { libraryPill } from "./libraryPill";
+import { libraryCard, libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
 import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
@@ -1907,7 +1907,8 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
-/** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
+/** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills,
+ *  then a card for each Library item they name. */
 export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>, owner?: object): HTMLElement[] {
   // Mark whole source mentions before Markdown splits adjacent text into separate runs.
   let marker = "\uE000";
@@ -1937,7 +1938,12 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
     }
     return agentRuns(p, unwrapPills(beadRuns(p, part)), people);
   }));
-  return markdown(parseMarkdown(marked, owner), paint, undefined, scope, tools, p.id, literal);
+  const words = markdown(parseMarkdown(marked, owner), paint, undefined, scope, tools, p.id, literal);
+  const named = new Set(words.flatMap((w) => [...w.querySelectorAll<HTMLElement>(".lib-pill")].map((pill) => pill.dataset.libraryItem!)));
+  if (!named.size) return words;
+  const cards = h("div", { class: "attach-strip sent" }, ...[...named].map((id) => focusKeyed(libraryCard(p, id), `library-card:${scope}:${id}`)));
+  // With no words but the items, the cards say it all.
+  return splitLibraryRefs(body).every((r) => r.item || !r.text.trim()) ? [cards] : [...words, cards];
 }
 
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
