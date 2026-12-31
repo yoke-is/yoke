@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { keepingFocus } from "../dom";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const general = { id: "general", name: "General", at: 0 };
@@ -280,6 +281,36 @@ describe("the Channels panel", () => {
       draw();
       expect([plus().getAttribute("aria-expanded"), document.querySelector(".channel-form")]).toEqual(["false", null]);
     }
+  });
+
+  it("keeps focus on a box as ticking it redraws the form, so Escape still closes it", async () => {
+    const drawIt = () => keepingFocus(() => document.body.replaceChildren(panel.channelsPanel(p, [], new Set(), [{ name: "app", label: "App" }], [{ id: "m1", label: "Bo" }])));
+    for (const [cls, box] of [["channel-add", ".channel-every"], ["channel-add", ".channel-everyone"], ["group-add", ".channel-person"]]) {
+      drawIt();
+      document.querySelector<HTMLElement>(`.${cls}`)!.click();
+      drawIt();
+      await Promise.resolve();
+      document.querySelector<HTMLElement>(box)!.click();
+      drawIt();
+      expect(document.activeElement, box).toBe(document.querySelector(box));
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      drawIt();
+      expect(document.querySelector(".channel-form"), box).toBeNull();
+    }
+  });
+
+  it("puts the caret back in the name when Add is pressed without one", async () => {
+    draw();
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+    await Promise.resolve();
+    (document.activeElement as HTMLElement).blur();
+    document.querySelector<HTMLElement>(".channel-form .btn.primary")!.click();
+    draw();
+    await Promise.resolve();
+    expect([document.querySelector(".channel-form [role=alert]")?.textContent, document.activeElement?.getAttribute("aria-label")]).toEqual(["Give the channel a name.", "Channel name"]);
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
   });
 
   it("puts the caret in the form's name once, and leaves it where the person has it after", async () => {

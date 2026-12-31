@@ -86,7 +86,47 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
         await page.keyboard.press('Escape');
         await input.waitFor({ state: 'detached' });
         assert.equal(await page.evaluate(() => document.activeElement?.title), says, `${at}: closed, focus goes back to the +`);
-        await page.evaluate(() => document.activeElement.blur());
+        // Ticking a box redraws the form. Focus stays on the box, so Escape closes the form from there.
+        const plus = nav.getByRole('button', { name: says });
+        const cls = () => page.evaluate(() => document.activeElement?.className);
+        const redraw = () => page.evaluate(async () => { (await import('/src/app.ts')).render(); await new Promise((r) => setTimeout(r, 150)); });
+        for (const box of i === 0 ? ['channel-person'] : ['channel-every', 'channel-everyone']) for (const by of ['keyboard', 'mouse']) {
+          await plus.click();
+          await inInput(field);
+          const tick = nav.locator(`.${box}`).first(), was = await tick.isChecked();
+          if (by === 'mouse') await tick.click();
+          else {
+            await page.waitForFunction((c) => { const b = document.querySelector(`.channel-form .${c}`); b?.focus(); return !!b && document.activeElement === b; }, box);
+            await page.keyboard.press('Space');
+          }
+          await redraw();
+          assert.deepEqual([await tick.isChecked(), await cls()], [!was, box], `${at}: ${box} ticked by ${by} keeps focus`);
+          await page.keyboard.press('Escape');
+          await input.waitFor({ state: 'detached', timeout: 3_000 }).catch(() => assert.fail(`${at}: Escape on ${box} ticked by ${by} closes nothing`));
+          assert.equal(await page.evaluate(() => document.activeElement?.title), says, `${at}: and focus goes back to the +`);
+        }
+        await plus.click();
+        await inInput(field);
+        await nav.getByRole('button', { name: 'Add', exact: true }).click();
+        await nav.getByRole('alert').waitFor();
+        await inInput(field);
+        await page.keyboard.press('Escape');
+        await input.waitFor({ state: 'detached' });
+        // Opened at the very end of a long list, the form comes into view.
+        // By a stylesheet, as a redraw replaces the list.
+        const short = await page.addStyleTag({ content: `nav.channels { max-height: ${await page.evaluate((t) => {
+          const list = document.querySelector('nav.channels');
+          return document.querySelector(`nav.channels [title="${t}"]`).parentElement.getBoundingClientRect().bottom - list.getBoundingClientRect().top + list.scrollTop + 4;
+        }, says)}px !important; }` });
+        await page.waitForFunction((t) => { const b = document.querySelector(`nav.channels [title="${t}"]`); b?.focus({ preventScroll: true }); return !!b && document.activeElement === b; }, says);
+        await page.keyboard.press('Enter');
+        await inInput(field);
+        const [list, form] = await page.evaluate(() => ['nav.channels', '.channel-form'].map((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
+        const seen = Math.min(form.bottom, list.bottom) - Math.max(form.top, list.top), fits = Math.min(form.bottom - form.top, list.bottom - list.top);
+        assert.ok(seen >= fits - 2, `${at}: ${says}'s form opens with ${seen}px of the ${fits}px that fit in view`);
+        await page.keyboard.press('Escape');
+        await input.waitFor({ state: 'detached' });
+        await short.evaluate((el) => { el.remove(); document.activeElement.blur(); });
       }
       if (name === 'narrow') {
         // With the terminal open the list is one line.

@@ -84,7 +84,7 @@ interface Pick {
 }
 const EVERY: Pick = { every: true, picked: [] };
 /** The project whose add form is open, whether it adds a group (a channel for chosen people), its draft, the agents and people chosen and why the last
- *  add was refused. `fresh` until its name field has taken focus. */
+ *  add was refused. `fresh` until its name field has taken focus, which it does again when an add is refused. */
 let adding: { project: string; group: boolean; draft: string; agents: Pick; people: Pick; error?: string; fresh?: boolean } | null = null;
 /** What of a channel can be changed: the agents it holds, or the people it is for. */
 type Part = "agents" | "people";
@@ -507,12 +507,12 @@ async function add(project: string) {
   if (!adding) return;
   const name = cleanChannelName(adding.draft);
   if (!name) {
-    adding = { ...adding, error: `Give the ${adding.group ? "group" : "channel"} a name.` };
+    adding = { ...adding, error: `Give the ${adding.group ? "group" : "channel"} a name.`, fresh: true };
     render();
     return;
   }
   if (adding.group && !adding.people.picked.length) {
-    adding = { ...adding, error: "Choose at least one person." };
+    adding = { ...adding, error: "Choose at least one person.", fresh: true };
     render();
     return;
   }
@@ -526,7 +526,9 @@ async function add(project: string) {
     moveTo(project, r.channel.id);
     adding = null;
   } catch (e) {
-    adding = { ...form, error: (e as UiError | null)?.message ?? `Couldn't add the ${form.group ? "group" : "channel"}.` };
+    adding = { ...form, error: (e as UiError | null)?.message ?? `Couldn't add the ${form.group ? "group" : "channel"}.`,
+      // Someone who went on to write elsewhere meanwhile stays there.
+      fresh: document.activeElement === document.body };
   }
   render();
 }
@@ -966,6 +968,11 @@ function addForm(p: Project, cooks: Cooks, people: People, plus: HTMLElement): H
     : group ? h("p", { class: "channel-note" }, "Invite people to the project first: a group is for some of them.") : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, focusKeyed(button("Add", () => void add(p.id), "btn primary"), `${back}:add`, back),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
+  for (const box of form.querySelectorAll<HTMLInputElement>("input[type=checkbox]")) {
+    focusKeyed(box, `${back}:${box.className}:${box.value}`, `${back}:name`);
+    // WebKit gives a clicked box no focus, and Escape closes the form only from inside it.
+    box.addEventListener("input", () => box.focus());
+  }
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     void add(p.id);
@@ -981,6 +988,8 @@ function addForm(p: Project, cooks: Cooks, people: People, plus: HTMLElement): H
     if (!adding?.fresh || !input.isConnected) return;
     adding.fresh = false;
     input.focus();
+    // WebKit leaves a form that opens past the end of a long list there.
+    form.scrollIntoView?.({ block: "nearest" });
   });
   return form;
 }
