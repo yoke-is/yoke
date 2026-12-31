@@ -5,7 +5,7 @@ import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
 import { icon, iconButton } from "./icons";
 import { SketchDmPicker } from "./sketchDmPicker";
-import type { DmPerson } from "../sketchDm";
+import type { DmGroup, DmPerson } from "../sketchDm";
 import "./inlineSketch.css";
 import { Trash2 } from "lucide";
 
@@ -38,7 +38,7 @@ export interface SketchIO {
   attached?(draft: SketchDraft): void;
   /** Who a sketch can go to as a direct message, and sending it to them. `send` throws a sentence
    *  that says who it didn't reach; `sent` follows once the sketch has closed. */
-  dm?: { people(): DmPerson[]; send(draft: SketchDraft, png: Blob, to: DmPerson[]): Promise<void>; sent(to: DmPerson[]): void };
+  dm?: { people(): DmPerson[]; groups(people: DmPerson[]): DmGroup[]; send(draft: SketchDraft, png: Blob, to: DmPerson[]): Promise<void>; sent(to: DmPerson[]): void };
   /** The channel it will attach to, as people read it; null while nobody knows. */
   place?(): string | null;
   /** What the note above the message box says went wrong: over the whole window the sketch covers it. */
@@ -197,7 +197,10 @@ class Sketch {
     const put = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
     put(this.place, place ? `for ${place}` : "");
     put(this.problem, this.io.problem?.() ?? "");
-    if (!this.picker.el.hidden) this.picker.show(this.io.dm?.people() ?? []);
+    if (!this.picker.el.hidden && this.io.dm) {
+      const people = this.io.dm.people();
+      this.picker.show(people, this.io.dm.groups(people));
+    }
   }
 
   private pickPeople(on: boolean) {

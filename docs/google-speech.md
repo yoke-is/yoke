@@ -19,7 +19,8 @@ The existing `POST /api/speech/charge` still supports the Mac voice.
 Successful responses stream the events below as NDJSON with `Cache-Control:
 no-store`. A failed request before the first clip returns a JSON error. A stream
 that fails after publishing a clip closes without `done`. A repeated operation
-returns HTTP 409 with `operation_closed`. It cannot restart synthesis.
+returns HTTP 409 with `operation_closed`. It cannot restart synthesis. An account with
+no verified email address gets HTTP 409 with `verified_email_required`, uncharged.
 
 The relay allows 30 requests per minute per verified account, one active request
 per account and 20,000 input code points per UTC day. The shared monthly budget
@@ -34,9 +35,18 @@ the operation, credit amounts and usage counts are retained.
 
 The endpoint requires `SPEECH_ENABLED=true`, positive integer settings
 `SPEECH_MONTHLY_CHARS` and `SPEECH_UNITS_PER_CHAR`, and the Worker secret
-`GOOGLE_TTS_API_KEY`. Staging uses 3,200 ledger units per Google-billable
-character and caps provider use at 100,000 billable characters per UTC month.
-Production requires its own enablement and approved price.
+`GOOGLE_TTS_API_KEY`. `SPEECH_ALLOWED_USERS` names the accounts that get it
+(Clerk user ids separated by commas or spaces, or `*` for everyone); unset, no
+account does. Anyone else gets the same `speech_unavailable` as when it is off,
+before any text is read, and the app uses the Mac voice. `GET /api/speech`, with
+the same token, answers `{"on_by_default": true}` for an account the list names
+(not for `*`) while speech is configured, so an app can turn the voice on for it.
+
+Both relays use 3,200 ledger units per Google-billable character. Google has no
+hard spending limit, so `SPEECH_MONTHLY_CHARS` is the limit: once a UTC month's
+characters are used, the relay answers 429 `monthly_limit` and sends Google
+nothing more. Staging's 100,000 and production's 1,400,000 come to at most $24
+a month at $16 per million characters. Production lists only chosen accounts.
 
 ## Adapter contract
 

@@ -11,12 +11,13 @@ const m = vi.hoisted(() => ({
   dmLists: new Map<string, unknown>([["p", {}]]),
 }));
 vi.mock("../chat", () => ({ chat: { sendError: m.sendError }, sendMessage: m.sendMessage }));
-vi.mock("../dm", () => ({ dmLists: m.dmLists, dmName: (_p: string, id: string) => ({ a: "Ana", b: "Bo" })[id], openDm: m.openDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
-vi.mock("./toRow", () => ({ peopleIn: () => ["b", "a"] }));
+vi.mock("../dm", () => ({ dmLists: m.dmLists, openDm: m.openDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
+vi.mock("../sketchDm", () => ({ dmPeople: () => [{ id: "b", name: "Bo" }, { id: "a", name: "Ana" }] }));
 vi.mock("./channelsPanel", () => ({
   showChannel: m.showChannel,
   channelsOf: () => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["a"] }], placed: {} }),
 }));
+const { onUsed } = await import("../called");
 const { openNewChat, recipients } = await import("./newChat");
 const { setCmdReturnSends } = await import("../sendKey");
 
@@ -75,6 +76,19 @@ it("goes to one channel or group, or to several people", () => {
   expect($(".new-chat-goes").textContent).toContain("Each person gets their own direct message.");
   tick("#General");
   expect(ticked()).toEqual(["#General"]);
+});
+
+it("counts a message that went, and none that didn't", async () => {
+  const count = vi.fn();
+  onUsed(count);
+  tick("#General");
+  write("Ship it");
+  m.sendMessage.mockResolvedValueOnce(false);
+  await send();
+  expect(count).not.toHaveBeenCalled();
+  await send();
+  expect(count.mock.calls).toEqual([["message_sent"]]);
+  onUsed(null);
 });
 
 it("sends to a group in its own channel and opens it", async () => {
