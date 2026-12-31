@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { afterCommand, chatLines, newPending, pendingLine, stillPending } from "./chatLogic";
+import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending } from "./chatLogic";
 
 const sent = (id: string, text: string, at: number, over = {}) => ({ type: "sent", id, at, text, to: "p1", label: "yoke", author: { name: "Sam", role: "host" }, ...over });
 const reply = (id: string, text: string, at: number, over = {}) => ({ type: "reply", id, at, file: `${id}.1.md`, seq: 1, is_final: true, text, ...over });
 const shown = (events: unknown[]) => chatLines(events).map((l) => [l.who, l.text]);
+
+it("marks the person's own message Received while its answer is to come", () => {
+  const sent = { type: "sent", id: "m1", at: 1_000, text: "Why is it slow?", to: "p", label: "Dragon", author: { name: "Sam", role: "host" } };
+  const front = { type: "reply", id: "m1", at: 1_100, file: "front-m1", seq: null, is_final: false, text: "Passing it on." };
+  const marks = (events: object[], now = 2_000) => chatLines(events, now).map((l) => [l.text, !!l.received]);
+  expect(marks([sent, front])).toEqual([["Why is it slow?", true], ["Passing it on.", false]]);
+  expect(marks([sent, front, { ...front, at: 1_200, file: "m1.md", is_final: true, text: "The badge." }])[0]).toEqual(["Why is it slow?", false]);
+  // To several agents, it waits until each has answered.
+  const both = [{ ...sent, group_id: "g1", cook: "a" }, { ...sent, id: "m2", group_id: "g1", cook: "b" }];
+  const says = (id: string) => ({ type: "reply", id, at: 1_300, file: `${id}.md`, seq: null, is_final: true, text: "Done." });
+  for (const [first, last] of [["m1", "m2"], ["m2", "m1"]]) {
+    expect(marks([...both, says(first)])[0]).toEqual(["Why is it slow?", true]);
+    expect(marks([...both, says(first), says(last)])[0]).toEqual(["Why is it slow?", false]);
+  }
+  expect(marks([{ ...sent, author: { id: "g", name: "Ann", role: "guest" } }])).toEqual([["Why is it slow?", false]]);
+});
 
 describe("a project's chat lines", () => {
   it("shows who said what, in time order", () => {
@@ -93,5 +109,23 @@ describe("a message on its way", () => {
     const p = { ...took(), text: "key sk-1" };
     expect(stillPending([p], "p1", [sent("new", "Something else", 2)])).toEqual([p]);
     expect(stillPending([p], "p1", [sent("new", "key [REDACTED SECRET]", 2)])).toEqual([]);
+  });
+});
+
+describe("the line a message link opens", () => {
+  const events = [sent("m1", "Ship it?", 1), reply("m1", "On it.", 2), sent("m2", "And the docs?", 3), reply("m1", "Shipped.", 4, { file: "m1.2.md", seq: 2 }), { type: "posted", id: "o1", at: 5, file: "a.md", text: "Merge it?" }];
+  const text = (id: string, from: unknown[] = events) => chatLines(from).find((l) => l.key === lineOf(from, id))?.text;
+
+  it("is the message's newest answer, the message when nothing answered it, or a post", () => {
+    expect(text("m1")).toBe("Shipped.");
+    expect(text("m2")).toBe("And the docs?");
+    expect(text("o1")).toBe("Merge it?");
+    // Its question is older than what the Mac sent.
+    expect(text("m1", events.slice(1))).toBe("Shipped.");
+  });
+
+  it("is none for a message this phone doesn't have", () => {
+    expect(lineOf(events, "m9")).toBeNull();
+    expect(lineOf([], "m1")).toBeNull();
   });
 });
