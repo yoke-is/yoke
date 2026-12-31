@@ -6,7 +6,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { withoutAgents, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
-import { sharingNote, undoHint, type ProjectAction } from "../teamLogic";
+import { changedOneFile, sharingNote, undoHint, type ProjectAction } from "../teamLogic";
 
 /** Latest undoable action on each project, read from disk. */
 const done = new Map<string, ProjectAction>();
@@ -51,8 +51,7 @@ async function dismiss(p: Project, a: ProjectAction) {
     await call("dismiss_project_action", { action: a.id });
     done.delete(p.id);
     touch(p.id);
-    // Only a closed CLAUDE.md pointer gives an earlier action's Undo the slot back.
-    if (a.kind === "claude_pointer") void noteLatest(p.id);
+    if (changedOneFile(a)) void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   }
@@ -70,7 +69,7 @@ async function undo(p: Project, a: ProjectAction) {
     if (undone?.kind === "own_team") shared.set(p.id, undone);
     touch(p.id);
     await loadProjects();
-    if (a.kind === "claude_pointer") void noteLatest(p.id);
+    if (changedOneFile(a)) void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {

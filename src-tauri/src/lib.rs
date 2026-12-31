@@ -44,6 +44,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+pub mod codex_hooks;
 mod codex_update;
 pub mod commit_sessions;
 mod concierge_brief;
@@ -11789,7 +11790,7 @@ pub fn run() {
                 let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));
                 // one-shot: looks once at each project's folder, and ends early on Stop
                 std::thread::spawn(move || {
-                    setup::drop_bd_codex_hooks(&b, &|id| g.hosts(id), &|| !s.is_stopped())
+                    codex_hooks::clean_all(&b, &|id| g.hosts(id), &|| !s.is_stopped())
                 });
             }
             let sketches = Arc::clone(app.state::<Bridge>().inner());

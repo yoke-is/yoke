@@ -3788,24 +3788,6 @@ impl KitchenBridge {
             == "yes")
     }
 
-    /// Remove the Codex hooks an earlier `bd init` left in the project's folder, whether or not
-    /// they are committed: git shows the removal. Whether there were any to remove.
-    pub fn drop_bd_codex_hooks(&self, project: &Project) -> Result<bool> {
-        if project.folder.is_empty() {
-            return Ok(false);
-        }
-        let script = format!(
-            "set -- {}\n{}cd \"$1\" && drop_bd_codex_hooks",
-            sh_quote(&project.folder),
-            include_str!("bd_codex_hooks.sh")
-        );
-        let out = self.run_script(&project.kitchen.host, &script)?;
-        if !out.success() {
-            return Err(BridgeError::Failed(out.stderr.trim().to_string()));
-        }
-        Ok(out.stdout.trim() == "removed")
-    }
-
     pub fn bd_init(&self, project: &Project) -> Result<String> {
         if project.folder.is_empty() {
             return Err(BridgeError::Invalid("project has no folder".into()));
@@ -4003,7 +3985,7 @@ fn has_beads_script(folder: &str) -> String {
 /// - A folder outside git, or in a linked worktree (whose config its repo shares),
 ///   gets no hooks.
 ///
-/// The Codex hooks `bd init` writes are left out (`bd_codex_hooks.sh`), and of its commit too, so
+/// The Codex hooks `bd init` writes are left out (`codex_hooks.rs` says why), and of its commit too, so
 /// no worktree or clone has them. A hooks file that was there before is put back as it was.
 ///
 /// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
@@ -4011,7 +3993,6 @@ fn has_beads_script(folder: &str) -> String {
 /// by the next.
 const BD_INIT_SCRIPT: &str = concat!(
     export_only_sh!(),
-    include_str!("bd_codex_hooks.sh"),
     r##"{
 cd "$1" || exit 1
 bd=$2
@@ -4066,7 +4047,6 @@ elif export_only; then
   }
   after_init
 fi
-drop_bd_codex_hooks >/dev/null
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
   "$bd" hooks install </dev/null || exit $?
@@ -8515,53 +8495,23 @@ esac
         );
     }
 
-    /// The bytes bd 1.2.2 writes.
-    fn bd_codex_hooks() -> String {
-        let sh = include_str!("bd_codex_hooks.sh");
-        let json = sh.split('\'').nth(1).unwrap();
-        let hooks: serde_json::Value = serde_json::from_str(json).unwrap();
-        let mut commands: Vec<_> = hooks["hooks"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(on, h)| (on.clone(), h[0]["hooks"][0]["command"].clone()))
-            .collect();
-        commands.sort_by(|a, b| a.0.cmp(&b.0));
-        let own = [
-            "PostCompact",
-            "PreCompact",
-            "SessionStart",
-            "UserPromptSubmit",
-        ];
-        assert_eq!(
-            commands,
-            own.map(|on| (
-                on.to_string(),
-                serde_json::json!(format!("bd codex-hook {on}"))
-            ))
-        );
-        format!("{json}\n")
-    }
-
     #[test]
     fn bd_init_leaves_out_its_codex_hooks_and_keeps_the_rest() {
         let d = tempfile::tempdir().unwrap();
         let global = d.path().join("global");
         fs::create_dir(&global).unwrap();
+        let bds = crate::codex_hooks::tests::bds();
         let own = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
         // bd adds its hooks to a file that is there, and commits what it wrote.
         for (name, mine, bd_writes) in [
-            ("new", None, bd_codex_hooks()),
+            ("new", None, bds.clone()),
             // Another version of bd may word its hooks differently.
-            (
-                "reworded",
-                None,
-                bd_codex_hooks().replace("Checking", "Reading"),
-            ),
+            ("reworded", None, bds.clone().replace("Checking", "Reading")),
             (
                 "own",
                 Some(own),
-                bd_codex_hooks().replace("{\n  \"hooks\": {", "{\"hooks\": {\"Stop\": [],"),
+                bds.clone()
+                    .replace("{\n  \"hooks\": {", "{\"hooks\": {\"Stop\": [],"),
             ),
         ] {
             fs::write(d.path().join("bd-codex-hooks"), bd_writes).unwrap();
@@ -8588,54 +8538,6 @@ esac
             assert_eq!(committed.contains("hooks.json"), mine.is_some(), "{name}");
             assert_eq!(git(&repo, &["status", "--short", ".codex"]), "", "{name}");
         }
-    }
-
-    #[test]
-    fn only_bds_own_codex_hooks_are_removed_from_a_project() {
-        let rig = Rig::new();
-        let bds = bd_codex_hooks();
-        let with_another = bds.replace(
-            "\"hooks\": {\n    \"PostCompact\"",
-            "\"hooks\": {\n    \"Stop\": [],\n    \"PostCompact\"",
-        );
-        assert_ne!(with_another, bds);
-        let changed = bds.replace(
-            "bd codex-hook PreCompact",
-            "bd codex-hook PreCompact; echo mine",
-        );
-        for (name, holds, goes) in [
-            ("bds", Some(&bds), true),
-            ("another", Some(&with_another), false),
-            ("changed", Some(&changed), false),
-            ("none", None, false),
-        ] {
-            let folder = rig.dir.path().join(name);
-            fs::create_dir_all(folder.join(".codex")).unwrap();
-            fs::write(
-                folder.join(".codex/config.toml"),
-                "[features]\nhooks = true\n",
-            )
-            .unwrap();
-            let hooks = folder.join(".codex/hooks.json");
-            if let Some(holds) = holds {
-                fs::write(&hooks, holds).unwrap();
-            }
-            let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
-            assert_eq!(rig.bridge.drop_bd_codex_hooks(&p).unwrap(), goes, "{name}");
-            let left = fs::read_to_string(&hooks).ok();
-            assert_eq!(left.as_ref(), holds.filter(|_| !goes), "{name}");
-            assert!(folder.join(".codex/config.toml").exists(), "{name}");
-        }
-        // One the folder only links to is some other place's.
-        let linked = rig.dir.path().join("linked");
-        fs::create_dir(&linked).unwrap();
-        let shared = rig.dir.path().join("shared");
-        fs::create_dir(&shared).unwrap();
-        fs::write(shared.join("hooks.json"), &bds).unwrap();
-        std::os::unix::fs::symlink(&shared, linked.join(".codex")).unwrap();
-        let p = rig.project(LOCAL, "chef", linked.to_str().unwrap());
-        assert!(!rig.bridge.drop_bd_codex_hooks(&p).unwrap());
-        assert!(shared.join("hooks.json").exists());
     }
 
     #[test]

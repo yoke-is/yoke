@@ -448,7 +448,7 @@ pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction
         .actions()?
         .into_iter()
         .rev()
-        .find(|a| a.project == id && a.kind != ActionKind::ClaudePointer)
+        .find(|a| a.project == id && !a.kind.one_file())
         .filter(|a| chose_to_share(a, p)))
 }
 
@@ -484,6 +484,9 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     if a.kind == ActionKind::ClaudePointer {
         return crate::claude_pointer::undo(a);
     }
+    if a.kind == ActionKind::CodexHooks {
+        return crate::codex_hooks::undo(b, a, now.as_ref());
+    }
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
         return Err(BridgeError::Invalid(
@@ -509,7 +512,7 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             }
             crate::project_forget::remove_unasked(b, &a.project)?
         }
-        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
+        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer | ActionKind::CodexHooks, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
@@ -518,15 +521,15 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
 
 /// The latest action on project `id`, while it can be undone and its Undo wasn't
 /// closed. Only the latest: an earlier action is never offered in its place.
-/// A CLAUDE.md pointer only holds the slot while it's open, so one undone or closed gives the
-/// earlier action back its Undo.
+/// One that changed a file only holds the slot while it's open, so one undone or closed gives
+/// the earlier action back its Undo.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
     Ok(b.store()
         .actions()?
         .into_iter()
         .rev()
         .filter(|a| a.project == id)
-        .find(|a| a.kind != ActionKind::ClaudePointer || !(a.undone || a.dismissed))
+        .find(|a| !a.kind.one_file() || !(a.undone || a.dismissed))
         .filter(|a| !a.undone && !a.dismissed))
 }
 

@@ -1191,8 +1191,10 @@ const sharedBeads = (): unknown[] => {
 };
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "Orchard", folder: "/Users/me/code/orchard-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer" | "codex_hooks"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
+// ?codex-hooks: Yoke has just removed bd's Codex hooks from the first project.
+if (params.has("codex-hooks")) actions.push({ id: "01ACTHOOKS", at: Date.now(), project: seed[0].id, kind: "codex_hooks", summary: `Removed ${seed[0].folder}/.codex/hooks.json, which bd init wrote, so Codex agents no longer stop to ask about its hooks. If it is in git, commit the removal so new worktrees leave it out too.`, after: seed[0].kitchen, file: `${seed[0].folder}/.codex/hooks.json`, undone: false });
 /** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
 const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";

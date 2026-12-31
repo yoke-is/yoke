@@ -186,13 +186,13 @@ it("sends one request for a double-click on Give it its own swarm or Undo", asyn
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "undo_project_action")).toHaveLength(1);
 });
 
-it("gives an earlier action its Undo back once a CLAUDE.md pointer is undone or closed", async () => {
+it.each(["claude_pointer", "codex_hooks"])("gives an earlier action its Undo back once one that changed a file (%s) is undone or closed", async (kind) => {
   const { teamLine } = await import("./team");
-  for (const [id, press, cmd] of [["ptr-undo", "Undo", "undo_project_action"], ["ptr-done", "Done", "dismiss_project_action"]] as const) {
+  for (const [id, press, cmd] of [[`${kind}-undo`, "Undo", "undo_project_action"], [`${kind}-done`, "Done", "dismiss_project_action"]] as const) {
     const q = { ...d, id, name: id.toUpperCase() };
     app.state.projects = [yoke, q];
     const added = { ...action, id: `${id}-added`, project: id, summary: "Prepared its own swarm." };
-    const pointer = { ...action, id: `${id}-pointer`, project: id, kind: "claude_pointer", summary: "Wrote CLAUDE.md with one line, @AGENTS.md." };
+    const pointer = { ...action, id: `${id}-pointer`, project: id, kind, summary: "Changed one file." };
     let open: unknown = pointer;
     app.call.mockImplementation((async (c: string) => {
       if (c === cmd) {

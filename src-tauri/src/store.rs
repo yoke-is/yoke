@@ -375,6 +375,16 @@ pub enum ActionKind {
     /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
     /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
     ClaudePointer,
+    /// Removed the Codex hooks file `bd init` wrote. Undo puts it back, and Yoke then leaves it.
+    CodexHooks,
+}
+
+impl ActionKind {
+    /// Whether it changed one file in the folder, so it only holds the project's Undo while open:
+    /// undone or closed, it gives an earlier action its Undo back.
+    pub fn one_file(&self) -> bool {
+        matches!(self, Self::ClaudePointer | Self::CodexHooks)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -390,7 +400,7 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
-    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    /// The file the action wrote or removed, for one that did; Undo acts on this path only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(default)]
