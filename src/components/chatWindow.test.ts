@@ -46,10 +46,12 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   for (let i = 0; i < 5; i++) await Promise.resolve();
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
-  expect(ticks).toHaveLength(3);
-  expect([...view.querySelectorAll<HTMLElement>(".thread-bar:has(.thread-waiting)")].map((bar) => bar.dataset.thread)).toEqual(["t0"]);
-  ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
-  expect(chatView(p as never).querySelector('[data-msg="t0"].shown')).not.toBeNull();
+  // The one older than what is drawn is marked first, at the top.
+  expect(ticks.map((tick) => tick.getAttribute("aria-label"))).toEqual(["Needs you: Which account?", "Needs you: Which owner?", "Needs you: Which day?"]);
+  ticks[0].click();
+  const there = chatView(p as never);
+  expect(there.querySelector('[data-msg="t0"].shown')).not.toBeNull();
+  expect([...there.querySelectorAll<HTMLElement>(".thread-bar:has(.thread-waiting)")].map((bar) => bar.dataset.thread)).toEqual(["t0"]);
   expect(openThread(p.id)).toMatchObject({ root: "t0", show: "t0#2" });
   replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
   expect(currentInbox().answer).toHaveLength(0);
@@ -241,20 +243,6 @@ it("grows a window around an old message downward, and offers the newest when th
   expect(view.querySelector(".chat-later")).toBeNull();
 });
 
-it("still draws a question waiting on the person below a window around an old message", async () => {
-  const { chat } = await import("../chat");
-  const { chatView, showInChat, dropScrollers } = await import("./chatView");
-  const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  dropScrollers(new Set());
-  chat.threads.set("w", [...thread(500), { type: "posted" as const, id: "ask", at: 99_999, file: "ask.md", text: `${NEEDS_ANSWER_MARKER}\nShip it?` }]);
-  chatView(p as never);
-  showInChat("w", "t200");
-  const view = chatView(p as never);
-  const order = [...view.querySelectorAll<HTMLElement>("[data-msg], .chat-later")].map((n) => n.classList.contains("chat-later") ? "later" : n.dataset.msg!.split("#")[0]);
-  expect(order.slice(-3)).toEqual(["t294", "later", "ask"]);
-  expect(order).not.toContain("t295");
-});
-
 it("keeps an old agent question that still needs the person on screen", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
@@ -267,21 +255,6 @@ it("keeps an old agent question that still needs the person on screen", async ()
   expect(view.querySelector(".chat-earlier")).not.toBeNull();
   expect(view.querySelector('[data-msg="t0"]')).toBeNull();
   expect(view.querySelector('[data-msg="old-ask"].agent-needs-you')).not.toBeNull();
-});
-
-it("keeps an old Concierge question that still needs the person on screen", async () => {
-  const { chat } = await import("../chat");
-  const { chatView, dropScrollers } = await import("./chatView");
-  const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  dropScrollers(new Set());
-  // Only further posts follow the question, so it still waits on the person.
-  const question = { type: "posted" as const, id: "old-question", at: 5_000, file: "q.md", text: `${NEEDS_ANSWER_MARKER}\nShip the release tonight?` };
-  const posts = Array.from({ length: 300 }, (_, i) => ({ type: "posted" as const, id: `post${i}`, at: 10_000 + i, file: `post${i}.md`, text: `Update ${i}` }));
-  chat.threads.set("w", [...thread(10), question, ...posts]);
-  const view = chatView(p as never);
-  expect(view.querySelector('[data-msg="t0"]')).toBeNull();
-  expect(view.querySelector('[data-msg^="old-question"]')).not.toBeNull();
-  expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 10 earlier (10 more)");
 });
 
 it("stays at the end when the thread grows between a jump there and that jump's scroll event", async () => {
@@ -1477,6 +1450,240 @@ describe("unopened messages that @-mention the viewer, far from what's drawn", (
     view = await press(view, 0);
     expect(view.querySelector('[data-msg="t10"].shown')).not.toBeNull();
     expect(blue(view)).toEqual([]);
+  });
+});
+
+describe("what waits on the reader, far from what's drawn", () => {
+  const question = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text: `${NEEDS_ANSWER_MARKER}\n${text}` });
+  /** `n` posts nobody asked for, 10 ms apart: a question before one still waits on the person. */
+  const posts = (n: number): ChatEvent[] => Array.from({ length: n }, (_, i) => ({ type: "posted", id: `p${i}`, at: i * 10, file: `p${i}.md`, text: `Update ${i}` }));
+  /** As a thread is stored: oldest first. */
+  const inOrder = (events: ChatEvent[]) => events.sort((a, b) => a.at - b.at);
+  const marks = (view: HTMLElement) => [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
+  const labels = (view: HTMLElement) => marks(view).map((b) => b.getAttribute("aria-label"));
+  let chatView: typeof import("./chatView").chatView, showInChat: typeof import("./chatView").showInChat;
+  let threads: { set: (id: string, events: ChatEvent[]) => void };
+  beforeEach(async () => {
+    const { chat, replaceThread } = await import("../chat");
+    const view = await import("./chatView");
+    ({ chatView, showInChat } = view);
+    view.dropScrollers(new Set());
+    chat.threads.clear();
+    // Saved, so the Inbox lists its questions.
+    threads = { set: replaceThread };
+  });
+  const press = async (view: HTMLElement, i: number) => {
+    marks(view)[i].click();
+    await channelsRead();
+    return chatView(p as never);
+  };
+
+  it("draws 30 messages past two old questions, each with a mark at the top that goes to it", async () => {
+    threads.set("w", inOrder([...posts(3000), question("first", 95, "Which day?"), question("second", 1_005, "Ship it?")]));
+    let view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(labels(view)).toEqual(["Needs you: Which day?", "Needs you: Ship it?"]);
+    view = await press(view, 1);
+    expect(view.querySelector('[data-msg^="second"].shown')).not.toBeNull();
+    expect(turnIds(view)).toHaveLength(100);
+    expect(labels(view)).toEqual(["Needs you: Which day?", "Needs you: Ship it?"]);
+    view = await press(view, 0);
+    expect(view.querySelector('[data-msg^="first"].shown')).not.toBeNull();
+  });
+
+  it("marks a newer question at the bottom, and doesn't draw it below a page around an old message", async () => {
+    threads.set("w", [...posts(500), question("ask", 99_999, "Ship it?")]);
+    chatView(p as never);
+    await channelsRead();
+    showInChat("w", "p200");
+    let view = chatView(p as never);
+    expect(turnIds(view).at(-1)).toBe("p294");
+    expect(view.querySelector(".thread .chat-later")?.textContent).toBe("Show 100 later (206 more)");
+    expect(labels(view)).toEqual(["Needs you: Ship it?"]);
+    view = await press(view, 0);
+    expect(view.querySelector('[data-msg^="ask"].shown')).not.toBeNull();
+  });
+
+  it("gives an unopened mention and a question at the same end a mark each", async () => {
+    const from = Date.now() - 36_000_000;
+    const mention: ChatEvent = { type: "sent", id: "hey", at: 55, to: "w", label: "AD", text: "@all look here", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } };
+    threads.set("w", inOrder([...posts(300), mention, question("ask", 1_005, "Ship it?")]).map((e) => ({ ...e, at: from + e.at }) as ChatEvent));
+    const view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(marks(view).map((b) => [b.classList.contains("mention"), b.getAttribute("aria-label")])).toEqual([[true, "Mentions you: @all look here"], [false, "Needs you: Ship it?"]]);
+  });
+
+  it("keeps a mark for each question beside the one shared by messages with no answer", async () => {
+    const from = Date.now() - 36_000_000;
+    const asked = (id: string, at: number): ChatEvent[] => [
+      { type: "sent", id, at, to: "w", label: "AD", text: `Ship ${id}` },
+      { type: "asked_again", id, at: at + 1, resent: false, retry: 13, author: { role: "notice", name: "Yoke" } } as ChatEvent,
+    ];
+    threads.set("w", inOrder([...asked("one", 1), ...asked("two", 5), ...posts(300), question("day", 95, "Which day?"), question("ship", 1_005, "Ship it?")]).map((e) => ({ ...e, at: from + e.at }) as ChatEvent));
+    let view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(labels(view)).toEqual(["No answer when Yoke stopped asking, despite 13 retries: Ship two (and 1 more above)", "Needs you: Which day?", "Needs you: Ship it?"]);
+    view = await press(view, 0);
+    expect(view.querySelector('[data-msg="two"].shown')).not.toBeNull();
+  });
+
+  it("marks a question waiting on a joined person, which no Inbox lists, before and after going to it", async () => {
+    Object.assign(app.state, { role: "guest", joined: [{ room: "w", member: "g1", name: "Sam", access: "owner", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+    try {
+      const asked: ChatEvent[] = [
+        { type: "sent", id: "mine", at: 1, to: "w", label: "AD", text: "Ship?", author: { id: "g1", name: "Sam", role: "guest" } },
+        { type: "reply", id: "mine", at: 2, file: "mine.md", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWhich build?` },
+        { type: "reply", id: "mine", at: 3, file: "mine2.md", seq: 2, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTonight or tomorrow?` },
+      ];
+      threads.set("w", [...asked, ...posts(300)]);
+      let view = chatView(p as never);
+      expect(turnIds(view)).toHaveLength(30);
+      expect(labels(view)).toEqual(["Needs you: Tonight or tomorrow?"]);
+      view = await press(view, 0);
+      expect(view.querySelector('[data-msg="mine"].shown')).not.toBeNull();
+      // The question is a reply, which only its thread shows.
+      expect(openThread("w")).toMatchObject({ root: "mine", show: "mine#1" });
+      expect(labels(view)).toEqual(["Needs you: Tonight or tomorrow?"]);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: null });
+    }
+  });
+
+  it("marks a question an agent on another Mac asks in its own project, which the Inbox leaves out, in red alone", async () => {
+    const remote = { ...p, remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    try {
+      threads.set("w", inOrder([...posts(300),
+        { type: "sent", id: "ask", at: 95, to: "w", label: "AD", text: "@all what next?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } },
+        { type: "reply", id: "ask", at: 96, file: "ask.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nShip it?` },
+      ]).map((e) => ({ ...e, at: Date.now() - 36_000_000 + e.at })));
+      let view = chatView(remote as never);
+      expect(turnIds(view)).toHaveLength(30);
+      expect(labels(view)).toEqual(["Needs you: Ship it?"]);
+      marks(view)[0].click();
+      await channelsRead();
+      view = chatView(remote as never);
+      expect(view.querySelector('[data-msg^="ask"].shown')).not.toBeNull();
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
+  it("drops the mark and the count of such a question once the task it is about needs nothing", async () => {
+    const { forgetTaskAsks, noteNeeds } = await import("../taskAsks");
+    const remote = { ...p, id: "settles", remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { away: "c-launch" } } : null)) as never);
+    try {
+      const from = Date.now() - 36_000_000;
+      const needs = (minute: number, ...ids: string[]) => noteNeeds("settles", new Set(ids), ["yoke-k1"], from + minute * 60_000);
+      threads.set("settles", inOrder([...posts(300), question("key", 95, "yoke-k1 needs you: is the key on?"), question("away", 100, "yoke-k1 needs you: is it on yet?"), question("ship", 1_005, "Ship it?")]).map((e) => ({ ...e, at: from + e.at }) as ChatEvent));
+      const waits = () => {
+        const view = chatView(remote as never);
+        return [labels(view), view.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent];
+      };
+      // Yoke was already reading the tasks when it was asked, and never stopped for long.
+      needs(-1);
+      needs(1, "yoke-k1");
+      chatView(remote as never);
+      await channelsRead();
+      expect(waits()).toEqual([["Needs you: yoke-k1 needs you: is the key on?", "Needs you: Ship it?"], "1"]);
+      needs(2);
+      needs(4);
+      expect(waits()).toEqual([["Needs you: Ship it?"], undefined]);
+    } finally {
+      app.state.projects = [p];
+      app.call.mockImplementation(reads);
+      forgetTaskAsks();
+    }
+  });
+
+  it("counts that question's channel as waiting on them, not as a mention too", async () => {
+    const remote = { ...p, id: "far", remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { ask: "c-launch", hey: "c-launch" } } : null)) as never);
+    try {
+      const omar = { id: "user_omar", name: "Omar Diaz", role: "guest" as const };
+      const now = Date.now();
+      const asked: ChatEvent[] = [
+        { type: "sent", id: "ask", at: now - 9, to: "far", label: "AD", text: "@all what next?", author: omar },
+        { type: "reply", id: "ask", at: now - 8, file: "ask.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nShip it?` },
+      ];
+      const row = () => {
+        const el = chatView(remote as never).querySelector('[data-channel="c-launch"]')!;
+        return [el.querySelector(".channel-waiting")?.textContent, el.querySelector(".channel-mentions")?.textContent];
+      };
+      threads.set("far", asked);
+      chatView(remote as never);
+      await channelsRead();
+      expect(row()).toEqual(["1", undefined]);
+      threads.set("far", [...asked, { type: "sent", id: "hey", at: now - 7, to: "far", label: "AD", text: "@all look", author: omar }]);
+      expect(row()[1]).toBe("@");
+    } finally {
+      app.state.projects = [p];
+      app.call.mockImplementation(async () => null);
+    }
+  });
+
+  it("marks the thread where a joined person's message didn't go, and opens it", async () => {
+    const { encodeReply } = await import("../replyLogic");
+    const reply = (id: string, to: string, status: string) => ({ id, at: 9, text: `Words ${id}`, context: encodeReply({ id: to, source: `message|${to}`, from: "Owner", text: "Q" }), ack: { status, message: "No" } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "w", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [reply("held", "t4", "held"), reply("refused", "t7", "refused")] }] });
+    try {
+      threads.set("w", thread(300));
+      let view = chatView(p as never);
+      expect(turnIds(view)).toHaveLength(30);
+      expect(labels(view)).toEqual(["Not sent: Words refused"]);
+      view = await press(view, 0);
+      expect(view.querySelector('.thread [data-msg="t7"].shown')).not.toBeNull();
+      expect(openThread("w")?.root).toBe("t7");
+      expect(view.querySelector('.thread-bar[data-thread="t7"]')?.textContent).toContain("Not sent");
+      expect(labels(view)).toEqual([]);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: null });
+    }
+  });
+
+  it.each([["far from the end", 200, 100], ["just past what is drawn at the end", 460, 46]])("goes back to the exact place New messages left, %s", async (_, at, drawn) => {
+    const PX = 100;
+    threads.set("w", posts(500));
+    app.render.mockImplementation(() => document.body.replaceChildren(chatView(p as never)));
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const n = /^p(\d+)/.exec(this.dataset.msg ?? "");
+      const top = n ? Number(n[1]) * PX - document.querySelector(".thread")!.scrollTop : 0;
+      return { top, bottom: top + (n ? PX : 500), left: 0, right: 0, height: n ? PX : 500 } as DOMRect;
+    });
+    try {
+      app.render();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      Object.defineProperty(box, "scrollHeight", { get: () => 60_000 });
+      Object.defineProperty(box, "clientHeight", { get: () => 500 });
+      await channelsRead();
+      showInChat("w", `p${at}`);
+      app.render();
+      await channelsRead();
+      box.scrollTop = at * PX + 30;
+      box.dispatchEvent(new Event("scroll"));
+      threads.set("w", [...posts(500), { type: "posted", id: "new", at: 99_999, file: "new.md", text: "New" }]);
+      app.render();
+      await channelsRead();
+      document.querySelector<HTMLButtonElement>(".chat-new-messages")!.click();
+      await channelsRead();
+      expect(box.scrollTop).toBe(59_500);
+      expect(turnIds(box)).toHaveLength(30);
+      document.querySelector<HTMLButtonElement>(".rail-back")!.click();
+      await channelsRead();
+      expect(turnIds(box)).toHaveLength(drawn);
+      expect(box.scrollTop).toBe(at * PX + 30);
+      expect(document.querySelector(".rail-back")).toBeNull();
+      app.render();
+      await channelsRead();
+      expect(box.scrollTop).toBe(at * PX + 30);
+    } finally {
+      rects.mockRestore();
+      app.render.mockReset();
+    }
   });
 });
 

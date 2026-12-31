@@ -643,6 +643,27 @@ describe("the place a send left", () => {
   });
 });
 
+describe("marks of what isn't drawn", () => {
+  it("keeps a button for each at an end, and the place a send left clear of them", () => {
+    const thread = document.createElement("div");
+    Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+    Object.defineProperty(thread, "scrollHeight", { get: () => 1000 });
+    const r = promptRail(thread, []);
+    const past = (el: "start" | "end") => [{ el, key: "a", label: "asks", open: () => {} }, { el, key: "b", label: "didn't go", open: () => {} }, { el, label: "mentions", mention: true, open: () => {} }];
+    const top = (el: "start" | "end") => {
+      r.update([], past(el));
+      r.back({ el, at: Date.now(), stay: 30_000, fade: 4_000, open: () => {} });
+      r.layout();
+      return [[...r.el.querySelectorAll<HTMLElement>(".rail-answer")].map((b) => b.style.top), r.el.querySelector<HTMLElement>(".rail-back")!.style.top];
+    };
+    expect(top("start")).toEqual([["8px", "24px", "40px"], "57px"]);
+    expect(top("end")).toEqual([["360px", "376px", "392px"], "343px"]);
+    const marks = [...r.el.querySelectorAll(".rail-answer")];
+    top("end");
+    expect([...r.el.querySelectorAll(".rail-answer")].every((b, i) => b === marks[i])).toBe(true);
+  });
+});
+
 describe("a resized thread", () => {
   it("is measured for its marks once, on the next frame, never in the observer", () => {
     const resized: (() => void)[] = [], frames: FrameRequestCallback[] = [];

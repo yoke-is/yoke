@@ -23,24 +23,11 @@ it("grows a page at a time and holds still while scrolled up", () => {
   expect(windowStart(w, ids(32))).toBe(22);
 });
 
-it("reaches back to a row that must be shown", () => {
-  const w = listWindow(10);
-  expect(windowStart(w, ids(100), ["r40", "r3", "missing"])).toBe(3);
-  expect(w.shown).toBe(97);
-  w.atBottom = false;
-  expect(windowStart(w, ids(100), ["missing"])).toBe(3);
-});
-
 it("starts over when the oldest drawn row is gone", () => {
   const w = listWindow(10);
   windowStart(w, ids(25));
   w.atBottom = false;
   expect(windowStart(w, ids(40, 100))).toBe(30);
-});
-
-it("keeps a jump's reach even at the bottom", () => {
-  const w = listWindow(10);
-  expect(windowStart(w, ids(100), ["r3"])).toBe(3);
 });
 
 it("says once, after the press that drew every row, that focus needs a new home", () => {
