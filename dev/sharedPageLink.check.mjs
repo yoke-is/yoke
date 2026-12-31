@@ -5,7 +5,7 @@ import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 const out = process.argv[2];
 const run = async (engine, browser, width, colorScheme) => {
-  const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme });
+  const page = await browser.newPage({ viewport: { width, height: width < 500 ? 1700 : 1000 }, colorScheme });
   const open = async (links) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none&links=${links}`);
     await page.locator('html[data-mock-ready]').waitFor();
