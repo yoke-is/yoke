@@ -283,6 +283,7 @@ fn earlier_in(all: &Owners, me: &Person, email: &str) -> Earlier {
     let mac = MacAgents::of(all, |by| *by == me.user_id || proven.contains(by));
     ask.extend(mac.ask.as_ref().map(mac_key));
     Earlier {
+        verified,
         proven,
         named,
         ask,
@@ -356,6 +357,8 @@ impl MacAgents {
 
 /// The ids of someone's earlier accounts ([`earlier_accounts`]).
 struct Earlier {
+    /// Clerk verified the address they have now for these too, whatever they said of them.
+    verified: BTreeSet<String>,
     /// Clerk verified the address they have now for these too, while they were signed in here, or
     /// they said these are theirs.
     proven: BTreeSet<String>,
@@ -364,6 +367,40 @@ struct Earlier {
     /// Known only by a shown name, and not asked about yet; or [`THIS_MAC`]'s, for agents of no account.
     ask: BTreeSet<String>,
     mac: MacAgents,
+}
+
+impl Earlier {
+    /// Whether an answer about `was` is taken: when asked, and a no also while its agents are theirs.
+    fn takes(&self, was: &str, yours: bool) -> bool {
+        let counts = || match mac_range(was) {
+            Some(r) => self.mac.answer(*r.start()) == Some(true),
+            None => self.proven.contains(was),
+        };
+        self.ask.contains(was) || (!yours && counts())
+    }
+
+    /// Take back all the person said, under `me` or an earlier account, about any agent `was`
+    /// stands for: who gave each answer, about what, and how to undo that.
+    fn take_back(&self, all: &mut Owners, me: &str, was: &str) -> Vec<(String, String, &str)> {
+        let asked = mac_range(was);
+        let about = |key: &str| match (&asked, mac_range(key)) {
+            (Some(a), Some(b)) => a.start() <= b.end() && b.start() <= a.end(),
+            _ => key == was,
+        };
+        // Whose answers count: see `earlier_in` for an account's, `MacAgents::of` for the others.
+        let accounts = [&self.verified, &self.proven][usize::from(asked.is_some())];
+        let mut back = Vec::new();
+        for (by, said) in &mut all.claims {
+            let theirs = by == me || accounts.contains(by);
+            for (key, c) in said.iter().filter(|(key, _)| theirs && about(key)) {
+                let again = ["answer no again", "answer yes again"][usize::from(c.yours)];
+                back.push((by.clone(), key.clone(), again));
+            }
+            said.retain(|key, _| !(theirs && about(key)));
+        }
+        all.claims.retain(|_, said| !said.is_empty());
+        back
+    }
 }
 
 fn mark_earlier_accounts(
@@ -401,9 +438,10 @@ fn mark_earlier_accounts(
 }
 
 /// Keep what the signed-in person answered when asked whether the agents recorded under account
-/// `was` ([`THIS_MAC`] for no account) are theirs; `None` takes their answer back, so they are asked again. `me` is the account
-/// the window asked: with another signed in since, nothing is kept. Only an account they are asked
-/// about takes an answer, so none makes an agent theirs that has nothing linking it to them.
+/// `was` ([`THIS_MAC`] for no account) are theirs. `None` takes that back, with all they said of the
+/// same agents under other accounts, so they are asked again. `me` is the account the window asked:
+/// with another signed in since, nothing is kept. Only an account they are asked about takes a yes,
+/// so none makes an agent theirs that has nothing linking it to them.
 pub fn claim(store: &Store, me: &str, was: &str, yours: Option<bool>) -> Result<()> {
     let refused = |why: &str| BridgeError::Refused(why.into());
     let who = known_person()
@@ -417,40 +455,31 @@ pub fn claim(store: &Store, me: &str, was: &str, yours: Option<bool>) -> Result<
     let _g = store.lock();
     let mut all = load(store)?;
     let at = now();
-    let answers = all.claims.get(me);
-    let undo = match yours {
-        Some(yours) if answers.and_then(|c| c.get(was)).map(|c| c.yours) == Some(yours) => {
-            return Ok(())
-        }
+    let earlier = earlier_in(&all, &who, email);
+    let answer = all.claims.get(me).and_then(|c| c.get(was));
+    let changed = match yours {
+        _ if answer.map(|c| c.yours) == yours => return Ok(()),
         Some(yours) => {
-            if !earlier_in(&all, &who, email).ask.contains(was) {
+            if !earlier.takes(was, yours) {
                 return Err(refused(
                     "These agents aren't waiting for an answer any more.",
                 ));
             }
             let answers = all.claims.entry(me.to_string()).or_default();
             answers.insert(was.to_string(), Claim { yours, at });
-            "take the answer back, and Yoke asks again"
+            let undo = "take the answer back, and Yoke asks again";
+            vec![(me.to_string(), was.to_string(), undo)]
         }
-        None => {
-            let Some(old) = all.claims.get_mut(me).and_then(|c| c.remove(was)) else {
-                return Ok(());
-            };
-            all.claims.retain(|_, c| !c.is_empty());
-            if old.yours {
-                "answer yes again"
-            } else {
-                "answer no again"
-            }
-        }
+        None => earlier.take_back(&mut all, me, was),
     };
-    let line =
-        serde_json::json!({ "at": at, "by": me, "account": was, "yours": yours, "undo": undo });
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(store.dir().join(CLAIMS_LOG))?;
-    writeln!(log, "{line}")?;
+    for (by, account, undo) in changed {
+        let line = serde_json::json!({ "at": at, "by": by, "account": account, "yours": yours, "undo": undo });
+        writeln!(log, "{line}")?;
+    }
     write_json(&store.dir().join(FILE), &all)?;
     Ok(())
 }
@@ -1240,6 +1269,96 @@ pub(crate) mod tests {
         assert_eq!(read(&s, &["one", "two", "three"]), [",,", "one"]);
         sign_in("user_ana", "ana@example.com");
         assert_eq!(not_mine(), ",,");
+    }
+
+    /// Sign in as `user_b`, with these answers saved, oldest first, each from an account that now
+    /// has the same verified address.
+    fn answered(s: &Store, said: &[(&str, &str, bool)]) {
+        edit(s, |all| {
+            for (at, (by, was, yours)) in (1..).zip(said) {
+                all.accounts
+                    .insert(by.to_string(), "dro@example.com".into());
+                let answers = all.claims.entry(by.to_string()).or_default();
+                answers.insert(was.to_string(), Claim { yours: *yours, at });
+            }
+        })
+        .unwrap();
+        sign_in("user_b", "dro@example.com");
+    }
+
+    #[test]
+    fn an_answer_taken_back_brings_no_older_one_back_and_can_be_given_again() {
+        for (cook, was, older, theirs) in [
+            ("old", "user_other", "user_other", "user_other"),
+            ("nobody", "this-mac:5-5", "this-mac:4-9", ""),
+        ] {
+            for (a, b) in [(true, false), (false, true), (true, true)] {
+                let (_d, s) = known_by_name();
+                recorded_at(&s, "nobody", 5);
+                answered(&s, &[("user_a", older, a), ("user_b", was, b)]);
+                claim(&s, "user_b", was, None).unwrap();
+                assert_eq!(read(&s, &[cook]), [theirs, cook], "{was}: {a}, then {b}");
+                // Both answers taken back are in the log, each with how to give it again.
+                let log = std::fs::read_to_string(s.dir().join(CLAIMS_LOG)).unwrap();
+                for (line, (account, yours)) in log.lines().zip([(older, a), (was, b)]) {
+                    let again = ["no again", "yes again"][usize::from(yours)];
+                    assert!(line.contains(account) && line.contains(again), "{line}");
+                }
+                assert_eq!(log.lines().count(), 2);
+                claim(&s, "user_b", was, Some(b)).unwrap();
+                let now = if b { "user_b" } else { theirs };
+                assert_eq!(read(&s, &[cook]), [now, ""], "{was}: {b} again");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_is_taken_back_under_each_account_whose_answers_count() {
+        let (_d, s) = known_by_name();
+        recorded_at(&s, "nobody", 5);
+        // `user_a`, by its address, though its own agents aren't theirs; `user_other`, by their yes.
+        let said = [
+            ("user_a", "user_twin", true),
+            ("user_other", "this-mac:4-9", true),
+            ("user_b", "user_a", false),
+            ("user_b", "user_other", true),
+            ("user_b", "user_twin", false),
+            ("user_b", "this-mac:5-5", false),
+        ];
+        answered(&s, &said);
+        edit(&s, |all| drop(all.accounts.remove("user_other"))).unwrap();
+        for (cook, was, theirs) in [
+            ("twin", "user_twin", "user_twin"),
+            ("nobody", "this-mac:5-5", ""),
+        ] {
+            claim(&s, "user_b", was, None).unwrap();
+            assert_eq!(read(&s, &[cook]), [theirs, cook]);
+        }
+    }
+
+    #[test]
+    fn a_person_can_always_say_no_to_agents_that_count_as_theirs() {
+        let (_d, s) = known_by_name();
+        recorded_at(&s, "nobody", 5);
+        answered(
+            &s,
+            &[
+                ("user_a", "user_other", true),
+                ("user_a", "this-mac:4-9", true),
+            ],
+        );
+        for (cook, was, theirs) in [
+            ("old", "user_other", "user_other"),
+            ("nobody", "this-mac:5-5", ""),
+        ] {
+            assert_eq!(read(&s, &[cook]), ["user_b", ""]);
+            // Only a no: a yes needs a question.
+            assert!(claim(&s, "user_b", was, Some(true)).is_err());
+            claim(&s, "user_b", was, Some(false)).unwrap();
+            assert_eq!(read(&s, &[cook]), [theirs, ""]);
+        }
+        // Not to anyone else's.
+        assert!(claim(&s, "user_b", "user_pat", Some(false)).is_err());
     }
 
     #[test]
