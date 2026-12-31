@@ -399,10 +399,10 @@ pub fn look(
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
     // Stop or Keep can have been pressed during those reads.
-    if stopped() || crate::autoscale::may_be_kept(b.store().dir(), &project.id, cook) {
+    let held = || stopped() || crate::autoscale::may_be_kept(b.store().dir(), &project.id, cook);
+    if held() || !crate::agents::clock_out_idle(b, project, cook, &held)? {
         return Ok(Look::Waiting);
     }
-    crate::agents::clock_out_checked(b, project, cook)?;
     tell_lead(b, threads, project, &news(cook, idle, &left));
     Ok(Look::Retired)
 }
@@ -993,6 +993,31 @@ mod tests {
         assert_eq!(s.look_until(WAITS[0], &stopped).unwrap(), Look::Waiting);
         assert!(stopped(), "the reads ran");
         assert!(s.calls("clock-out").is_empty());
+        assert!(s.calls("ticket").is_empty());
+    }
+
+    #[test]
+    fn a_stop_after_an_older_kitchen_refused_the_idle_check_leaves_the_agent_in_place() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            r#"  clock-out) case "$*" in *--idle-only*) echo "ERR_USAGE error: unexpected argument '--idle-only' found" >&2; exit 1 ;; esac ;;"#,
+        );
+        let stopped = || !s.calls("clock-out").is_empty();
+        assert_eq!(s.look_until(WAITS[0], &stopped).unwrap(), Look::Waiting);
+        assert_eq!(s.calls("clock-out").len(), 1);
+        assert!(s.calls("ticket").is_empty());
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        assert_eq!(s.calls("clock-out").len(), 3);
+    }
+
+    #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_left_for_the_next_look() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            "  clock-out) echo 'ERR_KITCHEN not_idle: cook ph-74 is not idle' >&2; exit 1 ;;",
+        );
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
+        assert_eq!(s.calls("clock-out").len(), 1);
         assert!(s.calls("ticket").is_empty());
     }
 

@@ -943,8 +943,17 @@ fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
         for rule in [
             "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
             "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+            "Only this last rule can be lifted: by a person telling you to do that task, or, for needs-access alone, by a ticket to you when you have the access.",
         ] {
             assert!(text.contains(rule), "{text}");
+        }
+        let skips = text
+            .split_once("Never claim one labelled any of: ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(labels, _)| labels.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default();
+        for label in crate::preamble::PULL_SKIPS.split(',') {
+            assert!(skips.contains(&label), "{label}: {text}");
         }
     }
 }
