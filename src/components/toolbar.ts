@@ -212,12 +212,10 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  const bar = h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
+  return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
-  bar.querySelector(".discuss-views")!.after(chatSearchButton());
-  return bar;
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
@@ -228,7 +226,11 @@ function openSketch(p: Project): Promise<unknown> {
 
 /** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
-  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
+  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) {
+    const bar = buildBar(p);
+    if (main.classList.contains("chat") && !browserGuest) bar.querySelector(".discuss-views")!.after(chatSearchButton());
+    main.prepend(bar);
+  }
   return main;
 }
 

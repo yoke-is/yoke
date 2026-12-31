@@ -207,6 +207,12 @@ it("searches chats from the bar across projects without fetching tasks or offeri
 it("keeps the bar's chat search in message mode after clearing its filters", () => {
   chat.threads = talkOf();
   chatSearchButton().click();
+  expect(shownKeys()).toEqual([]);
+  expect(document.querySelector(".command-status")!.textContent).toBe("Type to search chats.");
+  search("l");
+  expect(shownKeys()).toEqual([]);
+  expect(document.querySelector(".command-status")!.textContent).toBe("Keep typing to search chats.");
+  search("launch");
   expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
   search("launch is:thread");
   expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
@@ -596,6 +602,21 @@ const placed = () => {
   const el = document.querySelector<HTMLElement>(".command-scrim")!;
   return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
 };
+it("keeps chat search centered on resize while the general palette follows the magnifier", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302);
+  chatSearchButton().click();
+  expect(placed()[0]).toBe(false);
+  window.dispatchEvent(new Event("resize"));
+  await new Promise(requestAnimationFrame);
+  expect(placed()[0]).toBe(false);
+  closeCommandPalette();
+  openCommandPalette();
+  window.dispatchEvent(new Event("resize"));
+  await new Promise(requestAnimationFrame);
+  expect(placed()).toEqual([true, "50px", "6px"]);
+});
 it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
   glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });

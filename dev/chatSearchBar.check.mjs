@@ -13,11 +13,12 @@ const tag = process.env.SHOT_TAG ?? 'after';
 for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
   const browser = await launcher.launch({ headless: true });
   try {
-    for (const [name, width, colorScheme, guest] of [['wide', 1280, 'light', false], ['narrow', 760, 'dark', false], ['viewer', 390, 'light', true]]) {
+    for (const [name, width, colorScheme, guest] of [['wide', 1280, 'light', false], ['folded', 1280, 'dark', false], ['narrow', 760, 'dark', false], ['viewer', 760, 'light', true]]) {
       const page = await browser.newPage({ viewport: { width, height: 820 }, colorScheme, deviceScaleFactor: 2 });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.addInitScript(() => {
+      await page.addInitScript((folded) => {
+        if (folded) localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true }));
         const now = Date.now();
         const get = Storage.prototype.getItem;
         Storage.prototype.getItem = function (key) {
@@ -28,7 +29,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
             { type: 'reply', id: 'search-root', at: now, file: 'search-root.md', seq: null, is_final: true, text: 'River lantern handoff ready' },
           ]);
         };
-      });
+      }, name === 'folded');
       const url = new URL(process.env.YOKE_MOCK_URL);
       url.search = new URLSearchParams({ silent: '1', signedin: '1', update: 'none', relay: 'up', ...(guest ? { mode: 'guest', access: 'viewer' } : {}) });
       await page.goto(url.href);
@@ -42,9 +43,13 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
         const bar = b.closest('.build-bar'), r = b.getBoundingClientRect(), tabs = bar.querySelector('.sub-seg').getBoundingClientRect();
         const missed = [];
         for (let x = Math.ceil(r.left) + 1; x < r.right - 1; x++) if (!b.contains(document.elementFromPoint(x, r.top + r.height / 2))) missed.push(x);
-        return { fits: bar.scrollWidth <= bar.clientWidth, height: r.height, tabs: tabs.height, missed: missed.length, x: r.right - 2, y: r.top + r.height / 2 };
+        const controls = [b, ...[...bar.children].slice([...bar.children].indexOf(b) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
+        const gaps = controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
+        return { fits: bar.scrollWidth <= bar.clientWidth, height: r.height, tabs: tabs.height, missed: missed.length, gaps, x: r.right - 2, y: r.top + r.height / 2 };
       });
       assert.ok(fits.fits && fits.height === fits.tabs && fits.missed === 0, `${engine} ${name}: whole search fits and takes a press: ${JSON.stringify(fits)}`);
+      assert.ok(fits.gaps.every((gap) => gap >= 0 && gap <= 14), `${engine} ${name}: right-end controls stay together`);
+      if (name === 'folded') assert.ok(fits.gaps.length > 0, 'The folded Agents opener is beside search');
       await page.mouse.click(fits.x, fits.y);
       const input = page.getByRole('combobox', { name: 'Search chats', exact: true });
       await input.fill('river lantern');

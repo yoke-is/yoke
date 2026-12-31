@@ -173,6 +173,31 @@ export const SCENES = {
       if (await input.inputValue() !== 'fresher ranking' || !await input.evaluate((el) => el === document.activeElement)) throw new Error('A redraw lost the chat search or its focus');
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.activeElement?.classList.contains('chat-search'));
+      await page.getByRole('button', { name: 'Collapse the agents panel', exact: true }).click();
+      await page.locator('.build-bar > .agents-panel-open').waitFor();
+      const spacing = await launch.evaluate((button) => {
+        const bar = button.closest('.build-bar');
+        const controls = [button, ...[...bar.children].slice([...bar.children].indexOf(button) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
+        const gaps = () => controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
+        const normal = gaps();
+        let found;
+        for (const sheet of document.styleSheets) {
+          try {
+            const index = [...sheet.cssRules].findIndex((rule) => rule.selectorText?.includes('.chat-search') && rule.selectorText.includes('.agents-panel-open') && Number.parseFloat(rule.style.marginLeft) === 0);
+            if (index >= 0) { found = { sheet, index }; break; }
+          } catch { /* Other-origin stylesheets cannot be inspected. */ }
+        }
+        if (!found) throw new Error('Chat-search spacing rule was not loaded');
+        const { sheet, index } = found;
+        const rule = sheet.cssRules[index].cssText;
+        let withoutRule;
+        sheet.deleteRule(index);
+        try { withoutRule = gaps(); } finally { sheet.insertRule(rule, index); }
+        return { normal, withoutRule, restored: gaps() };
+      });
+      for (const gaps of [spacing.normal, spacing.restored]) if (!gaps.length || gaps.some((gap) => gap < 0 || gap > 14)) throw new Error(`Chat search leaves a gap beside the folded Agents opener: ${gaps}`);
+      if (!spacing.withoutRule.some((gap) => gap > 14)) throw new Error('Removing the spacing rule did not expose the original gap');
+      console.log(`chat-search-bar spacing: ${JSON.stringify(spacing)}`);
       return { selector: '.build-bar', pad: 24 };
     },
   },

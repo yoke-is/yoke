@@ -235,14 +235,15 @@ function draw(current: Palette, keepSelection = true) {
   const previousSelected = current.selected;
   const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
   const filters = filtersOf(current);
-  const filtering = current.messagesOnly || isFiltering(filters);
+  const filtering = isFiltering(filters);
+  const onlyMessages = current.messagesOnly || filtering;
   drawFilters(current, filters);
   // A filter is about messages, so only they are listed under one.
   const words = parseSearch(current.input.value).words;
-  const ranked = filtering ? [] : byKind(paletteMatches(current.entries, words));
+  const ranked = onlyMessages ? [] : byKind(paletteMatches(current.entries, words));
   const messages = messageResults(words, filtering ? filters : undefined);
   const overflow = new Set(messages.length ? ranked.filter((e) => e.target.kind === "task").slice(TASK_PREVIEW).map((e) => e.id) : []);
-  current.results = [...ranked.filter((e) => !overflow.has(e.id)), ...messages, ...ranked.filter((e) => overflow.has(e.id)), ...(filtering ? [] : inboxResult(words))];
+  current.results = [...ranked.filter((e) => !overflow.has(e.id)), ...messages, ...ranked.filter((e) => overflow.has(e.id)), ...(onlyMessages ? [] : inboxResult(words))];
   const selected = current.results.findIndex((e) => e.id === selectedId);
   current.selected = Math.max(0, selected);
   if (selected < 0) current.explicitSelection = false;
@@ -271,7 +272,8 @@ function draw(current: Palette, keepSelection = true) {
     if (current.selected === 0) current.list.scrollTop = 0;
     else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
-  if (filtering) current.status.textContent = !messages.length ? "No matching messages." : messages.length === MESSAGE_LIMIT ? `Showing the newest ${MESSAGE_LIMIT} matches.` : "";
+  if (current.messagesOnly && !filtering && words.length < 2) current.status.textContent = words ? "Keep typing to search chats." : "Type to search chats.";
+  else if (onlyMessages) current.status.textContent = !messages.length ? "No matching messages." : messages.length === MESSAGE_LIMIT ? `Showing the newest ${MESSAGE_LIMIT} matches.` : "";
   else current.status.textContent = [!current.results.some((e) => e.target.kind !== "inbox") ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
 }
@@ -343,7 +345,7 @@ function activate(entry: PaletteEntry) {
 export function installCommandPalette(beforeActivate?: () => void) {
   beforeAny = beforeActivate;
   // On the next frame, once the sidebar has taken its new width.
-  window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
+  window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette && !palette.messagesOnly) place(palette.el); }));
   // On the window from the start: a sketch's search, once open, takes Escape there before the document hears it.
   window.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
