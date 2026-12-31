@@ -3208,6 +3208,9 @@ pub(crate) mod tests {
             ("so tes-ta Fake name said", "so <n16> said"),
             ("so Tes.ta Fake_name said", "so <n16> said"),
             ("so Tes\nta Fake name said", "so <n16> said"),
+            // A line break that is written out, and a terminal's code.
+            (r"so Tes\nta Fake name said", "so <n20> said"),
+            ("so Tes ta\u{1b}[31m Fake name said", "so <n24> said"),
         ] {
             assert_eq!(hides(&[name], &[], said), want, "{said:?}");
             assert_eq!(hides(&[], &[name], said), want, "{said:?}");
