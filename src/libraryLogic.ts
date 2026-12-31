@@ -28,6 +28,12 @@ export interface LibraryItem {
   labels?: string[];
   /** A picture of a sketch drawn in Yoke. Older items may omit it. */
   sketch?: boolean;
+  /** A sketch kept as a draft. The host's Mac only. */
+  draft?: boolean;
+  /** The file on the host's Mac it is a copy of, when that was attached to a message. The host's Mac only. */
+  copied_from?: string;
+  /** A message carries it: one the host sent, or one still in the message box. The host's Mac only. */
+  attached?: boolean;
   added_by: string;
   added_at: number;
 }
@@ -79,13 +85,14 @@ export function readDensity(saved: string | null): Density {
 /** The same label, however it is cased. */
 export const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** The labels Yoke gives an item by itself, from what it is. A sketch is a picture too. */
+/** The labels Yoke gives an item by itself, from what it is and whether a message carries it. A
+ *  sketch is a picture too; a draft that is attached is a draft no more. */
 export function autoLabels(i: LibraryItem): string[] {
   const image = i.kind === "file" && (i.mime.startsWith("image/") || localThumbnailKind(i) === "image");
   // Before sketches were marked, a sent one was kept under this title.
   const sketch = i.sketch || (image && i.title === "Sketch");
   const html = i.kind === "file" && (i.mime === "text/html" || /\.html?$/i.test(i.file ?? ""));
-  return [sketch ? "Sketch" : null, image ? "Image" : null, html ? "HTML" : null].filter((l) => l !== null);
+  return [sketch ? "Sketch" : null, image ? "Image" : null, html ? "HTML" : null, i.attached ? "Attached" : i.draft ? "Draft" : null].filter((l) => l !== null);
 }
 
 /** All of an item's labels, Yoke's first. One a person gave that Yoke gives too shows once. */

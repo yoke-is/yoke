@@ -537,8 +537,12 @@ impl Threads {
             Ok(done) => done,
             Err(LinkRefusal::Stopped) => return Ok(false),
             Err(LinkRefusal::No(why)) => {
+                // Asked once, so the reason is left and the file is done with, or neither.
+                if !deliver() {
+                    return Ok(false);
+                }
                 let why = format!("No link was made: {}.", why.trim_end_matches('.'));
-                agent::tell_session(bridge, project, &from, (&post.file, None), &why, deliver);
+                agent::tell_session(bridge, project, &from, (&post.file, None), &why, &|| true);
                 return Ok(true);
             }
         };

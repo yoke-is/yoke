@@ -1,6 +1,7 @@
 use super::*;
 use crate::bridge::tests::Rig;
 use crate::store::LOCAL;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const URL: &str = "https://yoke.is/s/0123456789abcdef0123456789abcdef/abc#k=SECRETSECRETSECRET";
 
@@ -9,10 +10,16 @@ const URL: &str = "https://yoke.is/s/0123456789abcdef0123456789abcdef/abc#k=SECR
 struct Fake {
     asks: Mutex<Vec<LinkAsk>>,
     answer: Mutex<Option<LinkRefusal>>,
+    /// Whether Stop is pressed while the next item is looked up, and whether it has been.
+    stop_at_find: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl Links for Fake {
     fn find(&self, _: &str, kind: Kind, named: &str) -> std::result::Result<Target, String> {
+        if self.stop_at_find.swap(false, SeqCst) {
+            self.stopped.store(true, SeqCst);
+        }
         match (kind, named) {
             (Kind::Task, "task-1") => Ok(Target {
                 kind,
@@ -782,6 +789,30 @@ fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
         "No link was made: the relay is down.\n"
     );
     assert!(d.beside("s.md.link").is_none() && d.audited().is_empty());
+}
+
+#[test]
+fn a_request_refused_as_stop_comes_waits_and_its_reason_is_left_after_resume() {
+    let d = desk();
+    let body = r#"{"from":"AD","asked":"msg-ask","task":"task-9"}"#;
+    fs::create_dir_all(d.dir()).unwrap();
+    fs::write(d.dir().join("r.md"), format!("{MARKER}\n{body}")).unwrap();
+    let read = || {
+        let deliver = || !d.links.stopped.load(SeqCst);
+        (d.t.outbox_while(&d.rig.bridge, &d.p.id, &deliver)).unwrap();
+    };
+    d.links.stop_at_find.store(true, SeqCst);
+    read();
+    assert!(d.links.stopped.load(SeqCst));
+    assert!(d.dir().join("claimed/r.md").exists() && d.beside("r.md").is_none());
+    assert!(!d.dir().join("claimed/r.md.why").exists());
+    d.links.stopped.store(false, SeqCst);
+    read();
+    assert_eq!(
+        d.beside("r.md.why").unwrap(),
+        "No link was made: there is no \"task-9\" in this project.\n"
+    );
+    assert!(d.beside("r.md").is_some() && !d.dir().join("claimed/r.md").exists());
 }
 
 #[test]

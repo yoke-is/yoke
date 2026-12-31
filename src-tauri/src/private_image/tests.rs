@@ -53,6 +53,8 @@ struct FakeDisk {
     stays: Cell<bool>,
     /// How many more times an image left unlocked is busy when it is ejected.
     held: Cell<u32>,
+    /// Set: whether a key opens an image can't be told.
+    untried: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -149,6 +151,12 @@ impl Disk for FakeDisk {
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
+    }
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String> {
+        match self.untried.get() {
+            true => Err("timed out".into()),
+            false => Ok(std::fs::read(bundle.join("key")).map_err(|e| e.to_string())? == key),
+        }
     }
     fn busy_gap(&self) -> std::time::Duration {
         std::time::Duration::ZERO
@@ -309,6 +317,32 @@ fn a_key_the_keychain_gives_back_wrong_is_never_used() {
         Err("the Keychain didn't give the key back as saved".into())
     );
     assert!(!p.making().exists() && !p.bundle.exists());
+}
+
+#[test]
+fn a_key_is_only_said_to_open_an_image_when_a_wrong_one_is_refused() {
+    let no = |said: &str| Err(said.to_string());
+    let wrong = "hdiutil: imageinfo failed - Authentication error";
+    let right_only = |k: &[u8]| if k == b"right" { Ok(()) } else { no(wrong) };
+    assert_eq!(accepts(&right_only, b"right"), Ok(true));
+    assert_eq!(accepts(&right_only, b"other"), Ok(false));
+    assert_eq!(
+        accepts(&|_| Ok(()), b"right"),
+        Err("macOS took a wrong key too".into())
+    );
+    // Neither answer can be told from a failure to answer.
+    assert_eq!(
+        accepts(&|_| no("timed out"), b"right"),
+        Err("timed out".into())
+    );
+    let then_fails = |k: &[u8]| {
+        if k == b"right" {
+            Ok(())
+        } else {
+            no("timed out")
+        }
+    };
+    assert_eq!(accepts(&then_fails, b"right"), Err("timed out".into()));
 }
 
 #[test]
@@ -805,6 +839,12 @@ fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_m
     left_unlocked();
     assert_eq!(open(&p, &keys, &disk), Ok(()));
     close(&p, &disk, false).unwrap();
+    // For longer than macOS was seen to hold one, 10 seconds.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.held.set(40);
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    assert_eq!(disk.held.get(), 0);
+    close(&p, &disk, false).unwrap();
     // One that stays busy is a program's.
     disk.attached.borrow_mut().insert(p.bundle.clone());
     disk.busy.set(true);
@@ -1179,6 +1219,9 @@ fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
+    // macOS can hold a disk for a moment after it was used, so a close that must work waits as the
+    // app's own does, for a limited time.
+    use crate::private_image::move_in::close_unforced;
 
     /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
@@ -1234,7 +1277,7 @@ mod real {
         });
         drop(copied.unwrap());
         assert!(!Hdiutil.mounted(&second.at));
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert!(!contains(&d.path().join("private"), b"private words"));
         assert_eq!(moving::contents(d.path()), words, "the originals changed");
         assert_eq!(cuts.borrow().len(), 10);
@@ -1307,11 +1350,11 @@ mod real {
         make(&p, &keys, &Hdiutil).unwrap();
         open(&p, &keys, &Hdiutil).unwrap();
         probe("prepare");
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         probe("closed");
         open(&p, &keys, &Hdiutil).unwrap();
         probe("reopened");
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
     }
 
     #[test]
@@ -1326,7 +1369,7 @@ mod real {
         assert!(Hdiutil.mounted(&p.at));
         let marker = b"zebra-marker-7731";
         std::fs::write(p.at.join("thread.jsonl"), marker).unwrap();
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(!contains(&d.path().join("private"), marker));
         assert_eq!(
@@ -1342,24 +1385,24 @@ mod real {
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
+        // Which key opens it is told while it is open, and leaves it open.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        assert_eq!(Hdiutil.unlocks(&p.bundle, b"not-the-key"), Ok(false));
+        assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
+        // An open image also hides that what its key unlocks is gone from the disk.
+        let (token, aside) = (p.bundle.join("token"), d.path().join("token"));
+        std::fs::rename(&token, &aside).unwrap();
+        assert_ne!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        std::fs::rename(&aside, &token).unwrap();
         close(&p, &Hdiutil, true).unwrap();
         // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
         // macOS can let go of an image by itself once its folder is unmounted.
-        let key = keys.items.borrow()[&p.id().unwrap()].clone();
         let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
         Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        // macOS can be using a disk for a moment after it is attached, so busy is asked again.
-        let mut closed = close(&p, &Hdiutil, false);
-        for _ in 0..50 {
-            if closed != Err(Closing::Busy) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            closed = close(&p, &Hdiutil, false);
-        }
-        assert_eq!(closed, Ok(()));
+        close_unforced(&p, &Hdiutil).unwrap();
         assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 
@@ -1414,7 +1457,7 @@ mod real {
         );
         // The torn line, if any, is the write that failed, which `written` doesn't count.
         assert!(whole.len() as u64 <= written);
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
     }
 
     #[test]
