@@ -21,11 +21,19 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
   try {
     if (!grant) {
       const token = request.headers.get("x-yoke-preview-grant") ?? "";
-      if (new URL(request.url).searchParams.get("exchange") === "1") {
+      const asked = new URL(request.url);
+      if (asked.searchParams.get("exchange") === "1") {
         const session = await meter.exchangeGrant(token);
         return session ? reply({ ok: true, session, expires_in: PREVIEW_SESSION_MS / 1000 }, 200) : reply({ error: "sign_in_required" }, 403);
       }
-      const { status, ...target } = await meter.resolveAccess(token);
+      const counting = asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1";
+      const { status, ...target } = await meter.resolveAccess(token, counting).catch(e => {
+        if (!counting) throw e;
+        // A write can also fail after the meter's code has finished, which resets the object: only
+        // the caller can ask again, on a new stub.
+        console.error("preview check failed while counting:", e instanceof Error ? e.name : "error");
+        return env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).resolveAccess(token);
+      });
       return status === 200 ? reply({ ok: true, ...target }, 200) : reply({ error: status === 402 ? "paused" : "sign_in_required" }, status);
     }
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];

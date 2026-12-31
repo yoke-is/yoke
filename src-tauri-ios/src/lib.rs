@@ -1,6 +1,7 @@
 //! Yoke for iPhone. The phone is a thin remote: it shows what the paired Mac
 //! sends and asks the Mac to act; it never runs agents itself.
 
+mod account;
 pub mod auth;
 mod link;
 mod mirror;
@@ -171,6 +172,38 @@ fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<S
     Ok(w.0.command(&t.room, serde_json::json!({"op": "stop"})))
 }
 
+/// The longest message, in bytes, that goes from the phone. The relay refuses a frame over 256 KB,
+/// and a refused command would go again on every connection.
+const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest command, in bytes of JSON: sealed, it grows by a third.
+const COMMAND_MAX: usize = 160 * 1024;
+
+fn message(project: &str, text: &str) -> Result<serde_json::Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("There's nothing to send.".into());
+    }
+    let op = serde_json::json!({"op": "send", "project": project, "text": text});
+    if text.len() > MESSAGE_MAX || op.to_string().len() > COMMAND_MAX {
+        return Err("It's too long to send from the phone. Shorten it or send it in parts.".into());
+    }
+    Ok(op)
+}
+
+/// Send a chat message to one of the paired Mac's projects, as its owner. Returns the
+/// command's id, followed as `stop_mac`'s is.
+#[tauri::command]
+fn send_message(
+    project: String,
+    text: String,
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+) -> Result<String, String> {
+    let op = message(&project, &text)?;
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    Ok(w.0.command(&t.room, op))
+}
+
 /// Where one of this phone's commands is, for a page that may have missed its events.
 #[tauri::command]
 fn command_state(id: String, w: tauri::State<'_, Wire>) -> Option<link::CommandState> {
@@ -271,6 +304,69 @@ async fn off_thread<T: Send + 'static>(
 #[tauri::command]
 async fn account_state(session: tauri::State<'_, Session>) -> Result<Account, ()> {
     Ok(account(off_thread(&session, Auth::person).await))
+}
+
+/// The signed-in account's id when Yoke's server says it has no name others can see; `None` when it
+/// has one. An error is not an answer: the page asks for a name only on an id.
+#[tauri::command]
+async fn name_needed(session: tauri::State<'_, Session>) -> Result<Option<String>, String> {
+    name_needed_at(auth::SIGN_IN_RELAY, &session).await
+}
+
+async fn name_needed_at(base: &'static str, session: &Session) -> Result<Option<String>, String> {
+    let (jwt, account) = own_token(session).await?;
+    let needed = blocking(move || account::needs_name(base, &jwt)).await?;
+    Ok(needed.then_some(account))
+}
+
+/// Saves `name` on `account`, the one the page asked, and answers it as kept. Refused once someone
+/// else is signed in.
+#[tauri::command]
+async fn save_name(
+    account: String,
+    name: String,
+    session: tauri::State<'_, Session>,
+) -> Result<String, String> {
+    save_name_at(auth::SIGN_IN_RELAY, &session, account, name).await
+}
+
+async fn save_name_at(
+    base: &'static str,
+    session: &Session,
+    account: String,
+    name: String,
+) -> Result<String, String> {
+    let (jwt, signed_in) = own_token(session).await?;
+    if signed_in != account {
+        return Err("Someone else is signed in now, so nothing was saved.".into());
+    }
+    let kept = blocking(move || account::set_name(base, &jwt, &name)).await?;
+    let shown = kept.clone();
+    // Only what Settings shows: the name is saved whether or not this works.
+    let _ = off_thread(session, move |a| {
+        a.renamed(&account, &shown);
+        Ok(())
+    })
+    .await;
+    Ok(kept)
+}
+
+/// The session's access token and the id of the account it is for. The session isn't held while the
+/// token is used, so a slow server can't keep the link to the Mac waiting for one.
+async fn own_token(session: &Session) -> Result<(String, String), String> {
+    let jwt = off_thread(session, Auth::access_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let account = push::subject(&jwt).ok_or("Yoke couldn't read your sign-in. Try again.")?;
+    Ok((jwt, account))
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "That didn't finish. Try again.".to_string())?
 }
 
 /// Shows Clerk's page in the sign-in sheet and finishes the sign-in from its redirect.
@@ -387,6 +483,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_yoke_web_auth::init())
         .plugin(tauri_plugin_yoke_push::init())
+        .plugin(tauri_plugin_yoke_voice::init())
         .manage(push)
         .manage(session.clone())
         .manage(pairing.clone())
@@ -439,12 +536,15 @@ pub fn run() {
             unpair,
             register_push,
             account_state,
+            name_needed,
+            save_name,
             sign_in,
             sign_out,
             link_state,
             link_wake,
             control_state,
             stop_mac,
+            send_message,
             command_state,
             withdraw_command
         ])
@@ -472,6 +572,83 @@ mod tests {
             unknown,
             serde_json::json!({"kind": "unknown", "error": "Sign-in didn't finish: couldn't reach Clerk"})
         );
+    }
+
+    /// Signed in as `user_1`: one fake serves both Clerk's token and Yoke's account.
+    fn signed_in(
+        requests: usize,
+        profile: &'static str,
+    ) -> (
+        &'static str,
+        Session,
+        std::thread::JoinHandle<Vec<push::tests::Request>>,
+    ) {
+        let (url, server) = push::tests::fake(requests, move |_, r| {
+            let token = push::tests::jwt("user_1");
+            match r.0.contains("/oauth/token") {
+                true => (
+                    200,
+                    serde_json::json!({"access_token": token, "expires_in": 3600}).to_string(),
+                ),
+                false => (200, profile.into()),
+            }
+        });
+        let vault = store::fake::Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let cfg = Config {
+            issuer: url.clone(),
+            client_id: "client-1".into(),
+        };
+        let auth = Auth::new(cfg, Box::new(vault));
+        (
+            Box::leak(url.into_boxed_str()),
+            Session(Arc::new(Mutex::new(Some(auth)))),
+            server,
+        )
+    }
+
+    #[test]
+    fn a_missing_name_is_told_with_the_account_it_is_missing_from() {
+        let ask = |requests, profile| {
+            let (base, session, server) = signed_in(requests, profile);
+            let said = tauri::async_runtime::block_on(name_needed_at(base, &session));
+            server.join().unwrap();
+            said
+        };
+        assert_eq!(
+            ask(2, r#"{"name":"","needs_name":true}"#),
+            Ok(Some("user_1".into()))
+        );
+        assert_eq!(ask(2, r#"{"name":"Sam"}"#), Ok(None));
+        let out = Session(Arc::new(Mutex::new(None)));
+        assert!(
+            tauri::async_runtime::block_on(name_needed_at("http://127.0.0.1:1", &out)).is_err()
+        );
+    }
+
+    #[test]
+    fn a_name_typed_for_one_account_is_never_saved_on_another() {
+        let save = |requests, account: &str| {
+            let (base, session, server) = signed_in(requests, r#"{"name":"Sam Rivera"}"#);
+            let said = tauri::async_runtime::block_on(save_name_at(
+                base,
+                &session,
+                account.into(),
+                "Sam Rivera".into(),
+            ));
+            (said, server.join().unwrap())
+        };
+        let (said, log) = save(2, "user_1");
+        assert_eq!(said, Ok("Sam Rivera".into()));
+        assert_eq!(log[1].0, "PATCH /api/account HTTP/1.1");
+        assert_eq!(log[1].1, format!("Bearer {}", push::tests::jwt("user_1")));
+        // Only the token is asked for: nothing reaches the account.
+        let (said, log) = save(1, "user_2");
+        assert_eq!(
+            said,
+            Err("Someone else is signed in now, so nothing was saved.".into())
+        );
+        assert_eq!(log.len(), 1);
     }
 
     #[test]
@@ -557,6 +734,20 @@ mod tests {
             (t.room.as_str(), t.relay.as_str(), t.mac.as_deref()),
             ("r2", "https://yoke.is", Some("imac"))
         );
+    }
+
+    #[test]
+    fn a_message_goes_trimmed_and_an_empty_or_oversized_one_is_refused() {
+        assert_eq!(
+            message("p1", " @eng1 ship it\n").unwrap(),
+            serde_json::json!({"op": "send", "project": "p1", "text": "@eng1 ship it"})
+        );
+        assert!(message("p1", " \n").is_err());
+        assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2)).is_ok());
+        assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2 + 1)).is_err());
+        // Quotes and new lines take two bytes on the way, control characters six.
+        assert!(message("p1", &"\"".repeat(MESSAGE_MAX)).is_ok());
+        assert!(message("p1", &"\u{1}".repeat(MESSAGE_MAX)).is_err());
     }
 
     #[test]

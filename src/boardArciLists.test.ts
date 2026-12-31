@@ -16,14 +16,14 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }, { id: "w", name: "Wren", admitted: false, role: "viewer" }];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(guest = false, fail = false, informed: ArciEntry[] = [], issue_type = "task", people: typeof members = members) {
+async function setup(guest = false, fail = false, informed: ArciEntry[] = [], issue_type = "task", people: typeof members = members, host = "DROdio") {
   let lists: Record<string, { consulted?: ArciEntry[]; informed?: ArciEntry[] }> = { "demo-1": { consulted: ["fern"], informed } };
   let roomMembers = people;
   const member_names: Record<string, string[]> = {};
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task, issue_type }];
     if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return host;
     if (cmd === "room_view") return { online: true, members: roomMembers, member_names, held: [] };
     if (cmd === "accountable_list") return { "demo-1": "Ana" };
     if (cmd === "arci_lists") return structuredClone(lists);
@@ -95,6 +95,13 @@ it("doesn't say anyone is told of an epic, as no one is", async () => {
   expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells people about tasks, not epics, for now.");
 });
 
+it("says who was added as they spell their name, and saves the name the project has", async () => {
+  const { call, consulted, el } = await setup(false, false, [], "task", [{ id: "d", name: "drodio", admitted: true, role: "owner" }], "Kim");
+  addPerson(consulted, "DROdio");
+  await vi.waitFor(() => expect(el.textContent).toContain("DROdio is Consulted now."));
+  expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "d", name: "drodio" }] });
+});
+
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {
   const { call, informedRow, informedNames, el, list } = await setup();
   addPerson(informedRow, "cl-106");
@@ -126,7 +133,7 @@ it("a guest's board, which doesn't hold the lists, shows neither row", async () 
 it("tells two people with one name apart in Consulted and Informed, and saves the one picked", async () => {
   const namesakes = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "owner" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "collaborator" }, { id: "user_2x3333", name: "sam", admitted: true, role: "collaborator" }];
   const { call, consulted, consultedNames, informedRow, informedNames, list } = await setup(false, false, [], "task", namesakes);
-  const offered = ["Sam (Owner)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
+  const offered = ["Sam (Admin)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
   expect(addChoices(consulted).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
   expect(addChoices(informedRow).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
 
@@ -134,12 +141,12 @@ it("tells two people with one name apart in Consulted and Informed, and saves th
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "user_2x2222", name: "Sam" }] }));
   await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Sam (Collaborator, …2222)"]));
 
-  addPerson(informedRow, "Sam (Owner)", "Sam");
+  addPerson(informedRow, "Sam (Admin)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "user_2x1111", name: "Sam" }] }));
-  await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Owner)"]));
+  await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Admin)"]));
   // Their pills say which Sam each is, beside the face, not only in the tooltip.
   expect(shownPeople(list("consulted"))).toEqual(["fern", "Sam (Collaborator, …2222)"]);
-  expect(shownPeople(list("informed"))).toEqual(["Sam (Owner)"]);
+  expect(shownPeople(list("informed"))).toEqual(["Sam (Admin)"]);
 });
 
 it("tells a saved person who left apart from a member who has their name", async () => {

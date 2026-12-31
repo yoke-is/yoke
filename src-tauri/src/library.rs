@@ -5,6 +5,7 @@
 //! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
 //! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
 //! can bring it back, then the next change deletes it for good.
+use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,12 @@ pub const REF_TEXT_MAX: usize = 16 * 1024;
 /// as paths, so naming many items can't outgrow a command line.
 pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
+/// The most labels one item takes, and the longest, in characters.
+const LABELS: usize = 20;
+const LABEL: usize = 40;
+/// What the window adds to a PNG's media type when it is a sketch. A parameter, so a host whose
+/// Yoke doesn't know it still takes the picture.
+const SKETCH_PARAM: &str = "yoke=sketch";
 /// The most items [`Library::agents_brief`] lists, and the most bytes its lines take: it rides
 /// on every message to the project's agents.
 pub const BRIEF_MAX: usize = 50;
@@ -88,6 +95,12 @@ pub struct Item {
     /// labels it with that card. None for an item added in the Library or the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// The labels people gave it. What Yoke labels by itself (Image, HTML) is read from the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// A picture of a sketch drawn in Yoke. Older entries have no record of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sketch: bool,
 }
 
 /// The member who added a Library item over a room.
@@ -117,6 +130,8 @@ impl Item {
             room_adder: None,
             lead_edit: false,
             card: None,
+            labels: Vec::new(),
+            sketch: false,
         }
     }
 
@@ -146,6 +161,9 @@ impl Item {
     }
 }
 
+/// The [`Artifact::Picture`] source of a sketch attached to a message.
+pub(crate) const SKETCHES: &str = "sketch";
+
 /// An artifact from a successful action on this Mac.
 pub(crate) enum Artifact<'a> {
     Preview {
@@ -154,6 +172,7 @@ pub(crate) enum Artifact<'a> {
     },
     Picture {
         path: &'a Path,
+        /// [`SKETCHES`], or what the picture was taken of.
         source: &'a str,
         title: &'a str,
         limit: u64,
@@ -180,7 +199,7 @@ pub struct NewItem {
     pub card: Option<String>,
 }
 
-/// A change to an item: a new title, and for a text item new words.
+/// A change to an item: a new title, its labels, and for a text item new words.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
@@ -188,6 +207,9 @@ pub struct Edit {
     pub title: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// All the labels people gave it, as they should now be.
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
     #[serde(default)]
     pub expected: EditVersion,
 }
@@ -198,6 +220,9 @@ pub struct Edit {
 pub struct EditVersion {
     pub title: Option<String>,
     pub file: Option<String>,
+    /// Left out when unused: an older host refuses a field it doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -423,6 +448,26 @@ impl Library {
         Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
     }
 
+    /// `add_for`, for what the window keeps on this Mac: `message` is the chat row it came from,
+    /// when it came from one. One only the host sees isn't kept, since the project's people see
+    /// the Library.
+    pub fn add_here(
+        store: &Store,
+        threads: &crate::chat::Threads,
+        project: &str,
+        message: Option<&str>,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        if let Some(message) = message {
+            if threads.stays_with_host(project, message)? {
+                return Err(invalid(PRIVATE));
+            }
+        }
+        Self::add_for(store, project, new, by, now)
+    }
+
     /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
@@ -535,6 +580,13 @@ impl Library {
                     ));
                 }
                 item.mime = clean_mime(&new.mime);
+                item.sketch = kind == Kind::File
+                    && item.mime == "image/png"
+                    && new
+                        .mime
+                        .split(';')
+                        .skip(1)
+                        .any(|p| p.trim() == SKETCH_PARAM);
                 if item.title.is_empty() {
                     item.title = if kind == Kind::Audio {
                         "Voice recording".into()
@@ -635,6 +687,7 @@ impl Library {
                 }
                 let mut item = Item::new(Kind::File, title, by, now, false);
                 item.mime = "image/png".into();
+                item.sketch = source == SKETCHES;
                 (item, bytes)
             }
         };
@@ -685,11 +738,11 @@ impl Library {
     }
 
     /// Draw a small picture of the saved file on this Mac, without reading the whole file into
-    /// the window. The index lock isn't held while macOS draws it.
+    /// the window. The index lock isn't held while macOS draws it. Someone else's image is
+    /// drawn without `requested`, within limits ([`Drawn`]); their PDF isn't.
     pub fn preview(&self, id: &str, requested: bool, give_up: &dyn Fn() -> bool) -> Option<String> {
         let (item, path) = self.stored(id).ok()?;
-        // An upload from the room must not make the host decode a file just by viewing the list.
-        if give_up() || item.kind != Kind::File || !(item.host_added || requested) {
+        if give_up() || item.kind != Kind::File {
             return None;
         }
         let ext = match item.mime.as_str() {
@@ -705,6 +758,12 @@ impl Library {
             "" | "application/octet-stream" => path.extension()?.to_str()?,
             _ => return None,
         };
+        let drawn = match (item.host_added, requested) {
+            (true, _) => Drawn::Own,
+            (false, true) => Drawn::Asked,
+            (false, false) if ext.eq_ignore_ascii_case("pdf") => return None,
+            (false, false) => Drawn::Unasked,
+        };
         let source = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -719,10 +778,10 @@ impl Library {
         } else {
             ext
         };
-        let preview = crate::capture::library_preview(source, ext, give_up)?;
+        let preview = crate::capture::library_preview(source, ext, drawn, give_up)?;
         // Undo retains a removed file, but a removed item should no longer have a preview.
         let (current, _) = self.stored(id).ok()?;
-        (current.file == item.file && (current.host_added || requested) && !give_up())
+        (current.file == item.file && (current.host_added || drawn != Drawn::Own) && !give_up())
             .then_some(preview)
     }
 
@@ -954,7 +1013,7 @@ impl Library {
     }
 
     /// Keep a copy of the file at `path` that message `msg` attached ([`attached_in`]), as a
-    /// file item titled with its name.
+    /// file item titled with its name. Refused for a message only the host sees.
     pub fn add_attachment(
         &self,
         events: &[crate::chat::Event],
@@ -965,6 +1024,9 @@ impl Library {
     ) -> io::Result<Item> {
         if !attached_in(events, msg, path) {
             return Err(invalid("That file isn't attached to this message."));
+        }
+        if crate::chat::stays_with_host(events, msg) {
+            return Err(invalid(PRIVATE));
         }
         let meta =
             fs::metadata(path).map_err(|_| invalid("That file isn't on this Mac any more."))?;
@@ -981,10 +1043,18 @@ impl Library {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let sketch = title
+            .strip_prefix("Sketch-")
+            .and_then(|t| t.strip_suffix(".png"))
+            .is_some_and(|id| ulid::Ulid::from_string(id).is_ok());
         self.add(
             NewItem {
                 kind: Some(Kind::File),
-                mime: mime_of(&title).into(),
+                mime: if sketch {
+                    format!("image/png; {SKETCH_PARAM}")
+                } else {
+                    mime_of(&title).into()
+                },
                 title,
                 data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
                 ..Default::default()
@@ -994,7 +1064,8 @@ impl Library {
         )
     }
 
-    /// Renames an item, and for a text item replaces its words; either can be left as it is.
+    /// Renames an item, sets its labels, and for a text item replaces its words; each can be left
+    /// as it is.
     /// The replaced words stay on disk for [`KEEP_REMOVED_MS`] so Undo can point back to them.
     pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
         self.edit_item(item, change, by, now, false, None)
@@ -1033,7 +1104,8 @@ impl Library {
         let (change, restore_file, op) = if let Some(UndoEdit { before, expected }) = undo {
             if before.title.is_some() != expected.title.is_some()
                 || before.file.is_some() != expected.file.is_some()
-                || (before.title.is_none() && before.file.is_none())
+                || before.labels.is_some() != expected.labels.is_some()
+                || (before.title.is_none() && before.file.is_none() && before.labels.is_none())
             {
                 return Err(invalid("That edit can't be undone."));
             }
@@ -1041,6 +1113,7 @@ impl Library {
                 Edit {
                     title: before.title,
                     text: None,
+                    labels: before.labels,
                     expected,
                 },
                 before.file,
@@ -1054,6 +1127,7 @@ impl Library {
             Some(t) => Some(clip(t.trim(), TITLE)),
             None => None,
         };
+        let labels = change.labels.map(clean_labels).transpose()?;
         if let Some(text) = &change.text {
             if text.trim().is_empty() {
                 return Err(invalid("A text item needs some words; remove it instead."));
@@ -1077,6 +1151,7 @@ impl Library {
             || expected
                 .file
                 .is_some_and(|f| before.file.as_ref() != Some(&f))
+            || expected.labels.is_some_and(|l| l != before.labels)
         {
             return Err(invalid(
                 "This item has changed. Open it again to see the latest version.",
@@ -1110,6 +1185,11 @@ impl Library {
             None
         };
         let mut next = before.clone();
+        // Agents never read the labels, so they don't change whose words the item holds.
+        next.host_added &= !from_room || (title.is_none() && words.is_none());
+        if let Some(labels) = labels {
+            next.labels = labels;
+        }
         if let Some((file, text)) = words {
             if let Some(file) = next.file.replace(file) {
                 index.replaced.push(Replaced {
@@ -1129,7 +1209,6 @@ impl Library {
             // only a typed title stays typed.
             next.titled &= op == "edit";
         }
-        next.host_added &= !from_room;
         index.items[at] = next.clone();
         if let Err(e) = self.write_change(index, now, by, op, &before) {
             if wrote_file {
@@ -1187,6 +1266,9 @@ impl Library {
         let mut line = serde_json::json!({ "at": at, "by": by, "op": op, "item": before.id, "title": before.title });
         if let Some(f) = &before.file {
             line["file"] = f.as_str().into();
+        }
+        if !before.labels.is_empty() {
+            line["labels"] = before.labels.clone().into();
         }
         let mut log = fs::OpenOptions::new()
             .create(true)
@@ -1383,6 +1465,32 @@ fn first_line(s: &str) -> &str {
         .unwrap_or("")
 }
 
+/// Labels as they are kept: trimmed, and one of each name, case ignored.
+fn clean_labels(labels: Vec<String>) -> io::Result<Vec<String>> {
+    let mut kept: Vec<String> = Vec::new();
+    for label in &labels {
+        let label = label.trim();
+        if label.is_empty() || label.contains(',') || label.chars().any(char::is_control) {
+            return Err(invalid("A label needs a name, without a comma."));
+        }
+        if label.chars().count() > LABEL {
+            return Err(invalid(format!(
+                "A label takes {LABEL} characters at most."
+            )));
+        }
+        if !kept
+            .iter()
+            .any(|k| k.to_lowercase() == label.to_lowercase())
+        {
+            kept.push(label.into());
+        }
+    }
+    if kept.len() > LABELS {
+        return Err(invalid(format!("An item takes {LABELS} labels at most.")));
+    }
+    Ok(kept)
+}
+
 /// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`
 /// and `_`, starting with a letter or digit, so it is only ever shown as a label.
 fn is_card_id(id: &str) -> bool {
@@ -1480,6 +1588,11 @@ pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
     save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
 }
 
+/// Save `text` in `dir` as a Markdown file named after `title`.
+pub fn save_markdown(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "md")
+}
+
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) -> io::Result<()> {
@@ -1543,6 +1656,9 @@ fn file_name(title: &str) -> String {
 fn invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
+
+/// Why a message only the host sees isn't kept.
+const PRIVATE: &str = "Only you see this message, so it can't be kept in the Library.";
 
 /// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
 /// composer writes), in a message the host sent. Anyone else's message can name any path on the
@@ -2053,6 +2169,84 @@ mod tests {
         assert_eq!(plain.card, None);
         let raw = fs::read_to_string(dir.path().join("library/01PROJECT/items.json")).unwrap();
         assert_eq!(raw.matches("\"card\"").count(), 1);
+    }
+
+    #[test]
+    fn a_message_that_stays_with_the_host_is_never_kept() {
+        use crate::chat::{FromImessage, Threads, IMESSAGE_QUOTED};
+        let rig = crate::bridge::tests::Rig::with_status("{}");
+        let store = rig.bridge.store();
+        let p = rig.project("local", "chef", "/");
+        let pic = store.dir().join("shot.png");
+        fs::write(&pic, b"png bytes").unwrap();
+        let pic = pic.to_str().unwrap();
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "m1".into(),
+            sent: None,
+        };
+        let own = crate::chat::imessage_text(&from, "Book the clinic");
+        let files = format!("Thanks\n\nAttached:\n- {pic}");
+        let sent = |id: &str, text: &str| serde_json::json!({"type": "sent", "id": id, "at": 1, "to": p.id, "label": "sous", "text": text});
+        let reply = |id: &str| {
+            serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"),
+                "seq": null, "is_final": true, "text": "Booked."})
+        };
+        let peer = |name: &str| serde_json::json!({"name": name, "project": p.id});
+        let note = |id: &str, about: &str| {
+            serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
+                "to": peer("you"), "text": "It waits.", "reply_to": about})
+        };
+        let events = [
+            sent("own", &own),
+            reply("own"),
+            sent(
+                "quoting",
+                &format!("{IMESSAGE_QUOTED} Private. -->\n{files}"),
+            ),
+            reply("quoting"),
+            note("about-own", "own"),
+            sent("plain", &files),
+            reply("plain"),
+            note("about-plain", "plain"),
+        ]
+        .map(|e| format!("{e}\n"));
+        let file = store.dir().join("threads").join(format!("{}.jsonl", p.id));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, events.concat()).unwrap();
+        let threads = Threads::new(store.dir());
+        let read = threads.load(&p.id).unwrap();
+        assert_eq!(read.len(), events.len());
+
+        let keep = |message: Option<&str>| {
+            // The words the window sends no longer hold the mark.
+            let words = NewItem {
+                kind: Some(Kind::Text),
+                text: Some("Thanks".into()),
+                ..Default::default()
+            };
+            Library::add_here(store, &threads, &p.id, message, words, "AD", 5)
+                .map_err(|e| e.to_string())
+        };
+        let said = "Only you see this message, so it can't be kept in the Library.";
+        for id in ["own", "own#0", "quoting", "quoting#0", "about-own"] {
+            assert_eq!(keep(Some(id)).err().as_deref(), Some(said), "{id}");
+        }
+        let l = Library::of(store.dir(), &p.id).unwrap();
+        let attach = |id: &str| l.add_attachment(&read, id, pic, "AD", 6);
+        assert_eq!(attach("quoting").unwrap_err().to_string(), said);
+        assert!(l.list().unwrap().is_empty());
+
+        // Any other row, its file, and what didn't come from the chat.
+        for id in [Some("plain"), Some("plain#0"), Some("about-plain"), None] {
+            assert!(keep(id).is_ok(), "{id:?}");
+        }
+        attach("plain").unwrap();
+        // A thread that can't be read may hold a private one.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(keep(Some("plain")).is_err());
+        assert!(keep(None).is_ok());
     }
 
     fn bo() -> RoomAdder {
@@ -2702,12 +2896,12 @@ mod tests {
         .unwrap();
         let undo = UndoEdit {
             before: EditVersion {
-                title: None,
                 file: note.file.clone(),
+                ..Default::default()
             },
             expected: EditVersion {
-                title: None,
                 file: edited.file,
+                ..Default::default()
             },
         };
         let back = l.undo_edit(&note.id, undo.clone(), "Ana", 4, true).unwrap();
@@ -2721,7 +2915,7 @@ mod tests {
             title: Some("Old draft".into()),
             expected: EditVersion {
                 title: Some("Meeting".into()),
-                file: None,
+                ..EditVersion::default()
             },
             ..Edit::default()
         };
@@ -3130,6 +3324,89 @@ mod tests {
             .unwrap();
         assert!(l.preview(&item.id, false, &|| false).is_none());
         assert!(l.preview(&item.id, true, &|| false).is_some());
+
+        // Called an image, it is still a PDF.
+        let disguised = add_room_image(&l, "image/png", &pdf);
+        assert!(l.preview(&disguised.id, false, &|| false).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn add_room_image(l: &Library, mime: &str, bytes: &[u8]) -> Item {
+        l.add_from_room(
+            NewItem {
+                kind: Some(Kind::File),
+                title: "picture".into(),
+                mime: mime.into(),
+                data: Some(b64(bytes)),
+                ..Default::default()
+            },
+            "Sam",
+            1,
+        )
+        .unwrap()
+    }
+
+    /// A `side` x `side` one-bit BMP, all black.
+    #[cfg(target_os = "macos")]
+    fn black_bmp(side: u32) -> Vec<u8> {
+        let row = side.div_ceil(32) * 4;
+        let header: [u32; 15] = [
+            62 + row * side,
+            0,
+            62,
+            40,
+            side,
+            side,
+            1 | 1 << 16,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xffffff,
+        ];
+        let mut bmp = b"BM".to_vec();
+        bmp.extend(header.iter().flat_map(|n| n.to_le_bytes()));
+        bmp.resize((62 + row * side) as usize, 0);
+        bmp
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_draws_a_room_image_unasked_up_to_a_pixel_limit() {
+        let (dir, l) = lib();
+        let bmp = black_bmp(1000);
+        let image = add_room_image(&l, "image/bmp", &bmp);
+        let drawn = l.preview(&image.id, false, &|| false).expect("a picture");
+        assert!(drawn.starts_with("data:image/png;base64,"));
+
+        // Every kind the Library draws works inside the sandbox.
+        let source = dir.path().join("source.bmp");
+        fs::write(&source, &bmp).unwrap();
+        for kind in ["png", "jpeg", "gif", "tiff", "heic", "avif"] {
+            let made = dir.path().join(format!("made.{kind}"));
+            let ran = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", kind])
+                .args([&source, Path::new("--out"), &made])
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{kind}");
+            let bytes = fs::read(&made).unwrap();
+            let image = add_room_image(&l, &format!("image/{kind}"), &bytes);
+            assert!(l.preview(&image.id, false, &|| false).is_some(), "{kind}");
+        }
+
+        let webp = base64::engine::general_purpose::STANDARD
+            .decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+            .unwrap();
+        let image = add_room_image(&l, "image/webp", &webp);
+        assert!(l.preview(&image.id, false, &|| false).is_some(), "webp");
+
+        let vast = add_room_image(&l, "image/bmp", &black_bmp(8001));
+        assert!(l.preview(&vast.id, false, &|| false).is_none());
+        assert!(l.preview(&vast.id, true, &|| false).is_some());
     }
 
     #[test]
@@ -3157,7 +3434,7 @@ mod tests {
                     text: Some("different text".into()),
                     expected: EditVersion {
                         file: pasted.file.clone(),
-                        title: None,
+                        ..EditVersion::default()
                     },
                     ..Edit::default()
                 },
@@ -3361,5 +3638,115 @@ mod tests {
         assert!(!lib("01EMPTY").exists());
         assert!(lib("01OTHER").join("notes.md").exists());
         assert!(held(store, "../library").is_err());
+    }
+
+    fn label(labels: &[&str], expected: &[&str]) -> Edit {
+        let list = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect());
+        Edit {
+            labels: list(labels),
+            expected: EditVersion {
+                labels: list(expected),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn labels_are_kept_once_each_and_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Library::of(dir.path(), "p").unwrap();
+        let note = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("notes".into()),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        assert!(note.labels.is_empty());
+        let on = l
+            .edit(&note.id, label(&[" Launch ", "launch", "Q1"], &[]), "AD", 2)
+            .unwrap();
+        assert_eq!(on.labels, ["Launch", "Q1"]);
+        assert_eq!(
+            (&on.title, on.file.as_ref()),
+            (&note.title, note.file.as_ref())
+        );
+        // Someone who hasn't seen those labels can't write over them.
+        let stale = l
+            .edit(&note.id, label(&["Mine"], &[]), "AD", 3)
+            .unwrap_err();
+        assert!(stale.to_string().contains("has changed"), "{stale}");
+        let long = "x".repeat(LABEL + 1);
+        for bad in ["", " ", "a, b", "a\nb", long.as_str()] {
+            let e = l.edit(&note.id, label(&[bad], &["Launch", "Q1"]), "AD", 3);
+            assert!(e.is_err(), "{bad:?}");
+        }
+        let many: Vec<String> = (0..=LABELS).map(|n| n.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(l
+            .edit(&note.id, label(&many, &["Launch", "Q1"]), "AD", 3)
+            .is_err());
+        let undo = UndoEdit {
+            before: label(&[], &[]).expected,
+            expected: label(&[], &["Launch", "Q1"]).expected,
+        };
+        let back = l.undo_edit(&note.id, undo, "AD", 4, false).unwrap();
+        assert_eq!(back, note);
+        let log = fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        assert!(log
+            .lines()
+            .last()
+            .unwrap()
+            .contains(r#""labels":["Launch","Q1"]"#));
+    }
+
+    #[test]
+    fn an_older_host_gets_no_field_it_would_refuse() {
+        let ask = crate::library_room::Ask::Edit {
+            item: "x".into(),
+            title: Some("T".into()),
+            words: false,
+            labels: None,
+            expected: EditVersion::default(),
+        };
+        let sent = serde_json::to_string(&ask).unwrap();
+        assert!(!sent.contains("labels"), "{sent}");
+    }
+
+    #[test]
+    fn a_sketch_is_marked_however_it_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Library::of(dir.path(), "p").unwrap();
+        let add = |mime: &str| {
+            let new = NewItem {
+                kind: Some(Kind::File),
+                title: "Feedback.png".into(),
+                mime: mime.into(),
+                data: Some("aGk=".into()),
+                ..Default::default()
+            };
+            l.add(new, "AD", 1).unwrap()
+        };
+        let sketch = add("image/png; yoke=sketch");
+        assert_eq!((sketch.sketch, sketch.mime.as_str()), (true, "image/png"));
+        assert!(!add("image/png").sketch);
+        assert!(!add("text/html; yoke=sketch").sketch);
+
+        // One kept from the message it was attached to, by the name Yoke gave it there.
+        let name = format!("Sketch-{}.png", crate::store::new_id());
+        for (name, sketch) in [(name.as_str(), true), ("Sketch-of-mine.png", false)] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"png").unwrap();
+            let path = path.to_str().unwrap();
+            let body = format!("look\n\nAttached:\n- {path}");
+            let events = [sent("m1", &body, crate::chat::Role::Host)];
+            let item = l.add_attachment(&events, "m1", path, "AD", 2).unwrap();
+            assert_eq!((item.sketch, item.mime.as_str()), (sketch, "image/png"));
+        }
     }
 }

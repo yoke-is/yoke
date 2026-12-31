@@ -23,7 +23,7 @@ async function setup(over = {}, fail = false, guest = false) {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
+  await vi.waitFor(() => expect(el.querySelector(".drawer .arci-rows")).not.toBeNull());
   return { el, call, tell, start: () => el.querySelector<HTMLButtonElement>("button.start-task")! };
 }
 

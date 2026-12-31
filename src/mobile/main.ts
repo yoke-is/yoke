@@ -11,13 +11,18 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
-import { shellView, type ShellState } from "./shell";
+import { createChat } from "./chat";
+import { createDemo } from "./demo";
+import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
-import { afterLink, afterState, afterWait, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
-import type { Link, Tab } from "./shellLogic";
+import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
+import { createNameAsk } from "./nameAsk";
+import { emptyState, type Link, type Tab } from "./shellLogic";
+import { phoneVoice } from "./voice";
+import "../theme.css";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
@@ -38,14 +43,88 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
+
+const names = createNameAsk({
+  needed: () => invoke<string | null>("name_needed"),
+  save: (account, name) => invoke<string>("save_name", { account, name }),
+  kept: (account, name) => {
+    if (state.account?.kind !== "signed_in" || state.account.person.sub !== account) return;
+    state.account = { kind: "signed_in", person: { ...state.account.person, name } };
+    render();
+  },
+});
+
+/** Who is signed in with their projects on screen; null while that isn't so. */
+function atProjects(): string | null {
+  if (state.tab !== "projects" || state.pending || state.scanning || state.account?.kind !== "signed_in") return null;
+  return emptyState("projects", state.link, state.control) ? null : state.account.person.sub;
+}
 
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
+  if (demo) return;
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  const project = state.control?.projects?.find((p) => p.id === openProject);
+  // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
+  if (!project || !canStop(state.link)) openProject = null;
+  if (project && openProject && !state.scanning) {
+    chat.update({
+      project,
+      events: state.control?.threads[project.id] ?? [],
+      link: state.link,
+      stop: { button: stopButtons(state, { stop }, "ask"), bar: stopBar(state, { stop }) },
+    });
+    // Put on the page once: taking it off and back would close the keyboard.
+    if (root.firstElementChild !== chat.el) {
+      root.replaceChildren(chat.el);
+      chat.shown();
+    }
+    // The name question would cover the chat and take its keyboard: it waits for the list.
+    names.see(null);
+    return;
+  }
+  if (root.firstElementChild === chat.el) chat.left();
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
+  names.see(atProjects());
+}
+
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(() => {
+    demo = null;
+    state.tab = "projects";
+    render();
+    // What coming back to the app does, which the demo held off.
+    invoke("link_wake").catch(() => {});
+  });
+  document.getElementById("app")!.replaceChildren(demo);
+}
+
+/** The project whose chat is open. */
+let openProject: string | null = null;
+const chat = createChat({
+  send: (project, text) => invoke<string>("send_message", { project, text }),
+  withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
+  read: (id) => invoke<CommandState | null>("command_state", { id }),
+  voice: phoneVoice,
+  back: () => {
+    openProject = null;
+    render();
+  },
+});
+
+function open(project: string) {
+  openProject = project;
+  render();
 }
 
 function go(tab: Tab) {
+  if (tab !== "projects") names.leave();
   state.tab = tab;
   render();
 }
@@ -98,6 +177,7 @@ async function unpair() {
     state.pairError = null;
     // The core drops a stop queued for the Mac this phone just left.
     state.stop = { kind: "idle" };
+    chat.forget();
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -109,6 +189,7 @@ async function unpair() {
 async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   if (state.pending) return;
   accountTurn++;
+  names.forget();
   state.pending = cmd;
   state.accountError = null;
   render();
@@ -179,6 +260,7 @@ function moveStop(next: Stop) {
 
 listen<{ id: string; state: CommandState }>("control-command", (e) => {
   moveStop(afterState(state.stop, e.payload.id, e.payload.state));
+  chat.command(e.payload.id, e.payload.state);
   render();
 }).catch(() => {});
 
@@ -201,6 +283,7 @@ followLink({
     void notifications.update(l);
     render();
     refreshStop();
+    chat.refresh();
   },
 }).catch(() => {});
 // What the Mac has said: the core keeps all of it, so a late page misses nothing.
@@ -214,10 +297,22 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") return chat.left();
+  if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
+  chat.refresh();
+});
+// The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
+const seen = window.visualViewport;
+seen?.addEventListener("resize", () => {
+  const covered = window.innerHeight - seen.height > 100;
+  document.documentElement.classList.toggle("keyboard", covered);
+  if (covered) document.documentElement.style.setProperty("--seen", `${seen.height}px`);
+  else document.documentElement.style.removeProperty("--seen");
+  // iOS scrolls the page to the text box itself, which would push the header off the top.
+  window.scrollTo(0, 0);
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(

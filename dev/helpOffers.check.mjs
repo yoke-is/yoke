@@ -1,6 +1,7 @@
 // Headless check: Help's greeting lists what to try. With no piece behind an offer it shows only the chat
 // box line; once the DM, ticket and logs pieces are ready, each bullet gets its button, and pressing
 // one opens that piece in the project on screen with the box's first words, sending nothing to the chat.
+// Then, as Yoke for Mac starts, the greeting's own Copy Logs button opens the Copy logs dialog, in light and dark.
 //   python3 scripts/check-ui.py -- node dev/helpOffers.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -16,6 +17,9 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
   await page.evaluate(async () => {
     const app = await import('/src/app.ts');
+    // Yoke for Mac provides every piece at start: take them back to see the greeting without them.
+    const help = await import('/src/help.ts');
+    for (const key of ['dm', 'ticket', 'logs']) help.provideHelpOffer(key, null);
     app.setMode({ kind: 'view' });
     app.setView('chat');
     await (await import('/src/chat.ts')).startHelp(app.selectedProject());
@@ -51,6 +55,31 @@ try {
   await page.setViewportSize({ width: 720, height: 860 });
   await msg.screenshot({ path: `${out}/help-offers-3-narrow${tag}.png` });
   assert.deepEqual(errors, []);
+
+  for (const colorScheme of ['light', 'dark']) {
+    const real = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, colorScheme });
+    const failed = [];
+    real.on('pageerror', (e) => failed.push(e.message));
+    await real.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none`);
+    await real.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+    assert.equal(await real.evaluate(() => document.documentElement.dataset.theme), colorScheme);
+    await real.getByRole('button', { name: 'Help', exact: true }).click();
+    const greeting = real.locator('.help-offers').last();
+    const copyLogs = greeting.getByRole('button', { name: 'Copy Logs' });
+    await copyLogs.waitFor();
+    assert.deepEqual(await greeting.locator('button').allInnerTexts(), ['Send DM', 'Create ticket', 'Copy Logs']);
+    await real.screenshot({ path: `${out}/help-offers-4-real-${colorScheme}${tag}.png` });
+    await copyLogs.focus();
+    await real.keyboard.press('Enter');
+    const dialog = real.getByRole('dialog', { name: 'Copy logs' });
+    await dialog.getByRole('status').filter({ hasText: 'This is what Copy logs puts on your clipboard.' }).waitFor();
+    await real.screenshot({ path: `${out}/help-offers-5-dialog-${colorScheme}${tag}.png` });
+    await real.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await copyLogs.evaluate((el) => el === document.activeElement), true, 'focus goes back to Copy Logs');
+    assert.deepEqual(failed, []);
+    await real.close();
+  }
   console.log('ok', { out, opened });
 } finally {
   await browser.close();
