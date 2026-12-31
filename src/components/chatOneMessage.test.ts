@@ -63,9 +63,9 @@ it("makes one message again for a reaction, with 3,000 events drawn", () => {
   keepTurns.check = false;
   const turns = 1500;
   const c = chatOf(null, ...Array.from({ length: turns }, (_, i) => [asked(`t${i}`, i * 2, `Question ${i}`), answer(`t${i}`, i * 2 + 1, `Answer ${i} from @AD`)]).flat());
-  for (let press = 0; press < 20; press++) {
-    [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))?.click();
-  }
+  // Each press shows 100 more. Drawn once after them all: a draw between presses costs as much as all it shows.
+  const earlier = [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))!;
+  for (let press = 0; press < turns / 100; press++) earlier.click();
   const { el } = c.draw();
   expect(el.querySelectorAll(".msg.me")).toHaveLength(turns);
   const other = c.msg("t9", el);
@@ -269,6 +269,69 @@ it("names a Library item once the list is read", async () => {
   expect(pill()).toBe("Library item");
   list([{ id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", kind: "text", title: "Harbour lamp notes", added_at: 1, added_by: "Sam", size: 4 }]);
   await vi.waitFor(() => expect(pill()).toBe("Harbour lamp notes"));
+});
+
+const ULID = "01ARZ3NDEKTSV4RRFFQ69G5FA";
+const shelf = [
+  { id: `${ULID}1`, kind: "file", title: "Harbour.png", mime: "image/png", size: 9, file: "1.png", host_added: true },
+  { id: `${ULID}2`, kind: "file", title: "Walkthrough.mp4", mime: "video/mp4", size: 9, file: "2.mp4" },
+  { id: `${ULID}3`, kind: "audio", title: "Standup recording", mime: "audio/wav", size: 9, file: "3.wav" },
+  { id: `${ULID}4`, kind: "text", title: "Lamp notes", mime: "text/plain", size: 9, file: "4.txt" },
+  { id: `${ULID}5`, kind: "url", title: "example.com", mime: "", size: 0, url: "https://example.com" },
+].map((i) => ({ excerpt: "", added_at: 1, added_by: "Sam", ...i }));
+/** Has the project's Library read afresh, as `list` answers. */
+async function libraryOf(list: () => unknown) {
+  (await import("./libraryView")).forgetLibrary("p");
+  answers.library_list = list;
+}
+const cardsIn = (el: Element) => [...el.querySelectorAll<HTMLElement>(".bubble .lib-tile")];
+
+it.each(shelf)("shows a sent $title as a card that opens it, and leaves the words as sent", async ({ id, title }) => {
+  await libraryOf(() => shelf);
+  const text = `Look at lib-${id} and lib-${id}, not \`lib-${ULID}9\``;
+  const c = chatOf(null, asked("a", 1, text), asked("b", 2, `lib-${id} `));
+  await vi.waitFor(() => expect(cardsIn(c.msg("a")).map((x) => x.querySelector(".lib-tile-name")!.textContent)).toEqual([title]));
+  expect(c.msg("a").querySelector(".bubble")!.textContent).toContain(`Look at ${title} and ${title}, not lib-${ULID}9`);
+  // A message of the item alone is its card, with no pill saying it again.
+  expect([cardsIn(c.msg("b")).length, c.msg("b").querySelectorAll(".lib-pill").length]).toEqual([1, 0]);
+  const { writeText } = navigator.clipboard;
+  const copied = vi.fn(async () => {});
+  navigator.clipboard.writeText = copied;
+  c.msg("a").querySelector<HTMLElement>('[aria-label="Copy message"]')!.click();
+  await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(text));
+  navigator.clipboard.writeText = writeText;
+  cardsIn(c.msg("b"))[0].click();
+  expect(app.setView).toHaveBeenLastCalledWith("library");
+  const { libraryView, leaveLibrary } = await import("./libraryView");
+  expect(libraryView(project as never).querySelector<HTMLElement>(".lib-focus")?.dataset.item).toBe(id);
+  leaveLibrary();
+});
+
+it.each([["removed", "Not in this Library", "SPAN"], ["refused", "Couldn't read the Library", "BUTTON"]])("says so on the card of an item that was %s, without its name", async (how, says, tag) => {
+  await libraryOf(() => shelf);
+  const c = chatOf(null, asked("a", 1, `lib-${shelf[0].id}`));
+  await vi.waitFor(() => expect(cardsIn(c.msg("a"))[0].textContent).toContain("Harbour.png"));
+  await libraryOf(() => { if (how === "refused") throw { kind: "failed", message: "Not let in" }; return []; });
+  await vi.waitFor(() => expect(cardsIn(c.msg("a"))[0].textContent).toBe(`${says}Library item`));
+  expect(cardsIn(c.msg("a"))[0].tagName).toBe(tag);
+  expect(c.msg("a").outerHTML).not.toContain("Harbour");
+});
+
+it("keeps a card's picture when its message is made again, reading it once", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  await libraryOf(() => shelf);
+  answers.library_preview = vi.fn(() => pixel);
+  const c = chatOf(null, asked("a", 1, `lib-${shelf[0].id}`));
+  const src = () => cardsIn(c.msg("a"))[0].querySelector("img")?.getAttribute("src");
+  await vi.waitFor(() => expect(src()).toBe(pixel));
+  const card = cardsIn(c.msg("a"))[0];
+  app.state.projects = [{ ...project, name: "Renamed" }];
+  // Made again with its picture from the start, it comes out the same, so the card on screen stays.
+  const { el, made } = c.draw();
+  expect(made).toBe(1);
+  expect(cardsIn(el)[0] === card).toBe(true);
+  expect(answers.library_preview).toHaveBeenCalledTimes(1);
 });
 
 it("gives a memory's pill its words once a later read of the list has it", async () => {

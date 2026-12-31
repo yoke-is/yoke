@@ -4,7 +4,7 @@ import type { SparkleEnv } from "./sparkle";
 import { catalogId, setUpMoments, type Setup } from "./sparkleMoments";
 import { ClerkUnavailable, verifiedAddresses, verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
-import { creditAccount, markSignupSpent, StartLimited } from "./creditAccount";
+import { creditAccount, markSignupSpent, noVerifiedEmail, StartLimited } from "./creditAccount";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -647,7 +647,7 @@ export async function credits(request: Request, env: CreditEnv): Promise<Respons
     account = await creditAccount(env, token);
   } catch (e) {
     if (e instanceof StartLimited) return respond({ error: "rate_limited" }, 429);
-    return respond({ error: "credits_unavailable" }, 503);
+    return noVerifiedEmail(e) ?? respond({ error: "credits_unavailable" }, 503);
   }
   return respond(await account.account(before === null ? undefined : Number(before)));
 }
