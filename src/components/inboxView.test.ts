@@ -1059,21 +1059,6 @@ it("lists support tickets with news, opens one's page in the browser and lets it
   }
 });
 
-it("says how long a task labelled needs-you has been blocked, on its row", async () => {
-  const { noteBlockStarts } = await import("../blockedFor");
-  needs.ids = ["t-1"];
-  const row = async () => {
-    const section = (await import("./inboxView")).inboxView().querySelector("[aria-label='Tasks that need you']");
-    return section?.querySelector(".inbox-ago")?.textContent;
-  };
-  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": Date.now() - 17.5 * 3_600_000 } });
-  expect(await row()).toBe("Blocked for 17 h");
-  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": null } });
-  expect(await row()).toBe("Blocked, start time not known");
-  noteBlockStarts("p", null);
-  needs.ids = [];
-});
-
 /** This Mac also joined Lena's project, as Ana. */
 async function joinLenas(events: ChatEvent[], more: object = {}) {
   const { onTestFinished } = await import("vitest");
@@ -1176,4 +1161,19 @@ it("lists nothing from a joined project this person is shut out of, or a message
   chat.threads.set("r", rocket);
   state.joined = [{ ...state.joined![0], removed: true }];
   expect([listed(), mentionCounts().get("r")]).toEqual([0, undefined]);
+});
+
+it("says how long a task labelled needs-you has been blocked, on its row", async () => {
+  const { noteBlockStarts } = await import("../blockedFor");
+  needs.ids = ["t-1"];
+  const row = async () => {
+    const section = (await import("./inboxView")).inboxView().querySelector("[aria-label='Tasks that need you']");
+    return section?.querySelector(".inbox-ago")?.textContent;
+  };
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": Date.now() - 17.5 * 3_600_000 } });
+  expect(await row()).toBe("Blocked for 17 h");
+  noteBlockStarts("p", { version: "v", blocked_since: { "t-1": null } });
+  expect(await row()).toBe("Blocked, start time not known");
+  noteBlockStarts("p", null);
+  needs.ids = [];
 });
