@@ -1,6 +1,6 @@
 // Which thread is open beside the chat, and which ones were read.
 
-let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
+let open: { project: string; root: string; /** The reply to bring into view. */ show?: string; /** Put the keyboard in it. */ focus?: boolean } | null = null;
 
 export const openThread = (project: string) => (open?.project === project ? open : null);
 export function setThread(project: string, root: string, show?: string) {
@@ -41,6 +41,22 @@ export function pickThreads(change: Partial<ThreadsPick>) {
   try {
     localStorage.setItem(PICK, JSON.stringify(pick));
   } catch { /* Kept for this session only. */ }
+}
+
+const pinKey = (project: string) => `yoke.threads-pinned.${project}`;
+/** The threads the person pinned, by their first message, the newest pin first. Read each time, so
+ *  another window's pins count. */
+export function pinnedThreads(project: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(pinKey(project)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
+  } catch { return []; }
+}
+export function pinThread(project: string, root: string, on: boolean) {
+  const rest = pinnedThreads(project).filter((id) => id !== root);
+  try {
+    localStorage.setItem(pinKey(project), JSON.stringify((on ? [root, ...rest] : rest).slice(0, 500)));
+  } catch { /* No storage: the button stays as it was. */ }
 }
 
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds

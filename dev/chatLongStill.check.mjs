@@ -124,14 +124,24 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW, STARVE) {
     return cut;
   };
   let was = null;
-  const frame = () => {
+  /** Look twice in each frame: as it starts, before the app moves anything, and as it is about to be
+   *  drawn, since a size observer is told of what it was just given after everything the app does as
+   *  the frame starts. With the first look alone, the app's move would show only in the next frame,
+   *  mixed with what the reader scrolled meanwhile if the page then froze. With the second alone, a
+   *  move made after it and undone as the next frame starts would never show. */
+  const watch = () => requestAnimationFrame(() => {
+    look('start');
+    const drawn = new ResizeObserver(() => { drawn.disconnect(); look('frame'); watch(); });
+    drawn.observe(thread());
+  });
+  const look = (when) => {
     const t = thread();
     const at = places(t);
     const scrollTop = top.get.call(t);
     for (const m of t.querySelectorAll('.message-image.missing')) unshown.add(m.closest('[data-msg]')?.dataset.msg);
-    noted('frame', scrollTop);
+    noted(when, scrollTop);
     if (was) {
-      frames++;
+      if (when === 'frame') frames++;
       const reader = appMoved - (scrollTop - was.scrollTop);
       scrolled += reader;
       const strayed = (key) => {
@@ -158,7 +168,6 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW, STARVE) {
     if (scrollTop <= 0 || scrollTop >= t.scrollHeight - t.clientHeight - 1) clamped++;
     appMoved = 0;
     was = { at, scrollTop };
-    requestAnimationFrame(frame);
   };
 
   let app;
@@ -187,7 +196,7 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW, STARVE) {
     },
     /** Watch every frame from here on. */
     start: () => {
-      setTimeout(() => requestAnimationFrame(frame), 500);
+      setTimeout(watch, 500);
       return document.visibilityState;
     },
     /** Everything a busy project sends, one kind after another, until `stop`. */
@@ -245,6 +254,16 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW, STARVE) {
       next();
     },
     stop: () => { window.check.stopped = true; },
+    /** A jump as short as one can be: made after the last look before a frame is drawn, and undone
+     *  as the next one starts. */
+    jump: () => requestAnimationFrame(() => {
+      const last = new ResizeObserver(() => {
+        last.disconnect();
+        thread().scrollBy({ top: 20, behavior: 'instant' });
+        requestAnimationFrame(() => thread().scrollBy({ top: -20, behavior: 'instant' }));
+      });
+      last.observe(thread());
+    }),
     /** So far: how far the reader scrolled, what the app's corrections left over, how many there were, the frames,
      *  and the fewest answers or pictures that landed on one side of the reader. */
     sums: () => JSON.stringify({ scrolled, left, grew: grewAbove, frames, lands: Math.min(...['answer', 'picture'].flatMap((k) => [above[k] ?? 0, (arrived[k] ?? 0) - (above[k] ?? 0)])) }),
@@ -392,6 +411,13 @@ try {
   assert.equal(r.clamped, 0, 'the reader never came to an end of the chat, where a glide stops');
   assert.deepEqual(r.blind, [], 'every frame had a message to follow');
   assert.ok(!r.missing.length && Object.keys(r.arrived).length === 9, `every kind arrived and was drawn (not ${r.missing.join(', ')})`);
+  await page.js('void check.jump()');
+  let caught = [];
+  for (let tries = 0; tries < 25 && caught.length < 2; tries++) {
+    await sleep(200);
+    caught = JSON.parse(await page.js('check.result()')).strays.map((s) => s.px);
+  }
+  assert.deepEqual(caught, [-20, 20], 'a jump that lasts one frame is caught');
 } finally {
   page.close();
 }
