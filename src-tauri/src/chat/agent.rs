@@ -2642,6 +2642,11 @@ mod tests {
         assert!(one("@Dragon Lee look").is_err());
         crate::agents::set_alias(store, &source.id, "cx-1", "Dragon Lee").unwrap();
         assert_eq!(one("@Dragon Lee look").unwrap(), "cx-1");
+        // One whose own name it is keeps it from the person, so its first word is read as before.
+        crate::agents::set_alias(store, &source.id, "cx-1", "Pebble").unwrap();
+        assert!(one("@Dragon Lee look").is_err());
+        crate::session_members::connect(&rig.bridge, &source, "Dragon-Lee", "Ana").unwrap();
+        assert_eq!(one("@Dragon Lee look").unwrap(), "Dragon");
     }
 
     #[test]

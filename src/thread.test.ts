@@ -194,6 +194,15 @@ describe("routes", () => {
     ]);
   });
 
+  it("reads its @names from the words it is given, whose blanked out person leads to no Plow alias or agent", () => {
+    const bots = { aliases: { dragon: "cht_x" }, plow_home: null };
+    const text = "@Dragon Lee and @AP, look";
+    const words = text.replace("@Dragon Lee", (name) => "\0".repeat(name.length));
+    expect(routes(text, yoke, all, bots, () => [], undefined, undefined, words).map((t) => "label" in t ? t.label : t.kind)).toEqual(["AP"]);
+    expect(route(text, yoke, all, bots, [{ name: "dragon", label: "Dragon" }], words)).toMatchObject({ kind: "kitchen", label: "AP" });
+    expect(route(text, yoke, all, bots)).toMatchObject({ kind: "bot" });
+  });
+
   it("types a Plow bot as the only target, so no send mixes it with an agent", () => {
     const bots = { aliases: { grok: "cht_x" }, plow_home: null };
     const bot = routes("@grok ask @dragon", yoke, all, bots, cooks);
