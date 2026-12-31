@@ -610,7 +610,7 @@ export const SCENES = {
     alt: 'A task’s panel, with a picker for who it’s assigned to',
     query: 'relay=up',
     steps: [
-      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .arci-row-label' },
+      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .arci-r' },
       { text: 'Type a name to pick someone, or choose Invite people to add someone new.', at: '.drawer .task-assignee .assignee-pick' },
     ],
     run: async ({ page }) => {

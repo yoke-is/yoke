@@ -27,16 +27,22 @@ async function setup(over = {}, fail = false, guest = false) {
   return { el, call, tell, start: () => el.querySelector<HTMLButtonElement>("button.start-task")! };
 }
 
-it("Start now is greyed while nobody is Responsible, and says to pick someone", async () => {
+it("Start now is greyed while nobody is Responsible, and only its tooltip says to pick someone", async () => {
   const { start, call, tell, el } = await setup();
   expect(start().textContent).toBe("Start now");
   expect(start().disabled).toBe(true);
   expect(start().title).toBe("Pick who is Responsible to start it.");
-  expect(el.querySelector(".drawer .start-why")?.textContent).toBe(" Pick who is Responsible to start it.");
+  expect(el.querySelector(".drawer .arci-rows")?.textContent).not.toContain("to start it");
   start().click();
   await new Promise((r) => setTimeout(r, 0));
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   expect(tell).not.toHaveBeenCalled();
+});
+
+it("tells an invited person beside Start now why they can't press it", async () => {
+  const { el, start } = await setup({}, false, true);
+  expect(start().disabled).toBe(true);
+  expect(el.querySelector(".drawer .start-why")?.textContent).toBe(` ${start().title}`);
 });
 
 it("Start now turns on once someone is Responsible, and moves the task to In progress", async () => {

@@ -793,7 +793,8 @@ class Board {
   /** The open card's ARCI rows are put away, to leave the chat more room. */
   private arciClosed = false;
 
-  /** The four ARCI rows of `b`'s panel, each with its letter: who is Accountable, who is
+  /** The four ARCI rows of `b`'s panel, each with its letter, whose tooltip says the role, and the
+   *  role's word for screen readers alone: who is Accountable, who is
    *  Responsible, whom to Consult and whom to Inform. A row the window can't show (a guest's board
    *  holds no Consult or Inform lists) is left out. */
   private peopleRows(b: Bead, byId: ReadonlyMap<string, Bead>, worker?: Worker): HTMLElement {
@@ -803,8 +804,8 @@ class Board {
         h("span", { class: `arci arci-${l}`, title: ARCI_HELP[letter], "aria-hidden": "true" }, letter),
         // A label names the box only while there is one; otherwise it labels the row's people.
         key && value.some((v) => v instanceof HTMLElement && v.querySelector(`input[id="${CSS.escape(key)}"]`))
-          ? h("label", { for: key, class: "arci-row-label", id: `${field}-label:${b.id}` }, label)
-          : h("span", { class: "arci-row-label", id: `${field}-label:${b.id}` }, label),
+          ? h("label", { for: key, class: "arci-row-label visually-hidden", id: `${field}-label:${b.id}` }, label)
+          : h("span", { class: "arci-row-label visually-hidden", id: `${field}-label:${b.id}` }, label),
         h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value));
     };
     const toggle = h("button", { type: "button", class: "arci-toggle", "aria-expanded": String(!this.arciClosed), "data-focus-key": "arci-toggle" }, "ARCI");
@@ -2922,7 +2923,7 @@ class Board {
 
   private startAvailability(b: Bead, folded = false): HTMLElement | null {
     if (this.room || b.assignee || b.issue_type === "epic" || b.status === "closed" || this.onCards.get(b.id)?.length) return null;
-    // Start now says the first itself while the rows show.
+    // Start now's tooltip says the first while the rows show.
     const why = [folded && !this.server ? NOBODY_RESPONSIBLE : null, this.startReason()].filter(Boolean).join(" ");
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
@@ -2951,7 +2952,8 @@ class Board {
   }
 
   /** Start now moves a task to In progress. A task can't go In progress until someone is
-   *  Responsible for it, so until then the button is greyed and says why. */
+   *  Responsible for it, so until then the button is greyed and its tooltip says why. An invited
+   *  person, who can't change that, reads why beside it. */
   private startRow(b: Bead): Node {
     const why = this.room ? callOwner("Only the project owner can start this task.") : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
@@ -2974,7 +2976,7 @@ class Board {
         this.render();
       }
     });
-    return h("span", { class: "start-now" }, start, why ? h("span", { class: "muted start-why" }, ` ${why}`) : null);
+    return h("span", { class: "start-now" }, start, this.room ? h("span", { class: "muted start-why" }, ` ${why}`) : null);
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
