@@ -4504,6 +4504,19 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_in_the_chat_never_reaches_the_phone() {
+        let sent =
+            phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\n(ok)");
+        assert_eq!(
+            sent,
+            format!(
+                "It printed:\n\u{1b}[31m{}\u{1b}[0m\n(ok)",
+                crate::secrets::MARKER
+            )
+        );
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());

@@ -11,7 +11,7 @@ const product = (o: Partial<Product> = {}): Product => ({
   id: "p1.docs", project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "private", can_switch: true,
   state: "live", description: null, built_by: "Wren Ito", deployed_at: 1_797_000_000, ...o,
 });
-const ada: ProductLink = { id: "a".repeat(32), used: new Date(2026, 11, 16, 9).getTime(), name: "Ada" };
+const ada: ProductLink = { id: "a".repeat(32), used: new Date(new Date().getFullYear(), 11, 16, 9).getTime(), name: "Ada" };
 const sam: ProductLink = { id: "b".repeat(32), used: null, name: "Sam" };
 const URL_ = "https://relay.example.test/preview/ydp-p1#link=the-secret";
 
