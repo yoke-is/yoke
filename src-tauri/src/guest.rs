@@ -1472,6 +1472,9 @@ impl GuestRoom {
                 }
                 OwnerAsk::Cancel { .. } => "Only an Admin or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Admin can change the project's jobs.",
+                OwnerAsk::ProjectLinks
+                | OwnerAsk::LinkProject { .. }
+                | OwnerAsk::UnlinkProject { .. } => "Only an Admin can link projects.",
                 OwnerAsk::Hire { .. } => "Only an Admin can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
                     "Only an Admin can bring their own agents."
@@ -5043,6 +5046,33 @@ impl Guest {
             }
             _ => Err(OTHER_ANSWER.into()),
         }
+    }
+
+    /// The links of joined project `room` after this Owner's `ask` (list, make one, remove one),
+    /// done by the host's app. Whoever isn't an Owner let in gets only that it is off, without
+    /// asking. `hosting`: this Mac has projects of its own.
+    pub fn project_links(
+        &self,
+        room: &str,
+        ask: OwnerAsk,
+        hosting: bool,
+    ) -> Result<serde_json::Value, String> {
+        let may = |r: &mut GuestRoom| {
+            r.j.access == crate::room::RoomRole::Owner && !r.j.removed && r.let_in().is_ok()
+        };
+        if matches!(ask, OwnerAsk::ProjectLinks) && !self.with(room, may).unwrap_or(false) {
+            return Ok(serde_json::json!({ "on": false }));
+        }
+        let Answer::ProjectLinks(mut view) = self.ask_host(room, ask, ASK_WAIT)? else {
+            return Err(OTHER_ANSWER.into());
+        };
+        // Said from what this Mac knows by itself, so it tells nothing of the host's projects.
+        let host = self.with(room, |r| r.j.host.clone())?;
+        let others = self.each(|r| r.j.host.clone());
+        if view["on"] == true && (hosting || others.iter().any(|h| h.is_some() && *h != host)) {
+            view["left_out"] = "elsewhere".into();
+        }
+        Ok(view)
     }
 
     /// Join public channel `channel`, or leave it (the undo), done by the host's app for this
@@ -12716,6 +12746,93 @@ pub(crate) mod tests {
         let (id, _) = ask_with(&mut h, &mut g, &relay, offer("probe"), &mut seq, &sous);
         assert!(!g.is_held(&id) && h.room.held.is_empty() && h.owner_agents().is_empty());
         assert_ne!(g.answer(&id), Some(Ok(Answer::AgentJoined("probe".into()))));
+    }
+
+    #[test]
+    fn a_joined_projects_links_come_from_the_owners_app_and_only_an_admin_asks() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut room) = pair(d.path());
+        room.j.admitted = true;
+        room.j.host = Some("dana".into());
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
+        g.connect(room);
+        // The owner's app answers the ask that is waiting with `ack`.
+        let answered = |ask: OwnerAsk, hosting, ack: &dyn Fn(&Asking) -> Ack| {
+            std::thread::scope(|s| {
+                let asked = s.spawn(|| g.project_links(&id, ask, hosting));
+                wait_for("the ask", 10, || {
+                    g.with(&id, |r| {
+                        let Some((id, ack)) = r.asks.first().map(|a| (a.id.clone(), ack(a))) else {
+                            return false;
+                        };
+                        r.answer_ask(&id, ack);
+                        true
+                    })
+                    .unwrap()
+                });
+                asked.join().unwrap()
+            })
+        };
+        g.with(&id, |r| r.j.access = Owner).unwrap();
+        for ask in [
+            OwnerAsk::ProjectLinks,
+            OwnerAsk::LinkProject { source: "B".into() },
+            OwnerAsk::UnlinkProject { id: "lnk_1".into() },
+        ] {
+            // An older one reads the ask as a message it can't parse.
+            let old = |_: &Asking| Ack::Refused {
+                error: format!("{NOT_A_MESSAGE}: unknown field `ask`"),
+            };
+            assert_eq!(answered(ask, false, &old), Err(HOST_TOO_OLD.into()));
+        }
+        let mut other = pair(&d.path().join("other")).1;
+        (other.j.room, other.j.relay) = ("other".into(), "http://127.0.0.1:9".into());
+        g.connect(other);
+        let away = Some("elsewhere");
+        for (hosting, owner, left_out) in [
+            (false, "dana", None),
+            (true, "dana", away),
+            (false, "bo", away),
+        ] {
+            g.with("other", |r| r.j.host = Some(owner.into())).unwrap();
+            let view = serde_json::json!({ "on": true, "left_out": null });
+            let answer = serde_json::to_vec(&Answer::ProjectLinks(view)).unwrap();
+            let links = |a: &Asking| Ack::Answered {
+                reply: a.reply.seal(
+                    Sender::Host,
+                    crate::room::ANSWER,
+                    &h.room.room,
+                    &a.id,
+                    &answer,
+                ),
+            };
+            let view = answered(OwnerAsk::ProjectLinks, hosting, &links).unwrap();
+            assert_eq!(
+                view,
+                serde_json::json!({ "on": true, "left_out": left_out })
+            );
+        }
+        let off = Ok(serde_json::json!({ "on": false }));
+        for role in [Lead, Collaborator, Viewer] {
+            g.with(&id, |r| r.j.access = role).unwrap();
+            assert_eq!(g.project_links(&id, OwnerAsk::ProjectLinks, true), off);
+            let source = "B".into();
+            let refused = g.project_links(&id, OwnerAsk::LinkProject { source }, true);
+            assert_eq!(refused, Err("Only an Admin can link projects.".into()));
+        }
+        // An Admin still waiting to be let in.
+        g.with(&id, |r| (r.j.access, r.j.admitted) = (Owner, false))
+            .unwrap();
+        assert_eq!(g.project_links(&id, OwnerAsk::ProjectLinks, true), off);
+        assert_eq!(
+            g.with(&id, |r| r.asks.len()),
+            Ok(0),
+            "none of those was sent"
+        );
+        crate::stop::Halt::halt(&g);
     }
 
     #[test]

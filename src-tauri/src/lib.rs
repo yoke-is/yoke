@@ -464,7 +464,6 @@ const HOST_ONLY: &[&str] = &[
     "phone_unpair",
     "point_claude_md",
     "progress_pictures",
-    "project_link_remove",
     "project_links_set",
     "reading_answer",
     "reading_retry",
@@ -787,6 +786,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_tickets_mine",
     // Each checks that this Mac hosts the project: a joined one shows no links, and can't be linked.
     "project_link_add",
+    "project_link_remove",
     "project_links",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
@@ -10601,21 +10601,39 @@ async fn change_links(
     blocking(&b, move |b| {
         let links = project_links::ProjectLinks::new(b);
         change(&links, &project, &b.host_author().name)
-            .and_then(|_| links.view(&project, joined))
+            .and_then(|_| links.view(&project, "", joined))
             .map_err(|r| BridgeError::from(r).into())
     })
     .await
 }
 
-/// `project`'s links to this Mac's other projects, and who may share its data that way.
+/// `change_links` in a project this Mac joined: its Owner's app answers `ask`.
+async fn ask_links(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    ask: room::OwnerAsk,
+) -> R<serde_json::Value> {
+    if !project_links::on() {
+        return Err(BridgeError::from(project_links::Refused::Off).into());
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let own = b.store().load_projects().ok().flatten();
+        from_room(g.project_links(&project, ask, own.is_some_and(|p| !p.is_empty())))
+    })
+    .await
+}
+
+/// `project`'s links to its Owner's other projects, and who may share its data that way.
 #[tauri::command]
 async fn project_links(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     project: String,
 ) -> R<serde_json::Value> {
-    if !g.hosts(&project) {
-        return Ok(serde_json::json!({ "on": false }));
+    if !g.hosts(&project) && project_links::on() {
+        return ask_links(b, g, project, room::OwnerAsk::ProjectLinks).await;
     }
     change_links(b, g, project, |_, _, _| Ok(())).await
 }
@@ -10631,7 +10649,7 @@ async fn project_links_set(
     change_links(b, g, project, move |l, p, by| l.set(p, &share_data, by)).await
 }
 
-/// Let `project`'s agents read `source`.
+/// Let `project`'s agents read `source`, which the same Mac runs.
 #[tauri::command]
 async fn project_link_add(
     b: State<'_, Bridge>,
@@ -10639,8 +10657,8 @@ async fn project_link_add(
     project: String,
     source: String,
 ) -> R<serde_json::Value> {
-    if !g.hosts(&project) || !g.hosts(&source) {
-        return Err(BridgeError::from(project_links::Refused::No).into());
+    if !g.hosts(&project) {
+        return ask_links(b, g, project, room::OwnerAsk::LinkProject { source }).await;
     }
     change_links(b, g, project, move |l, p, by| l.add(p, &source, "", by)).await
 }
@@ -10653,6 +10671,9 @@ async fn project_link_remove(
     project: String,
     id: String,
 ) -> R<serde_json::Value> {
+    if !g.hosts(&project) {
+        return ask_links(b, g, project, room::OwnerAsk::UnlinkProject { id }).await;
+    }
     change_links(b, g, project, move |l, p, by| l.remove(p, &id, by)).await
 }
 
@@ -16871,6 +16892,17 @@ mod tests {
                 super::mode_refusal(Mode::Host, cmd, || false).is_none(),
                 "{cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn an_admin_may_ask_about_a_joined_projects_links_but_never_set_who_shares_it() {
+        use crate::guest::Mode::{Guest, Host};
+        for mode in [Guest, Host] {
+            for cmd in ["project_links", "project_link_add", "project_link_remove"] {
+                assert!(super::mode_refusal(mode, cmd, || true).is_none(), "{cmd}");
+            }
+            assert!(super::mode_refusal(mode, "project_links_set", || true).is_some());
         }
     }
 
