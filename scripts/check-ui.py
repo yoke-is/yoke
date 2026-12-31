@@ -298,7 +298,7 @@ def compare(repo, command, base, **options):
 
 
 # Playwright's own errors open with the call, as in "locator.click: Timeout 30000ms exceeded.", and name no error.
-ERROR_LINE = re.compile(r"(?:(?:Uncaught )?[\w.]*(?:Error|Exception)(?: \[\w+\])?:|(?:locator|page|frame|browser|elementHandle|keyboard|mouse|expect)\w*\.\w+: |FAIL|✗|✘|×|not ok)")
+ERROR_LINE = re.compile(r"(?:(?:Uncaught )?[\w.]*(?:Error|Exception)(?: \[\w+\])?:|(?:locator|page|frame|browser|elementHandle|jsHandle|cdpSession|keyboard|mouse|expect)\w*\.\w+: |FAIL|✗|✘|×|not ok)")
 # What Node prints below a stack: the error's other properties, and its version.
 ERROR_DUMP = re.compile(r"[{}\[\]]|\w+: (?:['\"\[{\d]|undefined|null|true|false)|Node\.js v")
 
@@ -307,8 +307,13 @@ def first_error(log):
     """The first line of a run's output that opens like an error, else its last line."""
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in log.read_text(errors="replace").splitlines()]
     lines = [line for line in lines if line]
+    at = next((i for i, line in enumerate(lines) if ERROR_LINE.match(line)), None)
+    if at is not None:
+        # A Playwright timeout reads the same whatever it waited for; its call log says what that was.
+        waited = next((line for line in lines[at + 1:at + 4] if line.startswith("- waiting for ")), "") if lines[at + 1:at + 2] == ["Call log:"] else ""
+        return f"{lines[at]} {waited}".strip()[:300]
     said = [line for line in lines if not ERROR_DUMP.match(line)] or lines
-    return next((line for line in said if ERROR_LINE.match(line)), said[-1] if said else "it printed nothing")[:300]
+    return said[-1][:300] if said else "it printed nothing"
 
 
 def compare_both(repo, command, base, **options):

@@ -678,8 +678,10 @@ server.serve_forever()
         for name, code, wants in (
                 ("two errors", "import os, sys\nprint('ready')\nprint('AssertionError [ERR_ASSERTION]: no ' + os.environ['SHOT_TAG'], file=sys.stderr)\nprint('    at x')\nsys.exit(1)",
                  ("AssertionError [ERR_ASSERTION]: no after", "AssertionError [ERR_ASSERTION]: no before")),
-                ("Playwright's, which name no error", "import os, sys\nprint('file:///x.mjs:3\\n  await b.click();\\n  ^\\n\\nlocator.click: Timeout 300ms exceeded on ' + os.environ['SHOT_TAG'] + '\\nCall log:\\n  - waiting\\n\\n    at x.mjs:3 {\\n  name: \\'TimeoutError\\'\\n}\\n\\nNode.js v24.1.0')\nsys.exit(1)",
-                 ("locator.click: Timeout 300ms exceeded on after", "locator.click: Timeout 300ms exceeded on before")),
+                ("Playwright's, which name no error", "import os, sys\nprint('file:///x.mjs:3\\n  await b.click();\\n  ^\\n\\nlocator.click: Timeout 300ms exceeded.\\nCall log:\\n  - waiting for the ' + os.environ['SHOT_TAG'] + ' button\\n\\n    at x.mjs:3 {\\n  name: \\'TimeoutError\\'\\n}\\n\\nNode.js v24.1.0')\nsys.exit(1)",
+                 ("locator.click: Timeout 300ms exceeded. - waiting for the after button", "locator.click: Timeout 300ms exceeded. - waiting for the before button")),
+                ("a number or a name first", "import os, sys\nprint('Error: 3 rows cut off' if os.environ['SHOT_TAG'] == 'after' else 'KeyError: ' + repr('name'))\nprint('    at x')\nsys.exit(1)",
+                 ("Error: 3 rows cut off", "KeyError: 'name'")),
                 ("no line that opens like one", "import sys\nprint('\\x1b[31mstopped early\\x1b[0m\\n{\\n  code: 5\\n}\\nNode.js v24.1.0')\nsys.exit(1)", ("stopped early", "stopped early")),
                 ("nothing printed", "raise SystemExit(1)", ("it printed nothing", "it printed nothing"))):
             with self.subTest(name), tempfile.TemporaryDirectory() as logs:
