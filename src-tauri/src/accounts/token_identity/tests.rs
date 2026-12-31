@@ -2,6 +2,7 @@ use super::*;
 use crate::account_launch::{launcher_of, set_kitchen_account};
 use serde_json::json;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Yoke's folder, kitchen's folder, and account `work` with a token, hired on in `kitchen.json`.
@@ -33,6 +34,21 @@ impl Rig {
         let dir = self.d.path().join(name);
         write_json(&dir.join(".claude.json"), &json!({ "oauthAccount": who })).unwrap();
         dir
+    }
+
+    /// Change what `accounts.json` holds, as another Yoke would.
+    fn change_saved(&self, to: impl FnOnce(&mut Accounts)) {
+        let mut a = load(&self.s).unwrap();
+        to(&mut a);
+        write_json(&self.s.dir().join(FILE), &a).unwrap();
+    }
+
+    /// Put `text` in `kitchen.json`, and give what it held.
+    fn swap_file(&self, text: &[u8]) -> Vec<u8> {
+        let path = self.root.join("kitchen.json");
+        let held = std::fs::read(&path).unwrap();
+        std::fs::write(path, text).unwrap();
+        held
     }
 
     /// Write the entry as hiring an agent does.
@@ -67,12 +83,11 @@ impl Rig {
         self.identity()
     }
 
-    /// Whether kitchen's folder now refuses a save, which it never does to root.
-    fn lock_kitchen(&self, locked: bool) -> bool {
+    /// Have kitchen's folder refuse every save, or take them again.
+    fn lock_kitchen(&self, locked: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if locked { 0o500 } else { 0o700 };
         std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(mode)).unwrap();
-        std::fs::write(self.root.join("probe"), "").is_err()
     }
 }
 
@@ -134,9 +149,7 @@ fn a_renewal_killed_at_any_point_never_leaves_the_old_identity_on_a_new_token() 
     // Killed between recording that a renewal starts and telling kitchen.
     let r = Rig::new();
     let old = r.identity();
-    let mut a = load(&r.s).unwrap();
-    a.sign_ins.get_mut("work").unwrap().renewing = Some("next".into());
-    write_json(&r.s.dir().join(FILE), &a).unwrap();
+    r.change_saved(|a| a.sign_ins.get_mut("work").unwrap().renewing = Some("next".into()));
     identify_tokens(&r.s, &r.root);
     assert_eq!(r.identity(), "yoke:work:next:being renewed");
 
@@ -180,20 +193,13 @@ fn a_token_that_wasnt_saved_gets_its_old_identity_back_only_when_the_old_token_i
         assert!(r.identity().ends_with(":being renewed"));
     }
 
-    // Kitchen's file can't be written, so nothing is saved in the Keychain.
+    // Kitchen's file can't be used, so nothing is saved in the Keychain.
     let r = Rig::new();
     let old = r.identity();
-    if !r.lock_kitchen(true) {
-        eprintln!("skipped: root can write a read-only folder");
-        return;
-    }
-    let mut asked = false;
-    let done = r.renew_with(who, || {
-        asked = true;
-        Ok(())
-    });
-    r.lock_kitchen(false);
-    assert!(done.is_err() && !asked);
+    let held = r.swap_file(b"{ typo");
+    let said = r.renew_with(who, || panic!("saved")).unwrap_err();
+    assert!(said.to_string().contains("Check that it is valid JSON"));
+    r.swap_file(&held);
     identify_tokens(&r.s, &r.root);
     assert_eq!(r.identity(), old);
 }
@@ -201,33 +207,19 @@ fn a_token_that_wasnt_saved_gets_its_old_identity_back_only_when_the_old_token_i
 #[test]
 fn a_start_gives_only_yokes_own_token_entries_an_identity() {
     let r = Rig::new();
-    let folder = r.signed_in("home", json!({"emailAddress": "sam@zqxv.com"}));
     let work = find(&r.s, "work").unwrap();
-    let mut a = load(&r.s).unwrap();
     // As an older Yoke leaves them: no record, and entries with no identity.
-    a.sign_ins.clear();
-    a.accounts.push(Account {
-        id: "home".into(),
-        dir: folder.to_str().unwrap().into(),
-        keychain: false,
-        ..work.clone()
-    });
-    write_json(&r.s.dir().join(FILE), &a).unwrap();
+    r.change_saved(|a| a.sign_ins.clear());
     let mut was = r.file();
     was["accounts"]["work"] = json!({"launcher": launcher_of(&r.s, &work), "extra": 1});
-    was["accounts"]["home"] = json!({"launcher": ["/usr/bin/env", "home"]});
     was["accounts"]["mine"] = json!({"launcher": ["/me/run"], "identity": "me"});
     was["cooks"] = json!({"codex": {}});
     write_json(&r.root.join("kitchen.json"), &was).unwrap();
 
     identify_tokens(&r.s, &r.root);
     let first = r.identity();
-    let mut now = r.file();
-    now["accounts"]["work"]
-        .as_object_mut()
-        .unwrap()
-        .remove("identity");
-    assert_eq!(now, was);
+    was["accounts"]["work"]["identity"] = json!(first);
+    assert_eq!(r.file(), was);
     // Yoke's id and a number, and nothing that says who or signs in.
     let number = first.strip_prefix("yoke:work:").unwrap();
     assert!(number.len() == 26 && number.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -235,16 +227,6 @@ fn a_start_gives_only_yokes_own_token_entries_an_identity() {
     assert_eq!(r.identity(), first);
     // Its folder still names who made the never-renewed token.
     assert_eq!(r.renew(json!({"emailAddress": "sam@zqxv.com"})), first);
-
-    // An older Yoke renewed it since, and dropped the record: that number never comes back.
-    let mut a = load(&r.s).unwrap();
-    a.sign_ins.clear();
-    write_json(&r.s.dir().join(FILE), &a).unwrap();
-    log_token(&r.s, "work", "Work", "renew token");
-    identify_tokens(&r.s, &r.root);
-    let second = r.identity();
-    assert_ne!(second, first);
-    assert_ne!(r.renew(json!({"emailAddress": "sam@zqxv.com"})), second);
 
     // A person's own entry in place of Yoke's stays theirs.
     let mut v = r.file();
@@ -258,12 +240,13 @@ fn a_start_gives_only_yokes_own_token_entries_an_identity() {
 fn moving_between_folder_and_token_adds_and_drops_the_identity_and_removing_forgets_who() {
     let r = Rig::new();
     let folder = r.signed_in("home", json!({"emailAddress": "sam@zqxv.com"}));
-    let mut a = load(&r.s).unwrap();
-    let acc = a.accounts.iter_mut().find(|x| x.id == "work").unwrap();
-    (acc.keychain, acc.dir) = (false, folder.to_str().unwrap().into());
-    a.sign_ins.clear();
-    write_json(&r.s.dir().join(FILE), &a).unwrap();
+    r.change_saved(|a| {
+        let acc = a.accounts.iter_mut().find(|x| x.id == "work").unwrap();
+        (acc.keychain, acc.dir) = (false, folder.to_str().unwrap().into());
+        a.sign_ins.clear();
+    });
     r.hire();
+    identify_tokens(&r.s, &r.root);
     let entry = || r.file()["accounts"]["work"].clone();
     assert!(entry().get("identity").is_none());
 
@@ -273,14 +256,15 @@ fn moving_between_folder_and_token_adds_and_drops_the_identity_and_removing_forg
     use_token_in(&r.s, "work", &r.root).unwrap();
     let on = r.identity();
     assert!(!on.contains("being"));
-    assert_eq!(r.renew(who), on);
+    assert_eq!(r.renew(who.clone()), on);
     rename(&r.s, "work", "New name").unwrap();
     r.hire();
     assert_eq!(r.identity(), on);
     stop_token_in(&r.s, "work", &r.root, |_| {}, |_| {}).unwrap();
     assert!(entry().get("identity").is_none());
 
-    remove_in(&r.s, "work", &r.root, |_| {}).unwrap();
+    // Even while its token is being renewed.
+    let _ = r.renew_with(who, || remove_in(&r.s, "work", &r.root, |_| {}));
     let left = std::fs::read_to_string(r.s.dir().join(FILE)).unwrap();
     assert!(!left.contains("sam@zqxv.com"), "{left}");
 }
@@ -322,4 +306,91 @@ fn a_damaged_accounts_file_is_named_without_quoting_what_is_in_it() {
     // The sign-in panel and Yoke's log show this error as it is.
     let said = r.renew_with(json!({}), || panic!("saved")).unwrap_err();
     assert_eq!(said.to_string(), "accounts.json can't be read");
+}
+
+#[test]
+fn an_entry_left_on_a_token_is_marked_though_its_account_is_back_on_its_folder() {
+    let r = Rig::new();
+    let old = r.identity();
+    r.change_saved(|a| a.accounts.last_mut().unwrap().keeps_folder = true);
+    let held = r.swap_file(b"{ typo");
+    stop_token_in(&r.s, "work", &r.root, |_| {}, |_| {}).unwrap();
+    // No token is saved while the file can't say what its entry runs on.
+    let kim = json!({"emailAddress": "kim@zqxv.com"});
+    let _ = r.renew_with(kim.clone(), || panic!("saved"));
+    r.swap_file(&held);
+    assert_eq!(r.identity(), old);
+    assert_ne!(r.renew(kim), old);
+}
+
+#[test]
+fn a_renewal_isnt_forgotten_when_an_older_yoke_made_it_or_drops_the_record_of_one_cut_off() {
+    for older in [true, false] {
+        let r = Rig::new();
+        if older {
+            log_token(&r.s, "work", "Work", "renew token");
+        } else {
+            let cut_off = || r.renew_with(json!({}), || panic!("killed"));
+            let _ = catch_unwind(AssertUnwindSafe(cut_off));
+        }
+        r.change_saved(|a| a.sign_ins.clear());
+        identify_tokens(&r.s, &r.root);
+        let now = r.identity();
+        assert_ne!(r.renew(json!({"emailAddress": "sam@zqxv.com"})), now);
+    }
+}
+
+/// Random steps, some cut off, checked against whose token the stand-in Keychain really holds.
+#[test]
+fn no_order_of_steps_gives_two_logins_tokens_one_identity() {
+    for seed in 1..=60_u64 {
+        let (r, held, mut x) = (Rig::new(), Cell::new(Some(0)), seed);
+        // Every other account has a folder to go back to.
+        r.change_saved(|a| a.accounts.last_mut().unwrap().keeps_folder = seed % 2 == 0);
+        let mut pick = |n: u64| {
+            x = x.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            (x >> 33) % n
+        };
+        let (mut typo, mut whose) = (None, HashMap::new());
+        for step in 2..16 {
+            let (what, end, n) = (pick(12), pick(6), pick(3));
+            // Claude doesn't name the third login, so it is never known to be the same.
+            let login = if n == 2 { step } else { n };
+            let who = json!({"emailAddress": &["sam@zqxv.com", "kim@zqxv.com"].get(n as usize)});
+            let save = || {
+                if end > 1 {
+                    r.filed.set(step as i64);
+                    held.set(Some(login));
+                }
+                assert!(end != 1 && end != 3, "killed");
+                (end > 3).then_some(()).ok_or(io::ErrorKind::Other.into())
+            };
+            match what {
+                0..=5 => {
+                    let done = catch_unwind(AssertUnwindSafe(|| r.renew_with(who, save)));
+                    if end == 5 && done.is_ok_and(|saved| saved.is_ok()) {
+                        use_token_in(&r.s, "work", &r.root).unwrap();
+                    }
+                }
+                6 if typo.is_none() => r.hire(),
+                7 => {
+                    let gone = |_: &str| held.set(None);
+                    let _ = stop_token_in(&r.s, "work", &r.root, |_| {}, gone);
+                }
+                8 | 9 => {
+                    let was = r.swap_file(typo.as_deref().unwrap_or(b"{ typo"));
+                    typo = typo.xor(Some(was));
+                }
+                // An older Yoke saves the accounts, and then this one starts.
+                10 => r.change_saved(|a| a.sign_ins.clear()),
+                _ => identify_tokens(&r.s, &r.root),
+            }
+            if let (None, Some(login)) = (&typo, held.get()) {
+                let id = r.file()["accounts"]["work"]["identity"].to_string();
+                let settled = id != "null" && !id.contains("being");
+                let same = *whose.entry(id).or_insert(login) == login;
+                assert!(same || !settled, "walk {seed}, step {step}");
+            }
+        }
+    }
 }

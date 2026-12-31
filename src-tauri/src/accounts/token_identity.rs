@@ -71,29 +71,27 @@ fn renewed_before(store: &Store, id: &str) -> bool {
 }
 
 /// Record the sign-in behind a token account's token, if `a` has none.
-pub(super) fn record<'a>(store: &Store, a: &'a mut Accounts, acc: &Account) -> &'a mut TokenSignIn {
+fn record<'a>(store: &Store, a: &'a mut Accounts, acc: &Account) -> &'a mut TokenSignIn {
     a.sign_ins
         .entry(acc.id.clone())
         .or_insert_with(|| TokenSignIn::first(store, acc))
 }
 
-/// The `identity` for `acc`'s entry in `kitchen.json`; none for a login in a folder, which Claude
-/// names itself.
-pub fn token_identity(store: &Store, acc: &Account) -> io::Result<Option<String>> {
-    if !acc.keychain {
-        return Ok(None);
-    }
+/// The `identity` for `acc`'s entry in `kitchen.json` when that runs on its token. A login in a
+/// folder needs none: Claude names it itself.
+pub fn token_identity(store: &Store, acc: &Account) -> io::Result<String> {
     let _g = store.lock();
     let mut a = load(store)?;
     let recorded = a.sign_ins.contains_key(&acc.id);
     let identity = record(store, &mut a, acc).identity(&acc.id);
-    if !recorded {
+    // Not for an account removed meanwhile: who signed in goes with it.
+    if !recorded && a.accounts.iter().any(|x| x.id == acc.id) {
         write_json(&store.dir().join(FILE), &a)?;
     }
-    Ok(Some(identity))
+    Ok(identity)
 }
 
-/// Give every token account's entry in `kitchen.json` its identity: one from an older Yoke has
+/// Give every entry that runs on a token in `kitchen.json` its identity: one from an older Yoke has
 /// none, and a renewal cut off partway may not have reached it.
 pub fn identify_tokens(store: &Store, kitchen_root: &Path) {
     for acc in saved(store).unwrap_or_default() {
@@ -113,10 +111,19 @@ fn change(
     {
         let _g = store.lock();
         let mut a = load(store)?;
+        if !a.accounts.iter().any(|x| x.id == acc.id) {
+            return Err(io::ErrorKind::NotFound.into()); // removed meanwhile
+        }
         to(record(store, &mut a, acc));
         write_json(&store.dir().join(FILE), &a)?;
     }
-    set_kitchen_identity(store, kitchen_root, acc)
+    set_kitchen_identity(store, kitchen_root, acc).map_err(|e| {
+        io::Error::other(format!(
+            "Yoke couldn't update {}. Check that it is valid JSON and that you can change it, \
+             then try again. ({e})",
+            kitchen_root.join("kitchen.json").display()
+        ))
+    })
 }
 
 /// Save account `id`'s new token with `save`, from the sign-in Claude recorded in the folder
@@ -136,8 +143,13 @@ pub(crate) fn file_token(
         was = Some(s.clone());
         s.renewing = Some(new_id());
     });
+    // For `renewed_before`, should this be cut off and an older Yoke then drop the record.
+    if renewing.is_ok() && acc.keychain {
+        renewing = write_token_log(store, id, &acc.label, "renew token started");
+    }
     // The Keychain's own write can outlast a power cut that these, not yet on the disk, don't.
-    for file in [store.dir().join(FILE), kitchen_root.join("kitchen.json")] {
+    let ours = [FILE, TOKEN_LOG].map(|f| store.dir().join(f));
+    for file in ours.into_iter().chain([kitchen_root.join("kitchen.json")]) {
         if let (Ok(()), Ok(f)) = (&renewing, std::fs::File::open(file)) {
             renewing = f.sync_all();
         }

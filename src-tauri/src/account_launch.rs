@@ -334,34 +334,36 @@ pub fn set_kitchen_account(
     } else {
         json!({ "launcher": launcher })
     };
-    if let Some(identity) = crate::accounts::token_identity(store, acc)? {
-        want["identity"] = identity.into();
+    if acc.keychain {
+        want["identity"] = crate::accounts::token_identity(store, acc)?.into();
     }
     put_kitchen_account(root, &acc.id, want)
 }
 
-/// Bring the identity in token account `acc`'s entry up to date, if it has one that runs on the
-/// token, and leave the rest of the entry as it is.
+/// Bring the identity in `acc`'s entry up to date, if it has one that runs on the account's token,
+/// and leave the rest of the entry as it is. The entry can still run on the token when the saved
+/// account doesn't: Stop using token passes over a file it can't read.
 pub fn set_kitchen_identity(
     store: &Store,
     root: &Path,
     acc: &crate::accounts::Account,
 ) -> io::Result<()> {
     let _g = kitchen_json();
-    let Some(identity) = crate::accounts::token_identity(store, acc)? else {
-        return Ok(());
-    };
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_default();
     let entry = v.get_mut("accounts").and_then(|a| a.get_mut(&acc.id));
     let Some(entry) = entry.filter(|e| {
         let launcher = e["launcher"].as_array();
-        launcher.is_some_and(|l| l.iter().any(|arg| *arg == acc.id)) && e["identity"] != identity
+        launcher.is_some_and(|l| l.windows(2).any(|w| w[0] == SERVICE && w[1] == acc.id))
     }) else {
         return Ok(());
     };
-    entry["identity"] = identity.into();
-    write_private(&path, &v)
+    let identity = crate::accounts::token_identity(store, acc)?;
+    if entry["identity"] != identity {
+        entry["identity"] = identity.into();
+        write_private(&path, &v)?;
+    }
+    Ok(())
 }
 
 /// Set the account `id` in the global `kitchen.json`, which is private.

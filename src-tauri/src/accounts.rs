@@ -1224,9 +1224,6 @@ pub fn add_signed_in(
     };
     a.accounts.retain(|x| x.id != id);
     a.accounts.push(acc.clone());
-    if keychain {
-        token_identity::record(store, &mut a, &acc);
-    }
     write_json(&store.dir().join(FILE), &a)?;
     Ok(acc)
 }
@@ -1453,6 +1450,12 @@ pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
 }
 
 fn log_token(store: &Store, id: &str, label: &str, action: &str) {
+    if let Err(e) = write_token_log(store, id, label, action) {
+        eprintln!("accounts: logging token change for {id}: {e}");
+    }
+}
+
+fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let line = serde_json::json!({
@@ -1461,15 +1464,12 @@ fn log_token(store: &Store, id: &str, label: &str, action: &str) {
         "label": label,
         "action": action,
     });
-    let written = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(store.dir().join(TOKEN_LOG))
-        .and_then(|mut f| writeln!(f, "{line}"));
-    if let Err(e) = written {
-        eprintln!("accounts: logging token change for {id}: {e}");
-    }
+        .and_then(|mut f| writeln!(f, "{line}"))
 }
 
 /// Move the agents hired on `before` onto `after`'s launcher: kitchen's account entry, when it
