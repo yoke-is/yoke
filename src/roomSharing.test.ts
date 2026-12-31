@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { ROOM_QUOTA_MESSAGE } from "../relay/src/quota";
 import type { Project } from "./logic";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), state: { relayUp: true, projects: [] } }));
 vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
+const dialogs = vi.hoisted(() => ({ closeDialog: vi.fn() }));
+vi.mock("./components/dialogs", () => dialogs);
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 /** Runs what waits on the Sign in step, as signing in again does. */
@@ -1468,9 +1471,14 @@ describe("opening Share for a project that isn't shared yet", () => {
     const create = held<typeof openRoom>();
     answers.mockImplementation((cmd: string) => (cmd === "room_create" ? create.wait : Promise.resolve(null)));
     open(project("cannot-make"));
-    create.fail({ kind: "failed", message: "You've reached 50 shared projects." });
-    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("You've reached 50 shared projects."));
+    create.fail({ kind: "failed", message: ROOM_QUOTA_MESSAGE });
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain(ROOM_QUOTA_MESSAGE));
     expect(surface()).toEqual([[], true]);
+    const opened = vi.fn();
+    window.addEventListener("yoke:open-settings", opened, { once: true });
+    document.querySelector<HTMLElement>(".room-note .settings-link")!.click();
+    expect(opened.mock.calls.map(([e]) => e.detail)).toEqual(["Shared projects"]);
+    await vi.waitFor(() => expect(dialogs.closeDialog).toHaveBeenCalledOnce());
   });
 
   it("keeps the cards up while Retry makes the room, and opening Share again makes no second one", async () => {

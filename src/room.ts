@@ -28,6 +28,7 @@ import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
+import { withSettingsLinks } from "./settingsLink";
 import { spelled } from "./spelledName";
 import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
 
@@ -1090,6 +1091,10 @@ export function liveServerMoveKey(p: Project): "unread" | "none" | "movable" | "
   return moving.has(p.id) ? "moving" : confirmingMove.has(p.id) ? "confirming" : r.movable ? "movable" : "moved";
 }
 
+/** A note's words, a Settings section they name being a link that closes Share and opens it. */
+const inNote = (note: string) =>
+  withSettingsLinks(note, () => void import("./components/dialogs").then((d) => d.closeDialog()));
+
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
  *  the invite link opens on that canvas of that card. */
 export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
@@ -1132,7 +1137,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, ...inNote(note), " ", retryControl, " ", forget) : null);
   }
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
@@ -1237,7 +1242,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       );
     }),
     ...justAdded(r).map((a) => h("div", { class: "room-hire-added", role: "status" }, h("b", {}, `${nameOf(a.member)} → `), `Added ${a.name}.`)),
-    note ? h("div", { ...noteAttrs, class: "room-note share-note" }, note, " ", copyInvite, copyInvite && retryControl ? " · " : null, retryControl) : null,
+    note ? h("div", { ...noteAttrs, class: "room-note share-note" }, ...inNote(note), " ", copyInvite, copyInvite && retryControl ? " · " : null, retryControl) : null,
   );
   if (waiting) {
     root.setAttribute("aria-busy", "true");
