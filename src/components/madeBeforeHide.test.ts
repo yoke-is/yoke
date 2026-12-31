@@ -158,6 +158,34 @@ it("says what each row still shows when both kinds are listed", async () => {
   ]);
 });
 
+it("lists an audit log link whose earlier one may still open with Revoke alone", async () => {
+  // The Mac lists a link made again until the relay confirms the one it replaced is revoked.
+  held = [
+    { project: "p", target: { kind: "audit", id: "log" }, ids_shown: true },
+    { project: "p", target: { kind: "audit", id: "e1" }, ids_shown: true },
+  ];
+  madeBeforeBar();
+  await settle();
+  expect(madeBeforeBar()!.textContent).toContain("These 2 links were made again, but the ones they replaced may still open. Revoke each to close both.");
+  expect(rows()).toEqual([
+    "Garden: audit logthe link it replaced may still openRevoke",
+    "Garden: audit log entrythe link it replaced may still openRevoke",
+  ]);
+  expect(madeBeforeBar()!.getAttribute("aria-label")).toBe("Links to check");
+  held = [held[0], task];
+  forgetMadeBefore();
+  madeBeforeBar();
+  await settle();
+  expect(madeBeforeBar()!.querySelector(".made-before-head p")!.textContent).toBe("These 2 links may show more than you mean them to. Each row says why. Revoke any you no longer want open.");
+  expect(rows()).toEqual([
+    "Garden: audit logthe link it replaced may still openRevoke",
+    "Garden: task-mb1still shows its original textRevoke",
+  ]);
+  press(0);
+  await settle();
+  expect(call).toHaveBeenCalledWith("item_share_revoke", { id: "p", target: { kind: "audit", id: "log" } });
+});
+
 it("opens the message and presses its link button to make the link again", async () => {
   held = [shown];
   madeBeforeBar();
