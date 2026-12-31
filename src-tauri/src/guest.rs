@@ -9461,13 +9461,13 @@ pub(crate) mod tests {
         let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let (base, t) = http_once(
             403,
-            r#"{"error":"room_quota","message":"You've reached 50 shared projects. Stop sharing one you no longer use to share another."}"#,
+            r#"{"error":"room_quota","message":"You've reached 50 shared projects, the most one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place."}"#,
         );
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
         assert_eq!(
             err,
-            "You've reached 50 shared projects. Stop sharing one you no longer use to share another."
+            "You've reached 50 shared projects, the most one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place."
         );
         // A relay that gives no words still gets plain ones.
         let (base, t) = http_once(403, r#"{"error":"room_quota"}"#);

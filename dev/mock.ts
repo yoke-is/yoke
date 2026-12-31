@@ -344,6 +344,7 @@ import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { ROOM_QUOTA_MESSAGE } from "../relay/src/quota";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -3420,7 +3421,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_create": {
       if (params.get("quota") === "full")
-        throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
+        throw { kind: "failed", message: ROOM_QUOTA_MESSAGE };
       const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
