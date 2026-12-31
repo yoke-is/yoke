@@ -768,7 +768,7 @@ pub fn start(
         let mut before = Before::default();
         let mut last: Option<u64> = None;
         let mut off = forgotten();
-        let mut others = false;
+        let mut others = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
             if off != forgotten() {
@@ -778,11 +778,9 @@ pub fn start(
                 OLD_KITCHEN.store(false, Ordering::Relaxed);
                 continue;
             }
-            let ticked = bridge.config().commit_sessions_others;
-            if ticked && !others {
+            if newly_ticked(&mut others, bridge.config().commit_sessions_others) {
                 last = None;
             }
-            others = ticked;
             let now = now();
             // A clock set back doesn't put the next look off.
             let waits = last.is_some_and(|at| at <= now && now - at < EVERY);
@@ -804,6 +802,13 @@ pub fn start(
             }
         }
     });
+}
+
+/// Whether the other Macs were ticked since this was last asked, also when they were unticked and
+/// ticked again since. `before` is how often they had been unticked then, while they are ticked.
+fn newly_ticked(before: &mut Option<u64>, ticked: bool) -> bool {
+    let now = ticked.then(others_forgotten);
+    std::mem::replace(before, now) != now && ticked
 }
 
 /// Whether a look that begins now goes on: not once anything was stopped, even if it was resumed
