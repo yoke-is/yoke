@@ -39,13 +39,17 @@ file, live in the `release` environment. It never runs on pull requests.
 the Mac that built it, one `~/.yoke-release/symbols/BUILD_ID.zip` per program. They hold that Mac's
 folder paths, so never attach them to a release or a pull request, and back the folder up: another
 build of the same commit may not match. With PostHog's `hog` installed and `HOG_PERSONAL_API_KEY` and
-`HOG_PROJECT_ID` set, the script uploads them to PostHog too. To read an address in a crash log, take
+`HOG_PROJECT_ID` set, the script uploads them to PostHog too, once the release is finished: each gets up
+to ten minutes, and one that is slow or fails only warns. To read an address in a crash log, take
 the program's build id and load address from the log's list of binary images, then:
 
 ```sh
 unzip ~/.yoke-release/symbols/BUILD_ID.zip
 atos -arch arm64 -o yoke.dSYM/Contents/Resources/DWARF/yoke -l LOAD_ADDRESS ADDRESS
 ```
+
+For `yoked`, put `yoked` in both places. For `yoke-session`, put `yoke_session`: Cargo names its symbol
+file with an underscore.
 
 The Release workflow and your own `npx tauri build` leave the names in the app.
 
