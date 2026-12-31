@@ -651,6 +651,14 @@ export class Room extends DurableObject<RoomEnv> {
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
 
+  /** Account deletion of `user`, whose list holds a place for this project. "owner" when it is theirs
+   *  already, and their list says so before this answers: the deletion must count it. */
+  async endOfferTo(user: string): Promise<"ended" | "owner" | "none"> {
+    if (!this.exists() || this.meta("owner") !== user) return "none";
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).placeOwned(this.meta("room")!, this.meta("org")!);
+    return "owner";
+  }
+
   /** Account deletion of `user`, who joined this room: they are taken out as a removal takes someone
    *  out, and their name leaves the log's member events. What they wrote stays, as the project's
    *  record. Never its creator: their own rooms go by `closeItemShares`. Throws ClerkUnavailable. */
