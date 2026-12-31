@@ -119,7 +119,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
-   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed, or without a `ticket` nothing did. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -419,7 +419,7 @@ export function busyLeadLine(name: string, queued: number | null | undefined): s
 export const AUTO_RETRIES = 13;
 /** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
  *  src-tauri/src/chat.rs): no retry, and not a person asking. */
-const FROM_LIST = 0;
+export const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -986,6 +986,10 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 /** Internal markers can follow a review notice or sit between paragraphs. */
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
+
+/** Whether an agent's reply only says its message was room conversation. It has no words, so it never
+ *  shows and isn't counted. */
+export const onlyRoomMarker = (text: string): boolean => isRoomConversation(text) && !stripMarkers(text);
 
 const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
 const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };

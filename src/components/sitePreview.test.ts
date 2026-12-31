@@ -215,6 +215,7 @@ it("after a deploy, says what the next one sends from the fresh read, not the fi
     ? reads++ === 0
       ? { local: true, site: "public", without_worker: "wrangler.jsonc", live: null }
       : { local: true, site: "public", worker: "wrangler.jsonc", live: "https://ydp-4.yoke-is.workers.dev", access: "permissioned" }
+    : cmd === "worker_keys" ? []
     : { at: 1, project: "site-plan", action: "deploy", ok: true, url: "https://ydp-4.yoke-is.workers.dev" });
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());

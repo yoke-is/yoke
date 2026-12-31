@@ -563,6 +563,7 @@ fn confirmed_by(shared: &Shared, a: Agent, procs: &[tree::Proc]) -> Agent {
 /// its Stop isn't offered again for nothing.
 fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
     let mut s = shared.lock();
+    let now = s.agents.get(&a.id).map(|now| now.life.clone());
     let life = match (outcome, &a.life, ended) {
         (Outcome::Cancelled, _, true) => Life::Stopped,
         (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
@@ -572,15 +573,19 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
         // while something it started runs. A later Stop that ended everything stands.
         (Outcome::Cancelled, Life::Running, false)
         | (Outcome::AlreadyFinished, Life::Exited, false)
-            if s.agents
-                .get(&a.id)
-                .is_some_and(|now| now.life != Life::Stopped) =>
+            if now.as_ref().is_some_and(|now| *now != Life::Stopped) =>
         {
             Life::Running
+        }
+        // Still known by its tag alone, its row stays as it was: only the log says more.
+        (Outcome::Cancelled, Life::Unconfirmed, false) if now == Some(Life::Unconfirmed) => {
+            Life::Unconfirmed
         }
         _ => return,
     };
     let stopped = life == Life::Stopped;
+    // Said once, as the node itself can go on trying every second.
+    let unstopped = !ended && s.agents.mark_unstopped(&a.id);
     // The code its own process ended with may have been saved meanwhile.
     let code = s.agents.get(&a.id).and_then(|now| now.code);
     if let Err(e) = s.agents.set(&a.id, life, None, code) {
@@ -590,6 +595,9 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
         let _ = s.record(
             json!({"kind": "agent.stopped", "agent": a.id, "name": a.name, "project": a.project}),
         );
+    }
+    if unstopped {
+        let _ = s.record(json!({"kind": "agent.not_stopped", "agent": a.id, "name": a.name, "project": a.project, "why": contract::STILL_RUNNING}));
     }
 }
 
@@ -849,7 +857,13 @@ fn run_agent(
     std::thread::spawn(move || {
         let code = sp.child.wait().ok().and_then(|st| st.code());
         let mut s = sh.lock();
-        let _ = s.agents.set(&id2, Life::Exited, None, code);
+        // What a failed Stop left keeps the row's Stop, and global Stop, until nothing of it runs.
+        let life = if s.agents.left_by_stop(&id2) {
+            Life::Running
+        } else {
+            Life::Exited
+        };
+        let _ = s.agents.set(&id2, life, None, code);
         let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
     });
     (State::Done, id.to_string())

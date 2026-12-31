@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { dragCaptureOn } from "./drag/capturePreference";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }], status: new Map() } }));
@@ -390,6 +391,25 @@ describe("Settings: Integrations", () => {
       expect(el.textContent).toContain("Saved. Yoke won't report this Mac's token use.");
     } finally {
       el.remove();
+    }
+  });
+
+  it("turns drag to capture off and on, and shows the choice when opened again", async () => {
+    const box = (el: HTMLElement) => el.querySelector<HTMLInputElement>('input[name="drag_capture"]')!;
+    const el = await open(settings(false));
+    let again: HTMLElement | undefined;
+    try {
+      expect(box(el).checked).toBe(true);
+      box(el).click();
+      expect(dragCaptureOn()).toBe(false);
+      again = await open(settings(false));
+      expect(box(again).checked).toBe(false);
+      box(again).click();
+      expect(dragCaptureOn()).toBe(true);
+    } finally {
+      el.remove();
+      again?.remove();
+      store.delete("yoke.drag-capture");
     }
   });
 

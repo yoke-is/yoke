@@ -119,6 +119,34 @@ pub enum Down {
     Failed(String),
     /// It stays down with its agents saved: kitchen's own words.
     NotRunning(String),
+    /// A `newer` Kitchen than that Mac's saved or runs its agents, or an older one still runs them:
+    /// kitchen's own words.
+    Version { newer: bool, said: String },
+}
+
+/// Whether kitchen's words are an older supervisor's refusal, for which it has no code.
+pub fn supervisor_is_older(said: &str) -> bool {
+    said.contains("UNSUPPORTED: this kitchen's supervisor") && said.contains("runs an older build")
+        || said.contains("UNSUPPORTED: this kitchen doesn't know the request op")
+}
+
+/// `k`, which kitchen's words `said` call closed, when it may not be: they are the same for agents
+/// saved in a format it can't read. `kitchen ls` lists no closed kitchen, and gives the formats
+/// unless it is too old to. None for one with nothing saved.
+fn unread(b: &KitchenBridge, k: &KitchenRef, said: &str) -> Option<Down> {
+    let Ok(ls) = b.kitchen_call(&k.host, "", &["ls"]) else {
+        return Some(Down::NotRunning(said.into()));
+    };
+    let ls: serde_json::Value = serde_json::from_str(&ls).ok()?;
+    let id = last_id(b.store().dir(), k).unwrap_or_else(|| k.name.clone());
+    let mut listed = ls["kitchens"].as_array()?.iter();
+    let kitchen = listed.find(|x| x["id"] == *id || x["name"] == *id)?;
+    let Some(reads) = ls["formats"]["state"].as_u64() else {
+        return Some(Down::NotRunning(said.into()));
+    };
+    let saved = kitchen["state_format"].as_u64()?;
+    let said = format!("{said} (saved in format {saved}; this Kitchen reads up to {reads})");
+    (saved > reads).then_some(Down::Version { newer: true, said })
 }
 
 /// `Some(true)` when `e` says the kitchen is down with its agents saved (`open --resume`),
@@ -368,8 +396,14 @@ pub fn on_down(
     let held = stop.is_stopped() || stop.suspended(k);
     let dir = b.store().dir().to_path_buf();
     let Some(saved) = not_open(&e) else {
+        let said = e.to_string();
+        let newer = said.contains("UNSUPPORTED: supervisor response uses");
+        if newer || supervisor_is_older(&said) {
+            return Down::Version { newer, said };
+        }
         return Down::Error(e);
     };
+    let unread = (!saved).then(|| unread(b, k, &e.to_string())).flatten();
     // Read outside the lock (on another Mac it takes a while), and only for an outage that may be
     // one to reopen.
     let remembered = load(&dir).into_iter().find(|s| s.is(k));
@@ -387,14 +421,14 @@ pub fn on_down(
         return if saved {
             Down::NotRunning(e.to_string())
         } else {
-            Down::Error(e)
+            unread.unwrap_or(Down::Error(e))
         };
     };
     if !saved {
-        // Closed: its agents are gone, and it isn't Yoke's to open again.
+        // Closed, or its agents can't be read: it isn't Yoke's to open again.
         seen.remove(i);
         save(&dir, &seen);
-        return Down::Error(e);
+        return unread.unwrap_or(Down::Error(e));
     }
     if held {
         // A swarm the stop suspended is Stop's and Resume's to bring back: a status read that
@@ -752,12 +786,14 @@ mod tests {
 
     /// A fake kitchen `chef` (id i1) that runs while `up` exists in the rig's folder. `resume-only`
     /// brings it up, unless `open-fails` exists; `already` reports one that runs;
-    /// `closed` makes it one closed, with no agents saved.
+    /// `closed` makes it one closed, with no agents saved, `refuses` holds the words `status` fails
+    /// with, and `lists` what `ls` prints.
     fn fake() -> Fake {
         let rig = Rig::new();
         rig.kitchen_cases(
             r#"  status)
     root=$(dirname "$0")
+    if [ -e "$root/refuses" ]; then cat "$root/refuses" >&2; exit 1; fi
     if [ -e "$root/closed" ]; then
       echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" >&2; exit 1
     fi
@@ -773,6 +809,8 @@ mod tests {
   suspend) rm -f "$(dirname "$0")/up"; exit 0 ;;
   ls)
     root=$(dirname "$0")
+    if [ -e "$root/lists" ]; then cat "$root/lists"; exit 0; fi
+    if [ -e "$root/closed" ]; then echo '{"operations":["resume-only","start-delivery"],"kitchens":[]}'; exit 0; fi
     if [ -e "$root/up" ]; then echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}'
     else echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":false}]}'; fi ;;"#,
         );
@@ -1302,6 +1340,65 @@ exit $rc
         assert_eq!(f.opens(), 1, "only Resume's: {:?}", f.calls());
     }
 
+    /// Kitchen's words for each mismatch, what its `ls` prints, and how the kitchen then reads:
+    /// from a newer Kitchen, from an older one, or None for one it can't tell.
+    #[test]
+    fn a_version_mismatch_says_which_and_starts_and_changes_nothing() {
+        let closed = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef";
+        let listed = |more: &str, own: &str| {
+            format!(r#"{{"kitchens":[{{"id":"i1","name":"chef","running":false{own}}}]{more}}}"#)
+        };
+        let formats = r#","formats":{"request":8,"state":16}"#;
+        let newer = listed(formats, r#","state_format":17"#);
+        let cases = [
+            (closed, newer.clone(), Some(true)),
+            (
+                "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 9",
+                newer.clone(),
+                Some(true),
+            ),
+            (
+                "ERR_KITCHEN UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build",
+                newer,
+                Some(false),
+            ),
+            (closed, listed("", ""), None),
+        ];
+        for host in ["local", "box"] {
+            for (words, lists, says) in &cases {
+                let f = fake();
+                let k = kitchen(host);
+                f.project(host);
+                fs::write(f.path("up"), "").unwrap();
+                read(&f, &k).unwrap();
+                fs::write(f.path("state.json"), r#"{"version":17}"#).unwrap();
+                fs::write(f.path("refuses"), words).unwrap();
+                fs::write(f.path("lists"), lists).unwrap();
+                // Its Mac restarted, which is when Yoke starts a kitchen by itself.
+                f.restart();
+                let before = f.calls().len();
+                for _ in 0..3 {
+                    let down = match read(&f, &k) {
+                        Err(Down::Version { newer, .. }) => Some(newer),
+                        Err(Down::NotRunning(_)) => None,
+                        other => panic!("{words} on {host}: {other:?}"),
+                    };
+                    assert_eq!(down, *says, "{words} on {host}");
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let asked = &f.calls()[before..];
+                assert!(
+                    asked.iter().all(|c| c[0] == "status" || c[0] == "ls"),
+                    "{asked:?}"
+                );
+                assert_eq!(
+                    fs::read(f.path("state.json")).unwrap(),
+                    br#"{"version":17}"#
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_kitchen_the_stop_never_reached_stays_down_while_stopped() {
         // Everything is stopped, but the stop couldn't reach this kitchen (its Mac was asleep),
@@ -1429,6 +1526,10 @@ exit $rc
         // Yoke's own reopen: down, read as a restart.
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the kitchen is reopened", || f.path("up").exists());
+        // Yoke still hands out the waiting work then, and a swarm that goes down reads as starting.
+        until("the reopen is over", || {
+            !crate::agents_start::under_way(&f.b, &k)
+        });
         read(&f, &k).unwrap();
         assert_eq!(
             load(f.b.store().dir())[0].boot,

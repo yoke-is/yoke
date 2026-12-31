@@ -119,7 +119,8 @@ it("signed out, the card over your picture or You has this Mac's name for you to
   const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     return this.matches(".person-card") ? new DOMRect(0, 0, 220, 160) : this.matches(".person-face, .person-pill") ? new DOMRect(260, 400, 34, 34) : new DOMRect();
   });
-  const over = (el: Element) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  let x = 0;
+  const over = (el: Element) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", clientX: ++x }));
   const cards = () => [...document.querySelectorAll(".person-card")].map((c) => c.getAttribute("aria-label"));
   for (const part of ["face", "pill"] as const) {
     draw();
@@ -133,6 +134,28 @@ it("signed out, the card over your picture or You has this Mac's name for you to
     over(document.body);
   }
   box.mockRestore();
+}, 20_000);
+
+it.each([["words", "On its way"], ["a picture", "Attached:\n- /tmp/yoke/shot.png\n\n![shot.png](data:image/png;base64,YW5h)"]])("your picture and name open your panel on a message still sending, and stay open and focused once it is sent: %s", async (_, text) => {
+  const { draw, title } = await open();
+  const { chat } = await import("../chat");
+  const { keepingFocus } = await import("../dom");
+  const on = (row: string, part: string) => document.querySelector<HTMLElement>(`${row} > .who > .person-${part}`)!;
+  chat.sending.set("p", [{ id: "new", at: 7, text, channel: "general" }]);
+  draw();
+  for (const part of ["face", "pill"]) {
+    on(".msg.pending", part).click();
+    draw();
+    expect(title(), part).not.toBeNull();
+    if (part === "face") on(".msg.pending", part).click();
+    draw();
+  }
+  on(".msg.pending", "pill").focus();
+  chat.sending.delete("p");
+  chat.threads.set("p", [...thread, { type: "sent", id: "new", at: 7, text, to: "p", label: "AD" }] as never);
+  keepingFocus(draw);
+  expect(title()).not.toBeNull();
+  expect(document.activeElement).toBe(on('[data-msg="new"]', "pill"));
 }, 20_000);
 
 it("someone invited opens the owner's panel and their own the same way", async () => {
