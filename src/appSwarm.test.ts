@@ -6,6 +6,7 @@ vi.mock("./chat", () => ({ loadThreads: vi.fn(), ensureBeadIds: vi.fn() }));
 vi.mock("./components/team", () => ({ noteLatest: vi.fn() }));
 vi.stubGlobal("localStorage", {getItem:()=>null,setItem:()=>{}});
 const {state,loadProjects,refreshProject}=await import("./app");
+const {renameConcierge}=await import("./agents");
 const projects=[{id:"p",name:"P",folder:"/p",kitchen:{host:"local",name:"p"}}];
 beforeEach(()=>{
  invoke.mockReset(); invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:cmd==="has_beads"?true:{agents:[]});
@@ -252,4 +253,33 @@ it("leaves a project without agents usable, and checks it again only once it has
  const before=checks();await loadProjects();expect(checks()).toBe(before);
  rows=[led];await loadProjects();
  expect(checks()).toBe(before+1);expect(state.projects[0].kitchen.name).toBe("p");
+});
+
+it("keeps where a project's tasks are when a swarm report or a Concierge's new name answers without it",async()=>{
+ let n=0;
+ for (const report of [(b:unknown[])=>b,(b:unknown[])=>({projects:b,ready:b,failed:[],blocked:[],message:null})]) {
+  // A project of its own each time, so its swarm is still to be checked.
+  const bare={...projects[0],id:`kept${++n}`};
+  invoke.mockReset();
+  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[{...bare,task_tracker:"linear",storage:{chat:"webdav"}}]:cmd==="ensure_project_swarms"?report([bare]):cmd==="set_chief"?{...bare,chief:"AD"}:{agents:[]});
+  state.role="host";state.selected=bare.id;await loadProjects();
+  expect(invoke.mock.calls.some(([cmd])=>cmd==="ensure_project_swarms")).toBe(true);
+  expect(state.projects.map(p=>[p.task_tracker,p.storage?.chat])).toEqual([["linear","webdav"]]);
+ }
+ await renameConcierge("kept2","AD");
+ expect(state.projects.map(p=>[p.chief,p.task_tracker,p.storage?.chat])).toEqual([["AD","linear","webdav"]]);
+});
+
+it("keeps a project switched back to Beads while another Mac is still being checked",async()=>{
+ const near={...projects[0],id:"near"}, slow={...projects[0],id:"slow",kitchen:{host:"imac",name:"slow"}};
+ const report={projects:[near,slow],ready:[near,slow],failed:[],blocked:[],message:null};
+ let finish!: (value:unknown)=>void;
+ invoke.mockImplementation(async(cmd:string,a?:{host?:string})=>cmd==="list_projects"?[{...near,task_tracker:"linear"},{...slow,task_tracker:"beads"}]:cmd==="ensure_project_swarms"?(a?.host==="imac"?new Promise(resolve=>{finish=resolve;}):report):{agents:[]});
+ state.role="host";state.selected="near";
+ const loading=loadProjects();
+ await vi.waitFor(()=>expect(invoke.mock.calls.some(([cmd,a])=>cmd==="kitchen_status"&&a?.id==="near")).toBe(true));
+ // As Manage Linear records it.
+ state.projects.find(p=>p.id==="near")!.task_tracker="beads";
+ finish(report);await loading;
+ expect(state.projects.map(p=>p.task_tracker)).toEqual(["beads","beads"]);
 });

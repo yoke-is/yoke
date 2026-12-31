@@ -9,7 +9,7 @@ import { agentChatLog } from "../agentChatLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
-import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
+import { boardView as beadsBoard, ideaPage, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
@@ -73,10 +73,22 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
   return content(p, {close, showLabel});
 }
 
+/** Idea `id`'s page, drawn by the card's own sections. */
+export function ideaDetailsView(p: Project, id: string, openTask: (id: string) => void): HTMLElement {
+  return ideaPage(id, ...boardArgs(p, { close: () => {}, showLabel: () => {}, idea: { openTask } }));
+}
+
 function content(p: Project, presentation?: DetailPresentation) {
+  return beadsBoard(...boardArgs(p, presentation));
+}
+
+const args = (...all: Parameters<typeof beadsBoard>) => all;
+
+/** What a project's Board and an idea's page are both made with. */
+function boardArgs(p: Project, presentation?: DetailPresentation): Parameters<typeof beadsBoard> {
   const noAgents = () => peopleOnly(p, state.status.get(p.id));
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
-  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
+  return args(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
     server: () => {
       const s = onServer(p.id);
@@ -88,7 +100,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
-    cardFiles: (id, epic) => cardFiles(p, id, epic),
+    cardFiles: (id, epic) => cardFiles(p, id, epic, presentation?.idea ? "idea" : undefined),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
     session: (b) => taskSession(p, b),

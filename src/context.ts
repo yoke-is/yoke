@@ -4,7 +4,7 @@
 
 import { kitchenLabel, withoutAgents, type AgentState, type Project } from "./logic";
 
-export type View = "chat" | "board" | "library" | "memory" | "deploy" | "shipped" | "catchup";
+export type View = "chat" | "ideas" | "board" | "library" | "memory" | "deploy" | "shipped" | "catchup";
 
 export type YokeContext =
   | { kind: "project"; id: string; name: string; host: string; kitchen: string; folder: string; selected: boolean }

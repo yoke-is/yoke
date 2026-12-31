@@ -75,6 +75,11 @@ export function accessIn(id: Id): Access {
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
 
+/** Whether project `id`'s ideas show here: on the Mac that hosts it, when its tasks are kept where
+ *  Yoke can add an idea. */
+export const ideasIn = (id: Id): boolean =>
+  !!id && roleIn(id) === "host" && (state.projects.find((p) => p.id === id)?.task_tracker ?? "beads") === "beads";
+
 /** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
 export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
 

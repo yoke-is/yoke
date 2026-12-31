@@ -72,13 +72,12 @@ export function cardTiles(p: Project, card: string): HTMLElement[] {
 
 /** The card's Files: a tile for each item added on it, and for the host a way to add more, by
  *  the button or by dropping files on the section. Null when there is nothing to show or do. */
-export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement | null {
+export function cardFiles(p: Project, card: string, epic: boolean, kind = epic ? "epic" : "task"): HTMLElement | null {
   const items = libraryItemsIn(p);
   const tiles = cardTiles(p, card);
   const may = mayAdd(p);
   if (!tiles.length && !may) return null;
   const key = slot(p.id, card);
-  const kind = epic ? "epic" : "task";
   const busy = adding.get(key) ?? [];
   const reason = why(key);
   const input = h("input", { type: "file", multiple: "", class: "card-files-input", hidden: "", "aria-hidden": "true", tabindex: "-1" }) as HTMLInputElement;
