@@ -1650,6 +1650,15 @@ pub(crate) fn move_messages(
     Ok((after, from))
 }
 
+/// The id that says where `e` is shown: a post's own, Yoke's note about a message among them, and
+/// for the rest its message's (`message_of`).
+pub(crate) fn shown_by(e: &crate::chat::Event) -> Option<&str> {
+    match e {
+        crate::chat::Event::Posted { id, .. } => Some(id),
+        _ => message_of(e),
+    }
+}
+
 /// Place each of `answers`, a message about to be written and the one it answers, where that one
 /// is, if it was moved: its writer may have had it in the channel it was in before. What is written
 /// in a private channel stays there, for its people alone.

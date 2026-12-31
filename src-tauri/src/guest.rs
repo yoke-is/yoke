@@ -16824,6 +16824,9 @@ pub(crate) mod tests {
             }
             // The host's own iMessage moves along; no one else is told of it.
             assert!(!new.j.shared.as_ref().unwrap().moved.contains("s3"));
+            if lines(&new).len() > 3 {
+                assert_eq!(new.placed().get("n1"), new.placed().get("s1"));
+            }
             // An older app reads no such field.
             old.j.shared.as_mut().unwrap().moved.clear();
             let at = |g: &GuestRoom| {
@@ -16842,6 +16845,14 @@ pub(crate) mod tests {
             *id = format!("s{n}");
             *context = (n > 1).then_some("[Quoted Yoke message]\n{\"id\":\"s1\"}".into());
         }
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 1,
+            file: "send-refused-s1.md".into(),
+            text: "Yoke couldn't send a message.".into(),
+            by_concierge: false,
+            answers: None,
+        };
         let general = (String::new(), 3);
         assert_eq!(hear(&mut h, &begun), (general.clone(), general.clone(), 3));
         let go = |to: &str| threads.move_thread("P", "s1", to, "Dan", &[]).unwrap();
@@ -16852,6 +16863,11 @@ pub(crate) mod tests {
         assert_eq!(hear(&mut h, &[]), (general.clone(), general, 0));
         go(&launch.id);
         assert_eq!(hear(&mut h, &[]), (there.clone(), there, 0));
+        // Yoke's note that the message couldn't be sent goes along.
+        go("general");
+        hear(&mut h, &[note]);
+        go(&launch.id);
+        hear(&mut h, &[]);
         // One said in Launch: an older app keeps it there.
         crate::channels::place(&host_dir, "P", "s5", &launch.id).unwrap();
         hear(&mut h, &[said("s5", "Said there")]);

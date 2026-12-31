@@ -1590,7 +1590,7 @@ impl Threads {
             return Ok(());
         }
         let answers: Vec<(&str, String)> = (events.iter())
-            .filter_map(|e| Some((crate::channels::message_of(e)?, answered_by(e)?)))
+            .filter_map(|e| Some((crate::channels::shown_by(e)?, answered_by(e)?)))
             .collect();
         // Where it goes matters less than keeping it: an agent may have it already.
         if crate::channels::follow(self.app_dir(), thread, &answers).is_err() {
@@ -6478,6 +6478,18 @@ exit 5
         serde_json::from_value(line).unwrap()
     }
 
+    /// Yoke's note, itself `id`, that message `of` couldn't be sent.
+    fn refused(id: &str, of: &str) -> Event {
+        Event::Posted {
+            id: id.into(),
+            at: now_ms(),
+            file: refused_file(of),
+            text: "Yoke couldn't send a message.".into(),
+            by_concierge: false,
+            answers: None,
+        }
+    }
+
     impl Moving {
         fn new() -> Moving {
             let (rig, p, outbox, t) = channel_rig();
@@ -6565,6 +6577,10 @@ exit 5
             m.at(&["LATE", "LATER", "G1", "APART"]),
             "General General Product Plans"
         );
+
+        // Yoke's note that a moved message couldn't be sent, written after the move.
+        m.3.append(&m.1.id, &[refused("NOTE", "G1")]).unwrap();
+        assert_eq!(m.at(&["NOTE"]), "Product");
     }
 
     #[test]

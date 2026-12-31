@@ -185,13 +185,11 @@ async function move(browser, name, window) {
   await menu('b', '.thread-panel').getByText('Draft in…').waitFor();
   assert.equal(await item.isVisible(), false, 'a reply goes only with its thread');
   await more('a', '.thread-panel').click();
-  // A mouse press on an item there closes the menu in WebKit until yoke-is/yoke#3742 lands: a key does it.
-  const press = (it) => name.startsWith('webkit') ? it.press('Enter') : it.click();
-  await press(menu('a', '.thread-panel').locator('.move-message'));
+  await menu('a', '.thread-panel').locator('.move-message').click();
   await list.waitFor();
   assert.deepEqual(await list.getByRole('menuitem').allInnerTexts(), ['#launch', '#engineering'], 'no private channel, nor its own');
   await shot('list');
-  await press(list.getByText('#launch'));
+  await list.getByText('#launch').click();
   await panel.waitFor({ state: 'detached' });
   await shows('p#0,e,d');
   assert.match(await said.innerText(), /^Moved to #launch\./);

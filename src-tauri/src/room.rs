@@ -7442,7 +7442,7 @@ impl HostRoom {
         // Of the messages moved to another channel, those the room was sent, or is about to be.
         let sent: BTreeSet<&str> = (events[since..].iter())
             .filter(|e| !stays(e))
-            .filter_map(crate::channels::message_of)
+            .filter_map(crate::channels::shown_by)
             .collect();
         view.moves.retain(|m, _| sent.contains(m.as_str()));
         // Which of the new events were written in private, or are for a message that was, and for
