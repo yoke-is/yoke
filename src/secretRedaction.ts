@@ -19,18 +19,29 @@ function prefixed(word: string): boolean {
   });
 }
 
+// What is left of a sign written as `%3D`, or encoded again as `%253D`, once its `%` has ended the word before.
+const ENCODED_SIGN = /^(?:25)*[0-9a-f]{2}/i;
+
+function suspicious(word: string): boolean {
+  if (prefixed(word)) return true;
+  if (word.length < 32) return false;
+  const counts = new Map<string, number>();
+  for (const c of word) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let entropy = 0;
+  for (const n of counts.values()) {
+    const p = n / word.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy >= 4 || (word.length >= 40 && /^[a-fA-F0-9]+$/.test(word) && entropy >= 3);
+}
+
 export function redactSecrets(text: string, replace: (word: string) => string = () => SECRET_MARKER): string {
-  return text.replace(PIECE, (word, id?: string) => {
+  return text.replace(PIECE, (word, id: string | undefined, at: number) => {
     if (id !== undefined) return prefixed(id) ? replace(word) : word;
-    if (prefixed(word)) return replace(word);
-    if (word.length < 32) return word;
-    const counts = new Map<string, number>();
-    for (const c of word) counts.set(c, (counts.get(c) ?? 0) + 1);
-    let entropy = 0;
-    for (const n of counts.values()) {
-      const p = n / word.length;
-      entropy -= p * Math.log2(p);
-    }
-    return entropy >= 4 || (word.length >= 40 && /^[a-fA-F0-9]+$/.test(word) && entropy >= 3) ? replace(word) : word;
+    if (suspicious(word)) return replace(word);
+    // The sign's digits join the word after it, so that is also read without them.
+    const sign = text[at - 1] === "%" ? ENCODED_SIGN.exec(word)?.[0] ?? "" : "";
+    const rest = word.slice(sign.length);
+    return sign && suspicious(rest) ? sign + replace(rest) : word;
   });
 }

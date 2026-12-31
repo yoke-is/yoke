@@ -153,7 +153,9 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     static PREFIXED: OnceLock<Regex> = OnceLock::new();
     static KEY_VALUE: OnceLock<Regex> = OnceLock::new();
     static OPAQUE: OnceLock<Regex> = OnceLock::new();
+    static ENCODED: OnceLock<Regex> = OnceLock::new();
     const R: &str = "«redacted»";
+    const KEY: &str = r"sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}";
     let mut s = input.to_string();
     if let Some(home) = home.filter(|h| h.len() > 1) {
         s = s.replace(home, "~");
@@ -179,7 +181,7 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     s = re(&URL_PASS, r"(://[^/\s:@]+:)[^@\s/]+@")
         .replace_all(&s, format!("${{1}}{R}@"))
         .into();
-    s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})")
+    s = re(&PREFIXED, &format!(r"\b(?:{KEY})"))
         .replace_all(&s, R)
         .into();
     // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
@@ -191,7 +193,7 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
         })
         .into();
     // Long opaque runs with both letters and digits (keys, tokens); plain words, paths and ids pass.
-    re(&OPAQUE, r"[A-Za-z0-9+/_=-]{32,}")
+    s = re(&OPAQUE, r"[A-Za-z0-9+/_=-]{32,}")
         .replace_all(&s, |c: &regex::Captures| {
             let t = &c[0];
             let mixed =
@@ -202,7 +204,16 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
                 t.to_string()
             }
         })
-        .into()
+        .into();
+    // A key after a sign written as `%3D`, or encoded again as `%253D`, whose digits join it. Last, so
+    // that it only adds to what the others hide.
+    let part = format!("(?:{R}|[A-Za-z0-9_-]+)");
+    re(
+        &ENCODED,
+        &format!(r"(%(?:25)*[0-9A-Fa-f]{{2}})(?:{KEY}|eyJ[A-Za-z0-9_-]{{5,}}\.{part}\.{part})"),
+    )
+    .replace_all(&s, format!("${{1}}{R}"))
+    .into()
 }
 
 pub(crate) fn os_line() -> String {
@@ -410,6 +421,22 @@ mod tests {
             redact("a_very_long_identifier_with_no_digits_at_all_here", None),
             "a_very_long_identifier_with_no_digits_at_all_here"
         );
+    }
+
+    #[test]
+    fn redacts_a_key_after_an_encoded_sign_and_keeps_the_sign() {
+        let jwt = "eyJhbGciOiJub25lIn0.eyJhIjoxfQ.c2ln";
+        for sign in ["%3D", "%3B", "%2F", "%20", "%3d", "%253D"] {
+            for key in ["AKIAABCDEFGHIJKLMNOP", "ghp_ABCDEFGHIJKLMNOPQR", jwt] {
+                let text = |key: &str| format!("next=%3Fa{sign}{key}%26b ok");
+                assert_eq!(redact(&text(key), None), text("«redacted»"));
+            }
+        }
+        // A web token whose long middle part is hidden by its length, as the parts beside it are not.
+        let long = format!("a%3DeyJhbGciOiJub25lIn0.{}.c2ln ok", "aB3d".repeat(9));
+        assert_eq!(redact(&long, None), "a%3D«redacted» ok");
+        let said = "100%sure, %3 D, a%20b and caf%C3%A9%2Fmenu";
+        assert_eq!(redact(said, None), said);
     }
 
     #[test]
