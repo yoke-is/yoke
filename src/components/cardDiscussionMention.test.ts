@@ -243,3 +243,45 @@ it("never says Sent for a message still being sent, or one that didn't go", asyn
     chat.threads.delete("p");
   }
 });
+
+it("tells a screen reader which @ row is chosen in a card's box, and closes the menu when the draft is replaced", async () => {
+  const { DRAFT_REPLACED } = await import("../voice/draftReplaced");
+  const { cardBox } = await import("../boardTestFixtures");
+  const card = await cardWithOwnerAgents("host");
+  try {
+    const box = cardBox(document.body)!;
+    const row = () => document.getElementById(box.getAttribute("aria-activedescendant") ?? "")?.querySelector("b")?.textContent;
+    expect(card.offered("@dra")).toEqual(["@Dragon", "@drake"]);
+    expect([row(), box.getAttribute("role"), document.getElementById(box.getAttribute("aria-controls")!)?.getAttribute("role")]).toEqual(["@Dragon", "combobox", "listbox"]);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(row()).toBe("@drake");
+    box.value = "";
+    box.dispatchEvent(new Event(DRAFT_REPLACED));
+    expect([box.getAttribute("role"), box.hasAttribute("aria-activedescendant")]).toEqual(["textbox", false]);
+    expect(document.querySelector<HTMLElement>(".drawer .mentions")!.hidden).toBe(true);
+  } finally {
+    card.close();
+  }
+});
+
+it("shows a person's whole name as their pill in a card, though an agent has their first name", async () => {
+  const { withMentions } = await import("./chatView");
+  app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, people: ["Dragon Lee"] }];
+  try {
+    const drawn = withMentions(p as never, "Ask @Dragon Lee, then @Dragon", (text) => [text]);
+    expect(drawn.map((x) => (typeof x === "string" ? x : [(x as HTMLElement).classList.contains("person-mention"), ((x as HTMLElement).querySelector(".person-name") ?? x).textContent]))).toEqual(["Ask ", [true, "@Dragon Lee"], ", then ", [false, "@Dragon"]]);
+  } finally {
+    app.state.joined = null;
+  }
+});
+
+it("says nothing of who has a message written to people", async () => {
+  const { messageStatus } = await import("./chatView");
+  const { chat } = await import("../chat");
+  chat.threads.set("p", [{ type: "sent", id: "talk", at: Date.now(), to: "p", label: "", text: "re: task-1 @sam look?", unwatched: true }] as never);
+  try {
+    expect(messageStatus(p as never, ["talk"])).toBeNull();
+  } finally {
+    chat.threads.delete("p");
+  }
+});

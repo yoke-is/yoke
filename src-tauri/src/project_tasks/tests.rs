@@ -129,6 +129,29 @@ impl Server for Unread {
     }
 }
 
+/// A server that gives no answer to a read (`reads`) or to a write, after the first `answers`.
+pub(crate) struct Silent {
+    pub server: std::rc::Rc<Fake>,
+    pub reads: bool,
+    pub answers: std::cell::Cell<u32>,
+}
+
+impl Server for Silent {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method == "GET") == self.reads {
+            if let Some(left) = self.answers.get().checked_sub(1) {
+                self.answers.set(left);
+                return self.server.ask(method, path, body);
+            }
+            return Err(Refusal {
+                code: None,
+                why: "Yoke can't reach the project server: timed out.".into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -243,7 +266,9 @@ impl Server for Fake {
                 done["seq"] = json!(self.events.borrow().len());
                 Ok(done)
             }
-            ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
+            ("GET", "/members") => Ok(
+                json!({ "members": [{ "id": "user_ada", "name": "Ada" }], "former": [{ "id": "user_rio", "name": "Rio" }] }),
+            ),
             ("GET", "/tasks") => {
                 let mut comments = BTreeMap::<String, usize>::new();
                 for e in self.about("comment", None) {
@@ -578,11 +603,16 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
         json!({ "by": "user_ada" }),
         json!({ "text": "By a person" }),
     );
+    server.comment(
+        "tt-3",
+        json!({ "by": "user_rio" }),
+        json!({ "text": "By someone since taken out" }),
+    );
     let done = mirror(&bd, &server, moved.seq).unwrap();
     assert_eq!(
         done,
         Mirrored {
-            seq: 8,
+            seq: 9,
             ..Default::default()
         }
     );
@@ -613,7 +643,12 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
         said,
         BTreeSet::from([
             ("\"fern\"".into(), "\"By an agent\"".into(), at.clone()),
-            ("\"Ada\"".into(), "\"By a person\"".into(), at)
+            ("\"Ada\"".into(), "\"By a person\"".into(), at.clone()),
+            (
+                "\"Rio\"".into(),
+                "\"By someone since taken out\"".into(),
+                at
+            )
         ])
     );
     // Getting the same events again, as after a crash, adds nothing.
@@ -623,14 +658,14 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     // Every other field a task can lose is lost in bd too, and one closed can be opened again.
     let full = json!({ "design": "d", "acceptance_criteria": "a", "external_ref": "gh-9", "due_at": "2027-01-01T09:30:00Z", "defer_until": "2027-01-01T09:30:00Z", "status": "closed", "started_at": "2026-12-04T00:00:00Z", "closed_at": "2026-12-04T00:00:00Z", "close_reason": "done", "updated_at": "2026-12-05T00:00:00Z" });
     server.change("tt-2", full);
-    mirror(&bd, &server, 8).unwrap();
+    mirror(&bd, &server, 9).unwrap();
     assert_eq!(bd.tasks().unwrap()["tt-2"].fields["external_ref"], "gh-9");
     server.change("tt-2", json!({ "design": "", "acceptance_criteria": "", "external_ref": null, "due_at": null, "defer_until": null, "status": "open", "started_at": null, "closed_at": null, "close_reason": null, "updated_at": "2026-12-06T00:00:00Z" }));
-    let done = mirror(&bd, &server, 9).unwrap();
+    let done = mirror(&bd, &server, 10).unwrap();
     assert_eq!(
         done,
         Mirrored {
-            seq: 10,
+            seq: 11,
             ..Default::default()
         }
     );
@@ -662,7 +697,7 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(
         done,
         Mirrored {
-            seq: 10,
+            seq: 11,
             put_back: vec!["tt-3".into()],
             only_in_bd: vec!["tt-9".into()],
             ..Default::default()
@@ -1205,6 +1240,50 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
+    let server = Fake::default();
+    server.change(
+        "p-1",
+        json!({ "status": "closed", "close_reason": "Merged in #12", "labels": ["bug", "needs-you"] }),
+    );
+    let status = |s: &str| {
+        let w = crate::beads::Write::Status { status: s.into() };
+        board::write(&server, "p-1", &w).unwrap();
+        server.task("p-1")["close_reason"].clone()
+    };
+    // Closed again with no reason, it must not still name the pull request that didn't work.
+    assert_eq!(status("open"), Value::Null);
+    assert_eq!(status("closed"), Value::Null);
+    server.change("p-1", json!({ "close_reason": "Merged in #12" }));
+    assert_eq!(status("blocked"), Value::Null);
+    status("open");
+    let close = crate::beads::Write::Close {
+        reason: " Merged in #12 ".into(),
+    };
+    board::write(&server, "p-1", &close).unwrap();
+    let task = server.task("p-1");
+    assert_eq!(task["status"], "closed");
+    assert_eq!(task["close_reason"], "Merged in #12");
+    assert_eq!(task["labels"], json!(["bug"]));
+
+    // Someone else's change, whatever the bd copy still says, is left as it is.
+    let changed = |w: &crate::beads::Write| {
+        let before = server.task("p-1");
+        let e = board::write(&server, "p-1", w).unwrap_err();
+        assert!(matches!(e, crate::bridge::BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(server.task("p-1"), before);
+    };
+    server.change("p-1", json!({ "close_reason": "Not needed" }));
+    changed(&close);
+    server.change(
+        "p-1",
+        json!({ "status": "in_progress", "close_reason": null }),
+    );
+    changed(&close);
+    changed(&crate::beads::Write::Reopen);
+}
+
+#[test]
 fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
     use crate::site_deploy::tests::{relay, token};
     for body in ["<html>not json</html>", ""] {
@@ -1556,4 +1635,130 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         done.error.as_deref(),
         Some("bd didn't take the project server's version of empty.")
     );
+}
+
+/// A real `Project` asked to add a task, over a server that gives each connection the next of
+/// `answers` (an empty one hangs up); its sign-in works `tokens` times.
+fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    let add = Some(json!({ "title": "Water" }));
+    over_http("POST", add, answers, tokens)
+}
+
+fn over_http(
+    method: &str,
+    body: Option<Value>,
+    answers: &'static [&'static str],
+    tokens: usize,
+) -> Refusal {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An open connection keeps the port from every other test once the stand-in stops listening.
+    let _near = std::net::TcpStream::connect(addr).unwrap();
+    let (_far, _) = listener.accept().unwrap();
+    let at = format!("http://{addr}");
+    let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains(end) {
+                match c.read(&mut part) {
+                    Ok(n) if n > 0 => got.extend(&part[..n]),
+                    _ => break,
+                }
+            }
+            let _ = c.write_all(answer.as_bytes());
+        }
+    });
+    let left = AtomicUsize::new(tokens);
+    let server = at.clone();
+    let token: crate::relay::Token = std::sync::Arc::new(move |asked: &str| {
+        assert_eq!(asked, server, "asked for another server's token");
+        if left.load(SeqCst) == 0 {
+            return Err("Signed out.".to_string());
+        }
+        left.fetch_sub(1, SeqCst);
+        Ok("token".to_string())
+    });
+    super::Project::new(&at, "room", token)
+        .ask(method, "/tasks", body)
+        .unwrap_err()
+}
+
+#[test]
+fn an_idea_says_it_may_have_been_added_only_when_it_was_sent() {
+    use crate::bridge::BridgeError::{Refused, Unconfirmed};
+    use crate::site_deploy::tests::{relay, token};
+    let add = |url: &str, token: crate::relay::Token| {
+        let server = Project::new(url, "r1", token);
+        board::add_labelled(&server, "Pocket", "Words", &["yoke:idea"])
+    };
+    // Nobody listens there, so nothing is sent, signed in or not.
+    let nowhere = "http://127.0.0.1:9";
+    let signed_out: crate::relay::Token = std::sync::Arc::new(|_: &str| Err("Signed out.".into()));
+    assert_eq!(add(nowhere, signed_out), Err(Refused("Signed out.".into())));
+    assert_eq!(
+        add(nowhere, token()),
+        Err(Refused(
+            "Yoke couldn't connect to the project server: Connection Failed.".into()
+        ))
+    );
+    let (url, _) = relay(vec![("401 Unauthorized", "{}")]);
+    assert_eq!(
+        add(&url, token()),
+        Err(Refused("The project server didn't accept your sign-in. Sign out, log in again, then try again.".into()))
+    );
+    // It was sent, and the answer doesn't say what became of it.
+    for (body, why) in [
+        ("oops", "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."),
+        ("{}", "the project server didn't say what it added"),
+    ] {
+        let (url, _) = relay(vec![("200 OK", body)]);
+        assert_eq!(add(&url, token()), Err(Unconfirmed(why.into())), "{body}");
+    }
+}
+
+#[test]
+fn a_write_the_server_may_have_taken_says_so() {
+    const GARBLED: &str =
+        "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
+    const REFUSED: &str =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
+    let signed_out = asked_over_http(&["", REFUSED], 2);
+    assert!(signed_out.maybe_done());
+    assert_eq!(
+        signed_out.why,
+        "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
+    );
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
+    let read = over_http("GET", None, &[GARBLED], 1);
+    assert!(!read.maybe_done());
+    assert!(read
+        .why
+        .starts_with("Yoke couldn't read the project server's answer"));
+    // Sent at the first try, and then nobody listens any more.
+    assert!(asked_over_http(&[""], 3).maybe_done());
+    const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert!(asked_over_http(&[BUSY], 3).maybe_done());
+    // Nobody listens there, so no try sent it.
+    let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
+    let unsent = super::Project::new("http://127.0.0.1:9", "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err();
+    assert!(!unsent.maybe_done(), "{unsent:?}");
+    assert_eq!(
+        unsent.why,
+        "Yoke couldn't connect to the project server: Connection Failed."
+    );
+    assert!(super::no_answer(&unsent.why));
+    // Nothing was sent, or it was turned away at the first try.
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
 }

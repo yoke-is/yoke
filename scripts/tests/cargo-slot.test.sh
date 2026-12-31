@@ -6,6 +6,7 @@ set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
+export YOKE_SLOT_MAX_LOAD=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
   YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
@@ -24,6 +25,12 @@ cat > "$stub" <<'EOF'
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
 [ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
+# With STUB_TEMP set, it leaves a write-protected folder in the temp folder it got, as some tests do.
+if [ -n "${STUB_TEMP:-}" ]; then
+  mkdir -p "$TMPDIR/.tmpX/shut"; touch "$TMPDIR/.tmpX/shut/file"; chmod 500 "$TMPDIR/.tmpX/shut"
+  echo "metrics off: ${BD_DISABLE_METRICS:-no}"
+  echo "$TMPDIR" > "$STUB_TEMP"; sleep "${STUB_SLEEP:-0}"
+fi
 if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
   now=$(ls "$STUB_DIR" | grep -c '^in\.')
@@ -73,6 +80,24 @@ expect "nor with a toolchain and the short form" /dev/null "$(gitconfig +stable 
 expect "a git config the caller chose is kept" "$tmp/mine" "$(GIT_CONFIG_GLOBAL="$tmp/mine" gitconfig test)"
 expect "a build keeps the person's" default "$(gitconfig build)"
 
+# What a test run leaves in its temp folder goes with it, whether it ends or is stopped.
+fresh; mkdir "$tmp/T"
+temp() { TMPDIR="$tmp/T/" STUB_TEMP="$tmp/temp" STUB_EXIT=5 bash "$script" "$@" 2>/dev/null; }
+out=$(temp +stable test --lib); st=$?
+expect "a test run leaves nothing in the temp folder" "" "$(ls -A "$tmp/T")"
+expect "it had one of its own there, and its status is cargo's" "$tmp/T 5" "$(dirname "$(cat "$tmp/temp")") $st"
+expect "bd sends no usage from tests" "metrics off: 1" "$(echo "$out" | grep metrics)"
+rm "$tmp/temp"; set -m
+STUB_SLEEP=30 temp test > /dev/null & run=$!
+set +m
+for _ in $(seq 200); do [ -s "$tmp/temp" ] && break; sleep 0.05; done
+kill -TERM -- "-$run"; wait "$run" 2>/dev/null
+for _ in $(seq 100); do [ -z "$(ls -A "$tmp/T")" ] && break; sleep 0.05; done
+expect "nor does one that is stopped" "yes " "$([ -s "$tmp/temp" ] && echo yes) $(ls -A "$tmp/T")"
+temp build > /dev/null
+expect "a build keeps the caller's temp folder" "$tmp/T/" "$(cat "$tmp/temp")"
+chmod -R u+w "$tmp/T"
+
 fresh; d="$tmp/default"; mkdir -p "$d"
 for i in 1 2 3 4; do STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait
 expect "by default two builds run at once, never more" 2 "$(most "$d")"
@@ -88,6 +113,19 @@ for i in 1 2 3; do
     bash "$slot" -- bash "$script" build >/dev/null 2>&1 &
 done; wait
 expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
+
+# Past the load limit, with a build in cargo slot 0: one started under a general slot takes slot 1 at
+# once, since waiting would keep the general pool shut too. One started by itself waits.
+for under in yes no; do
+  fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+  sleep 60 & live=$!
+  printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+  set -- bash "$script" build; [ $under = no ] || set -- bash "$slot" -- "$@"
+  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
+  ran=$(echo "$out" | grep -c '^args: build'); waited=$(echo "$out" | grep -c 'one at a time')
+  expect "past the load limit, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
+  kill $live 2>/dev/null; wait $live 2>/dev/null
+done
 
 fresh
 s=$(date +%s)

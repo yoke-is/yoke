@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "../called";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const { call, refreshProject } = vi.hoisted(() => ({ call: vi.fn(), refreshProject: vi.fn(async () => {}) }));
@@ -31,11 +32,15 @@ beforeEach(() => { call.mockReset(); refreshProject.mockClear(); });
 it("starts at the level from Settings, and sliding gives only this agent a level of its own", async () => {
   const { form, level, follow, slide, save } = await open(view(null));
   expect([level.value, level.disabled, follow.checked, form.querySelector(".follow-settings")?.textContent]).toEqual(["2", false, true, "Follow Settings (Teammate)"]);
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   slide("3");
   expect([follow.checked, level.getAttribute("aria-valuetext"), level.style.getPropertyValue("--at"), form.querySelector(".autonomy-level")?.textContent]).toEqual([false, "Senior", "0.75", "Senior"]);
   await save();
   expect(saved()).toEqual([{ id: "p", cook: "app", setting: { level: "senior" }, responsible: false, expect: 0 }]);
   expect(refreshProject).toHaveBeenCalledWith("p");
+  await save();
+  expect(counted, "saving the same again changes nothing").toEqual(["autonomy_changed"]);
 });
 
 it("asks for the owner's tick at YOLO", async () => {

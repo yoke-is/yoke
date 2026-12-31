@@ -43,11 +43,11 @@ async function drag(page, target) {
 }
 
 try {
-  await check("Chat on the sidebar logo", async (page) => {
-    const viewer = await drag(page, page.getByRole("img", { name: "Yoke", exact: true }));
+  await check("Chat on an empty part of the sidebar", async (page) => {
+    const viewer = await drag(page, page.locator("nav.side .grow"));
     await viewer.getByRole("button", { name: "Chat", exact: true }).press("Enter");
     await page.clock.runFor(1700);
-    assert.deepEqual(await page.evaluate(() => window.__yokeTickets), [], "an image with no context must send no question");
+    assert.deepEqual(await page.evaluate(() => window.__yokeTickets), [], "a selection with no context must send no question");
     assert.equal(await page.locator(".yk-pop").count(), 0);
     assert.equal(await viewer.isVisible(), true);
     assert.equal(await viewer.getByRole("button", { name: "Chat", exact: true }).isDisabled(), true);
@@ -89,7 +89,7 @@ try {
     if (output) await page.screenshot({ path: `${output}/ask-after-resize.png` });
   });
 
-  await check("Help and Bug beside the image actions", async (page) => {
+  await check("Ask Help beside Chat, and support set apart", async (page) => {
     await page.evaluate(async () => {
       const card = document.createElement("div");
       card.id = "selected-card";
@@ -101,25 +101,25 @@ try {
     });
     let viewer = await drag(page, page.locator("#selected-card"));
     const image = viewer.getByRole("group", { name: "Image actions" });
-    const support = viewer.getByRole("group", { name: "Help and bugs" });
-    assert.deepEqual(await support.getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label"))), ["Help", "Bug"]);
+    const support = viewer.getByRole("group", { name: "Support" });
+    assert.deepEqual(await support.getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label"))), ["Get support"]);
     for (const width of [1024, 360]) {
       await page.setViewportSize({ width, height: 700 });
       const [a, b] = [await image.boundingBox(), await support.boundingBox()];
       assert.ok(b.x >= a.x + a.width + 4 || b.y >= a.y + a.height + 4, `the two boxes touch at ${width}px`);
       assert.ok(a.x >= 0 && b.x >= 0 && b.x + b.width <= width && b.y + b.height <= 700, `a box is off screen at ${width}px`);
-      if (output) await page.screenshot({ path: `${output}/help-and-bug-${width}.png` });
+      if (output) await page.screenshot({ path: `${output}/ask-help-and-support-${width}.png` });
     }
     await page.setViewportSize({ width: 1024, height: 900 });
     await viewer.getByRole("button", { name: "Sketch" }).click();
     await viewer.locator(".viewer-annotation").waitFor();
-    assert.equal(await support.isVisible(), false, "Help and Bug stay while annotating");
+    assert.equal(await support.isVisible(), false, "Get support stays while annotating");
     await page.keyboard.press("Escape");
     await support.waitFor();
-    // By keyboard alone: Close, the six image actions and the Camera choice, then Help.
+    // By keyboard alone: Close, the six image actions and the Camera choice, then Ask Help.
     await viewer.getByRole("button", { name: "Close image" }).focus();
     for (let i = 0; i < 8; i++) await page.keyboard.press("Tab");
-    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Help");
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Ask Help");
     await page.keyboard.press("Enter");
     const ask = page.getByRole("dialog", { name: "Ask Help about the selection" });
     await ask.locator(".vc-text").waitFor();
@@ -132,9 +132,9 @@ try {
     if (output) await page.screenshot({ path: `${output}/ask-help.png` });
     await ask.getByRole("button", { name: "Close" }).click();
     viewer = await drag(page, page.locator("#selected-card"));
-    await viewer.getByRole("button", { name: "Bug" }).dblclick();
+    await viewer.getByRole("button", { name: "Get support" }).dblclick();
     const bugs = await page.evaluate(() => window.bugs);
-    assert.equal(bugs.length, 1, "Bug files once");
+    assert.equal(bugs.length, 1, "one press, one report");
     assert.match(bugs[0].context, /Save is greyed out/);
     assert.match(bugs[0].picture, /^data:image\/png;base64,/);
   });

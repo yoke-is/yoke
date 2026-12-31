@@ -5,7 +5,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
 import { spelled } from "./spelledName";
-import { authoredMentions, authorName, beadMentions, isMine, leadingMention, mentionKey, namesBead, stripMarkers, withoutStatusLine, type Author, type Turn } from "./thread";
+import { authoredMentions, authorName, beadMentions, isMine, leadingMention, mentionKey, namesBead, onlyRoomMarker, stripMarkers, withoutStatusLine, type Author, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -60,7 +60,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
       if (t.group_id) drawn.set(t.group_id, line);
     }
     t.replies.forEach((r, n) => {
-      if (r.note || !r.isFinal) return;
+      if (r.note || !r.isFinal || onlyRoomMarker(r.text)) return;
       out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: withoutStatusLine(stripMarkers(r.text)), reply: true });
     });
   }

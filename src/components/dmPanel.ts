@@ -5,7 +5,7 @@ import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
 import { settingsInFront } from "../settingsFront";
-import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
+import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { openViewer } from "./attachmentViewer";
@@ -83,6 +83,27 @@ whenKnown((account) => {
   }
 });
 
+/** Project `from` goes by `to` from now on, as when its host moved it to a new room: the conversation
+ *  open there goes on in the same box, and words not sent in any of its conversations go along. */
+export function followDms(from: string, to: string) {
+  moveDms(from, to);
+  const moved = (key: string) => (key.startsWith(`${from}|`) ? to + key.slice(from.length) : key);
+  for (const d of new Set([...onTheWay, ...(drawn ? [drawn] : [])])) {
+    const key = moved(d.key);
+    if (key === d.key) continue;
+    d.draft = d.draft.slice(0, -d.key.length) + key;
+    d.key = key;
+  }
+  for (const [k, kept] of [...unsent]) {
+    const account = k.slice(0, k.indexOf("|") + 1);
+    const key = account + moved(k.slice(account.length));
+    if (key === k) continue;
+    unsent.delete(k);
+    const had = unsent.get(key);
+    unsent.set(key, had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
+  }
+}
+
 function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
@@ -90,14 +111,15 @@ function time(at: number): string {
 function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElement {
   const mine = m.from === me;
   const status = deliveryOf(m, me);
-  const again = status === "Not delivered yet"
+  const unconfirmed = status === "Delivered, but the picture isn't confirmed";
+  const again = unconfirmed || status === "Not delivered yet"
     ? button("Send again", () => void resendDm(m.id).then((e) => showError(d, e)), "link dm-again")
     : null;
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
     h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
     m.picture ? picture(m, m.picture) : null,
-    status ? h("div", { class: "dm-status muted" }, status, again ? " · " : null, again) : null);
+    status ? h("div", { class: "dm-status muted" }, status, unconfirmed ? ". If they don't see it, they need to update Yoke; then send it again." : null, again ? (unconfirmed ? " " : " · ") : null, again) : null);
 }
 
 function picture(m: DmMessage, src: string): HTMLElement {

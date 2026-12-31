@@ -2,6 +2,8 @@ import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
 import { spelled } from "./spelledName";
 import { readOnce } from "./readOnce";
+import { isFrontReply } from "./frontLine";
+import type { HandoffLine } from "./handoffLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -84,6 +86,10 @@ export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly n
 /** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
 const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
+/** The event a drawn message or reply is, whatever a reviewer's edit or a published page put in place
+ *  of its words. */
+export const eventOf = (r: ReplyPart | Turn): ChatEvent | undefined => behind.get(r);
+
 /** The durable event behind a folded message, so cached readings survive another fold. */
 export const sourceOfPart = (part: ReplyPart | Turn): object => behind.get(part) ?? part;
 
@@ -94,7 +100,7 @@ export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together.
-   *  `unwatched`: Yoke's own setup message, sent as the host's. */
+   *  `unwatched`: Yoke's own setup message, sent as the host's, or a message to people (`toPeople`). */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
@@ -112,7 +118,8 @@ export type ChatEvent =
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
-   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
+   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -131,6 +138,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** The front line wrote it: the first word on the message, before whoever it is passed to. */
+  front?: boolean;
   /** The model that wrote it, as its agent's session log names it. */
   model?: string;
   /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
@@ -144,9 +153,21 @@ export interface Review {
   original: string;
 }
 
+/** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
+ *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
+ *  message is unwatched too, but is always the host's and mentions no one. One with no label had no
+ *  agent in the project to go to. */
+function toPeople(e: ChatEvent): boolean {
+  if (e.type !== "sent" || !e.unwatched) return false;
+  const role = (e.author ?? HOST).role;
+  return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
+  /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
+  toPeople?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -226,7 +247,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.toPeople && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
@@ -274,6 +295,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
+      if (toPeople(e)) t.toPeople = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -305,6 +327,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       continue;
     }
     if (e.type === "asked_again") {
+      if (e.retry === FROM_LIST) continue;
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
@@ -343,7 +366,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.handedOff = true;
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true }));
     } else {
-      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
+      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
       if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
@@ -387,13 +410,16 @@ function buildTurns(events: ChatEvent[]): Turn[] {
  *  not the message's place: its current turn may be this very message, so the line says what the
  *  count says about the lead and nothing about which ticket comes next. */
 export function busyLeadLine(name: string, queued: number | null | undefined): string {
-  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
-  return `${name} has it and is busy`;
+  if (queued && queued > 0) return `Waiting for ${name}, who is busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `Waiting for ${name}, who is busy`;
 }
 
 /** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
+/** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
+ *  src-tauri/src/chat.rs): no retry, and not a person asking. */
+const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -407,9 +433,18 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
   return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
 }
 
+/** `noAnswerYet` once Yoke has stopped asking and 10 minutes have passed since its last ask: no more
+ *  tries come, so the person has to act. Else null. */
+export function retriesRanOut(t: Turn, now: number): ReturnType<typeof noAnswerYet> {
+  const none = waitState(t, now) === "slow" ? noAnswerYet(t, now) : null;
+  return none?.stopped ? none : null;
+}
+
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
+  // An answer may come, but nobody waits on one.
+  if (t.toPeople) return "answered";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 
@@ -421,11 +456,15 @@ export function waitingSince(t: Turn): number {
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
 export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
+/** Whether a person's message still waits for an agent's answer. Steers, a front desk's handoff, Yoke's
+ *  notices and what never went to an agent don't. */
+export const awaitsAgent = (t: Turn): boolean => !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent;
+
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && awaitsAgent(t) && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -948,6 +987,10 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
+/** Whether an agent's reply only says its message was room conversation. It has no words, so it never
+ *  shows and isn't counted. */
+export const onlyRoomMarker = (text: string): boolean => isRoomConversation(text) && !stripMarkers(text);
+
 const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
 const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };
 /** `text` without the "STATUS: DONE" line an agent's report to its lead ends with. A report that is
@@ -972,7 +1015,8 @@ const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  // The front line's word that it passes the message on comes before the agent has it.
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) && !isFrontReply(last) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
   return said && !movedPast(turns(events), id);
 }
 
@@ -1014,7 +1058,7 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the Concierge's and bots' questions before it, unless they deleted it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
@@ -1104,6 +1148,8 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
       continue;
     }
     if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      // One they deleted answers nothing any more.
+      if (gone(e)) continue;
       wrote = true;
       if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
@@ -1360,8 +1406,8 @@ function hostSpoke(e: ChatEvent): boolean {
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
  *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
-function yokeSentAsHost(e: ChatEvent): boolean {
-  return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
+export function yokeSentAsHost(e: ChatEvent): boolean {
+  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
@@ -1468,6 +1514,8 @@ export interface Held {
 /** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
 export interface Polled {
   events: ChatEvent[];
+  /** How the messages the front line took stand; the host's alone. */
+  handoffs?: HandoffLine[];
   errors: [string, string][];
   cursor?: number | null;
   full?: boolean;
@@ -1554,7 +1602,7 @@ function bareOk(text: string): boolean {
  * and replies still coming.
  */
 export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
-  if (!t.answered || t.bot || filed.length) return false;
+  if (!t.answered || t.bot || t.toPeople || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
   if (words < MIN_ASK_WORDS || text.endsWith("?") || text === OPENING_QUESTION || bareOk(text)) return false;

@@ -8,7 +8,9 @@ import { chat, notedBeads, projectCooks } from "../chat";
 import { h } from "../dom";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, mentionables, mentionAt, mentionKey, recipientMentions } from "../thread";
+import { DRAFT_REPLACED } from "../voice/draftReplaced";
 import type { TextBox } from "../voice/textBox";
+import { pointBoxTo } from "./activeOption";
 import { icon, MemoryIcon, type Icon } from "./icons";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { knownMentions } from "./chatView";
@@ -213,7 +215,7 @@ export function mentionMenu(opts: {
 }): MentionMenu {
   const { text, box } = opts;
   const menuId = `mention-group-${++menus}`;
-  const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
+  const list = h("div", { class: "mentions", id: `mention-menu-${menus}`, role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
   const offered = (all: Partial<Record<MentionKind, Choice[]>>) =>
     opts.offers ? Object.fromEntries(Object.entries(all).map(([kind, cs]) => [kind, cs.filter(opts.offers!)])) : all;
@@ -233,6 +235,7 @@ export function mentionMenu(opts: {
     opened = new Set();
     openAt = -1;
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   }
   /** What a row is, so a redraw keeps the highlight on it. */
   function rowKey(row: MenuRow | undefined): string | undefined {
@@ -292,7 +295,12 @@ export function mentionMenu(opts: {
   }
   function markChoice() {
     const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options.forEach((li, i) => {
+      // Its place and what it is, so another row in that place is another one to a screen reader.
+      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
+      li.setAttribute("aria-selected", String(i === selected));
+    });
+    pointBoxTo(text, list, options[selected]);
     options[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
@@ -323,6 +331,8 @@ export function mentionMenu(opts: {
   }
 
   text.addEventListener("input", () => suggest());
+  // Sent or replaced with the box still focused: the @ the menu was for is gone.
+  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   return {
     open: () => rows.length > 0,
     hide,

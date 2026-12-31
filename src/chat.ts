@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { urgentTasksRead } from "./urgent";
 import { onlyThroughRead } from "./messageReads";
 import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
@@ -33,8 +34,9 @@ import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, le
 import { forgetList, keepList } from "./beadLists";
 import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
+import { tookFrontText, tookHandoffs, type FrontText } from "./frontLine";
 import { listen } from "@tauri-apps/api/event";
-import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, haveChannels, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
@@ -56,6 +58,8 @@ export const chat = {
   stillAsking: new Map<string, ReadonlySet<string>>(),
   /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
   atPrompt: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that their agent is at work on, so Yoke isn't asking now. */
+  atWork: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -251,6 +255,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const where = isGuestIn(projectId) ? undefined : state.projects.find((p) => p.id === projectId);
     if (where) keepList(where, beads);
     const changed = noteBeads(projectId, beads, read);
+    if (where) urgentTasksRead(projectId);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     // Those whose newest reply came before the read; one that came during it waits for the next.
@@ -383,11 +388,13 @@ export async function loadThreads(projects: Project[]) {
     projects
       .filter((p) => !p.on_mac && !chat.threads.has(p.id))
       .map(async (p) => {
+        haveChannels(p.id);
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
           // thread again; a joined room's thread (and an older backend) comes without one.
           const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
           const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got)) tookHandoffs(p.id, got.handoffs);
           if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
@@ -482,12 +489,16 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
 
+/** The chosen Reply in `context` as it bears on who gets the message: none for one to an agent's own
+ *  line, which goes where any message would. */
+const routing = (context: string | undefined) => (decodeReply(context)?.source.startsWith("agent_chat|") ? undefined : context);
+
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
-function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn, inThread: boolean): Routes {
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn, inThread: boolean, fresh = false): Routes {
   const reply = decodeReply(context);
-  let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
+  let answering = fresh ? undefined : answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
   const only = limitedChannel(p.id, saidIn(p, inChannel));
   // Where the Concierge is, it answers what follows a researcher's words, a chosen Reply too.
   if (!only && projectCooks(p).some((c) => c.researcher && c.name === answering)) answering = undefined;
@@ -506,7 +517,7 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
 /** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
  *  on with Help): the agent it starts by naming, else the Concierge. Said in a channel that holds
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
-function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn, inThread: boolean): { target: Target; text: string } {
+function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn, inThread: boolean, fresh = false): { target: Target; text: string } {
   const only = leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
   if (help && !only) text = continueHelp(text, threadTurns(p.id));
   const target = routeIn(p, text);
@@ -514,7 +525,7 @@ function guestTarget(p: Project, text: string, recipientText: string, context: s
   const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
   if (authoredMentions(recipientText, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
   const reply = decodeReply(context);
-  const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
+  const answered = fresh ? undefined : answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
   const cooks = projectCooks(p);
   const toThem = !!reply && !reply.source.startsWith("message|");
   const cook = toThem ? cooks.find((c) => c.name === answered) : channelAgent(only.agents, cooks, answered);
@@ -533,16 +544,25 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
-/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+/** Whether `context` quotes a researcher's findings on what `p`'s Concierge handed it. */
+export function answersFindings(p: Project, context: string | undefined): boolean {
+  const source = decodeReply(context)?.source;
+  return !!source && (chat.threads.get(p.id) ?? []).some((e) => e.type === "reply" && !!e.from && source === `reply|${e.id}|${e.file}`);
+}
+
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered or found. */
 export function answersAgent(p: Project, context: string | undefined): boolean {
   const reply = decodeReply(context);
-  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+  return !!reply?.source.startsWith("reply|") && (!!threadTurns(p.id).find((t) => t.id === reply.id)?.cook || answersFindings(p, context));
 }
+
+/** `p`'s Concierge by name, where the channel on screen reaches it. */
+const conciergeHere = (p: Project): string[] => (onServer(p.id) || limitedChannel(p.id) ? [] : [conciergeName(p)]);
 
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
- * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too when an invited person's words answer an agent, or
+ * anyone's a researcher's findings, and go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -552,21 +572,21 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   // A bare @name, or one said where it can't go, is refused on send, so it reaches no one.
   if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true) ? [] : [owned.label];
   if (isGuestIn(p.id)) {
-    const { target: g } = guestTarget(p, text, recipientText, context, true, true, inThread);
+    const { target: g } = guestTarget(p, text, recipientText, routing(context), true, true, inThread);
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
     // Nor does one to the Concierge from a channel that doesn't hold it.
-    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
+    return g.kind === "kitchen" && answersAgent(p, context) ? conciergeHere(p) : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups, true, inThread);
+  const targets = hostTargets(p, text, recipientText, routing(context), groups, true, inThread);
   if (isBotRoute(targets)) return [];
   const sent = hostRecipients(text, targets);
   if ("bare" in sent) return [];
   const recipients = sent.to;
   const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return answersFindings(p, context) ? conciergeHere(p) : [];
   return recipients.map((t) => t.label);
 }
 
@@ -589,9 +609,10 @@ function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget
  * `inChannel`: the channel it was said in (`true` for the one on screen), where it goes, and in a
  * channel holding only some agents to one of them when it names no one. A request from outside the
  * chat (`false`) stays the Concierge's, in General, which every agent is in. `inThread`: written in a
- * thread, so it stays with whoever `context`'s message was sent to.
+ * thread, so it stays with whoever `context`'s message was sent to. `fresh`: it starts something new,
+ * so it answers no agent's question.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string, inThread = false): Promise<boolean> {
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string, inThread = false, fresh = false): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
   // Now, before anything is waited for: the chat can show another channel by then.
   inChannel = saidIn(p, inChannel);
@@ -606,7 +627,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (isGuestIn(p.id)) {
-    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel, inThread);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, routing(context), help, inChannel, inThread, fresh);
     if (g.kind !== "cook") return send(p.id, words);
     if (saysSomething(g.body)) return send(p.id, words, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
@@ -616,7 +637,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
-  const select = () => hostTargets(p, text, recipientText, context, groups, inChannel, inThread);
+  const select = () => hostTargets(p, text, recipientText, routing(context), groups, inChannel, inThread, fresh);
   let targets = select();
   if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
@@ -683,6 +704,17 @@ export function askInterrupt(key: string, ask: boolean) {
   render();
 }
 
+/** Read `to`'s status again until `cook` isn't busy, which "Tell it to go on" waits for: Kitchen hears
+ *  that Escape ended a turn a moment after the press. Gives up after a few, as it may be on other work. */
+async function readUntilIdle(to: string, cook: string) {
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    await refreshProject(to, false);
+    const st = state.status.get(to);
+    if (!st || st === "loading" || "kind" in st || st.agents.find((a) => a.name === cook)?.state !== "busy") return;
+  }
+}
+
 /** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only.
  *  A second press that comes after the ask went stale asks again instead. */
 export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
@@ -695,6 +727,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     showSaved(p.id, e);
+    void readUntilIdle(to, cook);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {
@@ -852,7 +885,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[]; at_work?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1180,13 +1213,11 @@ async function readSaved(id: string) {
       const got = await call<Polled>("chat_history", { id, cursor: true, ...(sent ? { since: sent.cursor } : {}) });
       await placeArrivals(id, got.events);
       if (!chat.threads.has(id)) return;
+      const moved = tookHandoffs(id, got.handoffs);
       const { copy } = takeLines(id, sent, got);
-      if (copy) {
-        if (showCopy(id, copy)) render(new Arrival(id, true));
-      } else if (got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) {
-        // Another read moved the cursor on while this one ran, though not as far: read on from there.
-        savedMeanwhile.add(id);
-      }
+      if ((copy && showCopy(id, copy)) || moved) render(new Arrival(id, true));
+      // Another read moved the cursor on while this one ran, though not as far: read on from there.
+      if (!copy && got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) savedMeanwhile.add(id);
     } while (savedMeanwhile.has(id));
   } catch (e) {
     console.warn("couldn't read a thread's new lines; the next poll does", e);
@@ -1200,6 +1231,9 @@ async function readSaved(id: string) {
  *  shows anything this misses. */
 export function watchThreads() {
   void listen<string>("thread-changed", ({ payload }) => void readSaved(payload));
+  void listen<FrontText>("front-line-text", ({ payload }) => {
+    if (tookFrontText(payload)) render(new Arrival(payload.thread, true));
+  });
 }
 
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
@@ -1227,7 +1261,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
-    let errorsChanged = activityChanged;
+    let errorsChanged = tookHandoffs(id, polled.handoffs) || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
@@ -1239,7 +1273,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
         chat.pollError.set(m, inBrackets(kitchenPlain(why)));
       }
       errorsChanged ||= before !== shown();
-      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []], [chat.atWork, polled.at_work ?? []]] as const) {
         errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
         kept.set(id, new Set(now));
       }
@@ -1255,6 +1289,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);
+    chat.atWork.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, inBrackets((e as UiError).message));
     render(new Arrival(id));
   } finally {
