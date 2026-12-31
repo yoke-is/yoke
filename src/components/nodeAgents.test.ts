@@ -50,6 +50,19 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   expect(reads()).toBe(3);
 });
 
+it("says an agent a Stop left didn't stop, not in green, with its Stop, until it ends", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const a = { id: "a1", name: "Atlas", at: 1 };
+  const agents = [{ ...a, life: "running", unstopped: true }, { ...a, life: "running" }, { ...a, life: "exited", unstopped: true }];
+  listed.agents = agents;
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  document.body.replaceChildren(nodeAgents(p)!);
+  const rows = [...document.querySelectorAll(".node-agent")].map((r) =>
+    [r.querySelector(".node-agent-state")!.textContent, r.querySelector(".node-life.green") !== null, r.querySelector("button") !== null]);
+  expect(rows).toEqual([["Didn't stop: press Stop again", false, true], ["Running", true, true], ["Ended", false, false]]);
+});
+
 it("draws nothing for a read that leaves the section empty, or that was refused before the node was asked", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   // While the project's swarm is being prepared the read fails, then it answers with no agents.

@@ -10,14 +10,14 @@ import { call, inboxShown, render, select, setMode, setView, state } from "../ap
 import { firstLine } from "../attention";
 import { used } from "../called";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
+import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat, type CardLine } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
 import { sourceAt } from "../replySources";
 import { chiefLabel, deliveryDetail, turns } from "../thread";
-import { hostOnlyIds, hostOnlyMark } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
@@ -345,6 +345,12 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   return ok;
 }
 
+/** What takes `lines` of a card's conversation to the main chat. */
+const moveOf = (source: CardSource, lines: CardLine[]) => ({
+  text: movedMessage(cardTitle(source), lines),
+  context: encodeCardChat({ card: cardKey(source), about: cardAbout(source), moved: lines.map((l) => l.key) }),
+});
+
 /** Post what was said in the card to the main chat, in the open, then show that chat. */
 export async function takeToChat(source: CardSource): Promise<boolean> {
   const p = project(projectOf(source));
@@ -358,8 +364,9 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   t.problem = "";
   moving.add(key);
   render();
+  const post = moveOf(source, lines);
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel)
+  const ok = channel !== null && await sendToLead(p, post.text, post.context, channel)
     .catch(() => false);
   moving.delete(key);
   t.sending = false;
@@ -419,12 +426,13 @@ function drawTalk(source: CardSource) {
     ...(going.length ? [`${going.every((t) => t.sending) ? "Sending to" : "Waiting for"} ${lead}…`] : []),
   ];
   const events = (p && chat.threads.get(p.id)) ?? [];
+  const alone = HOST_ONLY in sendingHostOnly(events, moveOf(source, unmovedLines(turns, key)));
   const unsure = Object.fromEntries(cardTurns(turns, key).flatMap((t) => {
     const detail = deliveryDetail(events, t, lead);
     return detail ? [[t.id, detail]] : [];
   }));
   const inFlight = moving.has(key);
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
+  const sig = JSON.stringify([lines, moved, unmoved, alone, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
@@ -440,7 +448,7 @@ function drawTalk(source: CardSource) {
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
     // An answer still to come goes with the next move.
     disabled: !unmoved || talk.sending || inFlight,
-    title: moved && !unmoved ? "Everything said here is in the main chat already" : isHostOnly(source) ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : alone ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),

@@ -317,7 +317,7 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("puts Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
+  it("puts Chat, Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
     const { sidebar } = await import("./sidebar");
     const other = { ...p, id: "q", name: "Site" };
     const saved = app.selectedProject;
@@ -326,15 +326,15 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Catch up", "People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Chat", "Catch up", "People", "Library", "Memory"]);
       // Invite people is the add-person icon beside People.
       expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
-      expect(group.getAttribute("aria-label")).toBe("Yoke: Catch up, People, Library, Memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: Chat, Catch up, People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Catch up, People, Library, Memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Chat, Catch up, People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
@@ -346,6 +346,64 @@ describe("sidebar", () => {
       app.state.projects = [p];
       app.state.selected = "p";
       app.selectedProject = saved;
+    }
+  });
+
+  it("opens the project's chat from the Yoke logo and from Chat, wherever you are, and marks Chat only when it shows", async () => {
+    const { sidebar } = await import("./sidebar");
+    const places: [string, string, boolean][] = [
+      ["view", "chat", true], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false], ["view", "catchup", false],
+      ["inbox", "chat", false], ["settings", "chat", false], ["people", "chat", false], ["add", "chat", false],
+    ];
+    try {
+      for (const [kind, view, here] of places) {
+        for (const way of ["logo", "row"]) {
+          app.state.mode = { kind };
+          app.state.view = view;
+          app.setView.mockClear();
+          const el = sidebar();
+          const chatRow = withText(el, "Chat")!;
+          expect([kind, view, chatRow.getAttribute("aria-current")]).toEqual([kind, view, here ? "page" : null]);
+          const home = el.querySelector<HTMLButtonElement>(".side-top button.side-home")!;
+          expect(home.getAttribute("aria-label")).toBe("Yoke: Open Yoke's chat");
+          (way === "logo" ? home : chatRow).click();
+          expect([way, kind, view, app.state.mode, app.setView.mock.calls]).toEqual([way, kind, view, { kind: "view" }, [["chat"]]]);
+        }
+      }
+    } finally {
+      app.state.mode = { kind: "view" };
+      app.state.view = "chat";
+    }
+  });
+
+  it("promises no chat from the logo for a project the web app can only name", async () => {
+    const { sidebar } = await import("./sidebar");
+    const saved = app.selectedProject;
+    try {
+      app.selectedProject = () => ({ ...p, on_mac: true }) as never;
+      const home = sidebar().querySelector<HTMLButtonElement>("button.side-home")!;
+      expect([home.getAttribute("aria-label"), home.title]).toEqual(["Yoke: Show Yoke", "Show Yoke"]);
+    } finally {
+      app.selectedProject = saved;
+    }
+  });
+
+  it("goes to the first page from the logo, and has no Chat row, with no project", async () => {
+    const { sidebar } = await import("./sidebar");
+    const saved = app.selectedProject;
+    try {
+      app.selectedProject = () => undefined as never;
+      app.state.mode = { kind: "settings" };
+      const el = sidebar();
+      expect(withText(el, "Chat")).toBeUndefined();
+      const home = el.querySelector<HTMLButtonElement>("button.side-home")!;
+      expect(home.getAttribute("aria-label")).toBe("Yoke: Go to the start page");
+      app.setMode.mockClear();
+      home.click();
+      expect(app.setMode.mock.calls).toEqual([[{ kind: "view" }]]);
+    } finally {
+      app.selectedProject = saved;
+      app.state.mode = { kind: "view" };
     }
   });
 
@@ -823,6 +881,15 @@ describe("toolbar", () => {
     const macs = macsSection((async () => []) as never);
     expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
     macs.stop();
+    // Settings opens at the part that holds the setup, not at the top of its section.
+    const { settingsView, closeSettings } = await import("../settings");
+    const settings = settingsView((async (cmd: string) => cmd === "get_settings" ? { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "" }
+      : cmd === "machine_state" ? { available: false, machines: [] }
+      : ["accounts_list", "kitchens_overview", "node_macs"].includes(cmd) ? [] : null) as never);
+    document.body.append(settings);
+    await vi.waitFor(() => expect(document.activeElement?.closest(".settings-macs > section")?.className).toBe("macs-section"));
+    closeSettings();
+    settings.remove();
   });
 
   it("opens on two parts: AI providers' tiles, then existing agents with the chat picker", async () => {
