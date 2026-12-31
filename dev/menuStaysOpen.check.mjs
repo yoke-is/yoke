@@ -52,7 +52,11 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     // The same in the message's thread, whose first message the channel shows too, opened there and
     // from the list of threads.
     for (const from of ['channel', 'list']) {
-      if (from === 'list') await page.locator('.threads-row').click();
+      if (from === 'list') {
+        await page.locator('.threads-row').click();
+        // Read by now, so it isn't under Unread, which the list opens on.
+        await page.locator('.threads-picks').getByRole('button', { name: 'All', exact: true }).click();
+      }
       await (from === 'list' ? page.locator('.threads-list .threads-item', { hasText: asked }) : page.locator('main.chat .thread-bar').last()).click();
       const inThread = page.locator('.thread-panel .msg.me', { hasText: asked });
       await inThread.hover();
