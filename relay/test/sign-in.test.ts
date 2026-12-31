@@ -164,4 +164,18 @@ describe('where the page sends someone once Clerk is done', () => {
     for (const url of ['https://relay-staging.yoke.is/sign-in', 'https://app.yoke.is.evil.test/sign-in'])
       expect(await pageConfig(url), url).not.toHaveProperty('homeClient');
   });
+  it('serves the page that connects GitHub, which comes back to itself and leads only to its own admin page', async () => {
+    const connect = async (url: string) => {
+      const page = await worker.fetch(new Request(url), live);
+      const html = await page.text();
+      expect(html).toContain('<title>Connect GitHub · Yoke</title>');
+      return JSON.parse(/mountConnectGithub\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    };
+    expect(await connect('https://yoke.is/sign-in/connect-github')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect(await connect('https://yoke.is/sign-in/connect-github?from=admin')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github?from=admin', back: 'https://yoke.is/admin' });
+    for (const from of ['https://evil.test', '//evil.test', 'admin/../x', 'Admin'])
+      expect(await connect('https://yoke.is/sign-in/connect-github?from=' + encodeURIComponent(from))).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect((await worker.fetch(new Request('https://yoke.is/sign-in/connect-github', { method: 'POST' }), live)).status).toBe(405);
+    expect(await (await worker.fetch(new Request('https://yoke.is/sign-in'), live)).text()).not.toContain('mountConnectGithub(window.Clerk');
+  });
 });
