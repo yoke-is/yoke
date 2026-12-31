@@ -443,6 +443,15 @@ describe("the Channels panel", () => {
     expect(["add-moved", "add-here"].map((id) => panel.movableTo(id, "m1").length)).toEqual([0, 1]);
   });
 
+  it("offers no move into or out of a channel Yoke can't tell the people of", async () => {
+    const q = { ...(p as object), id: "untold" } as never;
+    const plans = { id: "c-plans", name: "plans", at: 1 };
+    app.call.mockResolvedValueOnce({ channels: [general, launch, plans], placed: { m2: "c-plans" }, unsure: ["c-plans"] });
+    document.body.replaceChildren(panel.channelsPanel(q, [], new Set()));
+    await flush();
+    expect(["m1", "m2"].map((m) => panel.movableTo("untold", m).map((c) => c.id))).toEqual([[launch.id], []]);
+  });
+
   it("drops a read begun before a change made here, and reads again", async () => {
     const q = { ...(p as object), id: "raced" } as never;
     const plans = { id: "c-plans", name: "plans", at: 1 };

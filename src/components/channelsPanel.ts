@@ -646,11 +646,12 @@ export async function renameThread(project: string, root: string, name: string, 
   return r.before ?? "";
 }
 
-/** The channels the host can move message `id` to: open ones, from an open one, in a project this Mac keeps. */
+/** The channels the host can move message `id` to: open ones, from an open one, in a project this Mac keeps.
+ *  None that has messages Yoke can't tell the people of. */
 export function movableTo(project: string, id: string): Channel[] {
   const view = views.get(project);
   if (!view || view.moved) return [];
-  const open = view.channels.filter((c) => !c.people);
+  const open = view.channels.filter((c) => !c.people && !view.unsure?.includes(c.id));
   const at = channelOf({ id }, view);
   return open.some((c) => c.id === at) ? open.filter((c) => c.id !== at) : [];
 }

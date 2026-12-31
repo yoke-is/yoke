@@ -7799,7 +7799,9 @@ impl HostRoom {
             if !shared.threads.is_empty() || !shared.placed.is_empty() {
                 let hidden = hidden_messages(view, written, events, &member);
                 shared.threads.retain(|root, _| !hidden.contains(root));
-                shared.placed.retain(|message, _| !hidden.contains(message));
+                // A moved one was everyone's when it moved, and left out it would show in General.
+                let moved = &shared.moved;
+                (shared.placed).retain(|m, _| !hidden.contains(m) || moved.contains(m));
             }
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),

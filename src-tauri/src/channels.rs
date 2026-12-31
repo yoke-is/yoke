@@ -1842,9 +1842,17 @@ pub fn threads_shared(
         .collect()
 }
 
-/// Whether channel `id` may have been private with no record of it, which Yoke once didn't keep: its
-/// log lacks its adding, can't be read, or has it turn private or open more often than `saved` says.
+/// Whether channel `id` may have been private with no one knowing when: its record was made anew
+/// (`recover`), or the room's keys can't be read or are of more times than `saved` says, or its log
+/// lacks its adding, can't be read, or has it turn private or open more often than that.
 fn past_unknown(dir: &Path, saved: &Saved, project: &str, id: &str) -> bool {
+    let p = saved.private.get(id);
+    let made = p.is_some_and(|p| p.ended.iter().any(|e| e.unsure.is_some()));
+    let times = p.map_or(0, |p| p.ended.len() + usize::from(p.since.is_some()));
+    let keyed = crate::room::keyed(dir, project).map(|k| k.get(id).copied().unwrap_or(0));
+    if made || keyed.map_or(true, |keyed| keyed > times) {
+        return true;
+    }
     let read = || -> Option<bool> {
         let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
         let (mut added, mut turned) = (false, 0);
@@ -1960,6 +1968,12 @@ pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> R
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    if !answers.iter().any(|(_, of)| saved.moves.contains_key(of)) {
+        return Ok(());
+    }
+    // Without the room's keys, a lost record can't tell what is private.
+    crate::room::keyed(dir, project)?;
+    recover(dir, project, &mut saved)?;
     let was = saved.placed.clone();
     for (message, of) in answers {
         let private = (saved.placed.get(*message))
