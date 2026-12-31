@@ -101,9 +101,9 @@ describe("account menu", () => {
     try {
       draw().querySelector<HTMLButtonElement>(".account-more")!.click();
       usage.view = { available: false };
-      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Turn off drag to capture"]);
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
       usage.view = { available: true };
-      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Turn off drag to capture", "Anonymous usage"]);
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture", "Anonymous usage"]);
       press(draw(), "Anonymous usage");
       expect(usage.openUsage).toHaveBeenCalledOnce();
       expect(draw().querySelector(".account-menu")).toBeNull();
