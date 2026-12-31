@@ -140,6 +140,11 @@ describe("spacedNameRuns", () => {
     // Punctuation that can be part of an address or path comes before no mention.
     expect(runs("done.@Mark Ku")).toEqual(["done.@Mark Ku"]);
   });
+  it("finds them without the @ too when asked, over a line break, without accents and with either apostrophe", () => {
+    const people = ["Zoë Ku", "Mary O'Neil"].map((name) => ({ person: { name } }));
+    const found = (text: string) => spacedNameRuns(text, people, true).flatMap((r) => (typeof r === "string" ? [] : [r.text]));
+    expect(found("Zoë Ku's, a/zoe ku, @Zoe\nKu, Mary O’Neil; not Zoë Kurt, Zoë or AZoë Ku")).toEqual(["Zoë Ku", "zoe ku", "@Zoe\nKu", "Mary O’Neil"]);
+  });
   it("leaves a whole name two people share to their handles", () => {
     const twin = { person: { name: "mark ku" } };
     expect(spacedNameRuns("@Mark Ku hi", [mark, twin]).map((r) => (typeof r === "string" ? r : r.text))).toEqual(["@Mark Ku hi"]);

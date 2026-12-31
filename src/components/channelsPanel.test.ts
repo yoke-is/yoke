@@ -719,13 +719,13 @@ describe("an invited person's Channels panel", () => {
       expect(document.querySelector(".channel-error")).toBeNull();
     });
 
-    it("has neither for a Viewer, whose asks the relay doesn't carry", () => {
-      for (const mine of [[], ["sam"]]) {
-        app.state.joined = [{ ...withEng(mine), access: "viewer" }];
+    it("has Join, then Leave, for a Viewer too", () => {
+      for (const [mine, shown] of [[[], ["Join", undefined]], [["sam"], [undefined, "Leave"]]] as const) {
+        app.state.joined = [{ ...withEng([]), room: "other", member: "kim" }, { ...withEng([...mine]), access: "viewer" }];
         drawGuest();
         row().click();
         drawGuest();
-        expect([join(), leave()]).toEqual([null, null]);
+        expect([join()?.textContent, leave()?.textContent]).toEqual(shown);
       }
       document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
     });
@@ -1456,5 +1456,35 @@ describe("direct messages above the channels", () => {
     expect(opened).toEqual(["p:ann"]);
     dm.dmLists.clear();
     dm.open = null;
+  });
+});
+
+describe("the wheel over the channels", () => {
+  /** A list `wide` by `tall` in a box of 100 by 30, scrolled `left`, after a turn of the wheel. */
+  const turn = (wide: number, tall: number, left: number, wheel: WheelEventInit) => {
+    const list = document.createElement("nav");
+    let at = left;
+    for (const [k, v] of Object.entries({ scrollWidth: wide, clientWidth: 100, scrollHeight: tall, clientHeight: 30 })) Object.defineProperty(list, k, { value: v });
+    Object.defineProperty(list, "scrollLeft", { get: () => at, set: (x: number) => (at = Math.max(0, Math.min(x, wide - 100))) });
+    list.addEventListener("wheel", panel.turnSideways);
+    const e = new WheelEvent("wheel", { cancelable: true, ...wheel });
+    // happy-dom leaves these out of the event it makes.
+    for (const [k, v] of Object.entries({ deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, ...wheel })) Object.defineProperty(e, k, { value: v });
+    list.dispatchEvent(e);
+    return [at, e.defaultPrevented];
+  };
+
+  it("moves a list on one line along, by pixels or by lines", () => {
+    expect(turn(400, 30, 0, { deltaY: 60 })).toEqual([60, true]);
+    expect(turn(400, 30, 100, { deltaY: -60 })).toEqual([40, true]);
+    expect(turn(400, 30, 0, { deltaY: 3, deltaMode: 1 })).toEqual([48, true]);
+  });
+
+  it("is left alone at the end, over a list that scrolls down, sideways already, and to zoom", () => {
+    expect(turn(400, 30, 300, { deltaY: 60 })).toEqual([300, false]);
+    expect(turn(100, 30, 0, { deltaY: 60 })).toEqual([0, false]);
+    expect(turn(400, 300, 0, { deltaY: 60 })).toEqual([0, false]);
+    expect(turn(400, 30, 0, { deltaX: 60, deltaY: 5 })).toEqual([0, false]);
+    expect(turn(400, 30, 0, { deltaY: 60, ctrlKey: true })).toEqual([0, false]);
   });
 });

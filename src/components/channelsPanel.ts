@@ -520,6 +520,16 @@ async function undo(project: string, channel: string) {
   render();
 }
 
+/** The name the host gave the thread under message `root`, as far as this person may see it. */
+export const threadNamed = (project: string, root: string): string => known(project)?.threads?.[root] ?? "";
+
+/** Name the thread under `root` (blank: as its answers name it). The name the host had given it before. */
+export async function renameThread(project: string, root: string, name: string): Promise<string> {
+  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
+  take(project, readChannels(r.view));
+  return r.before ?? "";
+}
+
 /** The same choice: both every one, or the same ids in any order. */
 const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
 
@@ -648,8 +658,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    // The relay carries no ask of a Viewer's, who can read every public channel anyway.
-    const mine = invited && joinedProject(p.id)?.access !== "viewer" ? joinedIn(c, joinedProject(p.id)?.member ?? "") : null;
+    const mine = invited ? joinedIn(c, joinedProject(p.id)?.member ?? "") : null;
     const leave = mine && c.id === current ? leaveButton(p.id, c) : null;
     const gear = !invited && c.id === current && c.id !== GENERAL ? button([icon(Settings)], () => openChannelSettings(p.id, c.id), "channel-settings") : null;
     if (gear) {
@@ -681,7 +690,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
@@ -689,6 +698,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ...section(false),
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+  nav.addEventListener("wheel", turnSideways, { passive: false });
+  return nav;
+}
+
+/** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
+ *  turns up and down moves it along. At either end the wheel is left alone. */
+export function turnSideways(e: WheelEvent) {
+  const list = e.currentTarget as HTMLElement;
+  if (e.deltaX || !e.deltaY || e.ctrlKey || list.scrollWidth <= list.clientWidth || list.scrollHeight > list.clientHeight + 1) return;
+  const from = list.scrollLeft;
+  list.scrollLeft += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  if (list.scrollLeft !== from) e.preventDefault();
 }
 
 /** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel

@@ -143,8 +143,9 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
 /** `text` split around @-mentions of people by their whole name written with spaces, the way an
  *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
  *  a one-word name is an ordinary handle. A mention must start the text or follow a space or
- *  punctuation that isn't part of an address ("me@x.com" is none). */
-export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[]): (string | { text: string; mention: T })[] {
+ *  punctuation that isn't part of an address ("me@x.com" is none). `bare`: also the name without
+ *  its @, anywhere but inside a word, and over a line break. */
+export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[], bare = false): (string | { text: string; mention: T })[] {
   const words = (name: string) => name.trim().split(/\s+/);
   const key = (name: string) => words(name).join(" ").toLowerCase();
   // A whole name two people share is left to their handles, which tell them apart.
@@ -155,12 +156,14 @@ export function spacedNameRuns<T extends { person: Person }>(text: string, peopl
     const seen = byName.get(k);
     byName.set(k, seen === undefined || seen?.person === m.person ? m : null);
   }
+  // Typed without its accents, a name is still theirs, unless it is someone else's as written.
+  for (const m of [...byName.values()]) if (m && !byName.has(mentionKey(key(m.person.name)))) byName.set(mentionKey(key(m.person.name)), m);
   const named = [...byName].filter((e): e is [string, T] => e[1] !== null).sort((a, b) => b[0].length - a[0].length);
-  if (!named.length || !text.includes("@")) return [text];
-  const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!named.length || !(bare || text.includes("@"))) return [text];
+  const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]");
   // One group per name, so a match names its person without folding case again.
-  const groups = named.map(([n]) => `(${words(n).map(escape).join(String.raw`[ \t]+`)})`);
-  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
+  const groups = named.map(([n]) => `(${words(n).map(escape).join(bare ? String.raw`\s+` : String.raw`[^\S\r\n]+`)})`);
+  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_${bare ? "" : "@/.-"}])@${bare ? "?" : ""}(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
   const out: (string | { text: string; mention: T })[] = [];
   let at = 0;
   for (const match of text.matchAll(pattern)) {
