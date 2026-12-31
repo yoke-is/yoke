@@ -1925,6 +1925,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",
