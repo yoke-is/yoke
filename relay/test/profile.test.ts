@@ -118,6 +118,29 @@ describe("PATCH /api/account", () => {
     expect(seen).toEqual([{ method: "PATCH", url: ME, authorization: `Bearer ${secret}`, json: { first_name, last_name } }]);
   });
 
+  it("takes the shared item page's browser session for a name alone, only on this relay's own sign-in origin", async () => {
+    const session = async (azp: string) => new SignJWT({ azp, sid: "sess_1" })
+      .setProtectedHeader({ alg: "RS256", typ: "JWT" })
+      .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1m")
+      .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    const here = await session("https://relay.test");
+    const as = (auth: string, method = "PATCH", path = "/api/account") =>
+      call(method, path, method === "PATCH" ? '{"name":"Nora Quill"}' : method === "PUT" ? JPEG : undefined, {}, auth);
+    // A relay with no sign-in origin, or another one, takes none.
+    expect((await as(here)).status).toBe(401);
+    settings = { ...settings, DEPLOY_LOGIN_ORIGIN: "https://elsewhere.test" };
+    expect((await as(await session("https://elsewhere.test"))).status).toBe(401);
+    settings = { ...settings, DEPLOY_LOGIN_ORIGIN: "https://relay.test" };
+    expect((await as(await session("https://elsewhere.test"))).status).toBe(401);
+    for (const [method, path] of [["GET", "/api/account"], ["DELETE", "/api/account"], ["PUT", "/api/account/photo"], ["DELETE", "/api/account/photo"]])
+      expect((await as(here, method, path)).status, `${method} ${path}`).toBe(401);
+    expect(seen).toEqual([]);
+    const r = await as(here);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ name: "Nora Quill", photo: PHOTO });
+    expect(seen).toEqual([{ method: "PATCH", url: ME, authorization: `Bearer ${secret}`, json: { first_name: "Nora", last_name: "Quill" } }]);
+  });
+
   it("takes only the name from what the app sends", async () => {
     const body = JSON.stringify({ name: "Ada", first_name: "x", username: "x", public_metadata: { admin: true }, user: "user_victim" });
     expect((await call("PATCH", "/api/account", body)).status).toBe(200);
