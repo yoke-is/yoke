@@ -41,7 +41,7 @@ import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -280,7 +280,9 @@ function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
   const known = knownMentions(p);
   return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
 }
-mentionHandlesFrom(ownHandles);
+/** The project's people by the handles the chat marks them by, none where an agent has the name. */
+export const mentionedPeople = (p: Project) => knownMentions(p).filter(isPersonMention);
+mentionHandlesFrom(ownHandles, mentionedPeople);
 agentNamesFrom((p) => {
   const projects = isGuestIn(p.id) ? [p] : ownProjects();
   return {
@@ -349,21 +351,21 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
 const groupMentionPill = (group: GroupMention, written: string) =>
   h("span", { class: `mention${reachesPeople(group.group) ? " you" : ""}`, title: group.label }, written);
 
-/** `ownHandles`, worked out once for each draw: it takes a list of everyone in the project. */
-const drawnHandles = new WeakMap<object, string[]>();
-function handlesInDraw(p: Project): string[] {
-  if (drawing?.project !== p.id) return ownHandles(p);
-  const me = drawnHandles.get(drawing) ?? ownHandles(p);
-  drawnHandles.set(drawing, me);
-  return me;
+/** `ownHandles` and `mentionedPeople`, worked out once for each draw: each takes a list of everyone in the project. */
+const drawnNames = new WeakMap<object, { me: string[]; people: PersonMention[] }>();
+function namesInDraw(p: Project) {
+  const work = () => ({ me: ownHandles(p), people: mentionedPeople(p) });
+  if (drawing?.project !== p.id) return work();
+  const names = drawnNames.get(drawing) ?? work();
+  drawnNames.set(drawing, names);
+  return names;
 }
 
-/** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. In what an
- *  `agent` wrote, that is also their whole name with its spaces, which is drawn as their pill. */
-function namesYou(p: Project, text: string, own: boolean, agent = false): string {
+/** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. */
+function namesYou(p: Project, text: string, own: boolean): string {
   if (!text.includes("@")) return "";
-  const written = () => agent && spacedNameRuns(mentionSource(text), knownMentions(p).filter(isPersonMention)).some((run) => typeof run !== "string" && run.mention.person.self);
-  return mentionsAny(text, own ? selfHandles(p) : handlesInDraw(p)) || written() ? " names-you" : "";
+  const { me, people } = namesInDraw(p);
+  return mentionsAny(text, own ? selfHandles(p) : me, people) ? " names-you" : "";
 }
 
 /** What an @name in `p` can name, as the window knows it now. */
@@ -528,7 +530,7 @@ export function chatView(p: Project): HTMLElement {
   }
   // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
   // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p));
   // Nor is a message Yoke has stopped asking about unanswered, which stays so however old it gets.
   const unanswered = unansweredMarks(p, turns);
   // The place New messages left stays drawn while its mark can take the reader back there.
@@ -698,7 +700,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
-  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p));
 
 /** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
@@ -1996,7 +1998,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
     const display = withoutStatusLine(withoutTicket(stripMarkers(r.text)));
-    const named = namesYou(p, display, false, true);
+    const named = namesYou(p, display, false);
     // A Plow chat's reply can be a person's words, so it is never drawn as routine.
     const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => named !== "");
     const copyReply = () => withImages(p.id, copyableReply(r.text));
