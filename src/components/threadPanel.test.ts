@@ -83,6 +83,17 @@ describe("the thread panel", () => {
     expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
   });
 
+  it("keeps the open thread a task links to in front of the panel that comes back as the task closes", async () => {
+    const { to, setBeside } = await start();
+    await to("a");
+    const { showInChat } = await import("./chatView");
+    setBeside("settings|Channel Settings");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
