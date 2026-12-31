@@ -500,16 +500,7 @@ impl Tools {
                     Program::Here(None) => "unknown",
                 },
             ),
-            (
-                "agents",
-                match agents_start::progress(&self.b, &self.project) {
-                    Ok(Progress::Ended) => "not_running",
-                    Ok(Progress::Starting) => "starting",
-                    Ok(Progress::Up { .. }) => "already_running",
-                    Ok(Progress::Waiting { code }) => known(&code),
-                    Err(_) => "unknown",
-                },
-            ),
+            ("agents", self.agents()),
         ];
         let steps: Vec<Value> = (steps.iter())
             .map(|(name, code)| json!({"name": name, "code": code}))
@@ -555,6 +546,18 @@ impl Tools {
             },
             "free_disk_kib": agents_start::free_kib(&self.b, LOCAL),
         }))
+    }
+
+    /// How the agents stand, by its code.
+    fn agents(&self) -> &'static str {
+        match agents_start::progress(&self.b, &self.project) {
+            Ok(Progress::Up { .. }) => "already_running",
+            Ok(Progress::Starting) => "starting",
+            _ if self.starting() => "starting",
+            Ok(Progress::Waiting { code }) => known(&code),
+            Ok(Progress::Ended) => "not_running",
+            Err(_) => "unknown",
+        }
     }
 
     /// Whether Yoke is starting these agents now.
@@ -606,12 +609,9 @@ impl Tools {
     fn start_agents(&self) -> Result<Value, Refusal> {
         self.still_ours()?;
         // Only agents that are down, or can't be asked, need a start.
-        match agents_start::progress(&self.b, &self.project) {
-            Ok(Progress::Up { .. }) => return Err("already_running"),
-            Ok(Progress::Starting) => return Err("starting"),
-            _ if self.starting() => return Err("starting"),
-            Ok(Progress::Waiting { code }) => return Err(known(&code)),
-            Ok(Progress::Ended) | Err(_) => {}
+        match self.agents() {
+            "not_running" | "unknown" => {}
+            other => return Err(other),
         }
         self.allowed(Wanted::Start)?;
         let started = agents_start::press_only(&self.b, &self.stop, &self.project, &self.kitchen);

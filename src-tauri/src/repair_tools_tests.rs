@@ -509,8 +509,14 @@ fn agents_yoke_is_starting_are_not_asked_about() {
         }
         let state = tools.call(READ_STATE, &json!({}));
         assert_eq!(state["lock_held_by"], "yoke_starting_them");
+        let checks = tools.call(RUN_CHECKS, &json!({}));
         let answer = f.unasked(&tools, START_AGENTS);
         fs::remove_file(f.path("slow-start")).unwrap();
+        let agents = json!({"name": "agents", "code": "starting"});
+        assert!(
+            checks["checks"].as_array().unwrap().contains(&agents),
+            "{checks}"
+        );
         assert_eq!(answer, json!({"code": "starting"}));
         assert_eq!(start_code(&start.join().unwrap()), "started");
     });
