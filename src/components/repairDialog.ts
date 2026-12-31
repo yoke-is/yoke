@@ -10,7 +10,7 @@ import "./repairDialog.css";
 type Button = "sign_in" | "install_claude" | "update_yoke";
 type Ask = { id: string; project: string } & ({ kind: "start" } | { kind: "permissions" } | { kind: "button"; button: Button });
 
-const BUTTONS: Record<Button, { title: string; detail: (project: string) => string; yes: string; run: () => Promise<unknown> }> = {
+const BUTTONS: Record<Button, { title: string; detail: (project: string) => string; yes: string; run: () => Promise<unknown>; doing?: string; done?: string }> = {
   sign_in: {
     title: "Sign in to Claude?",
     detail: (project) => `Fix with Claude suggests this for ${project}'s agents. Claude's sign-in opens in Terminal, where Fix with Claude can't see it.`,
@@ -21,6 +21,8 @@ const BUTTONS: Record<Button, { title: string; detail: (project: string) => stri
     title: "Install Claude Code?",
     detail: (project) => `Fix with Claude suggests this, because ${project}'s agents need it.`,
     yes: "Install Claude Code",
+    doing: "Installing Claude Code…",
+    done: "Claude Code is installed.",
     run: () => call("setup_install", { step: "claude" }),
   },
   update_yoke: {
@@ -33,6 +35,8 @@ const BUTTONS: Record<Button, { title: string; detail: (project: string) => stri
 
 /** The dialog on screen, and the ask it shows. */
 let up: { id: string; dismiss: () => void } | null = null;
+/** The buttons pressed and still at work: none is offered again until it ends. */
+const running = new Set<Button>();
 /** The latest look at what waits: an older one that answers later is dropped. */
 let looks = 0;
 
@@ -53,12 +57,26 @@ function show(ask: Ask) {
     look: "repair-ask",
     from: document.activeElement as HTMLElement | null,
     act: () => {
+      if (ask.kind === "button") void run(ask.button);
       answer(true);
-      void press?.run().catch((e) => showNotice(`That didn't work: ${(e as UiError).message ?? String(e)}`));
     },
     no: () => answer(false),
   });
   if (dismiss) up = { id: ask.id, dismiss };
+}
+
+async function run(button: Button) {
+  const { run, doing, done } = BUTTONS[button];
+  running.add(button);
+  if (doing) showNotice(doing);
+  try {
+    await run();
+    if (done) showNotice(done);
+  } catch (e) {
+    showNotice(`That didn't work: ${(e as UiError).message ?? String(e)}`);
+  }
+  running.delete(button);
+  void refresh();
 }
 
 async function refresh() {
@@ -67,7 +85,8 @@ async function refresh() {
   if (look !== looks || !asks) return;
   // Everything was stopped, or the session ended: its question goes, answered no.
   if (up && !asks.some((a) => a.id === up!.id)) return up.dismiss();
-  if (!up && asks[0]) show(asks[0]);
+  const next = asks.find((a) => a.kind !== "button" || !running.has(a.button));
+  if (!up && next) show(next);
 }
 
 /** Shows each thing a repair session waits for, one at a time. */

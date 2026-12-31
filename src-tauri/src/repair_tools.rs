@@ -137,6 +137,26 @@ impl Repairs {
         *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
     }
 
+    /// Take every button away whenever everything is stopped: each starts work. A question's own
+    /// wait ends with Stop.
+    pub fn follow(self: &Arc<Self>, stop: &Arc<Stop>) {
+        let (me, stopped) = (Arc::clone(self), Arc::downgrade(stop));
+        stop.watch(move || {
+            if stopped.upgrade().is_some_and(|s| s.is_stopped()) {
+                me.drop_buttons();
+            }
+        });
+    }
+
+    fn drop_buttons(&self) {
+        let before = self.waiting().len();
+        self.waiting()
+            .retain(|w| !matches!(w.shown.wanted, Wanted::Button { .. }));
+        if self.waiting().len() != before {
+            self.tell();
+        }
+    }
+
     fn tell(&self) {
         if let Some(f) = &*self.changed.lock().unwrap_or_else(|e| e.into_inner()) {
             f();
@@ -295,8 +315,24 @@ pub struct Tools {
     kitchen: String,
     /// Kitchen's folder for them.
     home: PathBuf,
-    claude: fn() -> Option<String>,
+    claude: fn() -> Program,
     ended: AtomicBool,
+}
+
+/// Claude Code on this Mac.
+enum Program {
+    Missing,
+    /// Its version, when it says.
+    Here(Option<String>),
+}
+
+fn claude_here() -> Program {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let found = crate::setup::claude()
+        .or_else(|| crate::account_signin::resolve("claude", &path).map(PathBuf::from));
+    found.map_or(Program::Missing, |exe| {
+        Program::Here(crate::accounts::claude_version_of(&exe))
+    })
 }
 
 /// Why a call was turned down, by its code.
@@ -319,7 +355,7 @@ impl Tools {
         id: &str,
     ) -> Result<Tools, Refusal> {
         let root = crate::account_launch::kitchen_root();
-        Tools::open_in(&root, b, stop, repairs, id, crate::accounts::claude_version)
+        Tools::open_in(&root, b, stop, repairs, id, claude_here)
     }
 
     fn open_in(
@@ -328,7 +364,7 @@ impl Tools {
         stop: Arc<Stop>,
         repairs: Arc<Repairs>,
         id: &str,
-        claude: fn() -> Option<String>,
+        claude: fn() -> Program,
     ) -> Result<Tools, Refusal> {
         let project = b.store().get_project(id).map_err(|_| OTHER_AGENTS)?;
         if project.kitchen.host != LOCAL {
@@ -459,7 +495,11 @@ impl Tools {
             ),
             (
                 "program",
-                found(Some((self.claude)().is_some()), "runtime_missing"),
+                match (self.claude)() {
+                    Program::Missing => "runtime_missing",
+                    Program::Here(Some(_)) => "ok",
+                    Program::Here(None) => "unknown",
+                },
             ),
             (
                 "agents",
@@ -490,6 +530,10 @@ impl Tools {
             Some("closed") => "closed",
             _ => "unknown",
         };
+        let claude = match (self.claude)() {
+            Program::Here(version) => version.filter(|v| numeric(v)),
+            Program::Missing => None,
+        };
         let project = self.b.store().get_project(&self.project);
         let starting = project.is_ok_and(|p| agents_start::under_way(&self.b, &p.kitchen));
         // Kitchen's own process holds the lock for as long as it serves these agents.
@@ -508,7 +552,7 @@ impl Tools {
             "lock_held_by": held_by,
             "versions": {
                 "yoke": env!("CARGO_PKG_VERSION"),
-                "claude": (self.claude)().filter(|v| numeric(v)),
+                "claude": claude,
                 "saved_format": kitchen["state_format"].as_u64(),
                 "newest_format_read": ls["formats"]["state"].as_u64(),
             },
@@ -547,15 +591,24 @@ impl Tools {
         let over = || self.ended.load(Ordering::SeqCst) || !unstopped();
         let id = (self.repairs.put(&self.session, &self.project, wanted)).ok_or("already_asked")?;
         let yes = self.repairs.wait(&id, &over);
+        let still_ours = self.still_ours();
+        // Last, since listing the kitchens can take a while.
         if !unstopped() {
             return Err(STOPPED);
         }
-        self.still_ours()?;
+        still_ours?;
         yes.then_some(()).ok_or(NOT_ALLOWED)
     }
 
     fn start_agents(&self) -> Result<Value, Refusal> {
         self.still_ours()?;
+        // Only agents that are down, or can't be asked, need a start.
+        match agents_start::progress(&self.b, &self.project) {
+            Ok(Progress::Up { .. }) => return Err("already_running"),
+            Ok(Progress::Starting) => return Err("starting"),
+            Ok(Progress::Waiting { code }) => return Err(known(&code)),
+            Ok(Progress::Ended) | Err(_) => {}
+        }
         self.allowed(Wanted::Start)?;
         let started = agents_start::press_only(&self.b, &self.stop, &self.project, &self.kitchen);
         Ok(json!({ "code": start_code(&started) }))
@@ -568,6 +621,7 @@ impl Tools {
             "permissions_changed" => {}
             other => return Err(other),
         }
+        let before = std::fs::symlink_metadata(&self.home).map_or(0, |m| mode(&m));
         self.allowed(Wanted::Permissions)?;
         if self.permissions() != "permissions_changed" {
             return Err(OTHER_AGENTS);
@@ -591,7 +645,7 @@ impl Tools {
             &self.b,
             &self.project,
             "agent_folder_permissions",
-            "Let only this Mac's user open the folder that holds this project's agents, as Fix with Claude asked",
+            &format!("Let only this Mac's user open the folder that holds this project's agents, as Fix with Claude asked (its permissions were {before:04o}, and are {OWNER_ONLY:04o})"),
         );
         Ok(json!({"code": "restored"}))
     }
@@ -602,12 +656,21 @@ impl Tools {
         let button = (Button::ALL.iter()).find(|(n, _)| Some(*n) == name && given.len() == 1);
         let (_, button) = button.ok_or(BAD_ARGUMENTS)?;
         self.still_ours()?;
+        let unstopped = self.stop.unstopped_since();
+        if !unstopped() {
+            return Err(STOPPED);
+        }
         let wanted = Wanted::Button { button: *button };
         self.repairs.put(&self.session, &self.project, wanted);
         // One that ended meanwhile took its buttons away before this one was up.
         if self.ended.load(Ordering::SeqCst) {
             self.close();
             return Err(ENDED);
+        }
+        // So did a Stop.
+        if !unstopped() {
+            self.repairs.drop_buttons();
+            return Err(STOPPED);
         }
         Ok(json!({"code": "shown"}))
     }

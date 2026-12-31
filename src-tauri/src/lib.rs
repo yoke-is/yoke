@@ -11601,8 +11601,9 @@ pub fn run() {
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
-            app.state::<Arc<repair_tools::Repairs>>()
-                .on_change(move || drop(told.emit("repair-asks", "")));
+            let repairs = Arc::clone(app.state::<Arc<repair_tools::Repairs>>().inner());
+            repairs.on_change(move || drop(told.emit("repair-asks", "")));
+            repairs.follow(&stop);
             let told = app.clone();
             app.state::<Arc<Threads>>()
                 .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));

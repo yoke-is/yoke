@@ -61,6 +61,27 @@ it.each([["sign_in", "sign_in"], ["install_claude", "claude"]])("%s runs Yoke's 
   expect(steps()).toEqual([["setup_install", { step }]]);
 });
 
+it("says an install is under way and when it ends, and offers no second one meanwhile", async () => {
+  let installed = () => {};
+  const plain = app.call.getMockImplementation()!;
+  app.call.mockImplementation((cmd: string, a?: { id: string }) =>
+    cmd === "setup_install" ? new Promise<void>((ok) => { installed = ok; }) : plain(cmd, a));
+  asks = [ask("a", { kind: "button", button: "install_claude" })];
+  changed();
+  await shown();
+  press("yes");
+  expect(app.showNotice).toHaveBeenLastCalledWith("Installing Claude Code…");
+  asks = [ask("b", { kind: "button", button: "install_claude" }), ask("c", { kind: "start" })];
+  changed();
+  await vi.waitFor(() => expect(dialogs()[0]?.querySelector("h2")?.textContent).toContain("Start"));
+  press("cancel");
+  await vi.waitFor(() => expect(answers()).toContainEqual({ id: "c", yes: false }));
+  expect(dialogs()).toHaveLength(0);
+  installed();
+  await shown();
+  expect(app.showNotice).toHaveBeenLastCalledWith("Claude Code is installed.");
+});
+
 it("checks for an update, and says what went wrong with a button", async () => {
   update.mockRejectedValueOnce({ message: "no network" });
   asks = [ask("a", { kind: "button", button: "update_yoke" })];

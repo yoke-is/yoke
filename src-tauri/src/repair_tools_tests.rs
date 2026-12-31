@@ -10,8 +10,12 @@ use std::time::Instant;
 const CANARY: &str = "canary-3f9a";
 
 /// A fake Kitchen that lists what `ls.json` holds. `up` is a lead that is up, `says` a code to
-/// refuse a start with, and `starts` counts the starts it was asked for.
-const KITCHEN: &str = r#"  ls) cat "$(dirname "$0")/ls.json"; exit 0 ;;
+/// refuse a start with, and `starts` counts the starts it was asked for. `slow-ls` keeps a listing
+/// from ending; `listing` says one has begun.
+const KITCHEN: &str = r#"  ls)
+    root=$(dirname "$0")
+    if [ -e "$root/slow-ls" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
+    cat "$root/ls.json"; exit 0 ;;
   status)
     root=$(dirname "$0")
     [ -e "$root/up" ] || { echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; }
@@ -57,6 +61,7 @@ impl Fake {
             id: project.id,
             dir,
         };
+        f.repairs.follow(&f.stop);
         (f.stop).set_kitchens(Arc::clone(&f.b) as Arc<dyn crate::stop::Kitchens>);
         f.list("i1", &folder);
         crate::kitchen_revive::seen_running(&f.b, &project.kitchen, "i1");
@@ -109,7 +114,7 @@ impl Fake {
             Arc::clone(&self.stop),
             Arc::clone(&self.repairs),
             &self.id,
-            || Some("2.1.0".into()),
+            || Program::Here(Some("2.1.0".into())),
         )
     }
 
@@ -244,7 +249,7 @@ fn no_answer_holds_what_a_file_or_kitchen_says() {
     let f = Fake::new();
     fs::write(f.path("says"), CANARY).unwrap();
     let mut tools = f.open().unwrap();
-    tools.claude = || Some(CANARY.into());
+    tools.claude = || Program::Here(Some(CANARY.into()));
     let answer = f.answered(&tools, START_AGENTS, true);
     assert_eq!(answer, json!({"code": "unexpected"}));
     let state = tools.call(READ_STATE, &json!({}));
@@ -415,6 +420,22 @@ fn nothing_changes_without_a_press() {
             );
             assert_eq!(f.repairs.shown(), []);
         }
+        // A Stop while the kitchens are listed after the yes.
+        let f = Fake::new();
+        let tools = f.open().unwrap();
+        let answer = f.asked(&tools, tool, |shown| {
+            fs::write(f.path("slow-ls"), "").unwrap();
+            f.repairs.answer(&shown.id, true);
+            let end = Instant::now() + Duration::from_secs(60);
+            while !f.path("listing").exists() {
+                assert!(Instant::now() < end, "{tool} never listed the kitchens");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            f.stop.stop("key");
+            fs::remove_file(f.path("slow-ls")).unwrap();
+        });
+        assert_eq!(code(&answer), STOPPED, "{tool}");
+        assert_eq!((f.starts(), f.mode(&f.home("i1"))), (0, 0o755), "{tool}");
         // A press after a Stop that was already resumed is too late as well.
         let f = Fake::new();
         let tools = f.open().unwrap();
@@ -443,6 +464,9 @@ fn a_yes_starts_these_agents_once() {
     assert_eq!(answer, json!({"code": "started"}));
     let asked = fs::read_to_string(f.path("starts")).unwrap();
     assert_eq!(asked, "resume-only --kitchen-id i1\n");
+    // They run now, so there is nothing to ask.
+    let again = tools.call(START_AGENTS, &json!({}));
+    assert_eq!(again, json!({"code": "already_running"}));
     let state = tools.call(READ_STATE, &json!({}));
     assert_eq!(
         state["lock_held_by"], "something_else",
@@ -468,6 +492,9 @@ fn a_yes_changes_the_permissions_of_the_one_folder_alone() {
     ] {
         assert_ne!(f.mode(&path) & 0o044, 0, "{path:?} is as it was");
     }
+    let log = crate::audit::path(f.b.store().dir(), &f.id).unwrap();
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("were 0755, and are 0700"), "{log}");
     // Nothing to ask about now.
     assert_eq!(
         code(&tools.call(RESTORE_PERMISSIONS, &json!({}))),
@@ -492,6 +519,16 @@ fn a_button_is_shown_and_the_session_never_learns_of_the_press() {
         assert!(f.repairs.answer(&shown[0].id, true));
         assert_eq!(f.repairs.shown(), []);
     }
+    // A Stop takes one away, and none comes up while everything is stopped.
+    tools.call(SHOW_BUTTON, &json!({"button": "sign_in"}));
+    f.stop.stop_and_wait("key", Duration::from_secs(60));
+    assert_eq!(f.repairs.shown(), []);
+    assert_eq!(
+        code(&tools.call(SHOW_BUTTON, &json!({"button": "sign_in"}))),
+        STOPPED
+    );
+    assert_eq!(f.repairs.shown(), []);
+    f.stop.resume(&[]).unwrap();
     // What a session left up goes with it.
     tools.call(SHOW_BUTTON, &json!({"button": "sign_in"}));
     drop(tools);
@@ -501,7 +538,18 @@ fn a_button_is_shown_and_the_session_never_learns_of_the_press() {
 #[test]
 fn the_checks_say_what_is_wrong() {
     let f = Fake::new();
-    let tools = f.open().unwrap();
+    let mut tools = f.open().unwrap();
+    for (claude, expected) in [
+        ((|| Program::Missing) as fn() -> Program, "runtime_missing"),
+        (|| Program::Here(None), "unknown"),
+        (|| Program::Here(Some("2.1.0".into())), "ok"),
+    ] {
+        tools.claude = claude;
+        let answer = tools.call(RUN_CHECKS, &json!({}));
+        let checks = answer["checks"].as_array().unwrap();
+        let program = checks.iter().find(|c| c["name"] == "program").unwrap();
+        assert_eq!(program["code"], expected);
+    }
     let check = |name: &str| {
         let answer = tools.call(RUN_CHECKS, &json!({}));
         let checks = answer["checks"].as_array().unwrap().clone();
