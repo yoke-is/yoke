@@ -766,6 +766,20 @@ fn a_removal_read_back_first_is_done_and_logged() {
 }
 
 #[test]
+fn a_channel_someone_else_removed_first_is_logged_as_removed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    log.ask("DELETE", "/channels/c-0", Some(json!({}))).unwrap();
+    remove(d, PROJECT, Some(&ReadBack(&log, d)), &c.id, "Hana").unwrap_err();
+    assert!(here(d).is_empty());
+    channels::log_if_gone(d, PROJECT, &c);
+    assert_eq!(done(d), ["\"channel_add\"", "\"channel_remove\""]);
+}
+
+#[test]
 fn the_latest_channels_are_the_servers_when_someone_else_changed_one() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

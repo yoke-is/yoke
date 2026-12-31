@@ -497,9 +497,15 @@ pub fn remove(
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
         _removing = channels::Removing::new(dir, project, id);
-        let said = ask_change(dir, project, server, change, &|all| {
-            !all.iter().any(|c| c.id == id)
-        })?;
+        let gone = |all: &[Channel]| !all.iter().any(|c| c.id == id);
+        let said = match ask_change(dir, project, server, change, &gone) {
+            Ok(said) => said,
+            Err(e) => {
+                drop(_removing);
+                (here.iter()).for_each(|c| channels::log_if_gone(dir, project, c));
+                return Err(e);
+            }
+        };
         was = was_there(here, said);
         there = Some(its);
     }

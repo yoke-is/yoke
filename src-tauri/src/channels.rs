@@ -1481,6 +1481,20 @@ fn log_removed(dir: &Path, project: &str, channel: &Channel, by: &str) {
     );
 }
 
+/// Log that `channel` is gone, once its removal from here failed: when someone else removed it first,
+/// `take` left that to the removal (`Removing`).
+pub(crate) fn log_if_gone(dir: &Path, project: &str, channel: &Channel) {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let id = &channel.id;
+    if has(dir, project, id).unwrap_or(true) {
+        return;
+    }
+    let log = log_lines(dir, project).ok().flatten().unwrap_or_default();
+    if !(log.iter()).any(|l| l["action"] == "channel_remove" && l["channel"] == *id) {
+        log_removed(dir, project, channel, "Yoke");
+    }
+}
+
 /// Make channel `id` of `project` for `people` (everyone in the project when `None`), as `by`.
 /// The channels after it, and who it was for before, which the Undo sets back. General is always
 /// everyone's.
@@ -2173,16 +2187,30 @@ pub fn always_private(dir: &Path, project: &str, channel: &str, held_at: Option<
     })
 }
 
-/// Whether the record `view` was read from is lost, or an older copy: its log has a channel that was
-/// added and not removed, and that it doesn't know, or it has channels and there is no log. Where a
-/// message was written isn't known then.
-pub(crate) fn behind_log(dir: &Path, project: &str, view: &View) -> Result<bool> {
+/// The lines of the project's log, but for changes that may not have been made (`unsure`); none when
+/// there is no log.
+fn log_lines(dir: &Path, project: &str) -> Result<Option<Vec<serde_json::Value>>> {
     let log = match std::fs::read_to_string(file(dir, project)?.with_extension("jsonl")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(view.channels.len() > 1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         log => log?,
     };
+    let lines = log.lines().filter_map(|l| serde_json::from_str(l).ok());
+    let made = lines.filter(|l: &serde_json::Value| l.get("unsure").is_none());
+    Ok(Some(made.collect()))
+}
+
+/// Whether the record `view` was read from is lost, or an older copy: its log has a channel that was
+/// added and not removed, and that it doesn't know, or there is no log and it has a channel that isn't
+/// on the project's server: one read from there has no line. Where a message was written isn't known
+/// then.
+pub(crate) fn behind_log(dir: &Path, project: &str, view: &View) -> Result<bool> {
+    let Some(log) = log_lines(dir, project)? else {
+        let there = on_server(dir, project)?;
+        let mut added = view.channels.iter().filter(|c| c.id != GENERAL);
+        return Ok(added.any(|c| !there.contains_key(&c.id)));
+    };
     let mut lost = BTreeSet::new();
-    for l in (log.lines()).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+    for l in log {
         let id = l["channel"].as_str().unwrap_or_default().to_string();
         match l["action"].as_str() {
             Some("channel_add") => _ = lost.insert(id),

@@ -431,6 +431,27 @@ fn a_project_whose_record_of_channels_is_lost_or_an_older_copy_isnt_read() {
 }
 
 #[test]
+fn a_project_is_read_when_others_added_its_channels_or_an_adding_may_not_have_happened() {
+    let desk = Desk::new();
+    let (dir, plans) = (desk.dir(), &desk.plans.id);
+    let log = dir.join(format!("channels/{plans}.jsonl"));
+    let reads = |name: &str| {
+        let got = desk.send(name, &desk.body("tasks", "read", "p-1"));
+        assert!(got.as_ref().is_ok_and(|w| w.contains("> Plan")), "{got:?}");
+    };
+    let server = crate::project_chat::tests::Log::new();
+    let made = json!({ "name": "Theirs" });
+    crate::project_tasks::Server::ask(&server, "POST", "/channels", Some(made)).unwrap();
+    crate::project_channels::refresh(dir, plans, &server, &|| true).unwrap();
+    assert_eq!(crate::channels::view(dir, plans).unwrap().channels.len(), 2);
+    assert!(!log.exists());
+    reads("theirs.md");
+    let unsure = json!({ "action": "channel_add", "channel": "", "unsure": "no answer" });
+    fs::write(&log, format!("{unsure}\n")).unwrap();
+    reads("unsure.md");
+}
+
+#[test]
 fn a_request_that_isnt_allowed_gets_one_answer_and_no_file_or_entry() {
     let desk = Desk::new();
     let good = desk.body("tasks", "read", "p-1");
