@@ -29,7 +29,7 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { openNewChat } from "./newChat";
+import { newChatPage, openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
@@ -843,6 +843,20 @@ export function threadsView(p: Project): HTMLElement {
     return found ? [watchedMention(p, t, found, found.closest(".thread-list") ?? undefined)] : [];
   }), () => main.isConnected && chatInFront(p));
   watchMentions();
+  return main;
+}
+
+let writing: { project: string; main: HTMLElement; box: HTMLElement } | null = null;
+/** New chat, in place of the channel, with the channels still beside it. */
+export function newChatView(p: Project): HTMLElement {
+  if (writing?.project !== p.id) writing = { project: p.id, main: h("main", { class: "chat" }), box: h("div", { class: "thread-box" }) };
+  const { main, box } = writing;
+  // Replies waiting to be read aloud are the channel's, which is off screen.
+  chatHidden();
+  watchMentionsRead(null, [], () => false);
+  mount(box, [channelsNav(p, inboxAnswers(p), openAsks(p)), newChatPage(p)]);
+  const problem = unreachableProblem(p);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, chatNotice(), terminalDrawer(p)]);
   return main;
 }
 

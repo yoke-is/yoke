@@ -101,6 +101,9 @@ async function readThread(): Promise<void> {
   }
 }
 
+/** What was said with `other` in `project`, whichever conversation is open. */
+export const readDm = (project: string, other: string): Promise<DmThread> => call<DmThread>("dm_conversation", { id: project, with: other, have: [] });
+
 /** Read every shared project's conversations now, and the open one; the rest of the window draws
  *  from what was last read. */
 export async function refreshDms(): Promise<void> {
