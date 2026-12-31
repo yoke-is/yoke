@@ -5,7 +5,7 @@ import { startHandsPolling } from "./components/hands";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
-import { installCommandPalette } from "./commandPalette";
+import { installCommandPalette, withChatSearch } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
@@ -351,6 +351,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
     go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
+  withChatSearch(main);
   // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
   // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
   const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);

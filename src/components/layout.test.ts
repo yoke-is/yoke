@@ -627,6 +627,39 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it.each(["host", "viewer"])("opens a focused chat search from Discuss's bar for a %s, but not Build's", async (who) => {
+    const { withBuildBar } = await import("./toolbar");
+    const { closeCommandPalette, withChatSearch } = await import("../commandPalette");
+    if (who === "viewer") {
+      app.state.role = "guest";
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true } as GuestView];
+    }
+    const main = document.createElement("main"); main.className = "chat";
+    withChatSearch(withBuildBar(main, p));
+    const bar = main.querySelector<HTMLElement>(".build-bar")!;
+    document.body.append(main);
+    try {
+      const launch = named(bar, "Search chats");
+      expect(launch).toBeDefined();
+      withChatSearch(main);
+      expect(bar.querySelectorAll(".chat-search")).toHaveLength(1);
+      expect(named(bar, "Search chats")).toBe(launch);
+      expect(launch!.previousElementSibling).toBe(bar.querySelector(".discuss-views"));
+      expect(launch!.nextElementSibling).toBe(named(bar, "New chat") ?? null);
+      launch!.click();
+      const field = document.querySelector<HTMLInputElement>('[role="combobox"]');
+      expect(field?.getAttribute("aria-label")).toBe("Search chats");
+      expect(document.activeElement).toBe(field);
+      app.state.view = "board";
+      const board = document.createElement("main"); board.className = "board";
+      expect(named(withChatSearch(withBuildBar(board, p)), "Search chats")).toBeUndefined();
+    } finally {
+      closeCommandPalette(false);
+      main.remove();
+      app.state.view = "chat";
+    }
+  });
+
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
@@ -640,13 +673,16 @@ describe("toolbar", () => {
   });
 
   it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
-    const { buildBar } = await import("./toolbar");
+    const { buildBar, withBuildBar } = await import("./toolbar");
+    const { withChatSearch } = await import("../commandPalette");
     app.state.role = "guest";
     platform.browserGuest = true;
     try {
       for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
         app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: access as "owner" | "collaborator" | "viewer", admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
         expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
+        const main = document.createElement("main"); main.className = "chat";
+        expect(named(withChatSearch(withBuildBar(main, p)), "Search chats")).toBeUndefined();
       }
     } finally { platform.browserGuest = false; }
   });
