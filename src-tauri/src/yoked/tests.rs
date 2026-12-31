@@ -162,6 +162,27 @@ impl Client {
         self.next(&move |m| matches!(m, Message::Response { id: i, .. } if *i == id))
     }
 
+    /// [`Client::ask`] about an agent that ended, again while the answer is that it `may_run`. The
+    /// node says so while any process on this Mac can't be read, as one that is exiting can't,
+    /// whoever's it is, and remembers no such answer. Only a few times over: a node that is slow
+    /// to let go of an ended agent gives the same answer, and has to fail the test.
+    fn ask_once_ended(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: &Value,
+        may_run: &dyn Fn(&Value) -> bool,
+    ) -> Message {
+        for _ in 1..20 {
+            let r = self.ask(id, method, params.clone());
+            if !may_run(&body(&r)) {
+                return r;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.ask(id, method, params.clone())
+    }
+
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
         // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
         // a busy Mac has held those up for over 5 s.
@@ -958,6 +979,9 @@ fn file_written_within(f: &Path, wait: Duration) -> String {
 fn pid_in(f: &Path) -> i32 {
     file_when_written(f).trim().parse().unwrap()
 }
+
+/// The error of a start whose id may be a running agent's.
+const MAY_RUN: &str = "An agent with this id may still be running. Start it under another id.";
 
 fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
@@ -4860,6 +4884,395 @@ fn raising_a_concierges_autonomy_asks_the_person_every_time_and_lowering_doesnt(
     assert_eq!(n.confirm.asked(), 2);
 }
 
+/// Asks to start agent `id` in `folder` as `role` at `level`: the node's answer.
+fn start_at(c: &mut Client, id: &str, folder: &Path, role: &str, level: &str) -> Value {
+    let params = json!({"name": id, "project": "p1", "folder": folder, "prompt": "work",
+                        "role": role, "autonomy": level});
+    body(&c.ask(id, "agent.start", params))
+}
+
+/// The ids of every agent the node has a row for.
+fn agent_ids(n: &Node) -> Vec<String> {
+    let list = n.shared.lock().agents.list();
+    list.into_iter().map(|a| a.id).collect()
+}
+
+#[test]
+fn a_start_above_the_level_the_person_confirmed_asks_them() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (work, other) = (home.path().join("work"), home.path().join("other"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let mut c = Client::connected(&n);
+    // Each start, and how often the person has been asked once it is answered.
+    for (id, folder, role, level, asked) in [
+        // Intern is the lowest level: there is nothing to confirm.
+        ("a1", &work, "agent", "intern", 0),
+        ("a2", &work, "agent", "teammate", 1),
+        // Confirmed for agents in this folder, up to that level.
+        ("a3", &work, "agent", "teammate", 1),
+        ("a4", &work, "agent", "apprentice", 1),
+        ("a5", &work, "agent", "senior", 2),
+        // Another folder and a Concierge are each confirmed on their own.
+        ("a6", &other, "agent", "teammate", 3),
+        ("a7", &work, "concierge", "teammate", 4),
+    ] {
+        let r = start_at(&mut c, id, folder, role, level);
+        assert_eq!(r["ok"], true, "{id}: {r}");
+        assert_eq!(n.confirm.asked(), asked, "{id}");
+    }
+    // Another project in the same folder is confirmed on its own too.
+    let params = json!({"name": "b1", "project": "p2", "folder": work, "prompt": "work", "autonomy": "teammate"});
+    assert_eq!(body(&c.ask("b1", "agent.start", params))["ok"], true);
+    assert_eq!(n.confirm.asked(), 5);
+    // The same request sent again gets its answer, and asks nobody.
+    let again = start_at(&mut c, "a5", &work, "agent", "senior");
+    assert_eq!(again["result"], "a5", "{again}");
+    assert_eq!(n.confirm.asked(), 5, "run once by its id");
+}
+
+#[test]
+fn a_start_the_person_doesnt_confirm_starts_nothing_and_is_asked_again() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    // A prompt nobody answers ends the same way: it isn't a yes.
+    n.confirm.answer(false);
+    for role in ["agent", "concierge"] {
+        let r = start_at(&mut c, role, &work, role, "yolo");
+        assert_eq!(r["error"], super::confirm::NOT_CONFIRMED, "{r}");
+    }
+    assert_eq!(n.confirm.asked(), 2);
+    assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+    assert!(!work.join("root.pid").exists(), "a process was started");
+
+    // A refusal confirms nothing, so the next start asks again.
+    n.confirm.answer(true);
+    let r = start_at(&mut c, "a1", &work, "agent", "yolo");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 3);
+}
+
+#[test]
+fn a_stop_while_the_person_is_asked_wins_over_their_yes() {
+    for stops in [
+        vec![("stop", json!({"agents_only": true}))],
+        // Resumed before they answer: the start was asked for before the Stop, so it stays ended.
+        vec![
+            ("stop", json!({"agents_only": true})),
+            ("resume", json!({})),
+        ],
+        vec![("agent.stop", json!({"agent": "a1"}))],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let mut c = Client::connected(&n);
+        let (shared, during) = (n.shared.clone(), stops.clone());
+        *n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+            for (i, (method, params)) in during.iter().enumerate() {
+                let Value::Object(params) = params.clone() else {
+                    unreachable!()
+                };
+                let id = format!("during{i}");
+                let step = shared.lock().handle(&id, method, &params).unwrap();
+                assert!(matches!(step, Step::Run { .. }), "{method}: {step:?}");
+                let (state, text) = super::run(&shared, &id, method, &params);
+                assert_eq!(state, super::done::State::Done, "{method}: {text}");
+                shared.lock().finish(&id, state, text).unwrap();
+            }
+        }));
+        let r = start_at(&mut c, "a1", &work, "agent", "teammate");
+        assert_eq!(n.confirm.asked(), 1);
+        assert_eq!(r["ok"], false, "{stops:?}: {r}");
+        assert!(agent_ids(&n).is_empty(), "{stops:?}: {:?}", agent_ids(&n));
+        assert!(!work.join("root.pid").exists(), "{stops:?}: it started");
+
+        // The yes that came too late confirmed nothing.
+        c.ask("go", "resume", json!({}));
+        let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(n.confirm.asked(), 2, "{stops:?}");
+    }
+}
+
+#[test]
+fn a_concierges_start_never_asks_and_never_goes_above_its_confirmed_level() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    // By its real path, as the node keeps the Concierge's folder.
+    let work = fs::canonicalize(&work).unwrap();
+    let r = start_at(&mut c, "con", &work, "concierge", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 1);
+    // As its connection asks it, whatever level reaches the start.
+    let start = |id: &str, by: &str, level: &str| {
+        let params = json!({"name": id, "project": "p1", "folder": work, "prompt": "help",
+                            "autonomy": level});
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        super::start_agent(&n.shared, id, &params, Some(by))
+    };
+    use super::done::State;
+    for (id, by, level) in [
+        ("h1", "con", "senior"),
+        ("h2", "con", "yolo"),
+        ("h3", "nobody", "intern"),
+    ] {
+        let (state, why) = start(id, by, level);
+        assert_eq!(
+            (state, why.as_str()),
+            (State::Failed, super::ABOVE_CONCIERGE)
+        );
+    }
+    assert_eq!(agent_ids(&n), ["con"]);
+    let (state, why) = start("h4", "con", "teammate");
+    assert_eq!(state, State::Done, "{why}");
+    // Lowered between its asking and the start: held to the level it has now.
+    let down = json!({"agent": "con", "autonomy": "intern"});
+    assert_eq!(body(&c.ask("down", "agent.autonomy", down))["ok"], true);
+    let (state, why) = start("h5", "con", "teammate");
+    assert_eq!(
+        (state, why.as_str()),
+        (State::Failed, super::ABOVE_CONCIERGE)
+    );
+    assert_eq!(n.confirm.asked(), 1, "a Concierge's start asked the person");
+}
+
+#[test]
+fn the_start_prompt_says_what_a_yes_allows() {
+    let said = |role: &str, folder: &str, level: &str| {
+        let start: super::agents::Start = serde_json::from_value(json!({
+            "name": "atlas", "project": "p1", "folder": folder, "prompt": "x",
+            "role": role, "autonomy": level}))
+        .unwrap();
+        super::confirm::start_reason(&start, start.autonomy.unwrap())
+    };
+    assert_eq!(
+        said("agent", "/Users/x/garden", "teammate"),
+        "let agents in “garden” act at Teammate, with less asking you first, starting with atlas"
+    );
+    assert_eq!(
+        said("concierge", "/Users/x/garden", "yolo"),
+        "let a Concierge in “garden” act at YOLO, and start agents that do, with less asking you first, starting with atlas"
+    );
+    // Too low to start agents itself; and a folder's name can't add lines to the prompt.
+    assert_eq!(
+        said("concierge", "/Users/x/a\nb", "intern"),
+        "let a Concierge in “a b” act at Intern, with less asking you first, starting with atlas"
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_while_the_person_is_asked_starts_nothing_there() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (work, elsewhere) = (home.path().join("work"), home.path().join("elsewhere"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let mut c = Client::connected(&n);
+    // As an agent that may write beside it could.
+    let (from, to) = (work.clone(), elsewhere.clone());
+    *n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        fs::remove_dir(&from).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+    }));
+    let r = start_at(&mut c, "a1", &work, "agent", "teammate");
+    assert_eq!(n.confirm.asked(), 1);
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+
+    // The yes covers neither the link nor where it points; a start through it is asked about by
+    // the folder it really works in, and works there.
+    let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 2);
+    let saved = n.shared.lock().agents.get("a2").unwrap().folder.clone();
+    let real = fs::canonicalize(&elsewhere).unwrap();
+    assert_eq!(Path::new(&saved), real);
+
+    // A Concierge's start goes only where that Concierge works.
+    let params = json!({"name": "h1", "project": "p1", "folder": work, "prompt": "help",
+                        "autonomy": "intern"});
+    let Value::Object(params) = params else {
+        unreachable!()
+    };
+    let (state, why) = super::start_agent(&n.shared, "h1", &params, Some("a2"));
+    assert_eq!(state, super::done::State::Failed);
+    assert_eq!(why, agents::FOLDER_MOVED);
+}
+
+#[test]
+fn another_folder_put_at_its_path_while_the_person_is_asked_starts_nothing_there() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (work, moved) = (home.path().join("work"), home.path().join("moved"));
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let (at, away) = (work.clone(), moved);
+    *n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&at, &away).unwrap();
+        fs::create_dir(&at).unwrap();
+    }));
+    let r = start_at(&mut c, "a1", &work, "agent", "teammate");
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+    // Nothing was confirmed, so the next start asks.
+    let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 2);
+}
+
+#[test]
+fn a_stop_of_one_start_that_cant_be_saved_still_ends_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Server::open(d.path(), None).unwrap();
+    let p = json!({"name": "a1", "project": "p1", "folder": d.path(), "prompt": "work", "autonomy": "teammate"});
+    let step = s.handle("a1", "agent.start", p.as_object().unwrap());
+    assert!(matches!(step, Ok(Step::Run { .. })), "{step:?}");
+    // A folder in its place: no request can be saved.
+    let done = d.path().join("yoked/done.jsonl");
+    fs::remove_file(&done).unwrap();
+    fs::create_dir(&done).unwrap();
+    let stop = json!({"agent": "a1"});
+    let r = s.handle("s1", "agent.stop", stop.as_object().unwrap());
+    assert!(r.is_err());
+    assert!(s.start_cancelled("a1"));
+    assert!(!s.start_stopped("a1"), "only that start was stopped");
+}
+
+#[test]
+fn a_prompt_waits_for_its_answer_only_while_it_is_wanted() {
+    use super::confirm::answer;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let long = Duration::from_secs(50);
+    let since = Instant::now();
+    assert_eq!(answer(&rx, long, &|| false), None);
+    assert!(since.elapsed() < Duration::from_secs(10));
+    assert_eq!(answer(&rx, Duration::from_millis(120), &|| true), None);
+    tx.send(true).unwrap();
+    assert_eq!(answer(&rx, long, &|| true), Some(true));
+}
+
+#[test]
+fn a_stop_ends_a_start_at_once_while_the_persons_prompt_is_still_open() {
+    for (method, params, why) in [
+        ("stop", json!({"agents_only": true}), super::ALL_STOPPED),
+        ("agent.stop", json!({"agent": "a1"}), super::CANCELLED),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        n.confirm.leave_open(true);
+        let mut starter = Client::connected(&n);
+        let start = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work",
+                           "autonomy": "teammate"});
+        starter.send(&Message::request("a1", "agent.start", start));
+        wait_for("the prompt", &|| n.confirm.asked() == 1);
+
+        let mut c = Client::connected(&n);
+        let r = c.ask("s1", method, params);
+        assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
+        // The app sends no Resume until the start is answered, and nobody has answered the prompt.
+        let r = starter.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
+        assert_eq!(body(&r)["error"], why, "{method}: {r:?}");
+        assert!(agent_ids(&n).is_empty(), "{method}: {:?}", agent_ids(&n));
+
+        // Nothing was confirmed, so the next start asks.
+        n.confirm.leave_open(false);
+        c.ask("s2", "resume", json!({}));
+        let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+        assert_eq!(r["ok"], true, "{method}: {r}");
+        assert_eq!(n.confirm.asked(), 2, "{method}");
+    }
+}
+
+#[test]
+fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    // Its sign-in check waits for `go`.
+    let go = home.path().join("go");
+    let slow = FAKE_CLAUDE.replacen(
+        "[ \"$1\" = auth ] && {",
+        &format!(
+            "[ \"$1\" = auth ] && {{ until [ -e '{}' ]; do sleep 0.05; done;",
+            go.display()
+        ),
+        1,
+    );
+    assert_ne!(slow, FAKE_CLAUDE);
+    fs::write(home.path().join("bin/claude"), slow).unwrap();
+    let mut c = Client::connected(&n);
+    let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
+    c.send(&Message::request("a1", "agent.start", params));
+    let r = c.ask("s1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    c.ask("s2", "resume", json!({}));
+    fs::write(&go, "").unwrap();
+    let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
+    assert_eq!(body(&r)["error"], super::ALL_STOPPED, "{r:?}");
+    assert_eq!(n.confirm.asked(), 0, "the person was asked after a Stop");
+    assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+}
+
+#[test]
+fn a_node_that_starts_again_has_no_level_confirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    for id in ["a1", "a2"] {
+        // A node opened anew on the same files, as after a restart.
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let mut c = Client::connected(&n);
+        let r = start_at(&mut c, id, &work, "agent", "teammate");
+        assert_eq!(r["ok"], true, "{id}: {r}");
+        assert_eq!(n.confirm.asked(), 1, "{id}");
+    }
+}
+
+#[test]
+fn after_a_concierge_is_lowered_starting_one_higher_asks_again() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = start_at(&mut c, "con", &work, "concierge", "senior");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 1);
+    let down = json!({"agent": "con", "autonomy": "apprentice"});
+    let r = c.ask("down", "agent.autonomy", down);
+    assert_eq!(body(&r)["result"], "Apprentice", "{r:?}");
+    let r = start_at(&mut c, "con2", &work, "concierge", "apprentice");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 1, "lowering asks nobody");
+    let r = start_at(&mut c, "con3", &work, "concierge", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(n.confirm.asked(), 2);
+}
+
 #[test]
 fn a_raise_confirmed_after_its_concierge_stopped_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -5335,6 +5748,24 @@ fn global_stop_ends_what_an_agent_that_may_not_have_started_left_running() {
 }
 
 #[test]
+fn a_failed_stop_of_an_agent_that_may_not_have_started_is_logged_and_keeps_its_row() {
+    use super::agents::{Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    unconfirmed(home.path(), "t-left", Some("t-left.t1"));
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
+    // The node can go on trying every second: a second failure says no more.
+    for _ in 0..2 {
+        super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    }
+    let s = n.shared.lock();
+    assert_eq!(s.agents.get("t-left").unwrap().life, Life::Unconfirmed);
+    let log = s.events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.not_stopped"]);
+}
+
+#[test]
 fn global_stop_counts_no_agent_it_found_nothing_of() {
     let home = tempfile::tempdir().unwrap();
     unconfirmed(home.path(), "t-none-global", Some("t-none-global.t1"));
@@ -5393,6 +5824,47 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
     assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
+}
+
+#[test]
+fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let [root, left, apart] = ["root.pid", "bg.pid", "setsid.pid"].map(|f| pid_in(&work.join(f)));
+    let _guards = [Kill(left), Kill(apart)];
+    let logged = |kind: &str| {
+        let log = n.shared.lock().events_after(0).unwrap();
+        log.iter().filter(|m| body(m)["kind"] == kind).count()
+    };
+    // The Stop finds the agent, then can't list what it started. A second one says no more.
+    let only_this = || Some(vec![super::tree::info(std::process::id() as i32)?]);
+    n.shared.lock().agents.set_listing(only_this);
+    super::tree::with_listing(unlisted, || {
+        for _ in 0..2 {
+            let (state, why) = super::stop_agent(&n.shared, "a1");
+            assert_eq!(state, super::State::Failed);
+            assert_eq!(why, super::contract::STILL_RUNNING);
+        }
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let mut row = || body(&c.ask("l", "agent.list", json!({})))["agents"][0].clone();
+    let said = |a: &Value| (a["life"].clone(), a["unstopped"].clone());
+    // An older node or app reads `running` and skips the rest.
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    assert_eq!(logged("agent.not_stopped"), 1);
+    // Its own process is killed from outside Yoke: what it started is still there to stop.
+    drop(Kill(root));
+    wait_for("its exit", &|| logged("agent.exited") == 1);
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    let r = Client::connected(&n).ask("s1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
+    assert!(!super::tree::running(left), "global Stop skipped it");
+    assert_eq!(said(&row()), (json!("stopped"), Value::Null));
 }
 
 #[test]
@@ -6003,6 +6475,7 @@ fn an_agent(id: &str) -> Agent {
         started: None,
         boot: None,
         code: None,
+        unstopped: false,
         model: None,
         effort: None,
         session: None,
@@ -6437,11 +6910,12 @@ fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_for
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let concierge = |n: &Node| {
-        let r = Client::connected(n).ask(
+        let r = Client::connected(n).ask_once_ended(
             "con",
             "agent.start",
-            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
-                   "role": "concierge", "autonomy": "teammate"}),
+            &json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                    "role": "concierge", "autonomy": "teammate"}),
+            &|r| r["error"] == MAY_RUN,
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         n.shared.lock().agents.get("con").cloned().unwrap()
@@ -6722,7 +7196,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     assert_eq!(live(&agents), ["a1"]);
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
-    assert!(live(&agents).is_empty());
+    wait_for("its place to be free", &|| live(&agents).is_empty());
     // With no tag saved, its bare id may be another node's agent: it takes no place for good.
     unconfirmed(home.path(), "old", None);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
@@ -6753,7 +7227,9 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
-    assert_eq!(tools.used(&con, "w1"), Some(false));
+    wait_for("w1 to have ended", &|| {
+        tools.used(&con, "w1") == Some(false)
+    });
 }
 
 /// A listing that skipped every process but this one, as one does a process it can't read.
@@ -6979,7 +7455,10 @@ fn an_unconfirmed_agent_the_listing_skipped_may_still_run() {
     assert_eq!(runs(&agents), [true; 4]);
     spawned.kill().unwrap();
     spawned.wait().unwrap();
-    assert_eq!(runs(&agents), [false; 4]);
+    // Any other process on this Mac that can't be read just then makes it count again.
+    for i in 0..4 {
+        wait_for(&format!("answer {i} to be no"), &|| !runs(&agents)[i]);
+    }
 }
 
 #[test]
@@ -7029,6 +7508,55 @@ fn a_stop_never_says_a_running_agent_ended_while_its_process_is_exiting() {
     let got = agents::stop_reading(after.get(id), grace, listed, exiting);
     assert_eq!(got, Err(agents::UNREAD));
     assert!(super::tree::running(pid));
+}
+
+#[test]
+fn a_stop_ends_what_an_ended_agent_left_though_the_listing_skipped_it() {
+    use super::agents::{self, Agents, Life, Outcome};
+    for (life, outcome) in [
+        (Life::Running, Outcome::Cancelled),
+        (Life::Exited, Outcome::AlreadyFinished),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let id = "t-skipped-left";
+        let (pid, tag) = survivor_as(home.path(), id);
+        let mut left = tagged_sleep(home.path(), &tag);
+        let _end = EndSession(left.id() as i32);
+        let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+        super::tree::end(pid, None, Duration::ZERO);
+        agents.set(id, life.clone(), None, None).unwrap();
+        let grace = Duration::from_millis(500);
+        let got = agents::stop_listing(agents.get(id), grace, listed_only_this);
+        let survived = left.try_wait().unwrap().is_none();
+        let _ = left.kill();
+        let _ = left.wait();
+        assert!(!survived, "{life:?}: Stop left it and answered {got:?}");
+        assert_eq!(got, Ok((outcome, true)), "{life:?}");
+    }
+}
+
+#[test]
+fn a_stop_that_cant_read_what_an_ended_agent_left_never_says_it_ended() {
+    use super::agents::{self, Agents};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unread-left";
+    let (pid, tag) = survivor_as(home.path(), id);
+    let mut left = tagged_sleep(home.path(), &tag);
+    let left_pid = left.id() as i32;
+    let _end = EndSession(left_pid);
+    let agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    let unread = |p| super::tree::info(p).filter(|_| p != left_pid);
+    let grace = Duration::from_millis(500);
+    let got = agents::stop_reading(agents.get(id), grace, listed_only_this, unread);
+    let survived = left.try_wait().unwrap().is_none();
+    let _ = left.kill();
+    let _ = left.wait();
+    assert!(survived);
+    assert_eq!(
+        got,
+        Err("Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.")
+    );
 }
 
 /// Save agent `id` as having no start time, so its pid alone can't tell its process from another's.
@@ -7107,11 +7635,7 @@ fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
     let mut c = Client::connected(&n);
     let start = json!({"name": "again", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
-    assert_eq!(
-        body(&r)["error"],
-        "An agent with this id may still be running. Start it under another id.",
-        "{r:?}"
-    );
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     assert_eq!(n.shared.lock().agents.get(id).unwrap().pid, Some(pid));
 }
 
@@ -7588,9 +8112,8 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         .set("a1", saved.clone(), None, None)
         .unwrap();
     let mut left = tagged_sleep(home.path(), &tag);
-    let refused = "An agent with this id may still be running. Start it under another id.";
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     // Untouched, so a Stop still finds it by its tag.
     let a = n.shared.lock().agents.get("a1").cloned().unwrap();
     assert_eq!((a.tag.as_deref(), a.life), (Some(tag.as_str()), saved));
@@ -7599,10 +8122,19 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     left.wait().unwrap();
     n.shared.lock().agents.set_listing(unlisted);
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
-    // Refused, not remembered: once nothing of it runs, the same id starts an agent.
-    n.shared.lock().agents.set_listing(super::tree::listed);
-    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
+    // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
+    // agent. The first three looks can't, so it is asked for again.
+    fn listed_from_the_fourth_look() -> Option<Vec<super::tree::Proc>> {
+        use std::sync::atomic::AtomicUsize;
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        (LOOKS.fetch_add(1, Ordering::SeqCst) >= 3).then(super::tree::listed)?
+    }
+    n.shared
+        .lock()
+        .agents
+        .set_listing(listed_from_the_fourth_look);
+    let r = c.ask_once_ended("a1", "agent.start", &start, &|r| r["error"] == MAY_RUN);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
