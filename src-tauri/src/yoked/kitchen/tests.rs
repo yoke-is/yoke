@@ -11,7 +11,8 @@ use std::time::Instant;
 
 /// Stand-in build `$v`. `up-ID` in the home folder holds the build that runs swarm ID; every other
 /// build is refused, as the real one refuses a client of another format. A swarm still shows as
-/// running for a moment after its suspend, as a real one does until its supervisor exits.
+/// running for a moment after its suspend, as a real one does until its supervisor exits and lets go
+/// of its lock.
 const BUILD: &str = r#"#!/bin/sh
 v=@V@ home='@HOME@'
 echo "$v $1" >> "$home/calls"
@@ -26,7 +27,7 @@ esac
 up="$home/up-$3"
 [ "$(cat "$up")" = "$v" ] || { echo "ERR_KITCHEN UNSUPPORTED: another build runs this kitchen" >&2; exit 1; }
 case "$1" in
-  suspend) (sleep 0.5; : > "$up") >/dev/null 2>&1 & ;;
+  suspend) (sleep 0.5; : > "$up"; : > "$home/.kitchen/kitchens/$3/supervisor.lock") >/dev/null 2>&1 & ;;
   *) echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}' ;;
 esac
 "#;
@@ -171,6 +172,91 @@ fn a_chosen_program_that_says_yes_and_does_nothing_never_counts_as_a_stop() {
     assert!(!said.contains("used another one") && mac.up(), "{said}");
 }
 
+/// `BUILD` 39 with `first` run before its `ls`.
+fn listing(first: &str) -> String {
+    let build = BUILD.replace("@V@", "39");
+    build.replace("  ls) all=", &format!("  ls) {first}\n    all="))
+}
+
+#[test]
+fn a_stop_is_complete_only_once_every_kitchen_that_may_run_a_swarm_answered() {
+    let stopped = EMPTY_LIST.replace(
+        "[]",
+        r#"[{"id":"i1","name":"chef","cwd":"/w","running":false}]"#,
+    );
+    // Shows it running until asked to suspend it, which it doesn't do.
+    let flips = listing("[ ! -e \"$home/asked\" ] || { echo '{\"kitchens\":[]}'; exit; }")
+        .replace("up=\"", ": > \"$home/asked\"; exit\nup=\"");
+    let (hangs, fails) = (listing("exec sleep 300"), listing("exit 1"));
+    let slow = listing("sleep 12");
+    let then_hangs = listing("! grep -q suspend \"$home/calls\" || exec sleep 300");
+    // What the chosen program and the swarm's own do, whether that one is linked, which build
+    // stops the swarm, whether its supervisor holds its lock, and whether Stop is complete.
+    let rows = [
+        (EMPTY_LIST, &hangs, true, "39", None, false),
+        (EMPTY_LIST, &hangs, false, "39", None, false),
+        (EMPTY_LIST, &fails, true, "39", None, false),
+        (EMPTY_LIST, &fails, false, "39", None, false),
+        (EMPTY_LIST, &slow, true, "39", None, true),
+        (&stopped, &hangs, true, "39", None, false),
+        (&stopped, &fails, false, "39", None, false),
+        (&flips, &then_hangs, true, "38", None, false),
+        (&flips, &hangs, true, "39", None, false),
+        (&flips, &hangs, false, "39", None, false),
+        (NOT_A_KITCHEN, &fails, true, "39", None, false),
+        // Kitchen's own lock settles it, whatever the lists say.
+        (EMPTY_LIST, &fails, true, "", Some(false), true),
+        (EMPTY_LIST, &stopped, true, "39", Some(true), false),
+    ];
+    // one-shot: one row of this test each
+    std::thread::scope(|scope| {
+        for (n, (chosen, own, linked, v, held, complete)) in rows.into_iter().enumerate() {
+            scope.spawn(move || {
+                let mac = Mac::new(YOKES);
+                mac.runs(v, YOKES, linked);
+                mac.program(&mac.chosen, chosen);
+                mac.program(&mac.home.join(YOKES), own);
+                let lock = mac.home.join(".kitchen/kitchens/i1/supervisor.lock");
+                let lock = held.map(|held| (fs::File::create(lock).unwrap(), held));
+                if let Some((lock, true)) = &lock {
+                    lock.lock().unwrap();
+                }
+                let started = Instant::now();
+                let (state, said) = mac.stop(YOKES);
+                let took = started.elapsed().as_secs();
+                assert!(took < 50, "{n}: {took} s: {said}");
+                assert_eq!(state == State::Done, complete, "{n}: {said}");
+                assert_eq!(mac.up(), !complete, "{n}: {said}");
+                let named = said.contains(YOKES) || held.is_some();
+                assert!(complete || named, "{n}: {said}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_kitchen_that_cant_answer_spoils_a_stop_only_where_it_may_run_a_swarm() {
+    let mac = Mac::new(YOKES);
+    mac.program(&mac.chosen, "#!/bin/sh\nexit 1\n");
+    let (state, said) = mac.stop(YOKES);
+    assert_eq!(state, State::Done, "no swarm was ever here: {said}");
+    // Another one, that only swarm i2 links to: Stop still ends the swarm it can see.
+    mac.runs("39", YOKES, true);
+    let other = mac.home.join("other/kitchen");
+    mac.build("41", &other);
+    mac.program(&other, "#!/bin/sh\nexit 1\n");
+    let bin = mac.home.join(".kitchen/kitchens/i2/bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink(&other, bin.join("kitchen")).unwrap();
+    let (state, said) = mac.stop(YOKES);
+    assert!(state == State::Failed && !mac.up(), "{said}");
+    assert!(said.contains(other.to_str().unwrap()), "{said}");
+    fs::remove_file(&other).unwrap();
+    mac.build("40", &mac.chosen);
+    let (state, said) = mac.stop(YOKES);
+    assert_eq!(state, State::Done, "no longer installed: {said}");
+}
+
 #[test]
 fn a_chosen_program_that_hangs_costs_a_stop_of_several_swarms_its_wait_once() {
     // It hangs at once, or only when asked to suspend.
@@ -179,7 +265,7 @@ fn a_chosen_program_that_hangs_costs_a_stop_of_several_swarms_its_wait_once() {
         .replace("up=\"", "[ $1 = ls ] || exec sleep 300\nup=\"");
     // one-shot: one row of this test each
     std::thread::scope(|scope| {
-        for (body, within) in [(HANGS, 20), (&late, 32)] {
+        for (body, within) in [(HANGS, 25), (&late, 32)] {
             scope.spawn(move || {
                 let mac = Mac::new(YOKES);
                 mac.runs("39", YOKES, false);

@@ -6,15 +6,16 @@ use crate::exec::{self, Spec};
 use crate::kitchen_builds::serving_in;
 use crate::store::Store;
 use crate::yoked::done::State;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-const LIST_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long into a Stop a program may still be asked to suspend a swarm. With the last look at the
-/// lists (`ENDS_WITHIN` and a `CHECK_TIMEOUT`), Stop ends before the app gives up on it, at 60 s.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long into a Stop a program may still be asked to suspend a swarm, and how long Stop looks
+/// at the lists: it ends before the app gives up on it, at 60 s.
 const SUSPEND_WITHIN: Duration = Duration::from_secs(35);
-const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const LOOK_WITHIN: Duration = Duration::from_secs(45);
 /// How long a swarm may still show as running after `suspend` said it was done: its supervisor
 /// answers before it exits.
 const ENDS_WITHIN: Duration = Duration::from_secs(5);
@@ -111,18 +112,61 @@ impl Local {
         })
     }
 
+    /// The swarms that have a folder on this Mac.
+    fn swarms(&self) -> Vec<String> {
+        let all = std::fs::read_dir(self.home.join(".kitchen/kitchens"));
+        let all = all.into_iter().flatten().flatten();
+        all.filter_map(|s| s.file_name().into_string().ok())
+            .collect()
+    }
+
+    /// Whether swarm `id` runs, by the lock a supervisor of any build holds until it exits. None
+    /// when there is no lock to ask.
+    fn held(&self, id: &str) -> Option<bool> {
+        let lock = self.home.join(".kitchen/kitchens").join(id);
+        let lock = std::fs::File::open(lock.join("supervisor.lock")).ok()?;
+        match lock.try_lock_shared() {
+            // Let go at once: a child started meanwhile would keep it until it execs.
+            Ok(()) => lock.unlock().ok().map(|()| false),
+            Err(std::fs::TryLockError::WouldBlock) => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    /// What may still run besides the swarms that are `up`, by id: one whose lock says so, and the
+    /// programs that couldn't list and may run one that no lock says has stopped. That is a swarm's
+    /// own program, or any where nothing says which is its own.
+    fn unsure(&self, lists: &[Listed], up: &[String]) -> BTreeSet<String> {
+        let mut why = BTreeSet::new();
+        for id in self.swarms() {
+            let own = serving_in(&self.home, &id).and_then(|p| real(&p));
+            let held = self.held(&id);
+            if held == Some(false) {
+                continue;
+            }
+            if held == Some(true) && !up.contains(&id) {
+                why.insert(format!("swarm {id}: it is still running"));
+            }
+            for (p, list) in lists {
+                if let (Err(e), true) = (list, own.as_ref().is_none_or(|own| own == p)) {
+                    why.insert(format!("{p} may still run a swarm: it couldn't say ({e})"));
+                }
+            }
+        }
+        why
+    }
+
     /// Every program's list: the chosen one's, the one's on `path` and those that swarms link to.
     fn all_lists(&self) -> Vec<Listed> {
-        let swarms = std::fs::read_dir(self.home.join(".kitchen/kitchens"));
-        let linked = (swarms.into_iter().flatten().flatten())
-            .map(|s| serving_in(&self.home, s.file_name().to_str()?));
+        let linked = (self.swarms().into_iter()).map(|id| serving_in(&self.home, &id));
         let first = [self.chosen().ok().flatten(), self.on_path()];
         self.lists(once(first.into_iter().chain(linked)), LIST_TIMEOUT)
     }
 
     /// Stop swarm `id`, by each program that lists swarms until one has, its own first: whether it
     /// stopped, and the programs that didn't stop it, each with why.
-    fn stop_one(&self, id: &str, lists: &[Listed], until: Instant) -> (bool, Vec<Failed>) {
+    fn stop_one(&self, id: &str, lists: &[Listed], started: Instant) -> (bool, Vec<Failed>) {
+        let until = started + SUSPEND_WITHIN;
         let good = || (lists.iter()).filter_map(|(p, l)| Some((p, l.as_ref().ok()?)));
         let shown = good().filter(|(_, all)| running(all, id));
         let shown: Vec<String> = shown.map(|(p, _)| p.clone()).collect();
@@ -137,29 +181,45 @@ impl Local {
             }
             let timeout = crate::stop::SUSPEND_TIMEOUT.min(left);
             let said = self.ask(program, &["suspend", "--kitchen-id", id], timeout);
-            match self.ended(id, &shown, said.is_ok()) {
-                Ok(()) => return (true, failed),
-                Err(e) => failed.push((program.clone(), said.err().unwrap_or(e))),
+            match (self.ended(id, &shown, said.is_ok(), started), said) {
+                (Ok(()), _) => return (true, failed),
+                (_, Err(refused)) => failed.push((program.clone(), refused)),
+                (Err(Some(unread)), _) => failed.push(unread),
+                (Err(None), _) => failed.push((program.clone(), "it is still running".into())),
             }
         }
         (false, failed)
     }
 
-    /// Whether swarm `id` ended, by fresh lists of the programs that showed it running. `wait`
-    /// gives it time to.
-    fn ended(&self, id: &str, shown: &[String], wait: bool) -> Result<(), String> {
+    /// Whether swarm `id` ended, by a fresh list of every program that showed it running, or the
+    /// one that couldn't list. `wait` gives it time to: a last look starts after `ENDS_WITHIN`.
+    fn ended(
+        &self,
+        id: &str,
+        shown: &[String],
+        wait: bool,
+        started: Instant,
+    ) -> Result<(), Option<Failed>> {
         let until = Instant::now() + if wait { ENDS_WITHIN } else { Duration::ZERO };
         loop {
-            let all = joined(&self.lists(shown.to_vec(), CHECK_TIMEOUT));
-            if all.as_ref().is_ok_and(|all| !running(all, id)) {
+            let look = Instant::now();
+            let left = (started + LOOK_WITHIN).saturating_duration_since(look);
+            let lists = self.lists(shown.to_vec(), LIST_TIMEOUT.min(left));
+            let unread = lists.iter().find_map(failure);
+            let up = joined(&lists).is_ok_and(|all| running(&all, id));
+            if unread.is_none() && !up {
                 return Ok(());
             }
-            if Instant::now() >= until {
-                return Err(all.err().unwrap_or_else(|| "it is still running".into()));
+            if look >= until || (unread.is_some() && Instant::now() >= until) {
+                return Err(unread);
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+
+fn failure((program, list): &Listed) -> Option<Failed> {
+    Some((program.clone(), list.as_ref().err()?.clone()))
 }
 
 fn running(all: &[KitchenInfo], id: &str) -> bool {
@@ -220,28 +280,34 @@ impl Kitchen for Local {
     }
 
     fn stop(&self) -> (State, String) {
-        let until = Instant::now() + SUSPEND_WITHIN;
+        let started = Instant::now();
         let lists = self.all_lists();
         let all = joined(&lists);
         let up = all.iter().flatten().filter(|k| k.running).collect();
-        let bad = |(p, l): &Listed| Some((p.clone(), l.as_ref().err()?.clone()));
-        let mut unusable: Vec<Failed> = lists.iter().filter_map(bad).collect();
+        let mut unusable: Vec<Failed> = lists.iter().filter_map(failure).collect();
         let mut stopped = 0;
+        let mut up_still = Vec::new();
         let mut failed = Vec::new();
-        let stop = |k: &KitchenInfo| (k.name.clone(), self.stop_one(&k.id, &lists, until));
-        for (name, (ended, tried)) in at_once(up, stop) {
+        let stop = |k: &KitchenInfo| (k.clone(), self.stop_one(&k.id, &lists, started));
+        for (k, (ended, tried)) in at_once(up, stop) {
             if ended {
                 stopped += 1;
             } else {
-                let why = tried.first().map_or("no time was left", |(_, why)| why);
-                failed.push(format!("{name}: {why}"));
+                let mut why: Vec<_> = tried.iter().map(|(p, e)| format!("{e} ({p})")).collect();
+                why.dedup();
+                if why.is_empty() {
+                    why.push("no time was left".into());
+                }
+                failed.push(format!("{}: {}", k.name, why.join(", ")));
+                up_still.push(k.id);
             }
             unusable.extend(tried);
         }
-        failed.extend(all.err());
+        failed.extend(self.unsure(&lists, &up_still));
+        failed.extend(all.as_ref().err().filter(|_| failed.is_empty()).cloned());
         let (state, text) = match failed.is_empty() {
             true => (State::Done, format!("Stopped {stopped} swarms.")),
-            false => (State::Failed, failed.join("; ")),
+            false => (State::Failed, format!("{}.", failed.join("; "))),
         };
         // Said once, however many swarms it couldn't stop.
         let why = self.chosen().map(|chosen| {
