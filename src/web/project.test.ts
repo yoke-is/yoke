@@ -198,15 +198,21 @@ it("shows a change at once, and still takes someone else's from just before it",
   await f.p.change('t1', { kind: 'status', status: 'in_progress' });
   expect(f.p.beads()[0]).toMatchObject({ status: 'in_progress' });
   f.say({ type: 'event', seq: 7, at: 7, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Plant roses' } });
-  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress', labels: ['needs-you'] } });
   await vi.waitFor(() => expect(f.p.beads()[0]).toMatchObject({ title: 'Plant roses', status: 'in_progress' }));
+  // A move to Blocked, or one the server refuses, leaves needs-you on.
+  f.net.reply = { id: 't1', seq: 9 };
+  await f.p.change('t1', { kind: 'status', status: 'blocked' });
+  f.net.refuse = { status: 403, error: 'viewer' };
+  await expect(f.p.change('t1', { kind: 'status', status: 'open' })).rejects.toMatchObject({ code: 'viewer' });
+  expect([f.writes.length, f.p.beads()[0]]).toEqual([3, expect.objectContaining({ status: 'blocked', labels: ['needs-you'] })]);
 });
 
 it('adds a task once, whole when its event comes', async () => {
   const f = fixture(); await f.start();
   f.net.reply = { id: 't2', seq: 9 };
-  expect(await f.p.create('Water')).toBe('t2');
-  expect(f.writes.at(-1)).toMatchObject({ path: '/tasks', body: { title: 'Water' } });
+  expect(await f.p.create('Water', 'epic')).toBe('t2');
+  expect(f.writes.at(-1)).toMatchObject({ path: '/tasks', body: { title: 'Water', issue_type: 'epic' } });
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', created_at: '2026-12-18T00:00:00Z' } });
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
@@ -220,12 +226,28 @@ it('leaves ideas out of the tasks, so the Board counts the same with and without
   await vi.waitFor(() => expect(f.p.beads().map(b => b.id)).toEqual(['t1', 't2']));
 });
 
+it('says a new task may have been added unless the server refused it', async () => {
+  const f = fixture(); await f.start();
+  const maybe = { kind: 'unconfirmed' };
+  f.net.down = true;
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  f.net.down = false; f.net.reply = {};
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  f.net.refuse = { status: 502, error: '' };
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  for (const status of [401, 403, 429]) {
+    f.net.refuse = { status, error: 'viewer' };
+    await expect(f.p.create('Water', 'task')).rejects.toMatchObject({ kind: 'project' });
+  }
+  expect(f.p.beads()).toHaveLength(1);
+});
+
 it("keeps the server's own fields when a new task's event beats the answer", async () => {
   const f = fixture(); await f.start();
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', priority: 1, labels: ['garden'] } });
   await vi.waitFor(() => expect(f.p.beads()).toHaveLength(2));
   f.net.reply = { id: 't2', seq: 9 };
-  await f.p.create('Water');
+  await f.p.create('Water', 'task');
   expect(f.p.beads().find(b => b.id === 't2')).toMatchObject({ priority: 1, labels: ['garden'] });
 });
 
@@ -246,6 +268,28 @@ it('connects again after a minute of silence without waiting for the browser to 
     f.say({ type: 'live', seq: 5 }, f.sockets[0]); await pass(19_000);
     expect(f.sockets).toHaveLength(3);
   } finally { vi.useRealTimers(); }
+});
+
+it("names someone taken out on what they wrote, until their account is deleted", async () => {
+  const f = fixture();
+  f.answers['/channels/general/messages'] = { messages: [message(1, 'general', 'hi', {}, undefined, 'user_rio')] };
+  f.answers['/members'].former = [{ id: 'user_rio', name: 'Rio' }];
+  await f.start();
+  const writer = () => (f.p.thread()[0] as any).author.name;
+  expect(writer()).toBe('Rio');
+  // Named on what they wrote, and nowhere as someone still here.
+  expect(f.p.members().map(m => m.name)).toEqual(['Hana', 'Me']);
+  f.answers['/members'] = { ...f.answers['/members'], former: [] };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect(writer()).toBe('Someone who left'));
+});
+
+it("keeps the name of someone who goes while the project is open, from a server that doesn't say who left", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'bye', {}, undefined, 'user_rio') });
+  f.say({ type: 'event', seq: 7, at: 7, by: 'server', kind: 'member', ref: 'user_rio', data: { role: 'viewer', name: 'Rio' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect((f.p.thread().at(-1) as any).author.name).toBe('Rio'));
 });
 
 const lease = (over: object = {}) => ({ task: 't1', state: 'leased', user: 'user_hana', node: 'n1', agent: 'app', requester: ME, expires: 9, outcome: null, ...over });

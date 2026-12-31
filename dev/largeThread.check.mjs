@@ -1,9 +1,12 @@
 // Speed check on a large thread: the mock opens a chat of tens of thousands of events
 // (`?bigthread=N`, held in memory, all questions and answers, the heaviest kind for the chat; it
-// has no agent tickets or reports), then the person sends a message and an agent's answer
-// arrives. For each step it records the longest stretch the page's main thread was blocked
-// (Chromium's long tasks), and fails when one is over the budget: while that stretch runs, the
-// window takes no click, key or scroll.
+// has no agent tickets or reports; a message from 5 days back that @-mentions the person is still
+// unopened, which must not draw everything since), then the person sends a message, an agent's
+// answer arrives, and the person reacts to it and goes to the mention. For each step it records
+// the longest stretch the page's main thread was blocked (Chromium's long tasks), and fails when
+// one is over the budget: while that stretch runs, the window takes no click, key or scroll.
+// Being over budget, and nothing else, gets one second try of every step in a fresh browser, which
+// must be within every budget: a slow moment on the machine passes then, a slow change is slow again.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs [OUT_DIR]
 // The budget is 100 ms for every step, the longest block that still feels immediate.
 // LARGE_THREAD_OPEN_MS and LARGE_THREAD_ADD_MS set a looser one for opening and for adding a
@@ -25,8 +28,8 @@ if (out) mkdirSync(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 const turns = Math.floor(EVENTS / 4);
 
-const browser = await chromium.launch({ headless: true });
-try {
+/** Every step once in `browser`, with its times. A wrong result or a page error throws. */
+async function measure(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(120_000);
   const errors = [];
@@ -56,11 +59,16 @@ try {
   const results = [];
 
   // Opening: from the page's start until the newest answer shows and the page goes quiet.
-  await page.goto(`${process.env.YOKE_MOCK_URL}?bigthread=${EVENTS}&silent&signedin=1&update=none`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?bigthread=${EVENTS}&oldmention&silent&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const line = page.locator(`main.chat .thread .thread-bar[data-thread="big${turns - 1}"]`);
   await line.waitFor({ state: 'attached' });
   const shownAt = Math.round(await now());
+  // The old mention keeps its mark, and only the newest messages are drawn.
+  const mentionMark = page.locator('.rail-answer.mention');
+  assert.equal(await mentionMark.count(), 1, 'the unopened mention has its mark');
+  const drawn = await page.locator('main.chat .thread .msg').count();
+  assert.ok(drawn <= 100, `${drawn} messages drawn for one old mention`);
   results.push({ step: `opening a thread of ${turns * 4} events`, budget: OPEN_MS, ...(await longestSince(0)), shownAt });
 
   // The person sends a message.
@@ -87,13 +95,50 @@ try {
   await page.locator('.thread-panel .msg', { hasText: answer }).waitFor();
   results.push({ step: 'opening a thread of answers', budget: ADD_MS, ...(await longestSince(from)) });
 
+  // The person reacts to the answer.
+  from = await now();
+  const answered = page.locator('.thread-panel .msg', { hasText: answer });
+  await answered.locator('.reaction-add').evaluate((d) => { d.open = true; });
+  await answered.locator('.reaction-pick').first().click();
+  await answered.locator('.reaction-chip').waitFor();
+  results.push({ step: 'adding a reaction', budget: ADD_MS, ...(await longestSince(from)) });
+
+  // The person closes the thread, which is over the marks, and goes to the old mention from its
+  // mark, which is then gone.
+  await page.locator('.thread-panel').getByRole('button', { name: /^Close/ }).click();
+  await page.locator('.thread-panel').waitFor({ state: 'detached' });
+  from = await now();
+  await mentionMark.click();
+  await page.locator('main.chat .thread [data-msg="oldmention"]').waitFor();
+  await mentionMark.waitFor({ state: 'detached' });
+  results.push({ step: 'going to an old mention', budget: ADD_MS, ...(await longestSince(from)) });
+  assert.equal(await page.locator('main.chat .thread [data-msg="oldmention"]').evaluate((el) => {
+    const at = el.getBoundingClientRect(), box = el.closest('.thread').getBoundingClientRect();
+    return at.top >= box.top - 1 && at.top < box.bottom;
+  }), true, 'the mention is on screen');
+
   if (out) await page.screenshot({ path: join(out, `large-thread-${tag}.png`) });
   for (const r of results) console.log(`${r.step}: longest block ${r.longest} ms, budget ${r.budget} ms (${r.count} long tasks, ${r.total} ms in all${r.shownAt ? `; newest answer drawn ${r.shownAt} ms after start` : ''})`);
-  const over = results.filter((r) => r.longest > r.budget);
-  assert.deepEqual(over.map((r) => `${r.step}: blocked ${r.longest} ms, over its ${r.budget} ms budget`), [], 'the main thread was blocked longer than the budget');
   assert.deepEqual(errors, [], 'page errors');
-  const loose = results.filter((r) => r.budget > TARGET);
-  console.log(`large thread check passed${loose.length ? `; still over the ${TARGET} ms target: ${loose.filter((r) => r.longest > TARGET).map((r) => r.step).join(', ') || 'none'}` : ''}`);
-} finally {
-  await browser.close();
+  return results;
 }
+
+async function tryOnce() {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    return await measure(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
+const overBudget = (results) => results.filter((r) => r.longest > r.budget).map((r) => `${r.step}: blocked ${r.longest} ms, over its ${r.budget} ms budget`);
+let results = await tryOnce();
+const first = overBudget(results);
+if (first.length) {
+  console.log(`Over budget on the first try, so all of it runs once more in a fresh browser:\n  ${first.join('\n  ')}`);
+  results = await tryOnce();
+}
+assert.deepEqual(overBudget(results), [], 'the main thread was blocked longer than the budget, on both tries');
+const loose = results.filter((r) => r.budget > TARGET);
+console.log(`large thread check passed${first.length ? ' on its second try' : ''}${loose.length ? `; still over the ${TARGET} ms target: ${loose.filter((r) => r.longest > TARGET).map((r) => r.step).join(', ') || 'none'}` : ''}`);

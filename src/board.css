@@ -118,15 +118,21 @@
   background: var(--white); border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08);
   container: task-drawer / inline-size;
 }
-/* Only the card's chat scrolls: the title, what the card is about and who has it stay above it, and
-   the message box below. A long middle (an epic's tasks, an opened audit log) scrolls by itself
-   rather than push the chat or the box out of the panel. */
+/* The card's details and then its chat are one scroll, between the title and the message box, so the
+   chat has the panel's whole height. */
 .board-view .task-panel-content { height: 100%; display: flex; flex-direction: column; overflow: hidden; padding-top: 14px; }
-.board-view .task-top { flex: none; padding: 0 20px; }
-.board-view .task-meta { flex: 0 1 auto; min-height: 0; max-height: 55%; overflow-y: auto; padding: 0 20px 12px; }
-.board-view .task-meta:last-child { flex: 1; max-height: none; }
-.board-view .task-chat { flex: 1 1 96px; min-height: 96px; overflow-y: auto; border-top: 1px solid var(--b-rule); padding: 12px 20px; }
-.board-view .task-compose { flex: none; padding: 8px 20px 14px; }
+.board-view .task-top { flex: none; padding: 0 20px 8px; }
+.board-view .task-top:has(> .task-places:not([hidden])) { border-bottom: 1px solid var(--b-rule); }
+.board-view .task-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.board-view .task-meta { padding: 0 20px 12px; }
+.board-view .task-top:has(> .task-places:not([hidden])) + .task-scroll > .task-meta { padding-top: 12px; }
+.board-view .task-chat { border-top: 1px solid var(--b-rule); padding: 12px 20px; }
+.board-view .task-places { display: flex; gap: 4px; margin-top: 8px; }
+.board-view .task-places[hidden] { display: none; }
+.board-view .task-places button { padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-places button:hover { background: var(--wash); }
+.board-view .task-places button[aria-current] { background: var(--wash); color: var(--ink); font-weight: 600; }
+.board-view .task-compose { flex: none; padding: 8px 20px 4px; }
 @container task-drawer (max-width: 320px) {
   .board-view :is(.task-top, .task-meta, .task-chat, .task-compose) { padding-inline: 12px; }
 }
@@ -149,9 +155,11 @@
 @container (max-width: 410px) {
   .board-view .drawer-head .pill-badges { display: none; }
 }
+/* A property is only its chip until a wide panel lists it with its name. */
+.board-view .drawer:not([data-wide]) .task-prop { display: contents; }
 /* The header is the drawer less its padding: what it drops at 410px, the row of chips below picks up. */
 @container task-drawer (min-width: 450.1px) {
-  .board-view .drawer .narrow-only { display: none; }
+  .board-view .drawer:not([data-wide]) .in-header { display: none; }
 }
 @container (max-width: 340px) {
   .board-view .task-canvas-label { display: none; }
@@ -195,16 +203,9 @@
 .board-view .drawer .unblock-actions .approve { background: var(--amber); color: var(--on-light); }
 .board-view .drawer .desc { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .desc.clamped { max-height: 7.5em; overflow: hidden; }
-/* Fewer lines where room is short, so ARCI's heading is still in view under them. */
+/* Fewer lines where room is short, so ARCI's heading is in view under them. */
 @media (max-height: 620px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
 @container task-drawer (max-width: 320px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
-/* What is above the chat can be cut to its share already, as a card's Files are in most windows:
-   folding ARCI gives the chat room only if that share shrinks too, further where room is short.
-   ARCI's heading stays in view, to open it again. A card that needs the person keeps the larger
-   share: its answers stand above ARCI. */
-.board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 40%; }
-@media (max-height: 620px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
-@container task-drawer (max-width: 320px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
 .board-view .drawer .desc-more { padding: 0; border: 0; background: none; color: var(--b-muted); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .board-view .drawer .desc-more[hidden] { display: none; }
 .board-view .drawer .task-labels { margin: 8px 0 0; }
@@ -392,7 +393,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 /* The standalone drawer and Canvas overlay the current view. Uncovered controls stay usable. */
 .window > .board-view.task-panel {
-  position: absolute; inset: var(--bar-h) 0 0 var(--side-w, 232px); z-index: 20;
+  position: absolute; inset: var(--over-top) 0 0 var(--side-w, 232px); z-index: 20;
   height: auto; width: auto; margin: 0; padding: 0; border: 0; overflow: hidden;
   background: transparent; pointer-events: none;
 }
@@ -430,6 +431,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .arci-row-value { display: flex; min-width: 0; min-height: 30px; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .drawer .task-people-add { flex: none; width: 22px; height: 22px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 0; background: var(--white); color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
 .drawer .task-people-add:hover { color: var(--ink); }
+.drawer .task-session { display: grid; justify-items: start; gap: 4px; margin: 8px 0 0; }
+.drawer .task-session button { text-align: start; }
 /* People attached to a task, with suggestions anchored to the editable tags. */
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
@@ -497,6 +500,24 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   height: 24px; box-sizing: border-box; padding: 0 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink, #15140f); background: var(--white); border: 1px solid var(--b-rule, var(--rule));
 }
 .board-filters .filter-custom input { width: 56px; }
+.board-filters .board-add { position: relative; display: inline-flex; gap: 6px; margin-left: auto; }
+.board-filters .add-item-wrap { display: inline-flex; }
+.board-filters .add-item {
+  display: inline-flex; align-items: center; gap: 3px; height: 24px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--ink); background: var(--white); border: 1px solid var(--b-rule, var(--rule));
+}
+.board-filters .add-item:hover { border-color: var(--rule-strong); }
+.board-filters .add-item[aria-expanded="true"] { border-color: var(--ink); }
+.board-filters .new-item {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; display: grid; gap: 8px; box-sizing: border-box; width: min(300px, calc(100vw - 32px)); padding: 10px;
+  background: var(--white); border: 1px solid var(--b-rule, var(--rule)); border-radius: 8px; box-shadow: 0 6px 20px rgb(var(--shade) / 0.12);
+}
+.board-filters .new-item-title {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--b-rule, var(--rule)); border-radius: 6px;
+  font: inherit; font-size: 13px; color: var(--ink); background: var(--white);
+}
+.board-filters .new-item .error { margin: 0; }
+.board-filters .new-item-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .board-view .card .work-order { margin: 4px 0 0; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
 .board-view .lane .lane-order-note { margin: -2px 0 8px; font: 400 11.5px/1.35 system-ui, sans-serif; color: var(--muted); }
 
@@ -504,3 +525,32 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .card-files.drop { outline: 2px dashed var(--b-muted); outline-offset: 4px; border-radius: var(--radius-control); }
 .card-files .card-files-actions { margin-top: 8px; }
 .board-view .drawer button.card-files-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; }
+
+/* A wide panel reads in layers: the title, on a line of its own; what the task says; beside that its
+   quiet properties; and under both the chat, which is still all that scrolls. */
+.board-view .drawer[data-wide] .drawer-head { flex-wrap: wrap; row-gap: 8px; margin-bottom: 10px; }
+.board-view .drawer[data-wide] .drawer-head .pill-badges { display: none; }
+.board-view .drawer[data-wide] .drawer-actions { margin-left: auto; }
+.board-view .drawer[data-wide] .drawer-head .task-title { order: 1; flex: 1 0 100%; font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; }
+/* The rows take the height of what is on the left; the last takes what more the properties need. */
+.board-view .drawer[data-wide] .task-meta:has(> .task-side) { display: grid; grid-template-columns: minmax(0, 1fr) 232px; grid-template-rows: repeat(12, auto) 1fr; column-gap: 24px; align-items: start; }
+.board-view .drawer[data-wide] .task-meta > * { grid-column: 1; min-width: 0; }
+.board-view .drawer[data-wide] .task-meta > .task-side { grid-column: 2; grid-row: 1 / -1; padding: 12px; border-radius: 8px; background: var(--side); font-size: 12.5px; }
+.board-view .drawer[data-wide] .desc { font-size: 14.5px; line-height: 1.6; }
+.board-view .drawer[data-wide] .desc.clamped { max-height: 8em; }
+/* One property to a line, its name in a column of its own. */
+.board-view .drawer[data-wide] .task-side :is(.task-state, .task-labels) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12.5px; }
+.board-view .drawer[data-wide] .task-side :is(.task-status-word, .blocked-button, .task-status, .task-from, .task-prop) { font-size: 12.5px; }
+.board-view .drawer[data-wide] .task-side :is(.task-from, .task-status, .task-prop) { display: grid; flex: 1 0 100%; grid-template-columns: 64px minmax(0, 1fr); align-items: center; justify-items: start; gap: 0; color: var(--b-muted); }
+.board-view .drawer[data-wide] .task-prop::before { content: attr(data-name); }
+.board-view .drawer[data-wide] .task-side .arci-rows { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--b-rule); }
+/* A name field shows its box only when it is pointed at or typed in; its hint says it is there. */
+.board-view .drawer[data-wide] .task-side .task-person-input { padding-inline: 3px; }
+.board-view .drawer[data-wide] .task-side .task-person-input:not(:hover, :focus) { border-color: transparent; background: transparent; }
+.board-view .drawer[data-wide] .task-side :is(.assignee-row, .start-now) { min-width: 0; }
+.board-view .drawer[data-wide] .task-side .start-why { display: block; margin-top: 4px; }
+/* Beside the properties, an epic's four status columns go two by two, so its tasks' pills fit. */
+@container task-drawer (max-width: 1000px) {
+  .board-view .drawer[data-wide] .epic-board.titled { flex-wrap: wrap; row-gap: 14px; }
+  .board-view .drawer[data-wide] .epic-board.titled .status-col { flex-basis: calc(50% - 8px); }
+}

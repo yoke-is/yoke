@@ -679,6 +679,28 @@ fn a_copy_saved_just_before_a_crash_is_acknowledged_with_its_link_and_then_clean
 }
 
 #[test]
+fn an_archive_keeps_up_when_the_links_were_already_moved_out_of_this_macs_log() {
+    let (url, files, _) = folder();
+    let old = bot_line("bot", &format!("Open it: {LINK} {}", "x".repeat(70_000)));
+    let late = bot_line("bot", &format!("And {LINK}"));
+    let log = format!("{old}{late}");
+    let (tmp, store) = archived(url, &log, Some(old.len()));
+    // The second batch was saved just before a crash, so the checkpoint doesn't count it.
+    for (offset, batch) in [(0, &old), (old.len(), &late)] {
+        files.lock().unwrap().insert(at(offset), batch.clone());
+    }
+    crate::help_tickets::clean_threads(tmp.path());
+    archive(&store, "T", &|| false).unwrap();
+    let kept: String = files.lock().unwrap().values().cloned().collect();
+    assert!(!kept.contains("yoke.is/support"));
+    let local = std::fs::read_to_string(tmp.path().join("threads/T.jsonl")).unwrap();
+    assert!(kept == local, "the archive holds what this Mac's log does");
+    let checkpoint = tmp.path().join("chat-archive/T.json");
+    let copied = crate::store::read_json::<usize>(&checkpoint).unwrap();
+    assert_eq!(copied, Some(log.len()));
+}
+
+#[test]
 fn an_archive_that_isnt_this_macs_log_is_never_written_over() {
     let (url, files, asked) = folder();
     let help = bot_line("bot", &format!("Open it: {LINK}"));
@@ -772,8 +794,9 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
-    // came of sending it, each alone in its batch.
+    // Nor does the line that says it was asked again, Yoke's notes about it (that nobody took it,
+    // that its arrival wasn't confirmed), a reaction to it or what came of sending it, each alone in
+    // its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -788,8 +811,12 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
     let came = line(
         serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
     );
+    let unsure = line(
+        serde_json::json!({"type":"posted","id":"u","at":10,"file":"send-unconfirmed-i.md",
+        "text":"Yoke couldn't confirm that AP got this message."}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted, came] {
+    for new in [again, waits, reacted, came, unsure] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
@@ -938,8 +965,84 @@ fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
         for rule in [
             "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
             "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+            "Only this last rule can be lifted: by a person telling you to do that task, or, for needs-access alone, by a ticket to you when you have the access.",
         ] {
             assert!(text.contains(rule), "{text}");
         }
+        let skips = text
+            .split_once("Never claim one labelled any of: ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(labels, _)| labels.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default();
+        for label in crate::preamble::PULL_SKIPS.split(',') {
+            assert!(skips.contains(&label), "{label}: {text}");
+        }
     }
+}
+
+#[test]
+fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
+    for provider in ["memorycloud", "memorystack"] {
+        let setup: Setup = serde_json::from_value(serde_json::json!({
+            "tasks": "beads", "memories": provider, "chat": "jsonl",
+            "credentials": {"memorycloud": "k", "memorystack": "k", "endpoint": "https://m.test/api/v1"}
+        }))
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = setup.prepare(tmp.path(), "P").unwrap_err().to_string();
+        assert!(refusal.contains(NO_STACK), "{refusal}");
+        let store = Store::new(tmp.path().into());
+        store
+            .add_with_storage(
+                "P".into(),
+                "Project",
+                "/folder",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "example".into(),
+                },
+                Plan::default(),
+            )
+            .unwrap();
+        let choice = |to: &str| -> MemoryChoice {
+            serde_json::from_value(serde_json::json!({ "provider": to })).unwrap()
+        };
+        for (to, why) in [
+            (provider, NO_STACK),
+            (
+                "postgres",
+                "Saved memories can only move to Beads or Markdown.",
+            ),
+        ] {
+            let refusal = change_memory(&store, "P", choice(to)).unwrap_err();
+            assert!(refusal.to_string().contains(why), "{refusal}");
+        }
+        assert_eq!(store.storage("P").unwrap().memories, Memories::Beads);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let id = "memory-stack-goes-back";
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                memories: Memories::MemoryCloud,
+                ..Plan::default()
+            },
+        )
+        .unwrap();
+    let c = Credentials {
+        memorycloud: "k".into(),
+        ..Credentials::default()
+    };
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    let back = serde_json::from_value(serde_json::json!({ "provider": "beads" })).unwrap();
+    change_memory(&store, id, back).unwrap();
+    assert_eq!(store.storage(id).unwrap().memories, Memories::Beads);
 }

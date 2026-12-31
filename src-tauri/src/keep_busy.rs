@@ -54,7 +54,7 @@ lead=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.role == \"sous\") | .
 free=$(printf %s \"$k\" | jq '[.agents[] | select({FREE})] | length') || exit 2; \
 held=$(printf %s \"$k\" | jq -r '[.agents[] | select(.blocked != null or .paused != null or .state == \"blocked\" or .state == \"exited\") | .name] | if length == 0 then \"none\" else join(\", \") end') || exit 2; \
 n=$(printf '%s\\n' \"$order\" | grep -c .); \
-{kitchen} ticket \"$lead\" \"Scheduled backlog check from Yoke, not a person: the work order has $n tasks and this Mac has room. Idle agents: $free (the idle check gives each the claim command). Held agents: $held. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them when the person turned it on. {ahead}\" || exit 2",
+{kitchen} ticket \"$lead\" \"Scheduled backlog check from Yoke, not a person: the work order has $n tasks and this Mac has room. Idle agents: $free (the idle check gives each the claim command). Held agents: $held. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access, and give each support ticket (labelled ticket) to an agent that can answer it. Start no new agents for this: automatic staffing adds them when the person turned it on. {ahead}\" || exit 2",
         order = pull_order(),
         ahead = crate::waiting::ahead_in_script(),
     )
@@ -106,7 +106,7 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
+/// The script that writes the progress picture script, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
 /// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
 /// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
 /// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
@@ -122,6 +122,8 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
+    // First, since the next-task script's tickets name it.
+    out.push_str(&crate::progress_pictures::install());
     for (file, body) in [
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
@@ -133,6 +135,8 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
             format!("{}{}\n", prelude(1), drain_check("kc")),
         ),
         ("keep.sh", keep_sh),
+        // Not a schedule: what an agent asks before a merge (`presence::merge_read`).
+        ("../may-merge", crate::presence::merge_script()),
     ] {
         out.push_str(&format!(
             "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY' || exit 1\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
@@ -279,6 +283,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             out,
             [
                 vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec![crate::progress_pictures::STEP],
                 vec!["Claimed x-1"]
             ]
         );
@@ -328,7 +333,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             tickets(&out),
             [(
                 "sous".to_string(),
-                "Scheduled backlog check from Yoke, not a person: the work order has 2 tasks and this Mac has room. Idle agents: 2 (the idle check gives each the claim command). Held agents: wren. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them when the person turned it on. People's messages come first: before this, answer any .md files in the waiting folder that Yoke's messages to you name (it is under ~/.yoke/waiting/ on your machine), as they say.>\n".to_string()
+                "Scheduled backlog check from Yoke, not a person: the work order has 2 tasks and this Mac has room. Idle agents: 2 (the idle check gives each the claim command). Held agents: wren. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access, and give each support ticket (labelled ticket) to an agent that can answer it. Start no new agents for this: automatic staffing adds them when the person turned it on. People's messages come first: before this, answer any .md files in the waiting folder that Yoke's messages to you name (it is under ~/.yoke/waiting/ on your machine), as they say.>\n".to_string()
             )]
         );
         assert_eq!(
@@ -405,6 +410,22 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             })
             .collect();
         (out.status.success(), lines)
+    }
+
+    #[test]
+    fn an_agent_can_check_an_owners_merge_with_the_script_installed_here() {
+        use crate::presence::{merge_key, merge_read};
+        let home = home();
+        let said = |member: &str| sh(&home, &merge_read(&merge_key("P", member)), "", false).1;
+        assert_eq!(said("kim"), [["no"]]);
+        let at = crate::chat::now_ms() / 1000;
+        let key = merge_key("P", "kim");
+        let file = format!(r#"{{"owner_merges":["{key}"],"owner_merges_at":{at}}}"#);
+        std::fs::write(home.path().join(".yoke/presence.json"), file).unwrap();
+        assert_eq!(said("kim"), [["yes"]]);
+        assert_eq!(said("lee"), [["no"]]);
+        std::fs::remove_file(home.path().join(".yoke/may-merge")).unwrap();
+        assert!(said("kim").is_empty(), "no script, no yes");
     }
 
     #[test]

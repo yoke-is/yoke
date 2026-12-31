@@ -3,7 +3,7 @@
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { call, render } from "../app";
+import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
@@ -26,6 +26,8 @@ let e2eArmed: string | null = null;
 export const AUTO_RESTART_KEY = "yoke.update.auto-restart";
 let automatic = false;
 let lastActivity = Date.now();
+/** The look for What's new at launch is over, whatever it found. */
+let looked = false;
 let watch: AbortController | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let unlistenReady: (() => void) | null = null;
@@ -49,6 +51,7 @@ export function stopUpdates() {
   watch?.abort(); watch = null;
   clearInterval(timer); timer = undefined;
   unlistenReady?.(); unlistenReady = null;
+  looked = false;
 }
 
 
@@ -67,6 +70,15 @@ async function checkForUpdate() {
   }
   updates.state = afterCheck(updates.state, true, outcome);
   render();
+}
+
+/** Checks for an update as the account menu does, and says what it found; a ready one has its own prompt. */
+export async function checkAndSay() {
+  updates.dismissed = null;
+  await checkForUpdate();
+  const s = updates.state;
+  if (s.phase !== "done" || s.outcome.kind === "ready") return;
+  showNotice(s.outcome.kind === "error" ? `Yoke couldn't check for an update: ${s.outcome.message}` : "Yoke is up to date.");
 }
 
 async function restartToUpdate() {
@@ -110,10 +122,15 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     updates.version = await call<string>("app_version");
     schedule = await call<typeof schedule>("update_schedule");
   } catch {
+    looked = true;
+    render();
     return;
   }
   render();
-  void showWhatsNew(false);
+  void showWhatsNew(false).then(() => {
+    looked = true;
+    render();
+  });
   void listen<Outcome>("update-ready", (e) => {
     if (signal.aborted) return;
     updates.state = afterCheck(updates.state, false, e.payload);
@@ -132,6 +149,10 @@ async function showWhatsNew(again: boolean) {
   }
   render();
 }
+
+/** True until launch has shown What's new or found there is none, so nothing that must be read
+ *  comes up only to be covered. */
+export const upgradeNoticeDue = (): boolean => !looked;
 
 /** True while What's new or the update prompt holds the window's attention. */
 export function upgradeNoticeOpen(): boolean {

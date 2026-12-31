@@ -7,7 +7,7 @@
 use crate::account_launch;
 use crate::accounts;
 use crate::asks::{self, Ask};
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, IfIdle, KitchenBridge, Result};
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,9 @@ pub fn type_line(
     }
     let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        return Err(BridgeError::NotDelivered(format!(
+            "{cook}'s screen is empty."
+        )));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(
@@ -265,42 +267,67 @@ pub fn type_line(
 /// window's status may be old) is refused, so it can ask again. The sous (the
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
-    check_retire(b, project, cook, warned)?;
-    clock_out_checked(b, project, cook)
-}
-
-/// Clocks out `cook`, which the caller has just checked with `check_idle`.
-pub(crate) fn clock_out_checked(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    let idle = check_retire(b, project, cook, warned)?;
+    // Kitchen's own check takes only an idle cook, so a paused or exited one goes without it.
+    if idle && !warned {
+        if clock_out_idle(b, project, cook, &|| false)? {
+            return Ok(());
+        }
+        return Err(BridgeError::Invalid(format!(
+            "{cook} just got work, or a turn it was released from still runs. Try again once that ends."
+        )));
+    }
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
 }
 
-/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
-pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
-    check_retire(b, project, cook, false)
+/// Clocks out `cook`, which the caller has just checked with `check_idle` or `check_retire`.
+/// False when Kitchen says it isn't idle after all. A Kitchen too old to say is asked for its
+/// status once more, and `held` (a Stop or Keep) read again after it: false when that kept the cook.
+pub(crate) fn clock_out_idle(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    held: &dyn Fn() -> bool,
+) -> Result<bool> {
+    let k = b.kitchen_of(project)?;
+    match b.clock_out_if_idle(&k.host, &k.name, cook)? {
+        IfIdle::Retired => return Ok(true),
+        IfIdle::NotIdle => return Ok(false),
+        IfIdle::TooOld => {}
+    }
+    check_idle(b, project, cook)?;
+    if held() {
+        return Ok(false);
+    }
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(true)
 }
 
-fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
+/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
+pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_retire(b, project, cook, false).map(drop)
+}
+
+/// Whether `cook`, which may be retired, reads as idle.
+fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<bool> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
-        Some(a) if a.role == "sous" => {
-            return Err(BridgeError::Invalid(
-                "The Concierge can't be retired.".into(),
-            ))
-        }
+        None => Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
+        Some(a) if a.role == "sous" => Err(BridgeError::Invalid(
+            "The Concierge can't be retired.".into(),
+        )),
         Some(a)
             if !warned
                 && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) =>
         {
-            return Err(BridgeError::Invalid(format!(
+            Err(BridgeError::Invalid(format!(
                 "{cook} has work now: look again before retiring it."
             )))
         }
-        Some(_) => {}
+        Some(a) => Ok(a.state == "idle"),
     }
-    Ok(())
 }
 
 /// What hiring a cook from Add agent came to: hired (it starts in the
@@ -359,6 +386,19 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
+    let to = (name, folder, backend, account);
+    hire_if(b, project, to, profile, &|| Ok(()))
+}
+
+/// [`hire`], unless `may_start`, asked once every check has passed and just before kitchen starts
+/// the cook, says why not.
+pub(crate) fn hire_if(
+    b: &KitchenBridge,
+    project: &Project,
+    (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    profile: &Profile,
+    may_start: &dyn Fn() -> Result<()>,
+) -> Result<Hire> {
     // Not for `hire_as`: a replacement is the same agent, and may take its old name back.
     if let Err(e) = crate::preamble::refuse_help(name) {
         return Ok(Hire::Problem {
@@ -374,6 +414,7 @@ pub fn hire(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        may_start,
     )?;
     // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
@@ -414,6 +455,7 @@ pub fn hire_as(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        &|| Ok(()),
     )
 }
 
@@ -586,6 +628,7 @@ fn hire_in(
     profile: &Profile,
     root: &Path,
     has_token: fn(&str) -> bool,
+    may_start: &dyn Fn() -> Result<()>,
 ) -> Result<Hire> {
     check_cook(name)?;
     if !HIRE_BACKENDS.contains(&backend) {
@@ -663,13 +706,7 @@ fn hire_in(
         k.host.clone()
     };
     // On a saved account the runtime's own login doesn't matter: only that it is installed.
-    let script = format!(
-        "set -- {} {} {}\n{HIRE_CHECK}",
-        sh_quote(backend),
-        sh_quote(folder),
-        if account.is_some() { "account" } else { "''" }
-    );
-    let out = b.run_script(&k.host, &script)?;
+    let out = hire_check(b, &k.host, backend, folder, account.is_some())?;
     if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
         // Host setup's sign-in runs the same claude the check found, wherever it is installed.
         if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
@@ -730,7 +767,7 @@ fn hire_in(
         accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(b.store(), root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -750,7 +787,7 @@ fn hire_in(
             None
         });
     }
-    let started = match &profile.role {
+    let started = may_start().and_then(|()| match &profile.role {
         // A kitchen role brings its own instructions.
         Some(role) => {
             args.extend(["--role", role, "--", name]);
@@ -760,7 +797,7 @@ fn hire_in(
             args.extend(["--", name]);
             crate::instructions::hire(b, &k, name, &args, &text)
         }
-    };
+    });
     if let Err(e) = started {
         // No cook started: its route goes back to what it was.
         if let Some(i) = &instance {
@@ -772,6 +809,39 @@ fn hire_in(
         return Err(e);
     }
     Ok(Hire::Hired)
+}
+
+/// Runs [`HIRE_CHECK`] on `host`.
+fn hire_check(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    folder: &str,
+    account: bool,
+) -> Result<crate::exec::Output> {
+    let script = format!(
+        "set -- {} {} {}\n{HIRE_CHECK}",
+        sh_quote(backend),
+        sh_quote(folder),
+        if account { "account" } else { "''" }
+    );
+    b.run_script(host, &script)
+}
+
+/// Why `backend` can't run on `host`'s own login, in a few words to put after its name; `None`
+/// when it can, or when it doesn't say.
+pub(crate) fn cant_run(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    place: &str,
+) -> Result<Option<String>> {
+    // "/" is always there, so only the runtime is asked about.
+    Ok(match hire_check(b, host, backend, "/", false)?.code {
+        Some(NO_RUNTIME) => Some(format!("not installed on {place}")),
+        Some(SIGNED_OUT) => Some(format!("not signed in on {place}")),
+        _ => None,
+    })
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
@@ -1220,7 +1290,7 @@ fn tail(s: &str, n: usize) -> String {
         .to_string()
 }
 
-fn parse_screen(stdout: &str) -> Result<Screen> {
+pub(crate) fn parse_screen(stdout: &str) -> Result<Screen> {
     serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen peek: {e}")))
 }
 
@@ -1684,6 +1754,24 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_on_an_agents_screen_is_hidden() {
+        let screen = lines(&[
+            "$ git grep --color=always AKIA",
+            "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31mAKIA\u{1b}[mABCDEFGHIJKLMNOP",
+        ]);
+        assert_eq!(
+            redact_screen(&screen),
+            [
+                screen[0].clone(),
+                format!(
+                    "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31m{}",
+                    crate::secrets::MARKER
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
         let screen = lines(&[
             "$ export TOKEN=sk-ant-api03-abcdefghijklmn",
@@ -2001,7 +2089,7 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
             type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
-            Err(BridgeError::Failed(_))
+            Err(BridgeError::NotDelivered(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
@@ -2029,7 +2117,14 @@ mod tests {
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(
             rig.calls().last().unwrap(),
-            &["clock-out", "--kitchen", "chef", "--", "eng1"]
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "eng1"
+            ]
         );
         // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
         assert!(matches!(
@@ -2051,6 +2146,105 @@ mod tests {
                 rig.calls().last().unwrap(),
                 &["clock-out", "--kitchen", "chef", "--", cook]
             );
+        }
+    }
+
+    #[test]
+    fn an_older_kitchen_still_retires_an_idle_agent_after_one_more_look() {
+        let idle = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#;
+        let busy = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy","active":"t9"}]}"#;
+        for refusal in [
+            "ERR_USAGE error: unexpected argument '--idle-only' found",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"clock-out-idle\".",
+        ] {
+            for (then, held, retired) in [
+                (idle, false, Ok(true)),
+                (idle, true, Ok(false)),
+                (
+                    busy,
+                    false,
+                    Err(BridgeError::Invalid(
+                        "eng1 has work now: look again before retiring it.".into(),
+                    )),
+                ),
+            ] {
+                let rig = Rig::with_status(idle);
+                let p = rig.project("box", "chef", "/work/chef");
+                let dir = rig.dir.path();
+                std::fs::write(dir.join("said"), format!("A shell warning\n{refusal}\n")).unwrap();
+                std::fs::write(dir.join("then"), then).unwrap();
+                rig.kitchen_cases(&format!(
+                    r#"  status) cat '{0}/then' ;;
+  clock-out) case "$*" in *--idle-only*) cat '{0}/said' >&2; exit 1 ;; esac ;;"#,
+                    dir.display()
+                ));
+                assert_eq!(
+                    clock_out_idle(&rig.bridge, &p, "eng1", &|| held),
+                    retired,
+                    "{refusal}"
+                );
+                let calls = rig.calls();
+                let plain = ["clock-out", "--kitchen", "chef", "--", "eng1"];
+                assert_eq!(
+                    calls.iter().filter(|c| **c == plain).count(),
+                    usize::from(retired == Ok(true)),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_failure_of_the_idle_check_retires_nothing() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        std::fs::write(rig.dir.path().join("clock-out-refused"), "ERR_KITCHEN disk").unwrap();
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "eng1", false),
+            Err(BridgeError::Failed(_))
+        ));
+        let calls = rig.calls();
+        assert_eq!(calls.iter().filter(|c| c[0] == "clock-out").count(), 1);
+    }
+
+    #[test]
+    fn a_paused_or_exited_agent_with_no_work_retires_without_the_idle_check() {
+        for state in ["paused", "exited", "blocked", "starting"] {
+            let rig = Rig::with_status(&format!(
+                r#"{{"kitchen_id":"i1","agents":[{{"name":"eng1","role":"eng","state":"{state}"}}]}}"#
+            ));
+            let p = rig.project("box", "chef", "/work/chef");
+            clock_out(&rig.bridge, &p, "eng1", false).unwrap();
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &["clock-out", "--kitchen", "chef", "--", "eng1"],
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_never_retired_unwarned() {
+        // Said on either stream, after a warning of the login shell's.
+        for to in ["&2", "&1"] {
+            let rig = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) echo 'A shell warning' >&2; echo 'ERR_KITCHEN not_idle: cook eng1 is not idle or has unfinished work' >{to}; exit 1 ;; esac ;;"#
+            ));
+            assert_eq!(
+                clock_out(&rig.bridge, &p, "eng1", false),
+                Err(BridgeError::Invalid(
+                    "eng1 just got work, or a turn it was released from still runs. Try again once that ends.".into(),
+                ))
+            );
+            let asked = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            assert_eq!(asked, 1, "no retirement without the idle check");
+            clock_out(&rig.bridge, &p, "eng1", true).unwrap();
         }
     }
 
@@ -2076,6 +2270,39 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+
+    #[test]
+    fn the_concierge_picker_greys_out_what_its_mac_cant_run() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let unavailable = || -> Vec<(&str, Option<String>)> {
+            let offer = crate::concierge_model::offer(&rig.bridge, &p).unwrap();
+            let picks = offer.picks.into_iter();
+            picks.map(|x| (x.id, x.unavailable)).collect()
+        };
+        let codex = ("codex", Some("can't run a Concierge yet".to_string()));
+        let claude = |why: Option<&str>| {
+            ["default", "opus", "fable"]
+                .map(|id| (id, why.map(String::from)))
+                .to_vec()
+        };
+        let with_codex = |mut picks: Vec<(&'static str, Option<String>)>| {
+            picks.push(codex.clone());
+            picks
+        };
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        let out = Some("not signed in on this Mac");
+        assert_eq!(unavailable(), with_codex(claude(out)));
+        // A runtime that can't say where it stands isn't greyed out, nor is one on a Mac that
+        // can't be reached: the pick is saved here.
+        std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        let away = rig.project("down", "chef", "/work/chef");
+        let offer = crate::concierge_model::offer(&rig.bridge, &away).unwrap();
+        assert!(offer.picks[..3].iter().all(|x| x.unavailable.is_none()));
     }
 
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.
@@ -2105,6 +2332,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| true,
+            &|| Ok(()),
         )
     }
 
@@ -2122,6 +2350,7 @@ mod tests {
                 profile,
                 &rig.dir.path().join("kroot"),
                 |_| true,
+                &|| Ok(()),
             )
             .unwrap()
         };
@@ -2674,6 +2903,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| false,
+            &|| Ok(()),
         ));
         assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(

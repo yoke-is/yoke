@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 480" width="660" height="480">
+<!-- The picture behind Yoke's disk image window. The two icons sit at (180, 190) and (480, 190),
+     where scripts/dmg_window.py puts them. After an edit, run scripts/dmg/build.sh. -->
+<rect width="660" height="480" fill="#F4F2EC"/>
+<text x="330" y="62" text-anchor="middle" font-family="Helvetica" font-size="24" font-weight="600" fill="#15140F">Drag Yoke into Applications</text>
+<path d="M276 190 H378" fill="none" stroke="#FFB200" stroke-width="13" stroke-linecap="round"/>
+<path d="M357 163 L384 190 L357 217" fill="none" stroke="#FFB200" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="330" y="336" text-anchor="middle" font-family="Helvetica" font-size="15" fill="#5B584E">Then open Yoke from your Applications folder.</text>
+</svg>
