@@ -162,10 +162,13 @@ pub(crate) mod tests {
         );
         let changed = bds.replace("codex-hook PreCompact", "codex-hook PreCompact; echo mine");
         assert!(another != bds && changed != bds);
+        let (longer, shorter) = (format!("{bds}\n"), bds.trim_end().to_string());
         for (name, holds, goes) in [
             ("bds", Some(&bds), true),
             ("another", Some(&another), false),
             ("changed", Some(&changed), false),
+            ("longer", Some(&longer), false),
+            ("shorter", Some(&shorter), false),
             ("none", None, false),
         ] {
             let p = project(&rig, name, holds.map(String::as_str));
@@ -199,9 +202,11 @@ pub(crate) mod tests {
             .contains(&format!("{}/.codex/hooks.json", p.folder)));
 
         let file = format!("{}/.codex/hooks.json", p.folder);
-        fs::write(&file, "mine").unwrap();
-        assert!(crate::team::undo(&rig.bridge, &a.id).is_err());
-        assert_eq!(hooks(&p).as_deref(), Some("mine"));
+        for mine in ["mine".to_string(), format!("{}\n", bds())] {
+            fs::write(&file, &mine).unwrap();
+            assert!(crate::team::undo(&rig.bridge, &a.id).is_err());
+            assert_eq!(hooks(&p), Some(mine));
+        }
         fs::remove_file(&file).unwrap();
         crate::team::undo(&rig.bridge, &a.id).unwrap();
         assert_eq!(hooks(&p), Some(bds()));

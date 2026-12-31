@@ -57,14 +57,14 @@ bd_codex_hooks='{
 # project's. Prints `removed` when it did.
 drop_bd_codex_hooks() {
   [ -f .codex/hooks.json ] && [ ! -L .codex ] && [ ! -L .codex/hooks.json ] && ! [ . -ef "$HOME" ] || return 0
-  [ "$(cat .codex/hooks.json)" = "$bd_codex_hooks" ] || return 0
+  printf '%s\n' "$bd_codex_hooks" | cmp -s - .codex/hooks.json || return 0
   rm -f .codex/hooks.json && echo removed
 }
 # Put back what drop_bd_codex_hooks removed. Prints `changed`, and writes nothing, when another file
 # is there now.
 restore_bd_codex_hooks() {
   if [ -e .codex/hooks.json ] || [ -L .codex/hooks.json ]; then
-    [ "$(cat .codex/hooks.json 2>/dev/null)" = "$bd_codex_hooks" ] || echo changed
+    printf '%s\n' "$bd_codex_hooks" | cmp -s - .codex/hooks.json || echo changed
     return 0
   fi
   mkdir -p .codex && printf '%s\n' "$bd_codex_hooks" > .codex/hooks.json
