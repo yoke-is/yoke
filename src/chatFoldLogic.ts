@@ -1,3 +1,4 @@
+import { decisionIn } from "./catchUpLogic";
 import { readingMarker } from "./readingLogic";
 import { meetingsIn } from "./meetingLogic";
 import { asksUnmarked, isQuiet, isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
@@ -65,16 +66,18 @@ export function foldReplies(replies: readonly ReplyPart[]): FoldPiece[] {
 
 /** Whether a message an agent posted unasked folds away once a newer one is in: one its agent marked
  *  quiet, whoever it names, a question it has since marked settled (`settled`), or plain news. One
- *  that still asks, is urgent, @-mentions someone, was objected to, offers a picture to choose or a
- *  time for the calendar, or opens with a word that can mean trouble stays: only the opening line is
- *  read for those words, since long news holds most of them somewhere. */
+ *  that still asks, is urgent, @-mentions someone, was objected to, or opens with a word that can mean
+ *  trouble stays: only the opening line is read for those words, since long news holds most of them
+ *  somewhere. One with something to press stays whatever its mark: a picture to choose, a time for the
+ *  calendar, or a decision to change. */
 export function postFolds(r: ReplyPart, settled: boolean): boolean {
   const text = stripMarkers(r.text);
   if (isUrgent(r.text) || readingMarker(r.text) !== undefined || text.includes("_Reviewer objected:")) return false;
+  if (offersOption(text) || meetingsIn(r.text).length || decisionIn(r.text)) return false;
   if (needsAnswer(r.text)) return settled;
   if (isQuiet(r.text)) return true;
   const opening = text.split("\n").find((line) => line.trim()) ?? "";
-  return !QUESTION.test(text) && !asksUnmarked(r.text) && !REQUEST.test(text) && !/(^|[\s(])@\S/.test(text) && !offersOption(text) && !meetingsIn(r.text).length && !ATTENTION.test(opening);
+  return !QUESTION.test(text) && !asksUnmarked(r.text) && !REQUEST.test(text) && !/(^|[\s(])@\S/.test(text) && !ATTENTION.test(opening);
 }
 
 /** Cuts a thread's rows into those drawn as they are and runs of posts that fold. The newest post

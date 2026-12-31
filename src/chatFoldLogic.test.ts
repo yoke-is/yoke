@@ -180,8 +180,9 @@ describe("postFolds", () => {
     expect(folds("<!-- yoke:quiet -->\nHanded the logo to @Priya.")).toBe(true);
   });
 
-  it("keeps a picture offered as an option, and a time to add to a calendar", () => {
-    for (const text of [`Two looks so far.\n\n${picture("Option A")}`, "Talk again on Wednesday.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again -->"]) expect(folds(text), text).toBe(false);
+  it("keeps what has something to press, also once quiet or settled: a picture offered as an option, a time to add to a calendar, a decision to change", () => {
+    for (const post of [`Two looks so far.\n\n${picture("Option A")}`, "Talk again on Wednesday.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again -->", "Unblocked task-ab12: I decided to keep the old logo."])
+      for (const [mark, settled] of [["", false], ["<!-- yoke:quiet -->\n", false], ["<!-- yoke:needs-answer -->\n", true]] as const) expect(folds(mark + post, settled), mark + post).toBe(false);
     expect(folds(`Version 0.1.32 is out.\n\n${picture("The pricing page")}`)).toBe(true);
   });
 
