@@ -1399,6 +1399,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .copy-logs h3 { margin: 12px 0 0; font-size: 13px; }
 .copy-logs .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report textarea.diagnostics { box-sizing: border-box; width: 100%; font: 11px ui-monospace, monospace; }
+.report .diagnostics[hidden] { display: none; }
 .troubleshoot-text { position: relative; }
 .troubleshoot .diagnostics { max-height: 320px; padding-right: 40px; }
 .troubleshoot .copy { position: absolute; top: 12px; right: 14px; display: inline-flex; padding: 5px; border-radius: 5px; background: var(--white); color: var(--ink); }

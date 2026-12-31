@@ -5,7 +5,7 @@ import { isRemote, type Project } from "../logic";
 import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, VERSION_MISMATCH, restartOf, versionSays, type Restart } from "../kitchenRestartLogic";
 import { browserGuest } from "../platform";
 import { connectionsRunning } from "../stopSignal";
-import { openReport } from "./reportProblem";
+import { openRepairReport, openReport } from "./reportProblem";
 import { canStart, forgetStarted, heldNote, startParts, startSays } from "./startAgents";
 import { openTroubleshoot } from "./troubleshoot";
 
@@ -55,8 +55,9 @@ export function kitchenDetails(key: string, text: string): HTMLElement {
   return details;
 }
 
-const ticketButton = (p: Project, place: string, main: boolean) =>
-  withContext(focusKeyed(button("File a ticket", openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p));
+/** `tried`: Yoke couldn't start them, so the report says how that went. */
+const ticketButton = (p: Project, place: string, main: boolean, tried = false) =>
+  withContext(focusKeyed(button("File a ticket", tried ? () => openRepairReport(p.id) : openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p));
 
 /** What the agents panel and the chat (`place`) say while Yoke starts a project's agents again, after
  *  it couldn't, or when they aren't running: plain words, with kitchen's own only under Details. `says`
@@ -84,7 +85,7 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
     ...(start?.words ?? []),
     stuck ? h("div", { class: start ? "restart-acts with-start" : "restart-acts" },
       ...(start?.acts ?? []),
-      ticketButton(p, place, !start),
+      ticketButton(p, place, !start, r.state === "failed" || !!problem),
       // A browser has no diagnostics to give.
       browserGuest ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host), ...(can ? { tried: problem?.says ?? null } : {}) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
     kitchenDetails(`${place}:${p.id}`, problem?.details || r.details));
