@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const LOCAL: &str = "local";
 
@@ -451,12 +451,16 @@ struct SeedFile {
     projects: Vec<SeedProject>,
 }
 
+type Told = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// Told a project's id once an action on it is logged.
+    on_action: OnceLock<Told>,
 }
 
 impl Store {
@@ -465,7 +469,13 @@ impl Store {
             dir,
             lock: Mutex::new(()),
             memory_writes: Default::default(),
+            on_action: OnceLock::new(),
         }
+    }
+
+    /// Call `tell` with a project's id each time an action on it is logged. Set once, by the app.
+    pub fn on_action(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        drop(self.on_action.set(Box::new(tell)));
     }
 
     /// Hold this across a load-change-save of `projects.json`.
@@ -910,7 +920,12 @@ impl Store {
         let _g = self.lock();
         let mut actions = self.actions()?;
         actions.push(a.clone());
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        drop(_g);
+        if let Some(tell) = self.on_action.get() {
+            tell(&a.project);
+        }
+        Ok(())
     }
 
     /// Mark action `id` undone, once: a second undo is refused.

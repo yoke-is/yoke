@@ -85,6 +85,7 @@ import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
 import { watchRepairs } from "./components/repairDialog";
 import { stopBar, watchStop } from "./stop";
+import { watchActions } from "./components/team";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
 import type { BrowserSharedItem } from "./web/sharedItemLink";
@@ -539,6 +540,7 @@ async function boot() {
   watchRepairs();
   watchChannels();
   watchThreads();
+  watchActions();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

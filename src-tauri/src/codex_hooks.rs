@@ -261,11 +261,18 @@ pub(crate) mod tests {
             .store()
             .save_projects(&[anchor, p.clone()])
             .unwrap();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::clone(&told);
+        rig.bridge
+            .store()
+            .on_action(move |id| heard.lock().unwrap().push(id.to_string()));
         let moved = crate::team::give_own_team(&rig.bridge, "yoke").unwrap();
         assert_eq!(hooks(&p), None);
         let open = || crate::team::last_undoable(&rig.bridge, "yoke").unwrap();
         let removed = open().unwrap();
         assert_eq!(removed.kind, ActionKind::CodexHooks);
+        // The window hears of both, so neither waits for a restart to show.
+        assert_eq!(*told.lock().unwrap(), ["yoke", "yoke"]);
         rig.bridge.store().dismiss(&removed.id).unwrap();
         assert_eq!(open().unwrap().id, moved.id);
     }

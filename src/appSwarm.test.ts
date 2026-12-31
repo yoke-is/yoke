@@ -253,11 +253,3 @@ it("leaves a project without agents usable, and checks it again only once it has
  rows=[led];await loadProjects();
  expect(checks()).toBe(before+1);expect(state.projects[0].kitchen.name).toBe("p");
 });
-
-it("reads a project's Undo again once its tasks are set up", async()=>{
- const {noteLatest}=await import("./components/team");
- vi.mocked(noteLatest).mockClear();
- await (await import("./app")).initBeads(projects[0]);
- expect(invoke.mock.calls.some(([cmd])=>cmd==="bd_init")).toBe(true);
- expect(noteLatest).toHaveBeenCalledWith("p");
-});

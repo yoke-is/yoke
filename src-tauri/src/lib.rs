@@ -11788,6 +11788,10 @@ pub fn run() {
                     accounts::trust_folders(accounts_bridge.store(), &folders);
                 });
             }
+            let told = app.handle().clone();
+            app.state::<Bridge>()
+                .store()
+                .on_action(move |project| drop(told.emit("project-action", project)));
             if !stop.is_stopped() {
                 let b = Arc::clone(app.state::<Bridge>().inner());
                 let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));

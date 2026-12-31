@@ -23,7 +23,6 @@ import { memoryChip } from "./chatView";
 import { showTaskMessage } from "./taskMessage";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noteLatest } from "./team";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
@@ -76,14 +75,8 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 
 function content(p: Project, presentation?: DetailPresentation) {
   const noAgents = () => peopleOnly(p, state.status.get(p.id));
-  // Setting up tasks can remove a file from the folder: its Undo shows at once.
-  const boardCall: typeof call = async (cmd, args) => {
-    const answer = await call(cmd, args);
-    if (cmd === "bd_init") void noteLatest(p.id);
-    return answer as never;
-  };
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
-  return beadsBoard(p, boardCall, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
     server: () => {
       const s = onServer(p.id);

@@ -19,6 +19,8 @@ const app = {
   state: { role: "host", projects: [] as unknown[] },
 };
 vi.mock("../app", () => app);
+const events = vi.hoisted(() => ({ listen: vi.fn(async (..._args: unknown[]) => () => undefined) }));
+vi.mock("@tauri-apps/api/event", () => events);
 
 const yoke = { id: "y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const d = { id: "d", name: "Orchard", folder: "/d", kitchen: { host: "local", name: "d" } };
@@ -269,4 +271,21 @@ it("shows nothing for a project Yoke just added, though the add is on disk with 
   await settle();
   expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "new" });
   expect(teamLine(n as never)).toBeNull();
+});
+
+it("shows a file removed after the log was first read, without a restart", async () => {
+  const { teamLine, watchActions } = await import("./team");
+  const w = { ...d, id: "w", name: "Wen" };
+  app.state.projects = [yoke, w];
+  let open: unknown = null;
+  app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? open : null)) as never);
+  watchActions();
+  teamLine(w as never);
+  await settle();
+  expect(teamLine(w as never)).toBeNull();
+  open = { ...action, id: "W1", project: "w", kind: "codex_hooks", summary: "Removed a file." };
+  const told = events.listen.mock.calls.find(([name]) => name === "project-action")![1] as (e: { payload: string }) => void;
+  told({ payload: "w" });
+  await settle();
+  expect(teamLine(w as never)!.textContent).toContain("Removed a file.");
 });

@@ -1,6 +1,7 @@
 // A project Yoke gave its own swarm can be moved back to the swarm it shared, and one moved
 // back can be given its own swarm again. A newly added project shows no line: the add is still
 // logged, and Remove in the project's menu takes it out of Yoke, leaving its folder.
+import { listen } from "@tauri-apps/api/event";
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -43,6 +44,12 @@ export async function noteLatest(id: string) {
     return;
   }
   render();
+}
+
+/** Read the log again whenever Yoke logs an action, whatever made it: the window reads each project
+ *  only once by itself. */
+export function watchActions() {
+  void listen<string>("project-action", ({ payload }) => void noteLatest(payload));
 }
 
 async function dismiss(p: Project, a: ProjectAction) {

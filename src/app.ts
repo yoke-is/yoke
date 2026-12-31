@@ -509,7 +509,6 @@ export async function forgetMac(p: Project): Promise<boolean> {
 export async function initBeads(p: Project) {
   try {
     await call("bd_init", { id: p.id });
-    void noteLatest(p.id);
   } catch (e) {
     state.notice = (e as UiError).message;
   }
