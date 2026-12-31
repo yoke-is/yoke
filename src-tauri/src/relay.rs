@@ -4035,6 +4035,83 @@ mod tests {
         assert_eq!(to.as_deref(), Some("m1"));
     }
 
+    #[test]
+    fn the_window_reads_the_room_again_after_a_check_in_ask_only_when_who_is_in_changed() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let mut owner = sam();
+        owner.0[0].role = crate::room::RoomRole::Owner;
+        h.admit("m1", &FakeSous::default(), &owner).1.unwrap();
+        let asks = [
+            Ask::List {},
+            Ask::CheckIn {},
+            Ask::CheckIns {},
+            Ask::CheckIns {},
+            Ask::List {},
+        ]
+        .map(|a| library_ask(&h, "m1", &a));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        let sous = FakeSous::default();
+        // How often the window had been told by the time each ask was answered.
+        let counts = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(60)))
+                    .unwrap();
+                let mut sent = 0;
+                let counts = asks.each_ref().map(|ask| {
+                    sent += 1;
+                    if sent == 3 {
+                        // An old name, until the relay's list is read to check their role.
+                        room.lock().unwrap().room.members[0].name = "Samuel".into();
+                    }
+                    ws.send(Message::text(serde_json::to_string(ask).unwrap()))
+                        .unwrap();
+                    while let Ok(Message::Text(t)) = ws.read() {
+                        let f: Frame = serde_json::from_str(&t).unwrap();
+                        if f.kind == crate::library_room::REPLY_KIND {
+                            return Some(told.load(Ordering::Relaxed));
+                        }
+                    }
+                    None
+                });
+                stop.store(true, Ordering::Relaxed);
+                counts
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    told.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+            relay.join().unwrap()
+        });
+        let counts = counts.map(|c| c.expect("no answer"));
+        let told: Vec<usize> = counts.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(told, [0, 1, 0, 1], "check-in, new name, no news, Library");
+    }
+
     /// A project whose tasks are read once `go` says what they are.
     struct TasksFrom(Mutex<Receiver<&'static str>>, mpsc::Sender<()>);
 

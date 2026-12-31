@@ -14,6 +14,7 @@ import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./cha
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
+import { drawFollow } from "./threadFollow";
 import { threadName, type ThreadName } from "./threadName";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
@@ -183,6 +184,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (link) d.panel.querySelector(".side-panel-close")!.before(link);
     d.link = link;
   }
+  drawFollow(d.panel, d.list, p, open.root);
   mount(d.list, [...top, d.line, ...rest]);
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
@@ -195,6 +197,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);
   const show = open.show;
   open.show = undefined;
+  const focus = open.focus;
+  open.focus = false;
   queueMicrotask(() => {
     // By height, not by rows: an answer takes the place of the line that waited for it. Short of the
     // end, a scroll may still be on its way there. One waiting for that keeps the end it was for.
@@ -204,6 +208,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
       goTo(d, show);
     }
     if (!d.callOff || !atEnd) offerNew(d);
+    if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
 }

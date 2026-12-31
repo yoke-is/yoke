@@ -2,7 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
-import { sendsNow } from "../sendKey";
+import { composing, sendsNow } from "../sendKey";
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
@@ -23,6 +23,7 @@ import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
+import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
@@ -236,6 +237,8 @@ interface Built {
   text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
+  /** Shows + while the project on screen may link others; null in the web app. */
+  plus: ((p: Project) => void) | null;
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
   ref: HTMLElement;
   /** Holds what's attached to the shown project's next message, inside the message box. */
@@ -426,6 +429,7 @@ export function composer(p: Project, place = ""): HTMLElement {
   shownPlace = place;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
+  built.plus?.(p);
   showRef(built);
   built.vc.refresh();
   if (!current) take(built, p, landing(p.id, place));
@@ -970,6 +974,7 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  const plus = attach.length ? plusMenu(attach[0]) : null;
   const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
@@ -1399,7 +1404,13 @@ function build(): Built {
   vc.el.addEventListener(
     "keydown",
     (e) => {
-      if (e.target !== text || e.isComposing) return;
+      if (e.target !== text) return;
+      if (composing(e)) {
+        // The handlers above and in the box know such a key by `isComposing`; the one that ends a word,
+        // which WebKit sends without it, would close the thread or take the pill away.
+        if (!e.isComposing) e.stopPropagation();
+        return;
+      }
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       const enter = e.key === "Enter" && !e.shiftKey;
@@ -1440,6 +1451,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, plus, ref, strip, pasted, attachNote, sketch };
   return b;
 }
