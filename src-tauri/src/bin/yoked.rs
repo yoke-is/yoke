@@ -8,10 +8,12 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yoke_lib::commit_sessions::elsewhere;
 use yoke_lib::store::Store;
 use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
-const USAGE: &str = "Usage: yoked [run | call | install --from BIN | uninstall | --version]";
+const USAGE: &str =
+    "Usage: yoked [run | call | install --from BIN | uninstall | commit-sessions | --version]";
 
 fn main() -> ExitCode {
     // Every file and socket yoked makes is the person's alone.
@@ -30,6 +32,12 @@ fn main() -> ExitCode {
         Some("call") => {
             let code = call::client(&dir, &mut std::io::stdin(), &mut std::io::stdout());
             ExitCode::from(code as u8)
+        }
+        // Another Mac's Yoke sent this program here for one look (commit_sessions/elsewhere.rs).
+        Some(elsewhere::COMMAND) if args.len() == 1 => {
+            ExitCode::from(
+                elsewhere::serve(&home, &mut std::io::stdin(), &mut std::io::stdout()) as u8,
+            )
         }
         Some("install") => match args.get(1..) {
             Some([flag, bin]) if flag == "--from" => {

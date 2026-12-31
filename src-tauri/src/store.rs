@@ -109,6 +109,19 @@ impl Project {
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
     }
+
+    /// Whether the window shows it as another Mac's agents rather than a project (`isRemoteAgent`
+    /// in `src/logic.ts`): unless the person chose, one whose folder is a Plow agent's home is.
+    pub fn is_remote_agent(&self) -> bool {
+        let home = || {
+            let mut path = self.folder.trim_end_matches('/').rsplit('/');
+            path.next().is_some_and(|name| !name.is_empty())
+                && path.next() == Some("agents")
+                && path.next() == Some("Plow")
+                && path.next().is_some()
+        };
+        !self.is_local() && self.remote_agent.unwrap_or_else(home)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -177,6 +190,9 @@ pub struct Config {
     /// requests, once an hour (off by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_sessions: bool,
+    /// Allow the same look on the person's other Macs with agents, over SSH (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions_others: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,

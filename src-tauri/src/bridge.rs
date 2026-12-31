@@ -876,11 +876,39 @@ impl KitchenBridge {
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
         next.commit_sessions = on;
+        // Turning it on again starts with this Mac alone.
+        next.commit_sessions_others &= on;
         self.save_config(&next)?;
         *c = next;
         drop(c);
         if !on {
             crate::commit_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
+    /// Whether commits are matched on the person's other Macs too. Turning it off deletes what came
+    /// from them.
+    pub fn set_commit_sessions_others(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Matching commits on your other Macs wasn't changed."
+                    .into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        if on && !c.commit_sessions {
+            return Err(BridgeError::Invalid(
+                "Turn on Match commits to agent sessions on this Mac first.".into(),
+            ));
+        }
+        let mut next = c.clone();
+        next.commit_sessions_others = on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::commit_sessions::forget_others(self.store().dir())?;
         }
         Ok(on)
     }
@@ -9038,6 +9066,31 @@ esac
         assert!(!bridge.store().load_config().unwrap().commit_sessions);
         assert!(!kept.exists());
         assert!(!bridge.set_commit_sessions(false).unwrap());
+    }
+
+    #[test]
+    fn matching_commits_on_other_macs_is_off_until_ticked_and_goes_with_the_switch_above() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().commit_sessions_others);
+        assert!(bridge.set_commit_sessions_others(true).is_err());
+        bridge.set_commit_sessions(true).unwrap();
+        assert!(!bridge.config().commit_sessions_others);
+        assert!(bridge.set_commit_sessions_others(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().commit_sessions_others);
+        let dir = bridge.store().dir().join(crate::commit_sessions::DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let (here, there) = (r#"{"mac":null}"#, r#"{"mac":"mini"}"#);
+        fs::write(dir.join("p1.jsonl"), format!("{here}\n{there}\n")).unwrap();
+        assert!(!bridge.set_commit_sessions_others(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().commit_sessions_others);
+        let left = fs::read_to_string(dir.join("p1.jsonl")).unwrap();
+        assert_eq!(left, format!("{here}\n"));
+        // Turning the switch off and on again starts with this Mac alone.
+        bridge.set_commit_sessions_others(true).unwrap();
+        bridge.set_commit_sessions(false).unwrap();
+        bridge.set_commit_sessions(true).unwrap();
+        assert!(!bridge.store().load_config().unwrap().commit_sessions_others);
     }
 
     #[test]

@@ -555,7 +555,7 @@ fn doesnt_know(e: &str, method: &str) -> bool {
 const BUSY_NOW: &str = "an agent started on this Mac's node meanwhile";
 
 /// The `yoked` built beside the app.
-fn bundled() -> Result<PathBuf, String> {
+pub(crate) fn bundled() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(exe.with_file_name("yoked"))
 }
