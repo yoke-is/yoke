@@ -3222,6 +3222,10 @@ fn thread_under(
     root: &str,
 ) -> std::result::Result<std::collections::BTreeSet<String>, &'static str> {
     let gone = deleted_messages(events);
+    // Yoke's note about a message is in that one's channel, wherever it shows.
+    let channel = |e| crate::channels::message_of(e).and_then(|m| view.placed.get(m));
+    let first = |e: &&Event| crate::channels::shown_by(e) == Some(root);
+    let home = events.iter().find(first).and_then(channel);
     // Each message's thread, and when the message was written; each group's first message.
     let mut top: HashMap<&str, (&str, u64)> = HashMap::new();
     let mut groups: HashMap<&str, &str> = HashMap::new();
@@ -3242,7 +3246,7 @@ fn thread_under(
             Event::Bot { alias, .. } => alias == "help",
             _ => false,
         };
-        if gone.contains(id) || view.placed.get(id) != view.placed.get(root) {
+        if gone.contains(id) || channel(e) != home {
             continue;
         }
         let first = group.map(|g| *groups.entry(g).or_insert(id));
@@ -6581,6 +6585,12 @@ exit 5
         // Yoke's note that a moved message couldn't be sent, written after the move.
         m.3.append(&m.1.id, &[refused("NOTE", "G1")]).unwrap();
         assert_eq!(m.at(&["NOTE"]), "Product");
+        // One about a message sent in a named channel goes along too, and never without it.
+        m.say("THERE", "Product", "");
+        (m.3.append(&m.1.id, &[refused("ABOUT", "THERE")])).unwrap();
+        assert_eq!(m.go("ABOUT", "General", &[]), first);
+        assert_eq!(m.go("THERE", "General", &[]), "Product");
+        assert!(m.view().moves.contains_key("ABOUT"));
     }
 
     #[test]
@@ -6591,7 +6601,7 @@ exit 5
             crate::channels::set_people(m.3.app_dir(), &m.1.id, &product, people, "Ana").unwrap();
         };
         let stays = |root: &str, to: &str| {
-            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written while either channel was private."), "{root}");
+            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written or named while either channel was private."), "{root}");
         };
         m.say("OPEN", "General", "");
         m.say("SECRET", "Plans", "");

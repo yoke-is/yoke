@@ -1771,9 +1771,12 @@ pub(crate) fn move_messages(
     let unsure = |c: &Channel| {
         (c.id == from || c.id == to) && c.id != GENERAL && past_unknown(dir, &saved, project, &c.id)
     };
-    if before.channels.iter().any(unsure) || private(&before) || private(&after) {
+    // Whose a name is goes by a time its channel was private, which means nothing in another one.
+    let named = (saved.names.iter())
+        .any(|(m, names)| thread.contains(m) && names.iter().any(|(_, given)| given.is_some()));
+    if named || before.channels.iter().any(unsure) || private(&before) || private(&after) {
         return refused(format!(
-            "Yoke can't move this to {} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written while either channel was private.",
+            "Yoke can't move this to {} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written or named while either channel was private.",
             channel.name
         ));
     }

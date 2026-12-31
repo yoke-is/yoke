@@ -16885,6 +16885,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_thread_named_in_private_never_moves_to_people_who_could_not_read_the_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let add = |name| crate::channels::add(&host_dir, "P", name, None, None, "Dan").unwrap();
+        let (bos, sams) = (add("Bos").0.id, add("Sams").0.id);
+        let turn = |c: &str, to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            crate::channels::set_people(&host_dir, "P", c, people, "Dan").unwrap();
+        };
+        let name = |to: &str, undo| {
+            crate::channels::name_thread(&host_dir, "P", "s1", to, "Dan", undo).unwrap();
+        };
+        // After a restart each time.
+        let go = |to: &str| {
+            let threads = crate::chat::Threads::new(&host_dir);
+            let moved = threads.move_thread("P", "s1", to, "Dan", &[]);
+            moved.map(|_| ()).map_err(|e| e.to_string())
+        };
+        // Each was private once, for one of them.
+        for (c, m) in [(&bos, "m2"), (&sams, "m1")] {
+            turn(c, Some(m));
+            turn(c, None);
+        }
+        crate::channels::place(&host_dir, "P", "s1", &bos).unwrap();
+        let mut seq = 0;
+        let mut told = |new: &[Event]| {
+            round(&host_dir, &mut h, &mut g, &mut seq, new);
+            g.j.shared.as_ref().unwrap().threads.get("s1").cloned()
+        };
+        name("Open", false);
+        assert_eq!(told(&[said("s1", "Hi all")]).as_deref(), Some("Open"));
+        go(&sams).unwrap();
+        go(&bos).unwrap();
+        turn(&bos, Some("m2"));
+        name("For Bo", false);
+        turn(&bos, None);
+        assert_eq!(told(&[]).as_deref(), Some("Open"));
+        // Nor once another name is over it, as Undo can set it back.
+        for over in [false, true] {
+            if over {
+                name("Open again", false);
+            }
+            let moved = go(&sams);
+            if over {
+                name("For Bo", true);
+            }
+            assert_eq!(told(&[]).as_deref(), Some("Open"), "{over}");
+            assert!(moved.unwrap_err().contains("named"), "{over}");
+        }
+        // With that name undone, nothing private is left. Undo of the move is refused the same way.
+        name("Open", true);
+        go(&sams).unwrap();
+        turn(&sams, Some("m2"));
+        name("For Bo", false);
+        turn(&sams, None);
+        assert!(go(&bos).unwrap_err().contains("named"));
+        assert_eq!(told(&[]).as_deref(), Some("Open"));
+        // An older Yoke drops whose each name is: what is left can't be told, so it stays too.
+        let file = host_dir.join("channels/P.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("names").unwrap();
+        std::fs::write(&file, saved.to_string()).unwrap();
+        assert!(go(&bos).unwrap_err().contains("named"));
+    }
+
+    #[test]
     fn private_thread_names_stay_with_earlier_members_when_the_channel_opens() {
         for (people, reads) in [(["m2"], false), (["m1"], true)] {
             let d = tempfile::tempdir().unwrap();

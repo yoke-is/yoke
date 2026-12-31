@@ -3368,7 +3368,7 @@ impl HostRoom {
         if id == crate::channels::GENERAL {
             return None;
         }
-        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("yoke: a room message waits on the project's channels: {e}");
