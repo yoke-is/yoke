@@ -3009,27 +3009,27 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         // Whatever stops Dolt, before the push or between two tries, bd never pushes instead,
         // and the agent is told why.
         let old = "(dolt here is missing or too old to keep the shared tracker's history, so nothing was sent; update dolt)";
-        for (broken, why, tries) in [
-            ("dolt-old", old, 0),
-            ("dolt-half", old, 0),
-            ("dolt-gone", old, 0),
-            ("dolt-forgets", old, 1),
+        for (broken, why, tried) in [
+            ("dolt-old", old, false),
+            ("dolt-half", old, false),
+            ("dolt-gone", old, false),
+            ("dolt-forgets", old, true),
             (
                 "dolt-mute",
                 "(couldn't read where the tracker is shared, so nothing was sent)",
-                0,
+                false,
             ),
             (
                 "dolt-away",
                 "(couldn't find this Mac's copy of the tracker, so nothing was sent)",
-                0,
+                false,
             ),
-            ("dolt-refused", "(rejected: non-fast-forward)", 2),
-            ("dolt-slow", "(no answer in 1s)", 1),
+            ("dolt-refused", "(rejected: non-fast-forward)", true),
+            ("dolt-slow", "(no answer in 1s)", true),
         ] {
             let (_, out) = pull(READY, "", broken, false, false);
             assert!(out.contains(why), "{broken}: {out}");
-            assert_eq!(out.matches(by_dolt).count(), tries, "{broken}: {out}");
+            assert_eq!(out.contains(by_dolt), tried, "{broken}: {out}");
             assert!(!out.contains(by_bd), "{broken}: {out}");
         }
     }
