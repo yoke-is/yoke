@@ -55,7 +55,7 @@ function usesIn(files, read) {
   const all = new Set(files), byName = new Map(), users = new Map(), modules = new Map();
   const add = (map, key, value) => map.set(key, (map.get(key) ?? new Set()).add(value));
   for (const f of files) add(byName, path.basename(f), f);
-  const workflows = files.filter((f) => /^\.github\/workflows\/[^/]+\.yml$/.test(f));
+  const ciFiles = files.filter((f) => f.startsWith(".github/"));
   for (const f of files) {
     if (!/\.(ts|tsx|mjs|js|css|py|sh|rs)$/.test(f)) continue;
     const text = read(f), beside = (spec) => path.join(path.dirname(f), spec);
@@ -78,8 +78,11 @@ function usesIn(files, read) {
       if (found) add(users, found, f);
     }
     if (!isUiTest(f) && !/^(scripts|dev)\//.test(f)) continue;
-    // A script test that goes through every workflow can fail on any of them, a new one included.
-    if (isShellTest(f) && text.includes(".github/workflows/*.yml")) for (const g of workflows) add(users, g, f);
+    // A script test that goes through every workflow or action can fail on any of them, a new one included.
+    if (isShellTest(f)) for (const [glob] of text.matchAll(/\.github\/[\w./-]*\*[\w.*/-]*/g)) {
+      const fits = new RegExp(`^${glob.replaceAll(".", "\\.").replaceAll("*", "[^/]*")}$`);
+      for (const g of ciFiles) if (fits.test(g)) add(users, g, f);
+    }
     // Any word with an extension. One that starts with a slash comes after a variable, which can hold
     // the repository's root or this file's folder. Any other can be just the end of a path.
     for (const [word] of text.replace(/\$\w+/g, " ").matchAll(/[\w@./-]*[\w-]\.[A-Za-z]\w*/g)) {

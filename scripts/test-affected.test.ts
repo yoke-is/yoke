@@ -146,16 +146,19 @@ it("picks the shell tests that read the folder, or name a changed script from th
   expect(picked("src-tauri/src/lib.rs").shell).toEqual(["scripts/tests/ci.test.sh"]);
 });
 
-it("picks the script tests that go through every workflow when one changes", () => {
+it("picks the script tests that go through every workflow or action when one changes", () => {
   const files: Record<string, string> = {
     ".github/workflows/ci.yml": "", ".github/workflows/new.yml": "", ".github/workflows/README.md": "",
+    ".github/actions/deps/action.yml": "", ".github/actions/other/action.yml": "",
     "scripts/tests/pins.test.sh": "for f in .github/workflows/*.yml; do cat $f; done",
+    "scripts/tests/actions.test.sh": "for file in .github/workflows/*.yml .github/actions/*/action.yml; do cat $file; done",
     "scripts/tests/gate.test.sh": "grep gate .github/workflows/ci.yml",
     "scripts/tests/other.test.sh": "echo hi",
   };
   const on = (f: string) => { const { shell, untested } = pick(Object.keys(files), (g: string) => files[g] ?? "", [f]); return { shell, untested }; };
-  expect(on(".github/workflows/new.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh"], untested: [] });
-  expect(on(".github/workflows/ci.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh", "scripts/tests/gate.test.sh"], untested: [] });
+  expect(on(".github/workflows/new.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh", "scripts/tests/actions.test.sh"], untested: [] });
+  expect(on(".github/workflows/ci.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh", "scripts/tests/actions.test.sh", "scripts/tests/gate.test.sh"], untested: [] });
+  expect(on(".github/actions/deps/action.yml")).toEqual({ shell: ["scripts/tests/actions.test.sh"], untested: [] });
   expect(on(".github/workflows/README.md")).toEqual({ shell: [], untested: [".github/workflows/README.md"] });
 });
 
