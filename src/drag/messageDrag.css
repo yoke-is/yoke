@@ -1,0 +1,10 @@
+/* The handle in a message's actions, shown with them. */
+.msg .who-tools > .message-grip { display: inline-flex; padding: 3px; color: var(--faint); cursor: grab; opacity: 0; touch-action: none; user-select: none; }
+.msg:hover > .who > .who-tools > .message-grip, .msg .who-tools:has(:focus-visible) > .message-grip { opacity: 1; }
+/* A finger scrolls the chat; there the menu makes the task. */
+@media (hover: none) { .msg .who-tools > .message-grip { display: none; } }
+.message-ghost { width: 220px; }
+.message-ghost .t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+/* Where it can go. */
+html.yk-message-drag [data-opens-board] { box-shadow: inset 0 0 0 1.5px var(--amber); }
+html.yk-message-drag .board-view .lane:hover { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }

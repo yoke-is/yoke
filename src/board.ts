@@ -115,6 +115,7 @@ import { taskAlone } from "./components/taskAlone";
 import { docLink } from "./components/docLink";
 import { dragCaptureOn } from "./drag/capturePreference";
 import { isDrag } from "./drag/selection";
+import { notAdded, type MessageTask } from "./messageTask";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { leaseLines, leaseMark, type TaskLease } from "./serverProjectLogic";
@@ -1585,10 +1586,7 @@ class Board {
       const to = laneAt(e)?.dataset.column as Column | undefined;
       if (!to) return;
       if (isEpic(b)) void this.dropEpic(b, to);
-      else if (to === "blocked") {
-        this.blocking = b;
-        this.render();
-      } else void this.move(b, to);
+      else void this.drop(b, to);
     };
     window.addEventListener("pointermove", moveTo, true);
     window.addEventListener("pointerup", up, true);
@@ -3166,6 +3164,31 @@ class Board {
     if (this.detail?.id === id) await this.reload(id);
   }
 
+  /** Move `b`, dropped on column `to`; Blocked asks why first. */
+  private async drop(b: Bead, to: Column) {
+    if (to !== "blocked") return this.move(b, to);
+    this.blocking = b;
+    this.render();
+  }
+
+  /** Make a chat message a task in column `to`. It starts in Backlog, so whatever keeps it from
+   *  going on to `to` leaves a task there. */
+  async takeMessage(t: MessageTask, to: Column) {
+    let id: string;
+    try {
+      id = await this.call<string>("task_from_message", { id: this.project.id, ...t });
+    } catch (e) {
+      this.toast(notAdded(this.call, e));
+      if (isUnconfirmed(e)) void this.reread();
+      return;
+    }
+    await this.reread();
+    const b = this.beads?.find((x) => x.id === id);
+    const why = b && to === "in_progress" ? startRefusal(b) : null;
+    if (!b || to === "backlog" || why) this.toast(`Added ${this.label(id)} to Backlog.${why ? ` ${why}` : ""}`);
+    else await this.drop(b, to);
+  }
+
   private async hold(b: Bead, to: string) {
     if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) {
       used("task_changed");
@@ -3861,6 +3884,11 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+/** Make a chat message a task in column `to` of `project`'s shown board. */
+export function dropMessageTask(project: string, task: MessageTask, to: Column) {
+  if (current?.project.id === project && !current.presentation) void current.takeMessage(task, to);
 }
 
 /** The bead a shared link names: its id, and a task or an epic as the link says. */

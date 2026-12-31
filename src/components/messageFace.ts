@@ -19,7 +19,7 @@ export function asFace(el: HTMLElement): HTMLElement {
 }
 
 /** The viewer's name as people read it, from their sign-in when there is one; empty when neither says. */
-const ownName = (author: Author): string => spelled(signedInPerson()?.name.trim() || author.name);
+export const ownName = (author: Author): string => spelled(signedInPerson()?.name.trim() || author.name);
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words.
  *  With `p`, the message's project, both open the viewer's side panel there, as anyone else's do. `key`
