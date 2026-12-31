@@ -1,0 +1,78 @@
+name: Queue check
+
+# Would this pull request still pass on the main of right now? Its own CI ran against the main of its
+# last push. Main moves on, so a pull request can merge without a conflict and still fail a test
+# main has gained or changed since, and the merge queue then drops it after its wait. Start this just
+# before queueing one, with its number and its full head commit:
+#
+#   gh workflow run queue-check.yml --ref main -f pr=N -f head=FULL_SHA
+#
+# and read its result, newest first:
+#
+#   gh run list --workflow queue-check.yml --limit 50 --json displayTitle,status,conclusion,createdAt,url \
+#     --jq 'map(select(.displayTitle == "Queue check #N at FULL_SHA"))[0]'
+#
+# A failed run's failed step says which it was: a conflict, the type-check or a test. The run's
+# summary names the main it was tested on. It runs no Rust, script or browser check, and it isn't a
+# required check.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      head:
+        description: Its full head commit
+        required: true
+  # A change to this workflow tries itself out.
+  pull_request:
+    paths:
+      - .github/workflows/queue-check.yml
+      - scripts/ci/queue-check-merge.sh
+
+run-name: "Queue check #${{ inputs.pr || github.event.pull_request.number }} at ${{ inputs.head || github.event.pull_request.head.sha }}"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: queue-check-${{ inputs.pr || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # The pull request's own code runs here, so only on GitHub's throwaway machines.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge with current main
+        id: merge
+        env:
+          PR: ${{ inputs.pr || github.event.pull_request.number }}
+          HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}
+        run: bash scripts/ci/queue-check-merge.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # Restored and never saved: a run started by hand can write main's caches, which other
+      # workflows trust, and this one runs code that hasn't landed.
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install packages
+        id: install
+        run: npm ci
+      - name: Type-check
+        run: npx tsc --noEmit
+      - name: UI tests that use what the pull request changes
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          MAIN: ${{ steps.merge.outputs.main }}
+        run: npm run test:affected -- --ui --base "$MAIN"
