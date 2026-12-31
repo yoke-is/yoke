@@ -630,7 +630,7 @@ fn nothing_is_made_for_an_invite_or_for_anyone_but_the_owner() {
         d.ask(&file, body);
         let said = d.beside(&format!("{file}.why")).unwrap_or_default();
         assert!(
-            said.starts_with("No link was made: ") && said.contains(why),
+            said.starts_with("No link was given: ") && said.contains(why),
             "{body}: {said}"
         );
         assert!(d.beside(&format!("{file}.link")).is_none(), "{body}");
@@ -865,7 +865,7 @@ fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
     d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
     assert_eq!(
         d.beside("s.md.why").unwrap(),
-        "No link was made: the relay is down.\n"
+        "No link was given: the relay is down.\n"
     );
     assert!(d.beside("s.md.link").is_none() && d.audited().is_empty());
 }
@@ -889,7 +889,7 @@ fn a_request_refused_as_stop_comes_waits_and_its_reason_is_left_after_resume() {
     read();
     assert_eq!(
         d.beside("r.md.why").unwrap(),
-        "No link was made: there is no \"task-9\" in this project.\n"
+        "No link was given: there is no \"task-9\" in this project.\n"
     );
     assert!(d.beside("r.md").is_some() && !d.dir().join("claimed/r.md").exists());
 }
