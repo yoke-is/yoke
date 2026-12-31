@@ -1,10 +1,11 @@
 // Headless check of Settings > Autonomy's limits on requests from others per agent per day in the
 // mock: none to start, one for each role saved as it's typed and kept across a reload, a bad number
 // refused, Undo, one saved for everyone together before roles shown until it's turned off, a read
-// that fails and recovers, narrow windows, none of it in Project details, and nothing for a guest.
+// that fails and recovers, narrow windows, none of it in Project settings, and nothing for a guest.
 //   python3 scripts/check-ui.py -- node dev/requestCap.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectSettings } from './projectMenu.mjs';
 import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
@@ -28,9 +29,9 @@ try {
   const box = (key) => part.locator(`input[name="request-cap-${key}"]`);
   const says = (text) => part.locator('[role="status"]').getByText(text).waitFor();
   const type = async (key, text) => { await box(key).fill(text); await box(key).press('Tab'); };
-  // Chat's Project details has it no more.
-  await page.locator('details.project-facts').waitFor({ timeout: 15000 });
-  assert.equal(await page.locator('.project-facts .request-cap').count(), 0);
+  const project = await openProjectSettings(page);
+  assert.equal(await project.locator('.request-cap').count(), 0);
+  await project.getByRole('button', { name: 'Close' }).click();
   await openSettings(page);
   await part.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector('.request-cap input')?.disabled === false);

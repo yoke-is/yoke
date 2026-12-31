@@ -34,14 +34,12 @@ const arrive = async ({ id, tag }) => {
   const seen = new MutationObserver((ms) => { for (const m of ms) for (const e of m.addedNodes) if (e instanceof Element) put.push(name(e)); });
   seen.observe(frame, { childList: true });
   const main = document.querySelector('main');
+  // Each draw of the chat takes out what it didn't put there, even one that changes nothing else.
+  const mark = main.querySelector('.thread .col').appendChild(document.createElement('i'));
   // Elements the redraws put anywhere in the thread.
   let inThread = 0;
   const within = new MutationObserver((ms) => { for (const m of ms) inThread += [...m.addedNodes].filter((e) => e instanceof Element).length; });
   within.observe(main.querySelector('.thread'), { childList: true, subtree: true });
-  // Each draw of the chat makes its details box anew, and keeps the one on the page only while the two
-  // are the same. Marked, it never is, so it goes with the next draw, even one that changes nothing else.
-  const mark = main.querySelector('.thread .facts-box');
-  mark.dataset.mark = '';
   const text = (k) => `Arrived ${tag} ${k}.`;
   for (const k of [1, 2]) void call('chat_record', { id, event: { type: 'posted', id: `${tag}${k}`, at: Date.now(), file: `${tag}${k}.md`, text: text(k) } });
   // Past the next poll and the batch its redraw waits for.

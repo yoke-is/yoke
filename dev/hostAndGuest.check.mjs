@@ -4,7 +4,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { openProjectMenu } from './projectMenu.mjs';
+import { openProjectMenu, openProjectSettings } from './projectMenu.mjs';
 import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
@@ -93,6 +93,7 @@ try {
   const refused = asked.filter(([cmd, args]) => args.includes(ROOM) && !cmd.startsWith('plugin:event|') && !guestSafe.has(cmd)).map(([cmd]) => cmd);
   assert.deepEqual([...new Set(refused)], [], 'the backend would refuse these for the joined project');
 
+  await openProjectSettings(page);
   await page.getByRole('button', { name: 'Leave project…' }).click();
   await page.getByRole('button', { name: 'Leave project', exact: true }).click();
   await title('Yoke');

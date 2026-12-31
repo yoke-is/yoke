@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { openProjectSettings } from './projectMenu.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
@@ -289,6 +290,8 @@ async function creator(name, type, viewport, host, visitor) {
     if (viewport.width < 600) await page.getByRole('button', { name: 'Projects', exact: true }).click();
     await page.locator('nav.side .project-switch').click();
     await page.locator('.project-menu').getByText(`Orchard ${size} ${name}`).click();
+    await page.locator('.app-bar h1', { hasText: `Orchard ${size} ${name}` }).waitFor();
+    await openProjectSettings(page);
     const people = page.locator('.server-people');
     await people.getByText('vera@example.com').first().waitFor({ timeout: 20_000 });
     // A message arriving while an address is typed redraws the panel; the box keeps focus and text.

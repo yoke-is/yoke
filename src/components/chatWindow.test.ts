@@ -718,7 +718,9 @@ describe("following the end", () => {
 
   it("stops following when the reader opens something in the thread", async () => {
     const { box, size, redraw } = await setup();
-    box.querySelector<HTMLElement>(".project-facts summary")!.click();
+    const fold = box.appendChild(document.createElement("details"));
+    fold.append(document.createElement("summary"));
+    fold.querySelector("summary")!.click();
     size.height = 1400;
     grow();
     expect(box.scrollTop).toBe(900);
@@ -896,7 +898,7 @@ describe("while the reader scrolls", () => {
     press(field, "ArrowDown");
     press(field, " ");
     press(box.querySelector(".chat-earlier")!, " ");
-    press(box.querySelector(".project-facts summary")!, " ");
+    press(box.appendChild(document.createElement("details")).appendChild(document.createElement("summary")), " ");
     expect(await landed()).toBe(true);
     press(box, "PageDown");
     expect(await landed()).toBe(false);
@@ -1367,20 +1369,6 @@ describe("after a slow redraw", () => {
     } finally {
       app.call.mockImplementation(reads);
     }
-  });
-
-  it("keeps the project's details whole until the new ones are on the page", async () => {
-    // The details read who is Accountable as they are first drawn, and show what that read found
-    // from the next draw: draw them once and let the read answer, so both draws below agree.
-    (await import("./chatView")).chatView(p as never);
-    for (let i = 0; i < 5; i++) await Promise.resolve();
-    const { box, redraw } = await shown();
-    const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
-    const was = fields();
-    await redraw(10);
-    expect(fields()).toBe(was);
-    pass(50);
-    expect(fields()).toBe(was);
   });
 });
 

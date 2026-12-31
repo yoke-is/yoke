@@ -5,7 +5,7 @@ import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const project = (id: string, name: string) => ({ id, name, subtitle: "", folder: `/${id}`, chief: "AD", kitchen: { host: "local", name: id } });
 const app = vi.hoisted(() => ({
-  state: { role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
+  state: { role: "host", loaded: true, beads: new Map(), loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
   call: vi.fn(),
   render: vi.fn(),
   select: vi.fn(),

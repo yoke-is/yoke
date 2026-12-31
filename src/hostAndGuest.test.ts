@@ -123,6 +123,11 @@ const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
 const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+/** Opens Project settings from the menu, for the project on screen. */
+const openSettings = () => {
+  root().querySelector<HTMLButtonElement>(".project-switch[aria-expanded='false']")?.click();
+  press(".menu-foot", "Project settings");
+};
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
@@ -277,7 +282,9 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
-    expect(has("", "Leave project…")).toBe(true);
+    openSettings();
+    expect(has(".dialog", "Leave project…")).toBe(true);
+    press(".dialog", "Close");
     for (const control of ["Ship", "Use"]) expect(has(".app-bar", control), control).toBe(true);
     expect(has(".side", "Invite people"), "Invite people beside People").toBe(true);
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
@@ -294,7 +301,10 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await openAnswers("Harbor");
     expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
-    expect(has("", "Leave project…")).toBe(false);
+    openSettings();
+    expect(has(".dialog", "Leave project…")).toBe(false);
+    expect(has(".dialog", "Open the audit log")).toBe(true);
+    press(".dialog", "Close");
     for (const control of ["Invite people", "Add agents to Harbor", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     // Its Keep improving switch is in Settings now, not the agents panel.
     expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
@@ -404,9 +414,10 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     (await import("./app")).setView("library");
     await waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
-    press("main", "Leave project…");
-    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
-    press("main", "Leave project");
+    openSettings();
+    press(".dialog", "Leave project…");
+    expect(root().querySelector(".dialog")?.textContent).toContain("Leave? To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
+    press(".dialog", "Leave project");
     await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
     await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Harbor"]));
@@ -434,8 +445,9 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     try {
       await app.loadProjects();
       await openAnswers("Rocket");
-      press("main", "Leave project…");
-      press("main", "Leave project");
+      openSettings();
+    press(".dialog", "Leave project…");
+      press(".dialog", "Leave project");
       row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
       await waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
       expect(texts(".app-bar h1")).toEqual(["Harbor"]);
@@ -494,8 +506,9 @@ describe("a Mac in two shared projects at once", TESTS, () => {
 
   it("leaves one and stays in the other, also after a restart", async () => {
     await open("Rocket");
-    press("main", "Leave project…");
-    press("main", "Leave project");
+    openSettings();
+    press(".dialog", "Leave project…");
+    press(".dialog", "Leave project");
     await waitFor(() => expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]));
     expect(asked.filter((a) => a.cmd === "guest_leave").map((a) => a.args)).toEqual([{ id: ROOM }]);
     await launch();

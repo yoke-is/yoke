@@ -4,6 +4,7 @@
 //   python3 scripts/check-ui.py --base origin/main -- node dev/ownerWording.check.mjs OUT_DIR
 // check-ui sets SHOT_TAG (after, then before); the before run only takes pictures.
 import assert from 'node:assert/strict';
+import { openProjectSettings } from './projectMenu.mjs';
 import { chromium } from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
@@ -79,6 +80,7 @@ try {
   }
   {
     const { page } = await open('signedin=1&access=owner');
+    await openProjectSettings(page);
     await page.getByRole('button', { name: "See who's here" }).click();
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');

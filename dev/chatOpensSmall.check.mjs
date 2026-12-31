@@ -92,12 +92,12 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     assert.equal(await drawn(), 100, `${name}: nothing older is drawn without a press`);
     assert.equal(await page.locator('.thread .chat-earlier').first().textContent(), 'Show 100 earlier (150 more)');
 
-    // Straight to just below the top of the 30: the project's details stay in view there.
+    // Straight to just below the top of the 30: the button for earlier messages stays in view there.
     await backToEnd();
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 10; });
     await page.waitForTimeout(1200);
-    const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg[data-msg]').length, details: t.querySelector('.facts-box').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
-    assert.deepEqual(atTop, { top: 10, drawn: 30, details: true }, `${name}: by the top the project's details stay in view`);
+    const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg[data-msg]').length, earlier: t.querySelector('.chat-earlier').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
+    assert.deepEqual(atTop, { top: 10, drawn: 30, earlier: true }, `${name}: by the top the button for earlier messages stays in view`);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/opens-small-${name}.png` });
     assert.deepEqual(errors, [], `${name}: no page errors`);
   } finally {

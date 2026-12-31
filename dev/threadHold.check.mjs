@@ -109,41 +109,18 @@ async function held(engine) {
     await page.waitForTimeout(300);
     const top = await page.evaluate(async () => {
       const t = document.querySelector('.thread');
-      const facts = t.querySelector('.facts-box');
-      const before = facts.offsetHeight;
-      facts.style.paddingBottom = '80px';
+      const first = t.querySelector('.col').firstElementChild;
+      const before = first.offsetHeight;
+      first.style.paddingBottom = '80px';
       await new Promise((r) => setTimeout(r, 300));
-      const got = { scrollTop: t.scrollTop, grew: facts.isConnected ? facts.offsetHeight - before : 0 };
-      facts.style.paddingBottom = '';
+      const got = { scrollTop: t.scrollTop, grew: first.isConnected ? first.offsetHeight - before : 0 };
+      first.style.paddingBottom = '';
       return got;
     });
     console.log(`${engine.name()}: at the top, what is above the turns grows: ${JSON.stringify(top)}`);
 
-    // Just below the top, after a redraw has kept the reader's place, opening Project details
-    // leaves the summary where it was, so what it reveals shows below it.
-    await page.evaluate(async () => {
-      const t = document.querySelector('.thread');
-      const details = t.querySelector('details.project-facts');
-      if (details.open) details.querySelector('summary').click();
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      t.scrollTop = 20;
-    });
-    await page.waitForTimeout(300);
-    await record({ type: 'posted', id: 'details-redraw', at: Date.now(), file: 'details-redraw.md', text: 'A redraw before opening the details.' });
-    await page.locator('.thread [data-msg^="details-redraw#"]').waitFor({ state: 'attached' });
-    await page.waitForTimeout(300);
-    const summaryAt = () => page.evaluate(() => {
-      const t = document.querySelector('.thread');
-      return Math.round(t.querySelector('details.project-facts > summary').getBoundingClientRect().top - t.getBoundingClientRect().top);
-    });
-    const shut = await summaryAt();
-    await page.locator('.thread details.project-facts > summary').click();
-    await page.waitForTimeout(500);
-    const opened = await summaryAt();
-    const details = { shut, opened, open: await page.evaluate(() => document.querySelector('.thread details.project-facts').open) };
-    console.log(`${engine.name()}: opening Project details: ${JSON.stringify(details)}`);
     assert.deepEqual(errors, []);
-    return { moved: moved.length, leftTop: top.scrollTop !== 0 || top.grew !== 80, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
+    return { moved: moved.length, leftTop: top.scrollTop !== 0 || top.grew !== 80 };
   } finally {
     await browser.close();
   }
@@ -151,10 +128,9 @@ async function held(engine) {
 
 const failures = [];
 for (const engine of [chromium, webkit]) {
-  const { moved, leftTop, details } = await held(engine);
+  const { moved, leftTop } = await held(engine);
   if (moved) failures.push(`${engine.name()}: the top visible message moved in ${moved} frames`);
   if (leftTop) failures.push(`${engine.name()}: a reader at the top was moved off it`);
-  if (details) failures.push(`${engine.name()}: opening Project details moved it`);
 }
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log('thread hold check passed');

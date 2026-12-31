@@ -23,7 +23,7 @@ const app = {
   forgetMac: vi.fn(),
   selectedProject: () => app.state.projects[0],
   setView: vi.fn(),
-  state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
+  state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), beads: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
 

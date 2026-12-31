@@ -8,7 +8,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -24,7 +24,7 @@ import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../gue
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
-import { openDialog } from "./dialogs";
+import { openDialog, openProjectSettings } from "./dialogs";
 import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 import { projectView, showChat } from "./projectView";
@@ -211,7 +211,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );
-  const trigger = button(
+  const trigger = focusKeyed(button(
     [
       h("span", { class: `mono ${light?.color ?? ""}` }, p ? initial(p.name) : "?"),
       h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : noneListed()))),
@@ -226,7 +226,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
       (to as HTMLElement | null)?.focus();
     },
     "project-switch",
-  );
+  ), "project-switch");
   trigger.setAttribute("aria-haspopup", "true");
   trigger.setAttribute("aria-expanded", String(open));
   trigger.setAttribute("title", [p ? `${p.name}: switch project or make a new one` : "Switch project or make a new one", hiddenWhy].filter(Boolean).join(". "));
@@ -238,16 +238,25 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
           setMode({ kind: "add" });
         }))),
         list,
-        p ? renameRow(p) : null)
+        menuFoot(navigate))
     : null;
   return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
-/** Rename in words at the foot of the menu, for the project on screen: double-click and F2 on a row
- *  don't show. A joined project is its host's to rename. */
-function renameRow(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || state.mode.kind === "rename") return null;
-  return h("div", { class: "menu-foot" }, withContext(button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => setMode({ kind: "rename", id: p.id }), "add rename-proj"), controlContext("Change this project's name and subtitle", p)));
+/** At the foot of the menu, for the project on screen: Project settings, which one of the person's other
+ *  Macs has too, and Rename in words, since double-click and F2 on a row don't show. A joined project is
+ *  its host's to rename. */
+function menuFoot(navigate: Navigate): HTMLElement | null {
+  const p = state.projects.find((x) => x.id === state.selected);
+  if (!p || p.on_mac || state.mode.kind === "rename") return null;
+  const settings = button([icon(Settings), label("Project settings")], () => navigate(() => {
+    setProjectMenu(false);
+    // The menu is gone when the dialog closes: focus goes back to what opened it.
+    document.querySelector<HTMLElement>("nav.side .project-switch")?.focus();
+    openProjectSettings(p.id);
+  }), "add project-settings");
+  return h("div", { class: "menu-foot" }, withContext(settings, controlContext("Show this project's settings: folder, jobs, audit log and who is Accountable", p)),
+    isGuestIn(p.id) || isRemoteAgent(p) ? null : withContext(button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => setMode({ kind: "rename", id: p.id }), "add rename-proj"), controlContext("Change this project's name and subtitle", p)));
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */

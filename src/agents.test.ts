@@ -13,7 +13,7 @@ const app = {
     published.push([id, st]);
     app.state.status.set(id, st);
   },
-  state: { role: "host", loaded: true, loadError: null as string | null, projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
+  state: { role: "host", loaded: true, loadError: null as string | null, projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map(), beads: new Map() },
 };
 vi.mock("./app", () => app);
 

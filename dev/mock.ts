@@ -39,6 +39,7 @@
 //                       behind that turn (with silent, so no reply takes them)
 //   capacity-unavailable  no Mac's agent capacity could be read
 //   bdcopy              the first project moved to its server, and its bd copy put a task back
+//   beads=none|unreadable  no local project has its tasks set up, or whether they are can't be read
 //   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
@@ -2503,7 +2504,8 @@ mockIPC(async (cmd, args) => {
       return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
-      return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
+      if (params.get("beads") === "unreadable") throw { kind: "failed", message: "Permission refused" };
+      return params.get("beads") !== "none";
     case "worker_contact": case "worker_trust": case "worker_authorize": case "worker_contact_undo": {
       await new Promise((r) => setTimeout(r, 300));
       if (!params.has("worker-new-mac")) workerContact = "ready";

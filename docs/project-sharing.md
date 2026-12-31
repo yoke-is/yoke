@@ -12,7 +12,7 @@ New invite links include the project and offered role in the address, as in `/jo
 
 When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list is empty unless one was saved in an earlier version, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
 
-Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. The host finds the project's ID under **Project details** in its chat, with a button to copy it. The ID identifies the host's project and scopes storage; a matching name or GitHub repository alone doesn't confirm two people are in the same project.
+Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. The host finds the project's ID in **Project settings**, at the bottom of the project menu, with a button to copy it. The ID identifies the host's project and scopes storage; a matching name or GitHub repository alone doesn't confirm two people are in the same project.
 
 The host’s Yoke includes project details in new agent tickets. Guests send work to that same swarm.
 
