@@ -4137,7 +4137,7 @@ impl Guest {
         match told {
             Ok(crate::relay::LeaveRoom::JoinedAgain(membership)) => {
                 let mut r = lock_room(&room);
-                r.j.membership = membership;
+                r.j.membership = Some(membership.unwrap_or_default());
                 r.persist();
                 return Err(JOINED_AGAIN.into());
             }
@@ -9513,6 +9513,10 @@ pub(crate) mod tests {
         let got = crate::relay::leave_room(&base, &tok, ROOM, None);
         let req = t.join().unwrap();
         assert_eq!(got, Ok(crate::relay::LeaveRoom::Left));
+        assert!(
+            !req.contains("\"membership\""),
+            "an unknown saved id stays omitted: {req}"
+        );
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
             "{req}"

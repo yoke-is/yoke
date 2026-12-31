@@ -195,8 +195,8 @@ export class BrowserStore {
       if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return true; }
       tx.objectStore('browser').put({ ...r, signedIn: false }, 'person');
       for (const room of rooms) {
-        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked, fallback } = room;
-        tx.objectStore('rooms').put({ room: id, relay, key, member, name, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(secret && fallback ? { fallback } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
+        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked, fallback, membership } = room;
+        tx.objectStore('rooms').put({ room: id, relay, key, member, name, membership, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(secret && fallback ? { fallback } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
       }
       return true;
     });

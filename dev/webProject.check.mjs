@@ -430,8 +430,9 @@ async function leaveAgain(name, type, viewport, host, visitor) {
       await route.fallback();
     });
     const leave = async () => {
-      await page.getByRole('button', { name: 'Leave Garden', exact: true }).click();
-      await page.getByRole('dialog').getByRole('button', { name: 'Leave project', exact: true }).click();
+      const offer = page.getByRole('button', { name: 'Leave project…', exact: true });
+      if (await offer.count()) await offer.click();
+      await page.getByRole('button', { name: 'Leave project', exact: true }).click();
     };
     await leave();
     await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the leave did not reach its gate')), 15_000))]);
@@ -440,14 +441,14 @@ async function leaveAgain(name, type, viewport, host, visitor) {
     release();
     await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
     assert.equal((await api(visitor, 'GET', `${p.at}/members`)).membership, newer.membership);
-    await page.getByRole('button', { name: 'Leave Garden', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor();
     await shot('joined-again');
     await leave();
     await until('the second leave removes that membership', async () => {
       const members = (await api(host, 'GET', `${p.at}/members`)).members;
       return !members.some(m => m.id === 'user_visitor');
     });
-    await page.getByRole('button', { name: 'Leave Garden', exact: true }).waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ state: 'detached' });
     await shot('left');
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the first Leave kept the newer join and showed why; the second left it.`);

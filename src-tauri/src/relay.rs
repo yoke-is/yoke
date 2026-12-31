@@ -437,7 +437,10 @@ pub fn leave_room(
     let sent = agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
         .set("Authorization", &bearer)
-        .send_json(serde_json::json!({"membership": membership.unwrap_or("")}));
+        .send_json(membership.map_or_else(
+            || serde_json::json!({}),
+            |id| serde_json::json!({"membership": id}),
+        ));
     match sent {
         Ok(_) => Ok(LeaveRoom::Left),
         Err(ureq::Error::Status(409, response)) => {

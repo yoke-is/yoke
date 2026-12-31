@@ -318,11 +318,16 @@ may name the one it is for, `{"membership":"<id>"}`. When they have joined again
 and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
 from an older relay). An explicit empty string names only that older, id-less join. A leave that
 omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
-The id lets no one in, and nobody else is told it.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
 
 Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
 reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
 they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
 The refusal carries the id because someone still waiting for admission cannot read `/members`.
 Deploy this relay response before releasing the clients that use it; the original membership-aware
 relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.

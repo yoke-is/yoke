@@ -141,12 +141,13 @@ export class ServerProject {
     if (epoch === this.membershipEpoch) this.ownMembership = typeof read.membership === 'string' ? read.membership : undefined;
     this.takePeople(read.members);
   }
+  async refreshMembership(saved?: string) { if (this.listed.admitted) await this.readPeople(); else this.ownMembership = saved; }
   async leave(membership: string | undefined, beforeSend: () => Promise<void>) {
-    try { await this.api.call('POST', `/${this.id}/leave`, { id: newId(), membership: membership ?? '' }, beforeSend, this.listed.admitted ? '/api/projects' : '/api/rooms'); }
+    try { await this.api.call('POST', `/${this.id}/leave`, { id: newId(), membership }, beforeSend, this.listed.admitted ? '/api/projects' : '/api/rooms'); }
     catch (e) {
       if (e instanceof ApiError && e.code === 'joined_again') {
         ++this.membershipEpoch;
-        if (e.membership !== undefined) this.ownMembership = e.membership ?? undefined;
+        if (e.membership !== undefined) this.ownMembership = e.membership ?? '';
         else await this.readPeople().catch(() => {});
       }
       throw e;

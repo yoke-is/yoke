@@ -38,6 +38,12 @@ function fixture(over: Partial<Listed> = {}) {
 const open: ServerProject[] = [];
 afterEach(() => open.splice(0).forEach(p => p.stop()));
 
+it('an unknown saved join keeps the legacy leave request rather than inventing an empty id', async () => {
+  const f = fixture(); await f.start();
+  await f.p.leave(f.p.membership(), async () => {});
+  expect(f.writes.at(-1)?.body).not.toHaveProperty('membership');
+});
+
 it('a waiting server join names its returned membership on the room route and refreshes after refusal', async () => {
   const first = '1'.repeat(32), newer = '2'.repeat(32), writes: any[] = [];
   const env = { token: async () => 'token', fetch: (async (url: string, init: RequestInit) => {

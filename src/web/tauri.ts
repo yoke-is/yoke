@@ -127,7 +127,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (!removed) {
           try {
             await p.leave(membership, async () => {
-              if (await joinedAgain(p.sub, p.id, copy)) throw { kind: 'failed', message: JOINED_AGAIN };
+              if (await joinedAgain(p.sub, p.id, copy)) {
+                const current = (await store.rooms(p.sub)).find(r => r.room === p.id);
+                await p.refreshMembership(current?.membership);
+                if (server === p) serverCopy = current;
+                throw { kind: 'failed', message: JOINED_AGAIN };
+              }
               if (!await store.valid(p.sub) || sub() !== p.sub) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
             });
           } catch (e) {
@@ -258,13 +263,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   }
   /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
    *  a project on its owner's Mac it changes nothing. */
-  async function notifyLeave(person: string, record: RoomRecord) {
+  async function notifyLeave(person: string, record: RoomRecord, sending: () => void) {
     const { relay, room, member } = record;
-    const membership = record.membership ?? '';
+    const membership = record.membership;
     if (!member || sub() !== person) return;
     const token = await env.token();
     if (!await store.valid(person) || await joinedAgain(person, room, record) || sub() !== person) return;
-    const response = await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ membership }), keepalive: true });
+    sending();
+    const response = await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ membership }), keepalive: true, signal: AbortSignal.timeout(15_000) });
     if (response.status === 409) {
       const answer = await response.json().catch(() => ({}));
       if (answer.error === 'joined_again') throw new ApiError('joined_again', true, false,
@@ -430,7 +436,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           const snapshot = leaving.record;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const refused = await Promise.race([
-            notifyLeave(leaving.sub, snapshot).then(() => null, error => error),
+            notifyLeave(leaving.sub, snapshot, () => clearTimeout(timer)).then(() => null, error => error),
             new Promise<null>(r => { timer = setTimeout(() => r(null), LEAVE_WAIT); }),
           ]);
           clearTimeout(timer);
@@ -440,7 +446,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
               try { membership = (await new ProjectApi(env, snapshot.relay).call('GET', `/${snapshot.room}/members`)).membership; } catch { /* An older relay may not let someone waiting read it. */ }
             }
             if (membership !== undefined) {
-              try { leaving.record = await store.updateRoom(leaving.sub, snapshot, r => { if (typeof membership === 'string') r.membership = membership; else delete r.membership; }); }
+              try { leaving.record = await store.updateRoom(leaving.sub, snapshot, r => { r.membership = membership ?? ''; }); }
               catch (e) { if (!(e instanceof RoomChangedError)) throw e; }
             }
             throw { kind: 'failed', message: JOINED_AGAIN };

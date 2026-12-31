@@ -426,7 +426,7 @@ it.each([false, true])('leaves a stored browser room and tells its relay, when a
     await bridge.invoke('guest_leave');
     expect(await store.rooms(sub)).toEqual([]);
     // Someone let in may be leaving a project that has moved to the server since: only the relay knows.
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: JSON.stringify({ membership: '' }), keepalive: true }));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: '{}', keepalive: true, signal: expect.any(AbortSignal) }));
   } finally { bridge.dispose(); }
 });
 
@@ -436,6 +436,9 @@ it('names a stored room join before its token waits, keeping a newer join for a 
   await store.signIn({ sub, name: sub, signedIn: true });
   const original = { room, relay, key: 'key', name: 'A', member: 'm', membership: '1'.repeat(32), admitted: false };
   await store.write(sub, original);
+  await store.signOut(sub);
+  await store.signIn({ sub, name: sub, signedIn: true });
+  expect((await store.rooms(sub))[0].membership).toBe(original.membership);
   let membership = original.membership;
   const bodies: any[] = [];
   const token = vi.fn(async () => 'test');
@@ -460,6 +463,31 @@ it('names a stored room join before its token waits, keeping a newer join for a 
     expect(bodies[1]).toEqual({ membership });
     expect(await store.rooms(sub)).toEqual([]);
   } finally { bridge.dispose(); store.db.close(); }
+});
+
+it('a stored Leave keeps a refusal that arrives after the two-second token deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const room = 'a'.repeat(32), relay = 'https://yoke.is', first = '1'.repeat(32), newer = '2'.repeat(32);
+  await store.write('A', { room, relay, key: 'key', name: 'A', member: 'm', membership: first });
+  let release!: (value: Response) => void, entered!: () => void;
+  const sent = new Promise<void>(r => { entered = r; });
+  const response = new Promise<Response>(r => { release = r; });
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => { entered(); return response; });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close() {} }) as WebSocket,
+    persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => 'A', relay, [relay]);
+  try {
+    await bridge.invoke('guest_open', { room });
+    const leaving = bridge.invoke('guest_leave', { id: room });
+    const refused = expect(leaving).rejects.toMatchObject({ message: "You joined this project again, so Yoke didn't leave it." });
+    await sent;
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect((await store.rooms('A'))[0]?.room).toBe(room);
+    release(Response.json({ error: 'joined_again', membership: newer }, { status: 409 }));
+    await refused;
+    expect((await store.rooms('A'))[0].membership).toBe(newer);
+  } finally { release?.(new Response(null, { status: 204 })); bridge.dispose(); store.db.close(); vi.useRealTimers(); }
 });
 
 describe('the window reloads as soon as a leave returns', () => {
@@ -1048,6 +1076,23 @@ describe('projects on the server', () => {
       await f.bridge.invoke('guest_leave', { id: garden.project });
       expect(await kept(f)).toEqual([]);
       expect(await f.bridge.invoke('guest_view')).toBeNull();
+    } finally { f.end(); }
+  });
+
+  it('a server Leave refreshes a locally newer join so the next press can leave it', async () => {
+    const f = await movedProject();
+    const newer = '2'.repeat(32);
+    try {
+      const old = (await f.store.rooms('A')).find(r => r.room === garden.project)!;
+      await f.store.removeRoom('A', old);
+      const { record } = await f.store.stageJoin('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'new-invite' });
+      await f.store.commitJoin('A', record, { name: 'Alice', member: 'mem-a', access: 'viewer', admitted: true, membership: newer });
+      f.net.membership = newer;
+      await expect(f.bridge.invoke('guest_leave', { id: garden.project })).rejects.toMatchObject({ message: "You joined this project again, so Yoke didn't leave it." });
+      expect(await kept(f)).toEqual([garden.project]);
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(await kept(f)).toEqual([]);
+      expect(f.net.calls.filter(c => c.startsWith(`POST /api/projects/${garden.project}/leave`))).toHaveLength(1);
     } finally { f.end(); }
   });
 
