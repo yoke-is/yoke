@@ -475,6 +475,7 @@ async function waitingLeave(name, type, viewport, host, visitor) {
     await page.goto(app);
     await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
     await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Garden', exact: true }).click({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
     await page.reload();
     await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
