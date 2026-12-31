@@ -3770,10 +3770,7 @@ async fn setup_open(
 #[tauri::command]
 async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
     blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let said = b.bd_init(&p)?;
-        codex_hooks::clean(b, &p);
-        Ok(said)
+        Ok(codex_hooks::bd_init(b, &b.store().get_project(&id)?)?)
     })
     .await
 }

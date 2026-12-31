@@ -313,6 +313,7 @@ import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
 import { projectLinksMock } from "./mockProjectLinks";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
+import { changedOneFile } from "../src/teamLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
@@ -341,7 +342,6 @@ import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
-import { changedOneFile } from "../src/teamLogic";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -2418,9 +2418,10 @@ mockIPC(async (cmd, args) => {
       return act;
     }
     case "last_project_action": {
-      // As the app: a closed action on one file gives the slot back; any other closed action keeps it.
-      const last = [...actions].reverse().find((x) => x.project === a.id && (!changedOneFile(x) || !(x.undone || x.dismissed)));
-      return last && !last.undone && !last.dismissed ? last : null;
+      // As the app: any open action on one file, or the latest other one while it's open.
+      const mine = [...actions].reverse().filter((x) => x.project === a.id);
+      const routing = mine.find((x) => !changedOneFile(x));
+      return mine.find((x) => !x.undone && !x.dismissed && (changedOneFile(x) || x === routing)) ?? null;
     }
     case "team_shared_choice": {
       const p = load().find((x) => x.id === a.id);

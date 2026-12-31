@@ -10,7 +10,7 @@ vi.mock("../app", () => ({ call: vi.fn(async () => null), render: vi.fn(), setVi
 vi.mock("../board", async (real) => ({ ...(await real<typeof import("../board")>()), boardView: board }));
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage }));
 import { onUsed } from "../called";
-import { state } from "../app";
+import { call, state } from "../app";
 import { taskDetailsView } from "./boardView";
 
 it("counts what is said in a task's discussion once, and not one that didn't go", async () => {
@@ -39,4 +39,15 @@ it("a task's start hint names a Concierge only in a project that has one", () =>
   owned.list = [];
   expect(hint(p)).toBe("This project has no agents yet. Ask the Concierge to add an agent.");
   state.status.clear();
+});
+
+it("reads the project's Undo again once the Board has set up its tasks", async () => {
+  taskDetailsView(p as never, () => {}, () => {});
+  const send = board.mock.lastCall![1] as typeof call;
+  const reads = () => vi.mocked(call).mock.calls.filter(([cmd]) => cmd === "last_project_action");
+  vi.mocked(call).mockClear();
+  await send("list_beads", { id: "p" });
+  expect(reads()).toEqual([]);
+  await send("bd_init", { id: "p" });
+  expect(reads()).toEqual([["last_project_action", { id: "p" }]]);
 });

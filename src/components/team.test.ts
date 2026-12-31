@@ -37,6 +37,7 @@ describe("the own-team line", () => {
     expect(line.textContent).toContain("Undo");
     expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "d" });
 
+    app.call.mockImplementation((async () => null) as never);
     [...line.querySelectorAll("button")].find((b) => b.textContent === "Done")!.click();
     await settle();
     expect(app.call).toHaveBeenCalledWith("dismiss_project_action", { action: "A1" });
@@ -56,6 +57,7 @@ describe("the own-team line", () => {
     app.call.mockImplementation(((cmd: string) =>
       cmd === "last_project_action" ? new Promise((r) => (release = r)) : Promise.resolve(cmd === "team_offer" ? false : null)) as never);
     const late = noteLatest("e");
+    app.call.mockImplementation((async () => null) as never);
     [...teamLine(e as never)!.querySelectorAll("button")].find((b) => b.textContent === "Done")!.click();
     await settle();
     release(eAction);
@@ -121,8 +123,12 @@ it("offers its own swarm again to a project that shares by choice, as read after
   app.state.projects = [yoke, k];
   const undone = { ...action, id: "A5", project: "k", kind: "own_team", summary: "Prepared Kit's own swarm in /d.", after: { host: "local", name: "kit" }, undone: true };
   const again = { ...undone, id: "A6", undone: false };
-  app.call.mockImplementation((async (cmd: string) =>
-    cmd === "team_shared_choice" ? undone : cmd === "give_own_team" ? again : null) as never);
+  let given = false;
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "give_own_team") given = true;
+    if (cmd === "last_project_action" || cmd === "give_own_team") return given ? again : null;
+    return cmd === "team_shared_choice" && !given ? undone : null;
+  }) as never);
   teamLine(k as never);
   await settle();
   const line = teamLine(k as never)!;
@@ -141,8 +147,12 @@ it("shows the sharing line as soon as Undo moves a project back", async () => {
   const m = { ...d, id: "m", name: "Mo", kitchen: { host: "local", name: "mo" } };
   app.state.projects = [yoke, m];
   const separated = { ...action, id: "A7", project: "m", kind: "own_team", summary: "Prepared Mo's own swarm in /d.", after: m.kitchen };
-  app.call.mockImplementation((async (cmd: string) =>
-    cmd === "last_project_action" ? separated : cmd === "undo_project_action" ? { ...separated, undone: true } : null) as never);
+  let back = false;
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "undo_project_action") back = true;
+    if (cmd === "last_project_action") return back ? null : separated;
+    return back && cmd !== "dismiss_project_action" ? { ...separated, undone: true } : null;
+  }) as never);
   teamLine(m as never);
   await settle();
   [...teamLine(m as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
@@ -157,12 +167,15 @@ it("sends one request for a double-click on Give it its own swarm or Undo", asyn
   const undone = { ...action, id: "A8", project: "q", kind: "own_team", summary: "Prepared Quin's own swarm in /d.", after: { host: "local", name: "quin" }, undone: true };
   const again = { ...undone, id: "A9", undone: false };
   let finish = () => {};
+  let given = false;
   app.call.mockClear();
   app.call.mockImplementation((async (cmd: string) => {
-    if (cmd === "team_shared_choice") return undone;
+    if (cmd === "team_shared_choice") return given ? null : undone;
+    if (cmd === "last_project_action") return given ? again : null;
     if (cmd === "give_own_team" || cmd === "undo_project_action") {
       await new Promise<void>((r) => (finish = r));
-      return cmd === "give_own_team" ? again : { ...again, undone: true };
+      given = cmd === "give_own_team";
+      return given ? again : { ...again, undone: true };
     }
     return null;
   }) as never);
@@ -208,6 +221,35 @@ it.each(["claude_pointer", "codex_hooks"])("gives an earlier action its Undo bac
     await settle();
     expect(teamLine(q as never)?.textContent).toContain("Prepared its own swarm.");
   }
+});
+
+it("shows a file removed while the project got its own swarm, then the move once that is closed", async () => {
+  const { teamLine } = await import("./team");
+  const v = { ...d, id: "v", name: "Vi", kitchen: yoke.kitchen };
+  app.state.projects = [yoke, v];
+  const moved = { ...action, id: "V1", project: "v", summary: "Prepared Vi's own swarm." };
+  const removed = { ...action, id: "V2", project: "v", kind: "codex_hooks", summary: "Removed a file." };
+  let open: unknown = null;
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "give_own_team") {
+      open = removed;
+      return moved;
+    }
+    if (cmd === "dismiss_project_action") open = moved;
+    if (cmd === "team_shared_choice") return open ? null : { ...moved, undone: true };
+    return cmd === "last_project_action" ? open : null;
+  }) as never);
+  const press = async (label: string) => {
+    [...teamLine(v as never)!.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+    await settle();
+    await settle();
+  };
+  teamLine(v as never);
+  await settle();
+  await press("Give it its own swarm");
+  expect(teamLine(v as never)!.textContent).toContain("Removed a file.");
+  await press("Done");
+  expect(teamLine(v as never)!.textContent).toContain("Prepared Vi's own swarm.");
 });
 
 it("shows nothing for a project Yoke just added, though the add is on disk with its Undo", async () => {

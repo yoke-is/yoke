@@ -45,6 +45,13 @@ pub fn clean(b: &KitchenBridge, p: &Project) {
     }
 }
 
+/// Set up beads in project `p`, and take away a hooks file that came with its folder.
+pub fn bd_init(b: &KitchenBridge, p: &Project) -> Result<String> {
+    let said = b.bd_init(p)?;
+    clean(b, p);
+    Ok(said)
+}
+
 fn remove(b: &KitchenBridge, p: &Project) -> Result<Option<ProjectAction>> {
     let kept =
         |a: &ProjectAction| a.project == p.id && a.kind == ActionKind::CodexHooks && a.undone;
@@ -237,6 +244,73 @@ pub(crate) mod tests {
             "{:?}",
             logged()
         );
+    }
+
+    #[test]
+    fn a_project_given_its_own_swarm_shows_the_removal_and_then_the_move() {
+        let rig = Rig::new();
+        let anchor = rig.project(LOCAL, "shared", "/anchor");
+        let mut p = project(&rig, "yoke", Some(&bds()));
+        p.kitchen = anchor.kitchen.clone();
+        fs::create_dir(format!("{}/.beads", p.folder)).unwrap();
+        rig.kitchen_cases(&format!(
+            "  ls) echo '{{\"kitchens\":[{{\"id\":\"g1\",\"name\":\"own\",\"cwd\":\"{}\",\"running\":true}}]}}' ;;",
+            p.folder
+        ));
+        rig.bridge
+            .store()
+            .save_projects(&[anchor, p.clone()])
+            .unwrap();
+        let moved = crate::team::give_own_team(&rig.bridge, "yoke").unwrap();
+        assert_eq!(hooks(&p), None);
+        let open = || crate::team::last_undoable(&rig.bridge, "yoke").unwrap();
+        let removed = open().unwrap();
+        assert_eq!(removed.kind, ActionKind::CodexHooks);
+        rig.bridge.store().dismiss(&removed.id).unwrap();
+        assert_eq!(open().unwrap().id, moved.id);
+    }
+
+    #[test]
+    fn a_removal_logged_before_a_move_keeps_its_undo_after_the_move_is_closed() {
+        let rig = Rig::new();
+        let p = project(&rig, "yoke", None);
+        let log = |kind| {
+            crate::team::log(
+                &rig.bridge,
+                "yoke",
+                kind,
+                "Did it.".into(),
+                None,
+                p.kitchen.clone(),
+            )
+            .unwrap()
+            .id
+        };
+        let added = log(ActionKind::Added);
+        let removed = log(ActionKind::CodexHooks);
+        let moved = log(ActionKind::OwnTeam);
+        let open = || {
+            crate::team::last_undoable(&rig.bridge, "yoke")
+                .unwrap()
+                .map(|a| a.id)
+        };
+        let close = |id: &str| rig.bridge.store().dismiss(id).unwrap();
+        assert_eq!(open(), Some(moved.clone()));
+        close(&moved);
+        assert_eq!(open(), Some(removed.clone()));
+        close(&removed);
+        // The add came before the move, so its Undo stays gone.
+        assert_eq!(open(), None, "{added}");
+    }
+
+    #[test]
+    fn setting_up_beads_removes_a_file_that_came_with_the_folder() {
+        let rig = Rig::new();
+        let p = project(&rig, "yoke", Some(&bds()));
+        fs::create_dir(format!("{}/.beads", p.folder)).unwrap();
+        bd_init(&rig.bridge, &p).unwrap();
+        assert_eq!(hooks(&p), None);
+        assert_eq!(rig.bridge.store().actions().unwrap().len(), 1);
     }
 
     #[test]

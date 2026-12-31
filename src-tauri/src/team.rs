@@ -520,18 +520,18 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     Ok(())
 }
 
-/// The latest action on project `id`, while it can be undone and its Undo wasn't
-/// closed. Only the latest: an earlier action is never offered in its place.
-/// One that changed a file only holds the slot while it's open, so one undone or closed gives
-/// the earlier action back its Undo.
+/// The newest action on project `id` whose Undo is open. Of those that added it or changed its
+/// swarm only the latest counts: an earlier one is never offered in its place. One that changed
+/// a file is offered until it is undone or closed, whatever was done to the swarm since.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
-    Ok(b.store()
-        .actions()?
-        .into_iter()
+    let actions = b.store().actions()?;
+    let routing = latest_routing(&actions, id).map(|a| &a.id);
+    Ok(actions
+        .iter()
         .rev()
-        .filter(|a| a.project == id)
-        .find(|a| !a.kind.one_file() || !(a.undone || a.dismissed))
-        .filter(|a| !a.undone && !a.dismissed))
+        .filter(|a| a.project == id && !a.undone && !a.dismissed)
+        .find(|a| a.kind.one_file() || Some(&a.id) == routing)
+        .cloned())
 }
 
 /// Close an action's Undo for good. The action stays in the log.
