@@ -7,6 +7,7 @@ import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
+import { buildCleanupSection } from "./buildCleanup";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
@@ -25,6 +26,7 @@ import { yourMacsSection } from "./components/yourMacsSection";
 import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
+import { macLogins } from "./components/macLogins";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -40,6 +42,7 @@ import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
+import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
 
@@ -357,6 +360,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -809,6 +813,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
+      h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
       readAloud.element,
       sendKeySection(),
       h(
@@ -837,6 +842,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
@@ -850,6 +856,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       fleetSection(call),
       autoscaleSection(call),
+      buildCleanupSection(call),
       yourVoice,
       pushToTalk,
       h(

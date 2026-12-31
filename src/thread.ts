@@ -116,7 +116,8 @@ export type ChatEvent =
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
-   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
+   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -150,11 +151,12 @@ export interface Review {
 
 /** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
  *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
- *  message is unwatched too, but is always the host's and mentions no one. */
+ *  message is unwatched too, but is always the host's and mentions no one. One with no label had no
+ *  agent in the project to go to. */
 function toPeople(e: ChatEvent): boolean {
   if (e.type !== "sent" || !e.unwatched) return false;
   const role = (e.author ?? HOST).role;
-  return role === "guest" || (role === "host" && authoredMentions(e.text).length > 0);
+  return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
 /** One message from the human and what came back for it. */
@@ -321,6 +323,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       continue;
     }
     if (e.type === "asked_again") {
+      if (e.retry === FROM_LIST) continue;
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
@@ -410,6 +413,9 @@ export function busyLeadLine(name: string, queued: number | null | undefined): s
 /** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
+/** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
+ *  src-tauri/src/chat.rs): no retry, and not a person asking. */
+const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -421,6 +427,13 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
   if (!retry || !at || retry < TELL_AFTER) return null;
   const over = !lookedFor(t, now);
   return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
+}
+
+/** `noAnswerYet` once Yoke has stopped asking and 10 minutes have passed since its last ask: no more
+ *  tries come, so the person has to act. Else null. */
+export function retriesRanOut(t: Turn, now: number): ReturnType<typeof noAnswerYet> {
+  const none = waitState(t, now) === "slow" ? noAnswerYet(t, now) : null;
+  return none?.stopped ? none : null;
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -1036,7 +1049,7 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the Concierge's and bots' questions before it, unless they deleted it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
@@ -1126,6 +1139,8 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
       continue;
     }
     if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      // One they deleted answers nothing any more.
+      if (gone(e)) continue;
       wrote = true;
       if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
