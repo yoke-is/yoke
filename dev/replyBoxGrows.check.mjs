@@ -5,7 +5,7 @@
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { seedThread, record } from './threadFixture.mjs';
+import { seedThread, record, inApp } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? null;
 if (out) await mkdir(out, { recursive: true });
@@ -60,10 +60,10 @@ async function check(engine, where, up) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&voice&signedin=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.thread [data-msg]').first().waitFor({ state: 'attached' });
-    const reply = (id) => page.evaluate(async (id) => {
-      const [{ replyTo }, { selectedProject }] = await Promise.all([import('/src/components/composer.ts'), import('/src/app.ts')]);
-      replyTo(selectedProject(), { id, source: id, from: 'Concierge', text: 'Answer 148, first paragraph.' });
-    }, id);
+    const app = await page.evaluateHandle(() => import('/src/app.ts'));
+    const reply = (id) => inApp(page, '/src/components/composer.ts', ({ replyTo }, { app, id }) => {
+      replyTo(app.selectedProject(), { id, source: id, from: 'Concierge', text: 'Answer 148, first paragraph.' });
+    }, { app, id });
     const inThread = where === 'thread';
     const view = inThread ? '.thread-panel .thread-list' : '.thread';
     if (inThread) {
@@ -95,7 +95,7 @@ async function check(engine, where, up) {
     await page.waitForTimeout(200);
     const typed = await page.evaluate(() => window.__frames.length);
     // The redraw that the next message or poll would bring.
-    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    await app.evaluate(({ render }) => { render(); });
     await page.waitForTimeout(500);
     const frames = await page.evaluate(() => [...window.__frames]);
     if (!up) await scrollAway(page, view, name);

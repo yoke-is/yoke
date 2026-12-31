@@ -406,7 +406,7 @@ pub(crate) fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
@@ -1215,12 +1215,15 @@ pub fn read_held(
         return Err("This chat line needs more credits before Memory can read it.".into());
     }
     new.truncate(allowed);
-    // Only lines still in the chat's window are remembered: one that scrolled out never returns.
-    cache.turn_ids = turns
-        .iter()
-        .filter(|t| sent.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect();
+    // Only lines still in the chat's window are remembered, and session pieces still in their log:
+    // those of a swarm the project left return when it does.
+    let logged = crate::transcripts::ids(dir, project);
+    let in_log = |id: &str| {
+        let piece = id.strip_prefix("agent-").unwrap_or(id);
+        session(id) && logged.as_ref().is_none_or(|ids| ids.contains(piece))
+    };
+    let window: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+    (cache.turn_ids).retain(|id| window.contains(id.as_str()) || in_log(id));
     let now = crate::chat::now_ms();
     if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.

@@ -31,7 +31,7 @@ try {
   await page.locator('.settings-content > section h2').first().waitFor();
   const headings = page.locator('.settings-content > section:not([hidden]) > h2');
   const names = await headings.evaluateAll((hs) => hs.map((h) => h.textContent));
-  // By position: one heading's words can be part of another's ("Macs", "Your Macs").
+  // By position: one heading's words can be part of another's.
   for (const [i, name] of names.entries()) {
     assert.equal(await headings.nth(i).locator(':scope > button.help-ask').getAttribute('aria-label'), `Ask about the ${name} settings`);
   }

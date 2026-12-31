@@ -286,14 +286,14 @@ fn unmoved(sources: &[Source]) -> Result<(), String> {
     Ok(())
 }
 
-/// Closes the image without cutting anyone off. macOS itself can look at new files for a moment, so
+/// Closes the image without cutting anyone off. A disk macOS is busy with is waited for, and
 /// one in use is tried again for a second.
 pub(super) fn close_unforced(place: &Place, disk: &dyn Disk) -> Result<(), String> {
     let mut tries = 5;
     loop {
-        match close(place, disk, false) {
+        match super::outlast_macos(disk, || close(place, disk, false)) {
             Ok(()) => return Ok(()),
-            Err(Closing::Busy | Closing::InUse) if tries > 0 => tries -= 1,
+            Err(Closing::InUse) if tries > 0 => tries -= 1,
             Err(Closing::Failed(e)) => return Err(format!("the image couldn't be closed: {e}")),
             Err(_) => return Err("a program is using the image".into()),
         }
