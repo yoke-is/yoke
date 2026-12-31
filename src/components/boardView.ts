@@ -19,13 +19,15 @@ import { newMessageId } from "../messageIdLogic";
 import { listedOwnerAgents } from "./ownerAgents";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { memoryChip, showInChat } from "./chatView";
+import { memoryChip } from "./chatView";
+import { showTaskMessage } from "./taskMessage";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
+import { taskSession } from "./taskSession";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectDialog.css";
@@ -89,6 +91,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
+    session: (b) => taskSession(p, b),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
@@ -100,7 +103,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
-    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
+    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showTaskMessage(p, key)),
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },

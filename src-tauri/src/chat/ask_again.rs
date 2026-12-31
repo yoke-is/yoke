@@ -562,6 +562,15 @@ impl Threads {
             ));
         }
         let mut project = bridge.store().get_project(to)?;
+        // A limit's reset may be sending this very message again. A person's ask waits to see what
+        // became of it; Yoke's own is looked at again later.
+        let resending = crate::limit_move::resending(bridge.store(), to);
+        let _sending = match (resending.try_lock(), retry) {
+            (Ok(sending), _) => sending,
+            (Err(std::sync::TryLockError::Poisoned(e)), _) => e.into_inner(),
+            (Err(std::sync::TryLockError::WouldBlock), Some(_)) => return Ok(None),
+            _ => resending.lock().unwrap_or_else(|e| e.into_inner()),
+        };
         let (text, context) = match private {
             Some(stored) => stored,
             None => (text, context),
@@ -1127,6 +1136,94 @@ mod tests {
             assert_eq!(sent.len(), 1, "asked again: {asked}, {sent:?}");
             let by_the_reset = sent[0].contains("Your usage limit reset.");
             assert_eq!(by_the_reset, !asked, "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_asked_again_while_the_reset_is_sending_it_goes_once() {
+        let wait = |most: u64, done: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !done() && start.elapsed().as_millis() < u128::from(most) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done()
+        };
+        for by_hand in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            let dir = s.rig.dir.path();
+            let file = |name: &str| dir.join(name);
+            // What the swarm says once the agent is released, and before.
+            let all = [("t0", "sous", "paused"), ("t1", "sous", "queued")];
+            s.says(&[("sous", idle())], &all);
+            std::fs::rename(file("status.json"), file("free.json")).unwrap();
+            let limit = "rate_limit: You've hit your weekly limit";
+            s.says(
+                &[("sous", serde_json::json!({ "paused": limit }))],
+                &all[..1],
+            );
+            let status = std::fs::read_to_string(file("status.json")).unwrap();
+            let mut status: serde_json::Value = serde_json::from_str(&status).unwrap();
+            status["reports"] = serde_json::json!([
+                {"ticket": "t0", "cook": "sous", "outcome": "paused", "text": limit}]);
+            std::fs::write(file("status.json"), status.to_string()).unwrap();
+            // The release frees the agent, then doesn't return until `go` is there.
+            s.rig.kitchen_cases(
+                r#"release) d=$(dirname "$0"); cp "$d/free.json" "$d/status.json"; : > "$d/released"
+    i=0; while [ ! -e "$d/go" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done ;;"#,
+            );
+            std::thread::scope(|scope| {
+                let reset = scope.spawn(|| {
+                    crate::limit_move::release_for_test(&s.rig.bridge, &s.project.id, "sous")
+                });
+                assert!(wait(15_000, &|| file("released").exists()));
+                let asked = scope.spawn(|| {
+                    if by_hand {
+                        assert!(!resent(&ask(&s).unwrap()));
+                    } else {
+                        assert_eq!(retries(&s, 10, 10), Vec::<u64>::new());
+                    }
+                });
+                // Time to send a second copy, were nothing holding it back.
+                wait(2_000, &|| asked.is_finished());
+                std::fs::write(file("go"), "").unwrap();
+                reset.join().unwrap().unwrap();
+                asked.join().unwrap();
+            });
+            let sent = tickets(&s);
+            let copies: Vec<_> = sent.iter().filter(|t| !t.contains("Reminder:")).collect();
+            assert_eq!(copies.len(), 1, "by hand: {by_hand}, {sent:?}");
+            assert!(copies[0].contains("Your usage limit reset."), "{sent:?}");
+            assert_eq!(sent.len(), 1 + usize::from(by_hand), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_is_asked_again_after_a_reset_that_panicked() {
+        for by_hand in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+            let resending = crate::limit_move::resending(s.rig.bridge.store(), &s.project.id);
+            let held = resending.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = held.lock().unwrap();
+                panic!("the reset panicked");
+            });
+            assert!(panicked.join().is_err());
+            assert!(resending.is_poisoned());
+            // On a thread of its own, so an ask that waits for itself fails here.
+            let (done, asked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if by_hand {
+                    ask(&s).unwrap();
+                } else {
+                    retries(&s, 10, 10);
+                }
+                done.send(tickets(&s).len()).unwrap();
+            });
+            let sent = asked.recv_timeout(std::time::Duration::from_secs(30));
+            assert_eq!(sent, Ok(1), "by hand: {by_hand}");
         }
     }
 

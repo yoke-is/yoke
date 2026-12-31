@@ -328,7 +328,7 @@ fn kept_from_agents(
     }
     let dir = bridge.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
-    let written = crate::channels::written(dir, &project.id)?;
+    let written = crate::channels::written(dir, &project.id)?.through(&view, events);
     let private = crate::channels::private_at(&view, &written, at, event).is_some();
     Ok(private.then(|| format!("that {what} is in a private channel, so only the owner can share it, from its Secret link button")))
 }
