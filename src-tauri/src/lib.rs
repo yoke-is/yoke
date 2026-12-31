@@ -35,6 +35,7 @@ pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calendar;
 pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
@@ -44,6 +45,7 @@ pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
+pub mod commit_sessions;
 mod concierge_brief;
 pub mod concierge_model;
 pub mod control;
@@ -154,7 +156,10 @@ mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod share_hint;
 mod share_image;
+#[cfg(any(target_os = "macos", test))]
+mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
 mod short_clip;
@@ -279,6 +284,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
+    "set_commit_sessions",
     "set_knightwatch_mode",
     "set_lead_audit",
     "set_risk_levels",
@@ -608,6 +614,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_dm_list",
     "support_dm_send",
     "support_dm_team",
+    "support_ticket_updates",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -672,6 +679,7 @@ const GUEST_SAFE: &[&str] = &[
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
+    "share_hint",
     "share_image",
     "take_join_link",
     "take_shared_item_link",
@@ -706,6 +714,8 @@ const GUEST_SAFE: &[&str] = &[
     "notify",
     "open_in_app",
     "open_url",
+    // Opens an event in this person's own calendar app, whatever their role.
+    "calendar_open",
     "page_preview_open",
     "report_preview",
     "report_send",
@@ -1349,6 +1359,19 @@ async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Val
     .await
 }
 
+/// `expected_user`'s support tickets with news, as [`support_dm_list`] reads messages: null once
+/// someone else is signed in.
+#[tauri::command]
+async fn support_ticket_updates(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        support_dm::tickets_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
+        )
+    })
+    .await
+}
+
 /// Who is in Yoke's customer success group, by handle and name.
 #[tauri::command]
 async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
@@ -1360,7 +1383,7 @@ async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
 }
 
 /// As `expected_user`, refused once someone else is signed in: write to a member of the group
-/// (`to`, a handle), or answer in conversation `conversation`.
+/// (`to`, a handle), or answer in conversation `conversation`, which `to` replaces once it's gone.
 #[tauri::command]
 async fn support_dm_send(
     expected_user: String,
@@ -1370,12 +1393,9 @@ async fn support_dm_send(
 ) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user, support_dm::SITE)?;
-        match (conversation, to) {
-            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
-            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
-            (None, None) => Err("Pick who to write to.".into()),
-        }
-        .map_err(auth::AuthError::Account)
+        let to = to.as_deref();
+        support_dm::send(support_dm::SITE, &token, conversation, to, &message)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -2372,7 +2392,7 @@ async fn site_deploy_state(
         let folder = local
             .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
             .flatten();
-        let live = site_deploy::live_deploy(b.store(), &id);
+        let live = site_deploy::read_live_deploy(b.store(), &id)?;
         let write = b.preview_write(&p.id);
         let store = b.store();
         // Read once, so the Worker line below matches whether the relay was asked.
@@ -2424,7 +2444,7 @@ async fn site_deploy_state(
             history: site_deploy::history(b.store(), &id),
             can_roll_back: site_deploy::can_roll_back(b.store(), &id),
             products: if local && id == p.id {
-                site_deploy::named(b.store(), &id)
+                site_deploy::named(b.store(), &id)?
             } else {
                 Vec::new()
             },
@@ -2436,16 +2456,11 @@ async fn site_deploy_state(
 
 /// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
 /// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
-/// epic not listed deploys to the first target).
+/// epic not listed deploys to the first target). `unreadable`: the choices are saved but can't be
+/// read, so no epic's is known (`epic_deploy::where_to`).
 #[tauri::command]
-async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
-        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
-        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
-    })
-    .await
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<epic_deploy::WhereTo> {
+    blocking(&b, move |b| Ok(epic_deploy::where_to(b.store(), &id)?)).await
 }
 
 /// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
@@ -2459,7 +2474,7 @@ async fn epic_deploy_target_set(
 ) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id)?);
         epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
             |message| UiError {
                 kind: "invalid".into(),
@@ -3244,7 +3259,8 @@ async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: 
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), or that they
+/// are from a newer Kitchen than that Mac's (`agents_newer`) or an older one (`agents_older`), each
 /// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
@@ -3264,6 +3280,15 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         kitchen_revive::Down::NotRunning(problem) => UiError {
             kind: "not_running".into(),
             message: problem,
+        },
+        kitchen_revive::Down::Version { newer, said } => UiError {
+            kind: if newer {
+                "agents_newer"
+            } else {
+                "agents_older"
+            }
+            .into(),
+            message: said,
         },
     }
 }
@@ -4606,6 +4631,22 @@ async fn open_url(url: String) -> R<()> {
         .map_err(UiError::from)
 }
 
+/// Open an event an agent suggested in this person's own calendar app, which asks before adding it.
+#[tauri::command]
+async fn calendar_open(text: String) -> R<()> {
+    // one-shot: writes one small file and opens it
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::env::temp_dir().join("yoke-events");
+        calendar::open_event(&dir, &text, links::open_file).map(|_| ())
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(UiError::from)
+}
+
 #[tauri::command]
 async fn open_spoken_content() -> R<()> {
     // one-shot: opens System Settings at a fixed pane
@@ -5502,6 +5543,10 @@ struct SettingsView {
     lead_audit: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
+    /// Whether Yoke looks for the session of each pull request's commits, and whether a swarm's
+    /// Kitchen is too old for that.
+    commit_sessions: bool,
+    commit_sessions_old_kitchen: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
     builder_index: bool,
     /// The Builder Index username; the key itself never comes to the page.
@@ -5653,6 +5698,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             backlog_sweep: c.backlog_sweep,
             lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
+            commit_sessions: c.commit_sessions,
+            commit_sessions_old_kitchen: commit_sessions::old_kitchen(),
             builder_index: c.builder_index,
             builder_index_username,
             builder_index_has_key,
@@ -5726,11 +5773,13 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
     .await
 }
 
-/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+/// Download the pinned Knightwatch CLI into Yoke's data folder and add Yoke's tmux when reviews would
+/// find none, then check setup again.
 #[tauri::command]
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
-        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        knightwatch_setup::install_tools(b.store().dir(), &|| setup::install(b, "tmux"))
+            .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
@@ -5839,15 +5888,28 @@ async fn agent_sessions(
 }
 
 /// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
-/// account folder Yoke knows.
+/// account folder Yoke knows. Leaves the account folders out when the accounts can't be read.
 fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    session_homes(accounts::saved(store).unwrap_or_default())
+}
+
+/// The same folders, or why the accounts can't be read.
+pub fn every_agent_sessions_home(
+    store: &store::Store,
+) -> std::io::Result<Vec<(agent_sessions::Kind, std::path::PathBuf)>> {
+    accounts::saved(store).map(session_homes)
+}
+
+fn session_homes(
+    accounts: Vec<accounts::Account>,
+) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
     use agent_sessions::Kind;
     let own = store::home();
     let mut homes = vec![
         (Kind::Claude, own.join(".claude")),
         (Kind::Codex, own.join(".codex")),
     ];
-    for acc in accounts::saved(store).unwrap_or_default() {
+    for acc in accounts {
         let kind = match acc.provider.as_str() {
             "claude" => Kind::Claude,
             "codex" => Kind::Codex,
@@ -5870,6 +5932,20 @@ async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "Counting agent sessions on the Shipped chart turned on in Settings"
         } else {
             "Counting agent sessions on the Shipped chart turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_commit_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_commit_sessions(on)?;
+        applog::write(if on {
+            "Matching commits to agent sessions turned on in Settings"
+        } else {
+            "Matching commits to agent sessions turned off in Settings"
         });
         Ok(on)
     })
@@ -10514,14 +10590,29 @@ async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_
     .await
 }
 
-/// Present the Mac's share sheet with the image shown in this window.
+/// Present the Mac's share sheet with the image shown in this window, and its caption.
 #[tauri::command]
 async fn share_image(
     window: tauri::WebviewWindow,
     picture: String,
+    caption: String,
     rect: selection_image::Rect,
 ) -> R<()> {
-    Ok(share_image::show(window, picture, rect).await?)
+    Ok(share_image::show(window, picture, caption, rect).await?)
+}
+
+/// Float the "press ⌘V" panel over the browser once a site's post box was opened.
+#[tauri::command]
+async fn share_hint(
+    app: tauri::AppHandle,
+    s: State<'_, Arc<stop::Stop>>,
+    site: share_hint::Site,
+    picture: String,
+    caption: String,
+    url: String,
+) -> R<()> {
+    let (_, picture) = share_image::image_parts(&picture)?;
+    Ok(share_hint::show(app, s.inner().clone(), site, picture, caption, url).await?)
 }
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
@@ -10937,6 +11028,12 @@ pub fn run() {
     usage::start(Arc::clone(&usage), Arc::clone(&stop));
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
+    // Looks only while the host has it on in Settings; each look checks.
+    commit_sessions::start(
+        Arc::clone(&bridge),
+        Arc::clone(&stop),
+        every_agent_sessions_home,
+    );
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -11269,7 +11366,8 @@ pub fn run() {
             *last = error;
         })
     };
-    // Agents read Here/Away from `~/.yoke/presence.json` on their own Mac; its own loop, so an
+    // Agents read Here/Away, and whose PRs may merge as the host's own do, from
+    // `~/.yoke/presence.json` on their own Mac; its own loop, so an
     // asleep Mac's SSH timeout never delays an Away copy.
     let presence_for_agents = {
         let (b, p) = (Arc::clone(&bridge), Arc::clone(&presence));
@@ -11286,26 +11384,15 @@ pub fn run() {
             if host_work_paused(&s, &g) {
                 return;
             }
-            let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
-            {
-                (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
-                _ => return,
-            };
-            let json = presence::for_agents(&snap);
-            let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
-            let outcomes = copies.publish(
-                &json,
-                hosts.iter().copied(),
-                std::time::Instant::now,
-                go,
-                |h, j| b.publish_presence(h, j),
-            );
+            let Some((hosts, outcomes)) = b.publish_for_agents(&p, &copies, go) else {
+                return;
+            };
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
                 let done = b.keep_busy_is_current(h)
                     || scripts
-                        .get(*h)
+                        .get(h)
                         .is_some_and(|(ok, at)| !*ok && at.elapsed() < presence::AGENT_RETRY);
                 if done || !go() {
                     continue;
@@ -11319,7 +11406,7 @@ pub fn run() {
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
-            logged.retain(|h, _| hosts.contains(&h.as_str()));
+            logged.retain(|h, _| hosts.contains(h));
             for (host, outcome) in outcomes {
                 match outcome {
                     Ok(()) => {
@@ -11588,6 +11675,7 @@ pub fn run() {
             support_dm_list,
             support_dm_send,
             support_dm_team,
+            support_ticket_updates,
             dm_resend,
             dm_forget,
             dm_unforget,
@@ -11766,6 +11854,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            calendar_open,
             pull_request,
             pull_request_stage,
             ship_board,
@@ -11868,6 +11957,7 @@ pub fn run() {
             set_lead_audit,
             agent_sessions,
             set_agent_sessions,
+            set_commit_sessions,
             updater::app_version,
             report::help_tickets,
             report::report_preview,
@@ -12025,6 +12115,7 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             selection_capture,
+            share_hint,
             share_image,
             short_clip_record,
             screen_video_prepare,
@@ -12827,6 +12918,7 @@ mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         crate::sketch_history::put(root.path(), "p", keep, b"\x89PNG\r\n\x1a\n", 1).unwrap();
         let dir = crate::sketch_history::kept_in(root.path(), "p");
@@ -13564,8 +13656,12 @@ mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": turns})
         };
         // Every message was read before anything was deleted, so nothing is new to send.
-        let turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"];
-        let kept = serde_json::json!({"turn_ids": turns, "moments": [
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("m2");
+        let mut turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"]
+            .map(String::from)
+            .to_vec();
+        turns.extend(edit_turns.clone());
+        let mut kept = serde_json::json!({"turn_ids": turns, "moments": [
             find("deleted", &["sent-m1"]),
             find("standing", &["sent-m2"]),
             find("both", &["sent-m2", "sent-m1"]),
@@ -13577,6 +13673,8 @@ mod tests {
             {"action": 1, "moment": "deleted-and-dismissed", "dismissed": true, "actor": "AD", "at": 2},
             {"action": 2, "moment": "dismissed", "dismissed": true, "actor": "AD", "at": 2},
         ]}});
+        let finds = kept["moments"].as_array_mut().unwrap();
+        finds.extend(edit_turns.iter().map(|t| find(t, &[t])));
         let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
         std::fs::create_dir_all(ana.join("memory")).unwrap();
         std::fs::write(ana.join(format!("memory/{}.json", p.id)), kept.to_string()).unwrap();
@@ -13599,6 +13697,7 @@ mod tests {
             sent("h1", Some("h")),
             sent("h2", Some("h")),
         ]);
+        threads.add_from_server(&p.id, &edits).unwrap();
         let shown = |ai_off: bool| {
             let mut config = crate::store::Config::default();
             config.set_sparkle(&p.id, true);
@@ -13628,7 +13727,7 @@ mod tests {
             let feedback: Vec<String> = feedback.into_iter().map(|f| f.moment).collect();
             (moments, feedback)
         };
-        assert_eq!(shown(false).0.len(), 7, "nothing is deleted yet");
+        assert_eq!(shown(false).0.len(), 17, "nothing is deleted yet");
         let gone =
             |id: &str| serde_json::json!({"type": "cancelled", "id": id, "at": 6, "deleted": true});
         // Cancelled only, a message still shows in the chat.
@@ -13639,9 +13738,12 @@ mod tests {
             gone("h2"),
             serde_json::json!({"type": "cancelled", "id": "m2", "at": 6}),
         ]);
+        threads.add_from_server(&p.id, &edit_deletes).unwrap();
         for ai_off in [false, true] {
             let (moments, feedback) = shown(ai_off);
-            assert_eq!(moments, ["standing", "one-send-left", "dismissed"]);
+            let left = ["standing", "one-send-left", "dismissed"];
+            let edits_left = ["reply-m2-b.md", "posted-b", "reply-m2-b2.md", "posted-b2"];
+            assert_eq!(moments, [&left[..], &edits_left].concat());
             assert_eq!(feedback, ["dismissed"]);
         }
     }

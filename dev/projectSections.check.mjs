@@ -1,4 +1,4 @@
-// Headless check: People, Library and Memory sit indented under the current project's name in the
+// Headless check: Chat, Catch up, People, Library and Memory sit indented under the current project's name in the
 // open sidebar, and follow the project picked from the dropdown.
 // Run by hand, as the other dev/*.check.mjs files are:
 //   python3 scripts/check-ui.py -- node dev/projectSections.check.mjs OUT_DIR
@@ -34,7 +34,7 @@ try {
   });
   const first = await layout();
   console.log(first);
-  assert.deepEqual(first.rows, ['People', 'Library', 'Memory']);
+  assert.deepEqual(first.rows, ['Chat', 'Catch up', 'People', 'Library', 'Memory']);
   assert.ok(first.gap >= 0 && first.gap <= 12, `right under the project's name: ${first.gap}px`);
   assert.ok(first.iconLefts.every((x) => x > first.squareLeft + 8 && Math.abs(x - first.nameLeft) <= 6), 'indented under the name');
   await side.screenshot({ path: `${out}/project-sections-${tag}.png` });
@@ -47,7 +47,7 @@ try {
   await page.waitForFunction((n) => document.querySelector('nav.side .project-sections')?.getAttribute('aria-label')?.startsWith(`${n}:`), otherName);
   const second = await layout();
   console.log(second);
-  assert.equal(second.label, `${otherName}: People, Library, Memory`);
+  assert.equal(second.label, `${otherName}: Chat, Catch up, People, Library, Memory`);
   await side.screenshot({ path: `${out}/project-sections-switched-${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok project sections');

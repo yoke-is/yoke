@@ -27,7 +27,12 @@ ends are upgraded.
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
-`rustup target add wasm32-unknown-unknown`.
+`rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
+says so and stops, without waiting for a Rust build slot.
+
+Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
+can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
+with `--ignore-scripts`, which skips that same build (`npm run deploy:staging --ignore-scripts`), as CI does.
 
 ```sh
 npm ci
@@ -60,6 +65,14 @@ once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can dep
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
 A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
+
+Both deploy scripts first compare the names of the Worker secrets set on that relay (`wrangler secret list`,
+which never returns a value) with [secrets.json](secrets.json), and stop before deploying when one the
+relay requires there is missing or the names can't be read. **A PR that needs a new Worker secret adds it to
+`secrets.json`**: `required` names the relays that must have it before that code goes live (`staging`,
+`production`, or `[]` for an optional one), and `without` says what is lost otherwise. Staging
+deploys itself on merge, so set the secret there before merging. A secret moved to a plain variable leaves
+`required`, since the check sees only secrets.
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -233,7 +246,8 @@ teams which one to use, since Clerk's consent screen, where that question is oth
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and, for the room's creator and members, caches the
-answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
+answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. Opening an invite link, or
+asking to join from a shared item, always asks Clerk again. For anyone
 else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
 held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -254,8 +268,14 @@ token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } 
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
 reads the account from Clerk's Backend API and adds the addresses that count for
 an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
-the primary one when it is among them (`email`) and the name; a banned,
-locked or deleted account is then signed out. RPC has no URL, so this adds
+the primary one when it is among them (`email`), the name and, for someone who
+linked GitHub, GitHub's numeric id for them (`github`, a string); a banned,
+locked or deleted account is then signed out. `github` is there only when Clerk
+calls the link verified, it was made by signing in at GitHub, exactly one is
+linked, and the sign-in's issuer is in `CLERK_DOMAIN_ISSUERS`. It says who the
+person is on GitHub and nothing of what they may do there. To link one, send
+them to `/sign-in/connect-github` (`?from=admin` adds a button back to `/admin`
+on the same host). RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
@@ -1114,7 +1134,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1392,7 +1413,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
@@ -1401,6 +1422,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
@@ -1465,9 +1488,12 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Those tries are limited per person
-(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
-other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

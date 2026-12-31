@@ -29,6 +29,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         ),
         ("agents' owners", crate::owners::forget_project(store, id)),
         (
+            "commits' sessions",
+            crate::commit_sessions::forget_project(dir, id).map_err(Into::into),
+        ),
+        (
             "agents' accounts",
             crate::hired_on::forget_project(store, id),
         ),
@@ -168,6 +172,8 @@ pub(crate) mod tests {
         crate::agent_models::remember(store, id, "claude", &opus).unwrap();
         let project = store.get_project(id).unwrap();
         crate::concierge_model::choose(store, &project, "opus").unwrap();
+        std::fs::create_dir_all(dir.join("commits")).unwrap();
+        std::fs::write(dir.join(format!("commits/{id}.jsonl")), "{}\n").unwrap();
     }
 
     /// Which of the records [`seed_records`] made still name project `id`.
@@ -197,6 +203,10 @@ pub(crate) mod tests {
             ("ticket routes", names("limit-move-tickets.json", None)),
             ("model choices", names("agent-models.json", None)),
             ("Concierge's model", names("concierge-models.json", None)),
+            (
+                "commits' sessions",
+                dir.join(format!("commits/{id}.jsonl")).exists(),
+            ),
         ]
         .into_iter()
         .filter_map(|(what, kept)| kept.then_some(what))
@@ -210,6 +220,7 @@ pub(crate) mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         let thumb = b"\x89PNG\r\n\x1a\nthumb";
         crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
@@ -365,7 +376,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
-        assert_eq!(records(b, id).len(), 11, "{id}: {:?}", records(b, id));
+        assert_eq!(records(b, id).len(), 12, "{id}: {:?}", records(b, id));
         assert_sketch_kept(b, id);
     }
 }

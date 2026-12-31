@@ -29,6 +29,8 @@ pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.";
 /// How long a message waits for the look at whether its agent has the standing instructions
 /// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -383,6 +385,16 @@ pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
 pub const CHIEF_OF_STAFF: &str = "sous";
 
 type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
+
+/// What came of asking Kitchen to retire an agent only if it is idle. All but `Retired` leave it be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum IfIdle {
+    Retired,
+    /// It has work, or a turn its lead released still runs, which `status` shows as idle.
+    NotIdle,
+    /// That Mac's Kitchen can't decide this itself.
+    TooOld,
+}
 
 pub struct KitchenBridge {
     store: Store,
@@ -849,6 +861,26 @@ impl KitchenBridge {
         drop(c);
         if !on {
             crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
+    /// Turning it off also deletes what was kept of the commits.
+    pub fn set_commit_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Matching commits to agent sessions wasn't changed."
+                    .into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.commit_sessions = on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::commit_sessions::forget(self.store().dir())?;
         }
         Ok(on)
     }
@@ -1718,8 +1750,46 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
+    /// Retire `cook` unless it has work: Kitchen decides, after taking in what was just queued.
+    pub(crate) fn clock_out_if_idle(
+        &self,
+        host: &str,
+        kitchen: &str,
+        cook: &str,
+    ) -> Result<IfIdle> {
+        let mut argv = vec!["kitchen".to_string(), "clock-out".to_string()];
+        argv.extend(kitchen_selector(kitchen));
+        argv.extend(["--idle-only", "--", cook].map(String::from));
+        let out = self.run(host, None, &argv, CALL_TIMEOUT)?;
+        if out.success() {
+            return Ok(IfIdle::Retired);
+        }
+        // A login shell's own warnings can come first, or take one of the two streams.
+        let said = |what: &dyn Fn(&str) -> bool| {
+            let mut lines = out.stderr.lines().chain(out.stdout.lines());
+            lines.any(|line| what(line.trim()))
+        };
+        if said(&|line| line.starts_with("ERR_KITCHEN not_idle: ")) {
+            return Ok(IfIdle::NotIdle);
+        }
+        if said(&|line| {
+            (line.starts_with("ERR_KITCHEN UNSUPPORTED:") && line.contains("clock-out-idle"))
+                || (line.starts_with("ERR_USAGE ")
+                    && line.contains("unexpected argument '--idle-only'"))
+        }) {
+            return Ok(IfIdle::TooOld);
+        }
+        let msg = match out.stderr.trim() {
+            "" => out.stdout.trim(),
+            err => err,
+        };
+        Err(BridgeError::Failed(format!(
+            "kitchen clock-out on {host}: {msg}"
+        )))
+    }
+
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
-    /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
+    /// the safe Resume operation. Never `close` or `clock-out`: those lose work.
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
         // One suspended on purpose stays down even if its Mac then restarts.
         crate::kitchen_revive::forget(self.store().dir(), host, id);
@@ -1728,21 +1798,6 @@ impl KitchenBridge {
             "",
             &["suspend", "--kitchen-id", id],
             crate::stop::SUSPEND_TIMEOUT,
-        )
-        .map(drop)
-    }
-
-    /// Bring back a kitchen `suspend_kitchen` stopped, with its sous in the kitchen's own host
-    /// rather than a terminal.
-    pub fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
-        let (flag, which) = match id {
-            Some(id) => ("--kitchen-id", id),
-            None => ("--kitchen", k.name.as_str()),
-        };
-        self.kitchen_call(
-            &k.host,
-            "",
-            &["open", flag, which, "--resume", "--detach", "--no-wait"],
         )
         .map(drop)
     }
@@ -2507,6 +2562,58 @@ impl KitchenBridge {
             && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
+    /// The presence file for the Macs of `projects`' agents, with everyone
+    /// [`Self::owner_merges`] says yes to now, which agents check again right before they merge.
+    fn presence_for_agents(
+        &self,
+        snap: &crate::presence::Snapshot,
+        projects: &[Project],
+    ) -> String {
+        crate::presence::for_agents(snap, &self.owner_merge_keys(projects))
+    }
+
+    /// Bring the presence file on each project's Mac up to date through `copies`, until `go` says
+    /// no. The Macs, and how each write went; `None` when Here/Away or the projects can't be read.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn publish_for_agents(
+        &self,
+        presence: &crate::presence::Presence,
+        copies: &crate::presence::AgentCopies,
+        go: impl Fn() -> bool,
+    ) -> Option<(Vec<String>, Vec<(String, Result<()>)>)> {
+        let read = || {
+            let snap = presence.state(crate::chat::now_ms(), false).ok()?;
+            let projects = self.store.load_projects().ok()?.unwrap_or_default();
+            Some((self.presence_for_agents(&snap, &projects), projects))
+        };
+        let (json, projects) = read()?;
+        let hosts: Vec<String> = projects.into_iter().map(|p| p.kitchen.host).collect();
+        let outcomes = copies.publish(
+            &json,
+            hosts.iter().map(String::as_str),
+            Instant::now,
+            &go,
+            |h, j| {
+                self.publish_dated_presence(h, j, || {
+                    go().then(read).flatten().map(|(json, _)| json)
+                })
+            },
+        );
+        Some((hosts, outcomes))
+    }
+
+    fn owner_merge_keys(&self, projects: &[Project]) -> std::collections::BTreeSet<String> {
+        if !crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge()) {
+            return Default::default();
+        }
+        (projects.iter())
+            .flat_map(|p| {
+                (crate::room::admitted_owners(self.store.dir(), &p.id).into_iter())
+                    .map(|member| crate::presence::merge_key(&p.id, &member))
+            })
+            .collect()
+    }
+
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
     pub(crate) fn send_desk_prompt(
         &self,
@@ -3222,23 +3329,47 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`, and beside it
-    /// the picture check they run on a reply ([`crate::reply_pictures::CHECK`]).
-    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+    /// Leave `json`, the person's Here/Away for agents, in `~/.yoke/presence.json` on `host`. When
+    /// it names Owners, `host`'s clock is read first and `read` asked again after, and the file
+    /// carries that time: however late it lands, its answer's age on `host` counts from before the
+    /// answer was read. Beside it goes the picture check agents run on a reply
+    /// ([`crate::reply_pictures::CHECK`]). Returns what was written, without the time.
+    fn publish_dated_presence(
+        &self,
+        host: &str,
+        json: &str,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Result<String> {
         self.no_guest()?;
-        let script = presence_script(json);
-        let out = if host == LOCAL {
-            self.run_script(host, &script)?
-        } else {
-            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        // Both calls within the one timeout the presence loop allows a Mac.
+        let until = Instant::now() + PRESENCE_TIMEOUT;
+        let run = |script: &str, doing: &str| {
+            let out = if host == LOCAL {
+                self.run_script(host, script)?
+            } else {
+                let left = until.saturating_duration_since(Instant::now());
+                self.ssh(host, script, left.max(Duration::from_secs(1)))?
+            };
+            if !out.success() {
+                return Err(BridgeError::Failed(format!(
+                    "{doing}: {}",
+                    out.stderr.trim()
+                )));
+            }
+            Ok(out.stdout)
         };
-        if !out.success() {
-            return Err(BridgeError::Failed(format!(
-                "writing presence: {}",
-                out.stderr.trim()
-            )));
-        }
-        Ok(())
+        let (json, file) = if crate::presence::names_owners(json) {
+            let at = (run("date +%s", "reading its clock")?.trim().parse())
+                .map_err(|_| BridgeError::Failed("its clock gave no time".into()))?;
+            let json = read()
+                .ok_or_else(|| BridgeError::Failed("Here/Away can't be read right now".into()))?;
+            let file = crate::presence::dated(&json, at);
+            (json, file)
+        } else {
+            (json.to_string(), json.to_string())
+        };
+        run(&presence_script(&file), "writing presence")?;
+        Ok(json)
     }
 
     /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
@@ -3718,8 +3849,48 @@ impl crate::stop::Kitchens for KitchenBridge {
         self.suspend_kitchen(host, id)
     }
 
-    fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
-        self.reopen_kitchen(k, id)
+    fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
+        Err(BridgeError::Refused(CANNOT_RESUME.into()))
+    }
+
+    fn brings_back(&self, host: &str) -> Result<bool> {
+        if crate::agents_start::can_bring_back(self, host)? {
+            Ok(true)
+        } else {
+            Err(BridgeError::Refused(CANNOT_RESUME.into()))
+        }
+    }
+
+    fn bring_back(
+        &self,
+        stop: &std::sync::Arc<crate::stop::Stop>,
+        k: &KitchenRef,
+        id: Option<&str>,
+    ) -> Option<std::result::Result<(), String>> {
+        use crate::agents_start::Started;
+        Some(match crate::agents_start::bring_back(self, stop, k, id) {
+            Started::Up { .. } => Ok(()),
+            Started::Busy { .. } => {
+                Err("something else is still starting its agents, or using them".into())
+            }
+            Started::Stopped => return None,
+            // The reason goes by Kitchen's code, and that button has the words for each.
+            Started::Refused { code, .. } if code == "lead_blocked" => Err(
+                "its Concierge is back and waiting for attention; open Agents to answer its prompt"
+                    .into(),
+            ),
+            Started::Refused { code, .. } if code == "lead_paused" => {
+                Err("its Concierge is back but paused; open Agents to see its pause".into())
+            }
+            Started::Refused { .. } => {
+                Err("its agents couldn't start (Start agents, in the project, says why)".into())
+            }
+            Started::Mismatch { problem }
+            | Started::Unreachable { problem }
+            | Started::Unknown { problem }
+            | Started::Failed { problem } => Err(problem),
+            Started::Unsupported => Err("its agents can't be started safely there".into()),
+        })
     }
 }
 
@@ -4301,7 +4472,7 @@ pub(crate) fn resolve_args(control_dir: &Path, address: &str, alias: Option<&str
     args
 }
 
-fn ssh_hostname(host: &str) -> &str {
+pub(crate) fn ssh_hostname(host: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, name)| name)
 }
 
@@ -4336,7 +4507,7 @@ fn bonjour_name(host: &str) -> Option<&str> {
 }
 
 /// `address` with `host`'s user, so the tailnet address logs in as the same person.
-fn with_user(host: &str, address: &str) -> String {
+pub(crate) fn with_user(host: &str, address: &str) -> String {
     match host.rsplit_once('@') {
         Some((user, _)) => format!("{user}@{address}"),
         None => address.to_string(),
@@ -4702,6 +4873,15 @@ pub(crate) fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    impl KitchenBridge {
+        fn resume_transport(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+            let (flag, which) =
+                id.map_or(("--kitchen", k.name.as_str()), |id| ("--kitchen-id", id));
+            self.kitchen_call(&k.host, "", &["resume-only", flag, which])
+                .map(drop)
+        }
+    }
 
     #[test]
     fn an_imessage_keeps_its_swarm_out_of_memory_by_the_runtimes_id_however_it_is_named() {
@@ -5495,6 +5675,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_that_names_owners_is_dated_before_they_are_read_and_holds_the_answer_read_then() {
+        use crate::presence::{for_agents, merge_key, Presence};
+        use std::collections::BTreeSet;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        let snap = Presence::new(d.join("support")).state(0, false).unwrap();
+        let names = |who: &[&str]| {
+            let keys: BTreeSet<_> = who.iter().map(|w| merge_key("P", w)).collect();
+            for_agents(&snap, &keys)
+        };
+        let both = names(&["kim", "lee"]);
+        for host in [LOCAL, "box"] {
+            // Lee was removed after `both` was read, and the read that finds it out takes a while.
+            let read_from = std::cell::Cell::new(0);
+            let left = (rig.bridge)
+                .publish_dated_presence(host, &both, || {
+                    read_from.set(crate::chat::now_ms() / 1000);
+                    std::thread::sleep(Duration::from_millis(1_100));
+                    Some(names(&["kim"]))
+                })
+                .unwrap();
+            assert_eq!(left, names(&["kim"]));
+            let on_disk = || fs::read_to_string(d.join(".yoke/presence.json")).unwrap();
+            let file: serde_json::Value = serde_json::from_str(&on_disk()).unwrap();
+            assert_eq!(
+                file["owner_merges"],
+                serde_json::json!([merge_key("P", "kim")])
+            );
+            assert!(file["owner_merges_at"].as_u64().unwrap() <= read_from.get());
+            let check = d.join(".yoke/check-pictures.pl");
+            assert!(check.exists(), "the picture check goes with it");
+            fs::remove_file(check).unwrap();
+            // Nothing to read, as when everything was stopped meanwhile: the file stays.
+            let was = on_disk();
+            assert!((rig.bridge)
+                .publish_dated_presence(host, &both, || None)
+                .is_err());
+            assert_eq!(on_disk(), was);
+            // No one to name: no clock is read, and the file has no date.
+            (rig.bridge)
+                .publish_dated_presence(host, &names(&[]), || unreachable!())
+                .unwrap();
+            assert_eq!(on_disk().trim(), names(&[]));
+        }
+    }
+
+    #[test]
     fn ids_are_alphanumeric_only() {
         assert!(check_id(ID).is_ok());
         assert!(check_id("").is_err());
@@ -5964,7 +6191,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     fn mdns_reopens_a_suspended_kitchen_on_a_short_mac_name() {
         let rig = mdns_rig();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
@@ -5972,7 +6199,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 Some("i1"),
             )
             .unwrap();
-        assert_eq!(rig.calls()[0][..3], ["open", "--kitchen-id", "i1"]);
+        assert_eq!(rig.calls()[0][..3], ["resume-only", "--kitchen-id", "i1"]);
         let last = ssh_calls(&rig).pop().unwrap();
         assert_eq!(last[last.len() - 2], "box.local");
     }
@@ -6639,6 +6866,8 @@ case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) printf '%s\n' {status} ;;
+  clock-out)
+    if [ -e {dir}/clock-out-refused ]; then cat {dir}/clock-out-refused >&2; exit 1; fi ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
@@ -6982,11 +7211,9 @@ esac
                 None,
                 &[
                     "kitchen".into(),
-                    "open".into(),
+                    "resume-only".into(),
                     "--kitchen-id".into(),
                     "a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext".into(),
-                    "--resume".into(),
-                    "--detach".into(),
                 ],
                 CALL_TIMEOUT,
             )
@@ -7012,7 +7239,7 @@ esac
         fs::write(rig.dir.path().join("resume-success"), "").unwrap();
         rig.bridge.suspend_kitchen("box", "i1").unwrap();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
@@ -7023,7 +7250,7 @@ esac
         assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
         assert_eq!(
             fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
-            "suspend\nopen\nls\n"
+            "suspend\nresume-only\nls\n"
         );
     }
 
@@ -7034,7 +7261,7 @@ esac
             fs::write(rig.dir.path().join(marker), "").unwrap();
             let err = rig
                 .bridge
-                .reopen_kitchen(
+                .resume_transport(
                     &KitchenRef {
                         host: "box".into(),
                         name: "chef".into(),
@@ -7071,7 +7298,7 @@ esac
             .run(
                 "box",
                 None,
-                &["kitchen".into(), "open".into(), "--resume".into()],
+                &["kitchen".into(), "resume-only".into()],
                 Duration::from_secs(3),
             )
             .unwrap();
@@ -7086,7 +7313,7 @@ esac
     #[test]
     fn remote_resume_preserves_missing_folder_and_arbitrary_argument_characters() {
         let rig = gui_rig();
-        let argv = vec!["kitchen".into(), "open".into(), "--resume".into()];
+        let argv = vec!["kitchen".into(), "resume-only".into()];
         let missing = rig.dir.path().join("missing");
         assert!(
             matches!(rig.bridge.run("box", missing.to_str(), &argv, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("folder not found"))
@@ -7112,7 +7339,7 @@ esac
         assert!(!rig.dir.path().join("launchctl.log").exists());
         let err = rig
             .bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: LOCAL.into(),
                     name: "chef".into(),
@@ -7133,28 +7360,14 @@ esac
                 host: host.into(),
                 name: "chef".into(),
             };
-            rig.bridge.reopen_kitchen(&k, Some("i1")).unwrap();
-            rig.bridge.reopen_kitchen(&k, None).unwrap();
+            rig.bridge.resume_transport(&k, Some("i1")).unwrap();
+            rig.bridge.resume_transport(&k, None).unwrap();
             assert_eq!(
                 rig.calls(),
                 [
                     vec!["suspend", "--kitchen-id", "i1"],
-                    vec![
-                        "open",
-                        "--kitchen-id",
-                        "i1",
-                        "--resume",
-                        "--detach",
-                        "--no-wait"
-                    ],
-                    vec![
-                        "open",
-                        "--kitchen",
-                        "chef",
-                        "--resume",
-                        "--detach",
-                        "--no-wait"
-                    ],
+                    vec!["resume-only", "--kitchen-id", "i1"],
+                    vec!["resume-only", "--kitchen", "chef"],
                 ],
                 "host {host}"
             );
@@ -7429,7 +7642,7 @@ esac
         let original = fs::read_to_string(&kitchen).unwrap();
         let resumed = home.join("resumed");
         let check = format!(
-            "if [ \"$1\" = open ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            "if [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
             sh_quote(resumed.to_str().unwrap())
         );
         fs::write(
@@ -7439,7 +7652,7 @@ esac
         .unwrap();
         rig.bridge.suspend_kitchen("box", "i1").unwrap();
         rig.bridge
-            .reopen_kitchen(
+            .resume_transport(
                 &KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
@@ -8412,9 +8625,11 @@ esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "$1" in
   ls) running=true; [ ! -e "$root/suspended" ] || running=false
-      printf '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":%s}]}\n' "$running" ;;
+      printf '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":%s}]}\n' "$running" ;;
   suspend) : > "$root/suspended" ;;
-  open) sleep 0.5; rm -f "$root/suspended" ;;
+  resume-only) sleep 0.5; rm -f "$root/suspended"; echo '{"code":"resumed","attempt":"a1"}' ;;
+  status) echo '{"kitchen_id":"i1","agents":[{"alive":true,"agent":{"name":"sous","ready":true}}]}' ;;
+  start-delivery) echo '{"code":"released"}' ;;
   ticket) if [ -e "$root/suspended" ]; then echo "kitchen suspended" >&2; exit 1; fi
           case "$*" in *--notice*) echo told >> "$root/notices" ;; esac ;;
   *) exit 2 ;;
@@ -8833,6 +9048,22 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn matching_commits_is_off_by_default_and_turning_it_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().commit_sessions);
+        assert!(bridge.set_commit_sessions(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().commit_sessions);
+        let kept = bridge.store().dir().join(crate::commit_sessions::DIR);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("p1.jsonl"), "{}\n").unwrap();
+        assert!(!bridge.set_commit_sessions(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().commit_sessions);
+        assert!(!kept.exists());
+        assert!(!bridge.set_commit_sessions(false).unwrap());
     }
 
     #[test]

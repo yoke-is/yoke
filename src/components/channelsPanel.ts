@@ -258,9 +258,12 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelHere = (project: string): string | undefined =>
   hasChannels(project) ? (known(project) ?? ONLY_GENERAL).channels.find((c) => c.id === currentChannel(project))?.name : undefined;
 
+/** What a channel gone before this launch is called: its name isn't kept. */
+const NAMELESS = "that channel";
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
-  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
+  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? NAMELESS;
 
 /** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
  *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
@@ -283,12 +286,12 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
 }
 
 /** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
- *  channel or opened from the history: no channel has this id. */
+ *  channel or the history did: no channel has this id. */
 export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
  *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
-let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+let unplaced: { attached(project: string): boolean; place(project: string, channel: string): void } = { attached: () => false, place: () => {} };
 export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
@@ -333,7 +336,7 @@ export function whereLine(project: string, was: { channel: string; gone: boolean
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
-    ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
+    ? `${name === NAMELESS ? "That channel" : name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
   const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
@@ -472,8 +475,8 @@ export function choose(project: string, channel: string, words = project) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   chosen.set(project, channel);
-  if (written.has(words)) written.set(words, [channel]);
-  if (words === project) unplaced.place(project);
+  if (written.has(words) || (words === project && unplaced.attached(project))) written.set(words, [channel]);
+  if (words === project) unplaced.place(project, channel);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
@@ -737,7 +740,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
@@ -746,6 +749,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
     movedLine(p.id),
   );
+  nav.addEventListener("wheel", turnSideways, { passive: false });
+  return nav;
+}
+
+/** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
+ *  turns up and down moves it along. At either end the wheel is left alone. */
+export function turnSideways(e: WheelEvent) {
+  const list = e.currentTarget as HTMLElement;
+  if (e.deltaX || !e.deltaY || e.ctrlKey || list.scrollWidth <= list.clientWidth || list.scrollHeight > list.clientHeight + 1) return;
+  const from = list.scrollLeft;
+  list.scrollLeft += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  if (list.scrollLeft !== from) e.preventDefault();
 }
 
 /** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel

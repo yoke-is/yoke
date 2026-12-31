@@ -111,8 +111,10 @@ describe("a thread's name", () => {
 
   it("is one plain line, cut after a whole word when it is long", () => {
     expect(name(sent("a", 1), named("a", 2, mark("  **Card**   `payments`\u202e ")))).toBe("Card payments");
-    expect(name(sent("a", 1), named("a", 2, mark("Why the checkout page crashes for people who pay with an old card")))).toBe("Why the checkout page crashes for people who pay with an…");
-    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(80))))]).toHaveLength(60);
+    const sentence = "The checkout page crashes for people who pay with an old card, and the fix goes out today";
+    expect(name(sent("a", 1), named("a", 2, mark(sentence)))).toBe(sentence);
+    expect(name(sent("a", 1), named("a", 2, mark(`${sentence} once the last two tests on the payment form have passed`)))).toBe(`${sentence} once the last two tests on the payment form have…`);
+    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(200))))]).toHaveLength(140);
   });
 
   it("is the first words of the first message until there is one", () => {
