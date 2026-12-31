@@ -235,15 +235,21 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
         fs::write(m.bin.join("held"), "").unwrap();
         let mut other = Client::connected(&m.n);
         let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
+        let again = said.clone();
         // one-shot: a test's message, joined below.
         let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
         file_when_written(&m.bin.join("checking"));
         // Another message finds it already being woken.
         assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
+        // The same one sent again waits for the one answer.
+        let mut resent = Client::connected(&m.n);
+        resent.send(&Message::request("m1", "agent.message", again));
         m.c.ask("s1", method, params.clone());
         fs::remove_file(m.bin.join("held")).unwrap();
         let r = body(&woken.join().unwrap());
         assert_eq!(r["error"], why, "{method} {params}: {r}");
+        let r = resent.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
+        assert_eq!(body(&r)["error"], why, "{method} {params}: {r:?}");
         assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
         assert_eq!(m.list()[0]["id"], "a1");
     }
@@ -442,46 +448,10 @@ fn yolo_from_each_kind_of_request_asks_nobody() {
     assert_eq!(ran.iter().filter(|l| bypassed(l)).count(), 4, "{ran:?}");
 }
 
-/// An agent `a1` that ended, whose runtime's next sign-in check waits while `held` is there.
-fn ended_then_held() -> Mac {
-    let m = ended();
-    fs::write(m.bin.join("held"), "").unwrap();
-    m
-}
-
-#[test]
-fn a_stop_while_a_message_wakes_an_agent_wins() {
-    use super::super::{ALL_STOPPED, CANCELLED};
-    for (method, params, why) in [
-        ("agent.stop", json!({"agent": "a1"}), CANCELLED),
-        ("agent.stop", json!({"agent": "m1"}), CANCELLED),
-        ("stop", json!({"agents_only": true}), ALL_STOPPED),
-    ] {
-        let mut m = ended_then_held();
-        let mut other = Client::connected(&m.n);
-        let said = json!({"agent": "a1", "text": "more", "autonomy": "teammate"});
-        other.send(&Message::request("m1", "agent.message", said.clone()));
-        wait_for("the runtime's check", &|| m.bin.join("checking").exists());
-        assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
-        // The same one sent again waits for the one answer.
-        let mut again = Client::connected(&m.n);
-        again.send(&Message::request("m1", "agent.message", said));
-
-        let r = body(&m.c.ask("s1", method, params.clone()));
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        fs::remove_file(m.bin.join("held")).unwrap();
-        for c in [&mut other, &mut again] {
-            let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
-            assert_eq!(body(&r)["error"], why, "{method} {params}: {r:?}");
-        }
-        assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
-        assert_eq!(m.list()[0]["id"], "a1");
-    }
-}
-
 #[test]
 fn a_folder_swapped_while_a_message_wakes_an_agent_wakes_nothing_there() {
-    let mut m = ended_then_held();
+    let mut m = ended();
+    fs::write(m.bin.join("held"), "").unwrap();
     let elsewhere = m.work.with_file_name("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     let said = json!({"agent": "a1", "text": "more", "autonomy": "teammate"});

@@ -76,7 +76,7 @@ impl Drop for Node {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for dir in ["work", "codex-work"] {
+        for dir in ["work", "codex-work", "yolo", "raise"] {
             for f in fs::read_dir(self.home.path().join(dir))
                 .into_iter()
                 .flatten()
@@ -323,6 +323,12 @@ fn a_yolo_start_asks_nobody_and_a_raise_is_refused_and_opens_no_window() {
     );
     assert_eq!(r["state"], "failed", "{r}");
     assert_eq!(r["error"], REFUSED, "{r}");
+    // The stand-ins work until they are stopped.
+    for (stop, agent) in [("s3", "e2e-3"), ("s5", "e2e-5")] {
+        let r =
+            n.answer(serde_json::json!({"request": stop, "method": "agent.stop", "agent": agent}));
+        assert_eq!(r["result"], "cancelled", "{r}");
+    }
     let r = n.answer(serde_json::json!({"request": "e2e-4", "method": "node.status"}));
     assert_eq!(r["development"], true, "a released app replaces it: {r}");
 }
