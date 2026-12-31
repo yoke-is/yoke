@@ -37,7 +37,7 @@ refused if it is empty or has a control character.
 | Type a line (live view's box) | `agent_type` → `agents::type_line` | **Runs.** `kitchen type` one line (no line breaks, length-capped), then `kitchen press Enter`. Both only while the expected text is on screen (`--expect`). No retry, so a line is never typed twice. |
 | Press Enter (after a typed line's Enter failed) | `agent_press` → `agents::press_enter` | **Runs.** Presses Enter only while the typed line's tail is on screen. |
 | Answer a numbered prompt (Mac, or the phone's `answer`) | `agent_answer` → `agents::answer_prompt`; `control.rs` for the phone | **Runs.** Reads the screen again, presses the option's number only if the same prompt is still up and its anchor line is on screen. The person's click is the confirmation. |
-| Send a chat message | `chat_send` → `kitchen ticket` on the host (an invited person's goes to the host through the room) | Not a terminal write from Yoke: the swarm runtime queues a ticket and delivers it. |
+| Send a chat message | `chat_send` → `kitchen ticket` on the Owner’s Mac (an invited person's goes to the Owner through the room) | Not a terminal write from Yoke: the swarm runtime queues a ticket and delivers it. |
 
 The phone can't type or press keys of its own (`control.rs` refuses `type` and `press`), and people
 invited to a room can't send `agent_type` either.
