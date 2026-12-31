@@ -80,8 +80,14 @@ function pastCodes(text: string): Span[] {
     for (const [a, b] of spans(left)) hits.push([starts[went[a]], ends[went[b - 1]]]);
   };
   without(0, coded.length);
-  for (let i = coded.indexOf(READ_AS); i >= 0; i = coded.indexOf(READ_AS, i + 1)) {
-    if (!/[A-Za-z0-9_]/.test(coded[i - 1] ?? "") || coded[i + 1] === READ_AS) continue;
+  // The last character that isn't a code: several can stand in a row.
+  let before = "";
+  for (let i = 0; i < coded.length; i++) {
+    if (coded[i] !== READ_AS) {
+      before = coded[i];
+      continue;
+    }
+    if (!/[A-Za-z0-9_]/.test(before) || coded[i + 1] === READ_AS) continue;
     let to = i + 1;
     for (let n = 0; to < coded.length && coded[to] !== "\n" && (coded[to] !== READ_AS || ++n <= CODES_READ); to++);
     without(i + 1, to);
