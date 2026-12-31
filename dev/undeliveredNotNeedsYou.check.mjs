@@ -33,9 +33,10 @@ try {
     assert.match(await page.locator('main.chat .agent-needs-you .agent-chat-direction').innerText(), /^AP\s*→\s*you$/);
     await page.locator('main.chat button.agent-needs-card').click();
     const card = page.locator('.inbox-card');
-    await card.waitFor();
+    // The pull request it names is a pill, whose state arrives after the card opens.
+    await card.locator('.pr-pill[data-state="open"]').waitFor();
     const text = await card.innerText();
-    assert.match(text, /Shall I merge PR #955 now\?/);
+    assert.match(text, /Shall I merge\s+PR #955\s+· open\s+now\?/);
     assert.match(text, /merge it; every Mac already runs a client that reads both/);
     for (const name of ['Approve', 'Discuss']) assert.equal(await card.getByRole('button', { name, exact: true }).count(), 1, name);
     await page.screenshot({ path: `${out}/undelivered-card-${tag}.png` });

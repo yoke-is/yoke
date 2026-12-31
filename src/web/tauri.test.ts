@@ -61,7 +61,7 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
-it('joins and leaves a public channel in the browser through the host’s sealed answer, but not for a Viewer', async () => {
+it('joins and leaves a public channel in the browser through the host’s sealed answer', async () => {
   const f = await rosterBridge('collaborator', true);
   const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
   let seq = 1;
@@ -87,7 +87,9 @@ it('joins and leaves a public channel in the browser through the host’s sealed
     expect(asked).toEqual([{ do: 'join_channel', channel: 'c-eng' }, { do: 'leave_channel', channel: 'c-eng' }]);
     f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
     await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'viewer' }));
-    await expect(change(true)).rejects.toThrow('A Viewer can read');
+    // The relay refuses a Viewer's `send`: theirs goes as a Library ask does (library.test.ts).
+    void change(true).catch(() => {});
+    await new Promise(r => setTimeout(r, 20));
     expect(asked).toHaveLength(2);
     f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
     await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'collaborator' }));
@@ -585,9 +587,10 @@ it('closes a background recovery socket once hello completes its membership, kee
 
 describe('projects on the server', () => {
   const garden = { project: 'g'.repeat(32), name: 'Garden', role: 'viewer', host: 'Hana' };
-  async function serverBridge(channel?: BroadcastChannel) {
+  /** `shared` is another tab's store: tabs of one browser have one between them. */
+  async function serverBridge(channel?: BroadcastChannel, shared?: BrowserStore) {
     let person = 'A';
-    const store = await BrowserStore.open(new IDBFactory());
+    const store = shared ?? await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
     const net = { token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, left: async (): Promise<void> => {}, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
@@ -753,6 +756,85 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
+  describe('left in another tab', () => {
+    const shed = { ...garden, project: 's'.repeat(32), name: 'Shed' };
+    const both = async () => ({ projects: [garden, shed].map(p => ({ ...p, admitted: true })), invites: [] });
+    /** Two tabs of one browser; the first has Garden open. */
+    async function tabs() {
+      const name = crypto.randomUUID(), told = vi.fn();
+      const first = await serverBridge(new BroadcastChannel(name)), second = await serverBridge(new BroadcastChannel(name));
+      first.net.list = second.net.list = both;
+      await first.bridge.invoke('guest_open', { room: garden.project });
+      await second.bridge.listen('guest-forgotten', told);
+      return { first, second, told, end: () => { first.end(); second.end(); } };
+    }
+
+    it('is closed here too, and leaves the list', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: garden.project });
+        second.net.list = async () => ({ projects: [{ ...shed, admitted: true }], invites: [] });
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ payload: { room: garden.project } }));
+        expect(await second.bridge.invoke('guest_view', {})).toBeNull();
+        expect(await second.bridge.invoke('list_projects', {})).toMatchObject([{ id: shed.project }]);
+      } finally { end(); }
+    });
+
+    it('is forgotten here while another project stays open', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: shed.project });
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ payload: { room: garden.project } }));
+        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: shed.project });
+      } finally { end(); }
+    });
+
+    it('is left for this tab to find out about when the person was taken out of it with it open here', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: garden.project });
+        await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+        first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+        expect(await first.bridge.invoke('guest_view', {})).toMatchObject({ revoked: true });
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await first.bridge.invoke('guest_open', { room: shed.project });
+        await first.bridge.invoke('guest_leave', { id: shed.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalled());
+        expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
+        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
+      } finally { end(); }
+    });
+
+    it('is forgotten here when the person was taken out of it, while another project is open', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: shed.project });
+        await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+        first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ payload: { room: garden.project } }));
+        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: shed.project });
+      } finally { end(); }
+    });
+
+    it('is not taken from a tab where someone else is signed in', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        second.as('B');
+        await second.bridge.invoke('guest_open', { room: garden.project });
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        // The same person's leave, heard after it, shows the first was read and passed over.
+        first.as('B');
+        await first.bridge.invoke('guest_open', { room: shed.project });
+        await first.bridge.invoke('guest_leave', { id: shed.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalled());
+        expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
+      } finally { end(); }
+    });
+  });
+
   it("lists a project still on its creator's Mac, and says why it doesn't open yet", async () => {
     const f = await serverBridge();
     const kept = { project: 'k'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Alice', onServer: false };
@@ -809,7 +891,65 @@ describe('projects on the server', () => {
       await vi.waitFor(() => expect(forgotten).toHaveBeenCalledWith({ payload: { room: garden.project } }));
       expect(closed).toHaveBeenCalledOnce();
       expect(await other.invoke('guest_view')).toBeNull();
+      expect(forgotten).toHaveBeenCalledOnce();
     } finally { other.dispose(); f.end(); }
+  });
+
+  it('leaves another tab to find out for itself that the person was taken out, though the saved copy goes', async () => {
+    const name = crypto.randomUUID(), told = vi.fn();
+    const shed = { ...garden, project: 's'.repeat(32), name: 'Shed' };
+    const first = await movedProject(new BroadcastChannel(name)), second = await serverBridge(new BroadcastChannel(name), first.store);
+    first.net.list = second.net.list = async () => ({ projects: [garden, shed].map(p => ({ ...p, admitted: true, onServer: true })), invites: [] });
+    try {
+      await first.store.write('A', { room: shed.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', member: 'mem-s', admitted: true, projectName: 'Shed' });
+      // The saved copy is a join this other tab is still recovering in the background.
+      await first.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'invite', join_id: 'j1' });
+      await second.bridge.recoverPending();
+      await second.bridge.invoke('list_projects', {});
+      expect(await second.bridge.invoke('guest_open', { room: garden.project })).toMatchObject({ server: expect.anything() });
+      await second.bridge.listen('guest-forgotten', told);
+      await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+      first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+      await first.bridge.invoke('guest_leave', { id: garden.project });
+      // Leaving Shed sends the same two messages, so hearing both shows Garden's were read and passed over.
+      await first.bridge.invoke('list_projects', {});
+      await first.bridge.invoke('guest_open', { room: shed.project });
+      await first.bridge.invoke('guest_leave', { id: shed.project });
+      expect(await kept(first)).toEqual([]);
+      await vi.waitFor(() => expect(told).toHaveBeenCalledTimes(2));
+      // Nothing is left for this command to find missing either.
+      expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
+      expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }], [{ payload: { room: shed.project } }]]);
+      // A copy left from its own view, with nobody taken out, is still told here.
+      const channel = new BroadcastChannel(name);
+      channel.postMessage({ room: garden.project, join_id: 'j1' });
+      await vi.waitFor(() => expect(told).toHaveBeenLastCalledWith({ payload: { room: garden.project } }));
+      channel.close();
+    } finally { second.end(); first.end(); }
+  });
+
+  it("doesn't tell another tab to forget a project joined again while the server answered", async () => {
+    const name = crypto.randomUUID(), told = vi.fn();
+    const shed = { ...garden, project: 's'.repeat(32), name: 'Shed' };
+    const first = await serverBridge(new BroadcastChannel(name)), second = await serverBridge(new BroadcastChannel(name), first.store);
+    first.net.list = second.net.list = async () => ({ projects: [garden, shed].map(p => ({ ...p, admitted: true, onServer: true })), invites: [] });
+    try {
+      await first.bridge.invoke('guest_open', { room: garden.project });
+      await second.bridge.invoke('guest_open', { room: garden.project });
+      await second.bridge.listen('guest-forgotten', told);
+      first.net.left = async () => {
+        first.net.left = async () => {};
+        const { record } = await first.store.stageJoin('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'a new invite' });
+        await first.store.commitJoin('A', record, { member: 'mem-a', name: 'Alice', access: 'viewer', admitted: true });
+      };
+      await first.bridge.invoke('guest_leave', { id: garden.project });
+      // Leaving Shed is told, so hearing it shows nothing was said of Garden.
+      await first.bridge.invoke('guest_open', { room: shed.project });
+      await first.bridge.invoke('guest_leave', { id: shed.project });
+      await vi.waitFor(() => expect(told).toHaveBeenCalled());
+      expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
+      expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project });
+    } finally { second.end(); first.end(); }
   });
 
   it.each(['its sign-in token', "the server's answer"])('a leave still waiting for %s spares a join another tab makes meanwhile', async (wait) => {

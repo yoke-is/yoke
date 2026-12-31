@@ -9,7 +9,7 @@ const words = (s: string) => ({ kind: "p", inline: [{ kind: "text", text: s }] }
 
 describe("quotes in a message", () => {
   it("read one > line as a quote, with the words above and below it as the person's own", () => {
-    // As DROdio wrote one: no blank lines around the quote.
+    // As a person wrote one: no blank lines around the quote.
     expect(parseMarkdown("Hello world.\n> I can't approve held messages for you.\nAssuming this is fixed.")).toEqual([
       words("Hello world."),
       { kind: "quote", blocks: [words("I can't approve held messages for you.")] },
