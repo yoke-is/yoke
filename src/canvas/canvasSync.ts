@@ -54,6 +54,8 @@ export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
 export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the project don't see it. A smaller image will go.";
+/** The same to a guest, whose window is all that holds it. */
+export const TOO_BIG_GUEST = `${TOO_BIG} The one you added will be gone when you reopen Yoke.`;
 /** A change past SHARED_MAX. */
 export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
@@ -463,7 +465,7 @@ export class CanvasRoom {
   open(doc: string): Promise<SharedCanvas> {
     const known = this.docs.get(doc);
     if (known) return known.ready;
-    const canvas = new SharedCanvas(() => this.problem(TOO_BIG));
+    const canvas = new SharedCanvas(() => this.problem(this.role === "guest" ? TOO_BIG_GUEST : TOO_BIG));
     const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0, writing: 0, saved: 0 };
     this.docs.set(doc, entry);
     if (this.role === "host") {

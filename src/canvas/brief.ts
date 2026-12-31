@@ -45,15 +45,17 @@ export function hasDrawing(sceneText: string): boolean {
   }
 }
 
-/** The scene's file text as agents get it, without images never placed. Refuses one with an image whose
- *  data isn't in it: agents would get a drawing with a hole in it. */
+/** The scene's file text as agents get it, without images never placed, and with the data of only the
+ *  images on it. Refuses one with an image whose data isn't in it: agents would get a drawing with a
+ *  hole in it. */
 export function forAgents(sceneText: string): string {
   const scene = JSON.parse(sceneText) as Scene;
-  const { files = {} } = scene;
+  const files = scene.files ?? {};
   const elements = (scene.elements ?? []).filter((e) => !unplaced(e));
-  if (elements.some((e) => e?.type === "image" && !e.isDeleted && !files[e.fileId ?? ""]))
+  const shown = elements.filter((e) => e?.type === "image" && !e.isDeleted).map((e) => e.fileId ?? "");
+  if (shown.some((id) => !files[id]))
     throw { kind: "image", message: "an image on the canvas hasn't come through. Images over 1 MB aren't shared live. Delete it or use a smaller one, then send it again" };
-  return JSON.stringify({ ...scene, elements });
+  return JSON.stringify({ ...scene, elements, files: scene.files && Object.fromEntries(shown.map((id) => [id, files[id]])) });
 }
 
 /** The scene's file text as markdown, or null when it isn't a scene. */

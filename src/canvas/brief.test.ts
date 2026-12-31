@@ -80,6 +80,13 @@ describe("a canvas's brief for agents", () => {
     for (const seen of [image(0, 5), image(5, 0)]) expect(() => forAgents(JSON.stringify({ elements: [seen] }))).toThrow(expect.objectContaining({ kind: "image" }));
   });
 
+  it("gives agents the data of the images on the canvas only, not of one never placed or deleted", () => {
+    const image = (id: string, fileId: string, size: number, isDeleted = false) => ({ id, type: "image", fileId, width: size, height: size, isDeleted });
+    const files = Object.fromEntries(["on", "picked", "deleted", "both"].map((id) => [id, { id, dataURL: `data:${id}` }]));
+    const elements = [image("a", "on", 5), image("b", "picked", 0), image("c", "deleted", 5, true), image("d", "both", 0), image("e", "both", 5)];
+    expect(JSON.parse(forAgents(JSON.stringify({ elements, files }))).files).toEqual({ on: files.on, both: files.both });
+  });
+
   it("says when there are no words to give, and refuses what isn't a scene", () => {
     const shapes = JSON.stringify({ elements: [{ id: "r", type: "rectangle" }] });
     expect(canvasBrief(shapes, "b", "c")).toContain("The canvas has no text, arrows or images: see canvas.png.");

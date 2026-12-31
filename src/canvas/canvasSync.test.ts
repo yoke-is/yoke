@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, NotOnTask, REOPEN_MAX_MS, SYNCING_MS, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, NotOnTask, REOPEN_MAX_MS, SYNCING_MS, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, TOO_BIG_GUEST, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -438,7 +438,7 @@ describe("live canvas", () => {
     expect([...to.elements.values()].map((e) => [e.fileId, to.files.has(e.id)])).toEqual([["big", false], ["small", true]]);
     from.edit([...shapes, el("after", 1)], files);
     await settle();
-    expect(r.problems).toEqual([TOO_BIG]);
+    expect(r.problems).toEqual([who === "guest" ? TOO_BIG_GUEST : TOO_BIG]);
     expect([[...to.elements.keys()].sort(), Object.keys(to.scene().files)]).toEqual([["after", "big", "small"], ["small"]]);
     expect(Object.keys(from.scene().files).sort()).toEqual(["big", "small"]);
   });
