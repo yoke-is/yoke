@@ -6,7 +6,7 @@ import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenA
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
-import { firstLine, REF_LINE } from "../attention";
+import { firstLine, isPictureLine, NEEDS_ANSWER, REF_LINE } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
@@ -33,7 +33,7 @@ import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
-import { heldWords } from "./heldWords";
+import { heldWords, messagePictures } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
 import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
@@ -458,7 +458,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, project.name),
         h("span", { class: "inbox-who" }, who),
-        h("span", { class: "inbox-request-text" }, ask.text),
+        h("span", { class: "inbox-request-text" }, ...heldWords(ask.text, project.id, `inbox ${ask.id}`)),
         h("span", { class: "inbox-request-actions" }, ...actions),
         why ? h("p", { class: "room-note", role: "alert" }, why) : null,
       );
@@ -758,7 +758,7 @@ function ago(at: number, now: number): string {
 /** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
  *  line is only the greeting ("@Dan" and the question below it), the next line. */
 export function inboxLine(text: string, names: readonly string[], max = 160): string {
-  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").filter((l) => !isPictureLine(l)).map((l) => firstLine(l, max)).filter(Boolean);
   const greeting = (l: string) => names.some((n) => {
     const name = n.trim().replace(/^@/, "").toLowerCase();
     return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;
@@ -787,7 +787,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         priorityIcon(p),
         h("span", { class: "inbox-project" }, i.projectName),
         h("span", { class: "inbox-who" }, i.who),
-        h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
+        h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)]) || (answer ? NEEDS_ANSWER : "")),
         i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => {
@@ -798,7 +798,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
-      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
+      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row, messagePictures(i.text, i.project, `inbox ${i.project} ${i.key}`));
     }));
   const attrs = { class: "inbox-section", "aria-label": title };
   return title === NEEDS_YOU_TITLE ? needsDisclosure("inbox", title, attrs, heading, list) : h("section", attrs, heading, list);
