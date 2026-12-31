@@ -3436,6 +3436,11 @@ impl HostRoom {
         (!theirs).then_some(Shut::WrittenPrivate)
     }
 
+    /// Whether a message sent in `channel` waits here for the host's Admit or Approve.
+    pub fn waits_in(&self, channel: &str) -> bool {
+        (self.room.held.iter()).any(|h| h.channel.as_deref() == Some(channel))
+    }
+
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
     /// to send it under. None in General.
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
@@ -4016,9 +4021,10 @@ impl HostRoom {
                 return refused(THREAD_UNSAVED);
             }
         };
-        let since = self.room.shared_from.unwrap_or(self.room.shown);
+        let shown = &events[..self.room.shown.min(events.len())];
+        let since = self.room.shared_from.unwrap_or(shown.len());
         let asked = BTreeMap::from([(message.to_string(), String::new())]);
-        let sent = sent_threads(&events[since.min(events.len())..], &asked);
+        let sent = sent_threads(&shown[since.min(shown.len())..], &asked);
         if hidden.contains(message) || !sent.contains(message) {
             return refused(THREAD_GONE);
         }
@@ -4035,8 +4041,9 @@ impl HostRoom {
                     return refused(THREAD_UNSAVED);
                 }
             };
-        // As the next round would hand it out, sooner; lines to go again wait for that round.
-        let frames = self.share_thread(&events, Some(&BTreeSet::new()));
+        // As the next round would hand it out, sooner. Every line still to go waits for that round,
+        // which first makes its pictures small enough to send (`Gathered::shrink`).
+        let frames = self.share_thread(shown, Some(&BTreeSet::new()));
         self.persist();
         (frames, done)
     }

@@ -32,7 +32,7 @@ pub(crate) mod agent_limits {
     };
 }
 mod agent_control;
-mod channel_post;
+pub(crate) mod channel_post;
 mod deliver;
 #[cfg(test)]
 pub(crate) use deliver::shown;
@@ -6699,6 +6699,36 @@ exit 5
             channel_post::signed(Some("birch"), "Hi."),
             "**birch:**\n\nHi."
         );
+    }
+
+    #[test]
+    fn an_agents_question_in_a_channel_is_listed_as_its_own_until_that_agent_resolves_it() {
+        let (rig, mut p, outbox, t) = channel_rig();
+        rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
+        p.chief = "AD".into();
+        let post = |from: &str, text: &str| {
+            let ask = serde_json::json!({"from": from, "channel": "product", "text": text});
+            fs::write(outbox.join("q.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let open = crate::hands::open_questions(&t.load(&p.id).unwrap());
+            serde_json::to_value(open).unwrap()
+        };
+        post("AD", "<!-- yoke:needs-answer -->\nShip it?");
+        post("sous", "<!-- yoke:needs-answer -->\nMerge it?");
+        let open = post("birch", "<!-- yoke:needs-answer -->\nWhich key?");
+        let from = [0, 1, 2].map(|n| open[n]["from"].as_str());
+        assert_eq!(from, [None, None, Some("birch")], "{open}");
+        let id = open[2]["id"].as_str().unwrap();
+        let left = post(
+            "birch",
+            &format!("<!-- yoke:resolved msg-{id} -->\nSorted."),
+        );
+        assert_eq!(left, serde_json::json!([open[0], open[1]]));
+        // Only posts are signed: a reply is the Concierge's, however it starts.
+        let reply = serde_json::json!({"type": "reply", "id": "H", "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": "<!-- yoke:needs-answer -->\n**Now:**\n\nShip it?"});
+        let replied = [sent("H", 1), serde_json::from_value(reply).unwrap()];
+        assert_eq!(crate::hands::open_questions(&replied)[0].from, None);
     }
 
     #[test]

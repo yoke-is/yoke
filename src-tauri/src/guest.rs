@@ -14646,6 +14646,9 @@ pub(crate) mod tests {
             bot("B1", "note"),
         ];
         let mut seq = 0;
+        for f in delivered_to(h.broadcast(&sous.events.borrow()), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
         let mut rename =
             |h: &mut HostRoom, g: &mut GuestRoom, role, at: &str, name: &str, was: &str| {
                 let relay = people(role, Collaborator);
@@ -14786,6 +14789,49 @@ pub(crate) mod tests {
         };
         let only = "Only an Admin or Collaborator can rename a thread.";
         assert_eq!(g.ask(ask), Err(only.into()));
+    }
+
+    #[test]
+    fn a_rename_leaves_a_line_the_room_wasnt_sent_to_the_next_round() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        g.hello(
+            true,
+            Some("host-me"),
+            Some(crate::room::RoomRole::Collaborator),
+        );
+        let sous = FakeSous::default();
+        *sous.events.borrow_mut() = vec![said("M1", "It crashes")];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&sous.events.borrow()), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        // The next round makes its pictures small enough to send, which a rename doesn't wait for.
+        sous.events.borrow_mut().push(said("late", "A big picture"));
+        let ask = OwnerAsk::NameThread {
+            message: "M1".into(),
+            name: "Checkout crash".into(),
+            was: String::new(),
+        };
+        let id = g.ask(ask).unwrap();
+        let out = (g.outgoing(&HashSet::new()).into_iter())
+            .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+            .map(|(_, f)| f)
+            .collect();
+        for f in relayed(out, "m1", &mut 0) {
+            for back in delivered_to(h.on_frame(f, &sous, &sam()), "m1", &mut seq) {
+                g.on_frame(back, Instant::now());
+            }
+        }
+        let named = Answer::ThreadNamed { before: None };
+        assert_eq!(g.answer(&id), Some(Ok(named)));
+        let shown = g.view(Instant::now()).channels.unwrap().view.threads;
+        assert_eq!(shown["M1"], "Checkout crash");
+        assert_eq!(texts(&g), ["It crashes"]);
+        for f in delivered_to(h.broadcast(&sous.events.borrow()), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["It crashes", "A big picture"]);
     }
 
     #[test]

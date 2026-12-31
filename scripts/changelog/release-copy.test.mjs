@@ -36,6 +36,11 @@ describe('release copy',()=>{
    expect(upgradeNotice(readFileSync(new URL('../../docs/releases/'+file,import.meta.url),'utf8'))).toBe(false);
   }
  });
+ it("has no word the website's copy of the notes can't have",()=>{
+  // yoke-website's test/swarm-copy.test.mjs refuses it. These went out before this check did.
+  const sent=['v0.1.30.md','v0.1.51.md','v0.1.54.md'], folder=new URL('../../docs/releases/',import.meta.url);
+  expect(readdirSync(folder).filter(file=>file.endsWith('.md')&&!sent.includes(file)&&/\bkitchens?\b/i.test(readFileSync(new URL(file,folder),'utf8'))),'say "the software that runs your agents"').toEqual([]);
+ });
  it('refuses bad local release notes before building or reading credentials',()=>{
   const root=mkdtempSync(join(tmpdir(),'yoke-local-copy-'));
   try{
