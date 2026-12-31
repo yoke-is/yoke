@@ -155,7 +155,7 @@ class Sketch {
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
       h("header", {}, h("span", { class: "sketch-title" }, h("strong", {}, "Sketch a change"), this.place), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.problem, this.host,
-      h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach, this.io.dm ? this.byDm : null)), this.picker.el, this.history, this.io.past ? button("View all past sketches", () => { if (this.busy || this.discarding) return; this.keep(); this.io.past?.(); }, "btn sketch-past") : null);
+      h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.io.past ? button("View all past sketches", () => { if (this.busy || this.discarding) return; this.keep(); this.io.past?.(); }, "btn sketch-past") : null, h("span", { class: "sketch-actions" }, this.snapshot, this.attach, this.io.dm ? this.byDm : null)), this.picker.el, this.history);
     this.byDm.setAttribute("aria-expanded", "false");
     this.history.hidden = true;
     this.root.append(this.removed);

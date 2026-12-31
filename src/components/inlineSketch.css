@@ -57,4 +57,7 @@ body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: calc(var(--sketc
    them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */
 .inline-sketch-editor { isolation: isolate; }
 
-.sketch-past { justify-self: start; align-self: flex-start; margin-top: 8px; }
+/* In the footer, so the canvas keeps its height. Above the message box there is no room for it: it would
+   put the send buttons on a row of their own. */
+.sketch-past { margin-left: auto; }
+.inline-sketch:not(.expanded) .sketch-past { display: none; }
