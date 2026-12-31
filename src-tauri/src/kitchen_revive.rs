@@ -693,9 +693,11 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
             "Starting this project's agents again after they crashed. Stop suspends them.",
         );
         let started = agents_start::start(&b, &stop, &project);
-        // Up, though it can't take work yet: a status reads how it stands, and its work is still owed.
-        let held = matches!(&started, Started::Refused { code, .. }
-            if matches!(code.as_str(), "lead_not_ready" | "lead_blocked" | "lead_paused"));
+        // Its Concierge is up but can't take work yet, or hasn't checked in: a status reads how it
+        // stands, and its work is still owed.
+        let refused = |codes: &[&str]| matches!(&started, Started::Refused { code, .. } if codes.contains(&code.as_str()));
+        let unconfirmed = refused(&["lead_not_ready"]);
+        let held = unconfirmed || refused(&["lead_blocked", "lead_paused"]);
         log(
             &dir,
             &project,
@@ -703,6 +705,7 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
                 Started::Up { .. } => "The agents are back after a crash. Stop suspends them.",
                 Started::Busy { .. } => "The agents were already being started after a crash.",
                 Started::Stopped => "Everything was stopped, so the crashed agents stay down.",
+                _ if unconfirmed => "Couldn't confirm that the crashed agents came back.",
                 Started::Unknown { .. } => "Couldn't confirm that the crashed agents came back.",
                 _ if held => "The agents are back after a crash, but the Concierge can't take work yet. Stop suspends them.",
                 _ => "The agents couldn't be started again after a crash.",
@@ -2649,13 +2652,15 @@ exit $rc
             f.crash();
             assert!(matches!(read(&f, &k), Err(Down::Starting)));
             let project = f.b.store().load_projects().unwrap().unwrap()[0].id.clone();
+            // One that never checked in may not be back.
+            let says = if held == "unready" {
+                "Couldn't confirm that the crashed agents came back."
+            } else {
+                "The agents are back after a crash, but the Concierge can't take work yet. Stop suspends them."
+            };
             until("the start is over", || {
                 let log = crate::audit::read(f.b.store().dir(), &project).unwrap();
-                log.entries.iter().any(|e| {
-                    e.action.starts_with(
-                        "The agents are back after a crash, but the Concierge can't take work yet.",
-                    )
-                })
+                log.entries.iter().any(|e| e.action == says)
             });
             if held == "unready" {
                 assert!(matches!(read(&f, &k), Err(Down::Starting)));
