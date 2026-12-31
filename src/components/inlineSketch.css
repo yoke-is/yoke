@@ -60,4 +60,6 @@ body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: calc(var(--sketc
 /* In the footer, so the canvas keeps its height. Above the message box there is no room for it: it would
    put the send buttons on a row of their own. */
 .sketch-past { margin-left: auto; }
+/* A long status wraps its own words before it pushes the buttons onto a second row. */
+.inline-sketch.expanded > footer > [role="status"] { flex: 1 1 200px; min-width: 0; }
 .inline-sketch:not(.expanded) .sketch-past { display: none; }
