@@ -11384,6 +11384,12 @@ pub fn run() {
             }
         })
     };
+    // Agents that crash start again while the window is hidden too, when it reads no status.
+    let restart_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let hosting = move || g.mode() == guest::Mode::Host;
+        move || kitchen_revive::watch(&b, &s, kitchen_revive::LOOK_EVERY, hosting)
+    };
     // The host's iMessages into the thread and to the Concierge, once each, while turned on.
     let imessage_watch = {
         let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
@@ -11869,6 +11875,8 @@ pub fn run() {
                 Err(e) => applog::write(&format!("Clearing finished build output: {e}")),
             }
             build_cleanup_watch.start();
+            // Not governed by Stop, on purpose: see `watch`.
+            restart_watch();
             let review = Arc::clone(&knightwatch_runner);
             stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
@@ -16250,6 +16258,7 @@ mod tests {
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/build_cleanup_watch host_work_paused",
+        "lib.rs run/restart_watch == Host",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
         "lib.rs run/knightwatch_loop host_work_paused",
