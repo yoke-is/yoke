@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
 import fallback from "../../test-fixtures/hands-review-fallback.json";
+import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), closed: new Map(), sending: new Map(), note: new Map() }));
