@@ -60,6 +60,8 @@ fn bridge(link: &str) -> String {
     .to_string()
 }
 
+type Meanwhile = Box<dyn Fn(&Mac)>;
+
 /// A Mac with made-up conversations, one project, and GitHub's answer for it.
 struct Mac {
     dir: tempfile::TempDir,
@@ -76,7 +78,7 @@ struct Mac {
     macs: RefCell<Vec<&'static str>>,
     ticked: AtomicBool,
     /// What happens while another Mac looks, before its answer.
-    meanwhile: RefCell<Box<dyn Fn(&Mac)>>,
+    meanwhile: RefCell<Meanwhile>,
     /// Those that don't answer, and those whose connection is lost before the end.
     asleep: RefCell<Vec<&'static str>>,
     lost: Cell<bool>,
@@ -1306,7 +1308,8 @@ fn an_answer_that_isnt_about_the_commits_asked_for_is_none() {
         elsewhere::answer(&serde_json::to_string(&found).unwrap(), &asks).is_some()
     };
     assert!(answers(good()));
-    let bad: [(&str, fn(&mut Vec<Line>)); 11] = [
+    type Change = fn(&mut Vec<Line>);
+    let bad: [(&str, Change); 11] = [
         ("one is left out", |l| drop(l.pop())),
         ("another order", |l| l.swap(0, 1)),
         ("another commit", |l| l[0].commit = sha(3)),

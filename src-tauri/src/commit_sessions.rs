@@ -289,7 +289,7 @@ pub struct World<'a> {
     #[allow(clippy::type_complexity)]
     pub pulls: &'a dyn Fn(&str, u64, Option<u64>) -> Result<(Vec<PullCommits>, bool), String>,
     /// The agents of a project on a Mac: none for this one.
-    pub agents: &'a dyn Fn(&Project, Option<&str>) -> Result<Agents, NoAgents>,
+    pub agents: AgentsOn<'a>,
     /// Whether the switch is on and nothing is stopped.
     pub go: &'a (dyn Fn() -> bool + Sync),
     /// The other Macs with agents of a project.
@@ -302,6 +302,8 @@ pub struct World<'a> {
     pub has: &'a dyn Fn(&str) -> bool,
     pub now: u64,
 }
+
+type AgentsOn<'a> = &'a dyn Fn(&Project, Option<&str>) -> Result<Agents, NoAgents>;
 
 type There<'a> =
     &'a dyn Fn(&str, &[Ask], &(dyn Fn() -> bool + Sync)) -> Result<Option<Found>, String>;
