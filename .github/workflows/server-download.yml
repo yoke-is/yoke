@@ -5,9 +5,8 @@ name: Server download
 # docs/self-hosting.md says how to fetch and check them.
 #
 # This is a workflow of its own, not a job in release.yml: a release is cut and published from a
-# person's Mac, and the run that release.yml starts on the new tag is cancelled then (AGENTS.md,
-# Releasing), so a job there would never run. A release that is already published can still take
-# assets.
+# person's Mac, and release.yml runs only when someone starts it by hand, so a job there wouldn't
+# run for a release. A release that is already published can still take assets.
 #
 # Two jobs, so no dependency code shares a job with a token that can write to the repo. `package`
 # installs relay/'s dependencies and builds the tarball with no secrets and a read-only token.
@@ -29,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The published release's tag, such as v0.1.31"
+        description: "The published release's tag, such as v1.2.3"
         required: true
 
 permissions:
@@ -87,7 +86,9 @@ jobs:
         working-directory: relay
       # package:selfhost first builds relay/redact-wasm to WebAssembly (npm run build:redact).
       - if: steps.tag.outputs.skip != 'true'
-        run: rustup target add wasm32-unknown-unknown
+        uses: ./.github/actions/rust
+        with:
+          targets: wasm32-unknown-unknown
       - name: Package and checksum it
         if: steps.tag.outputs.skip != 'true'
         working-directory: relay

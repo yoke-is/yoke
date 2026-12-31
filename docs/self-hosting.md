@@ -16,16 +16,18 @@ on your Mac. A server is for sharing a project with other people and for signing
 
 Each [release](https://github.com/yoke-is/yoke/releases) carries the server as
 `yoke-server-<version>.tar.gz`, with its SHA-256 in `yoke-server-<version>.tar.gz.sha256`. GitHub
-builds both from the release's tag a few minutes after the release is published. Download both and
-check the tarball (here for a release 0.1.31; use the version you want):
+builds both from the release's tag a few minutes after the release is published. A release whose
+page doesn't list them is older than this download: take a newer one, or build it yourself as below.
+Put the release's number, without the `v`, in the first line, then download both and check the tarball:
 
 ```sh
-curl -fLO https://github.com/yoke-is/yoke/releases/download/v0.1.31/yoke-server-0.1.31.tar.gz
-curl -fLO https://github.com/yoke-is/yoke/releases/download/v0.1.31/yoke-server-0.1.31.tar.gz.sha256
-shasum -a 256 -c yoke-server-0.1.31.tar.gz.sha256
+VERSION=1.2.3
+curl -fLO "https://github.com/yoke-is/yoke/releases/download/v$VERSION/yoke-server-$VERSION.tar.gz"
+curl -fLO "https://github.com/yoke-is/yoke/releases/download/v$VERSION/yoke-server-$VERSION.tar.gz.sha256"
+shasum -a 256 -c "yoke-server-$VERSION.tar.gz.sha256"
 ```
 
-The last line prints `yoke-server-0.1.31.tar.gz: OK`. The checksum shows that the download arrived
+The last line prints the tarball's name and `OK`. The checksum shows that the download arrived
 whole and matches what the release lists. It doesn't show who built it: both files come from the
 same release page.
 
@@ -37,7 +39,7 @@ Unpack it on the server, install its one dependency (workerd, the open-source Wo
 copy the example settings:
 
 ```sh
-tar -xzf yoke-server-0.1.31.tar.gz && cd yoke-server
+tar -xzf yoke-server-*.tar.gz && cd yoke-server
 npm install
 cp yoke-server.env.example yoke-server.env && chmod 600 yoke-server.env
 ```
