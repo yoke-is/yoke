@@ -16,7 +16,7 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import { bugReport, conciergeUp } from "../help";
-import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
@@ -32,6 +32,9 @@ const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a messag
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
+  // A paste stays open when the window goes to another project: its words are still the first one's.
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  if (paste && paste.dataset.askProject !== project) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
@@ -50,7 +53,7 @@ const CHAT_ROW = ".msg[data-msg]";
 function selectsHostOnly(origin: Element | null, text: string): boolean {
   if (origin?.closest(`[${HOST_ONLY}]`)) return true;
   const selection = window.getSelection();
-  if ([...(origin?.querySelectorAll(`[${HOST_ONLY}]`) ?? [])].some((el) => selection?.containsNode(el, true))) return true;
+  if (origin && hostOnlyParts(origin).some((el) => selection?.containsNode(el, true))) return true;
   return !origin?.closest(CHAT_ROW) && hostOnlyWords(text);
 }
 
@@ -98,10 +101,18 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
   return textUnder(runs, sel, max);
 }
 
+/** What in `root` only the host sees: what is marked so, and each pill that cites a message of theirs. Words
+ *  beside such a pill would go with its short label, not the id that keeps the message private. */
+function hostOnlyParts(root: ParentNode): Element[] {
+  const threads = [...chat.threads.values()].map(hostOnlyIds);
+  const cited = [...root.querySelectorAll<HTMLElement>("[data-cites]")].filter((pill) => threads.some((ids) => ids.has(pill.dataset.cites!)));
+  return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
+}
+
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
-  const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
+  const rows = hostOnlyParts(document).map(visibleRect);
   return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
 }
 

@@ -156,6 +156,36 @@ it.each(["project", "role", "joined room", "opener", "account"] as const)("disca
   expect(showDialog).not.toHaveBeenCalled();
 });
 
+it.each([[false, { create: true }], [true, { again: true }]] as const)("opens when a redraw replaces its button during the read (made again: %s)", async (again, opening) => {
+  const keyed = (key: string) => {
+    const control = opener();
+    control.dataset.focusKey = key;
+    return control;
+  };
+  const control = keyed("message-secret-link:project:message#0");
+  let didLoad!: (link: SecretShareLink) => void;
+  call.mockReturnValue(new Promise(resolve => { didLoad = resolve; }));
+  itemSharePublisher.open(selected, control, again);
+  control.remove();
+  keyed("message-secret-link:project:message#0");
+  didLoad(link);
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toMatchObject(opening);
+});
+
+it("discards an open when only another message's button is left after the read", async () => {
+  const control = opener();
+  control.dataset.focusKey = "message-secret-link:project:message#0";
+  let didLoad!: (link: SecretShareLink) => void;
+  call.mockReturnValue(new Promise(resolve => { didLoad = resolve; }));
+  const copied = itemSharePublisher.open(selected, control);
+  control.remove();
+  opener().dataset.focusKey = "message-secret-link:project:message#1";
+  didLoad(link);
+  await expect(copied).resolves.toBe(false);
+  expect(showDialog).not.toHaveBeenCalled();
+});
+
 it("does not publish from a joined room on a Mac that also hosts projects", () => {
   state.joined = [{ room: selected.project }];
   const control = opener();
@@ -227,6 +257,29 @@ it("opens without copying or publishing when the click has to wait for a first s
   expect(showDialog.mock.calls[0][2]).toEqual({});
   await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
+});
+
+it("makes no link again when Make again has to wait for a first sign-in", async () => {
+  auth.current = null;
+  let finishSignIn!: () => void;
+  signedIn.mockImplementationOnce((_title, then) => { finishSignIn = then; });
+  const control = opener();
+  control.dataset.focusKey = "message-secret-link:project:message#0";
+  itemSharePublisher.open(selected, control, true);
+  control.remove();
+  opener().dataset.focusKey = "message-secret-link:project:message#0";
+  auth.current = { user_id: "user_first" };
+  finishSignIn();
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+});
+
+it("makes no link again when Make again has to wait for a second sign-in", async () => {
+  call.mockRejectedValueOnce({ kind: "auth" });
+  signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
+  itemSharePublisher.open(selected, opener(), true);
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
 });
 
 it("opens a dialog after signing in again without the click's ended clipboard write", async () => {
