@@ -17600,7 +17600,12 @@ pub(crate) mod tests {
     #[test]
     fn a_reaction_someone_missed_goes_to_them_later_unless_its_message_was_deleted() {
         for (shared, deleted) in [(false, false), (false, true), (true, false), (true, true)] {
-            for target in ["message|first", "reply|first|done.md"] {
+            // The last is an answer the thread no longer has.
+            for target in [
+                "message|first",
+                "reply|first|done.md",
+                "reply|first|gone.md",
+            ] {
                 let mut t = Trio::new(&["m1", "m2"]);
                 t.placed("first");
                 t.arrives("first");
