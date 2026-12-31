@@ -342,3 +342,29 @@ it.each([["is done", true], ["fails", false]])("names what was pressed until its
   expect(teamLine(u as never)!.textContent).toContain(works ? "Prepared Uma's own swarm." : "Removed a file.");
   expect(teamLine(u as never)!.textContent).not.toContain("Undoing…");
 });
+
+it("each project's line waits for its own Undo, whatever finishes elsewhere, and can't be closed meanwhile", async () => {
+  const { teamLine } = await import("./team");
+  const two = [{ ...d, id: "v1", name: "Vera" }, { ...d, id: "v2", name: "Walt" }];
+  app.state.projects = [yoke, ...two];
+  const finish = new Map<string, () => void>();
+  app.call.mockImplementation((async (cmd: string, args: { id: string; action: string }) => {
+    if (cmd === "last_project_action") return { ...action, id: `${args.id}-a`, project: args.id, summary: `Changed ${args.id}.` };
+    if (cmd !== "undo_project_action") return null;
+    await new Promise<void>((ok) => finish.set(args.action, ok));
+    return { ...action, undone: true };
+  }) as never);
+  const buttons = (p: unknown) => [...teamLine(p as never)!.querySelectorAll("button")].map((b) => [b.textContent, b.disabled]);
+  for (const p of two) teamLine(p as never);
+  await settle();
+  for (const p of two) [...teamLine(p as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  expect(two.map(buttons)).toEqual([[["Undoing…", true], ["Done", true]], [["Undoing…", true], ["Done", true]]]);
+  finish.get("v1-a")!();
+  await settle();
+  await settle();
+  expect(two.map(buttons)).toEqual([[["Undo", false], ["Done", false]], [["Undoing…", true], ["Done", true]]]);
+  finish.get("v2-a")!();
+  await settle();
+  await settle();
+  expect(buttons(two[1])).toEqual([["Undo", false], ["Done", false]]);
+});

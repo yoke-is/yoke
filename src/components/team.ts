@@ -14,7 +14,8 @@ const done = new Map<string, ProjectAction>();
 /** The undone separation for each project that shares its previous swarm by choice. */
 const shared = new Map<string, ProjectAction>();
 const read = new Set<string>();
-let working: string | null = null;
+/** The projects with an Undo or a separation under way. */
+const working = new Set<string>();
 let problem: { id: string; message: string } | null = null;
 const RETRY_MS = 30_000;
 
@@ -52,7 +53,7 @@ export function watchActions() {
   void listen<string>("project-action", ({ payload }) => {
     // Its own Undo or move is under way, which reads the log once it ends: until then the line keeps
     // naming what was pressed.
-    if (working === payload) return;
+    if (working.has(payload)) return;
     touch(payload);
     void noteLatest(payload);
   });
@@ -72,8 +73,8 @@ async function dismiss(p: Project, a: ProjectAction) {
 }
 
 async function undo(p: Project, a: ProjectAction) {
-  if (working === p.id) return;
-  working = p.id;
+  if (working.has(p.id)) return;
+  working.add(p.id);
   problem = null;
   render();
   try {
@@ -85,15 +86,15 @@ async function undo(p: Project, a: ProjectAction) {
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
-    working = null;
+    working.delete(p.id);
     void noteLatest(p.id);
     render();
   }
 }
 
 async function separate(p: Project) {
-  if (working === p.id) return;
-  working = p.id;
+  if (working.has(p.id)) return;
+  working.add(p.id);
   problem = null;
   render();
   try {
@@ -105,7 +106,7 @@ async function separate(p: Project) {
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
-    working = null;
+    working.delete(p.id);
     void noteLatest(p.id);
     render();
   }
@@ -113,7 +114,7 @@ async function separate(p: Project) {
 
 /** Disables `b` while an Undo or a separation on `p` is under way, so a double-click sends one. */
 function busy(b: HTMLButtonElement, p: Project): HTMLButtonElement {
-  b.disabled = working === p.id;
+  b.disabled = working.has(p.id);
   return b;
 }
 
@@ -132,14 +133,14 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
-      withContext(busy(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
-      withContext(button("Done", () => void dismiss(p, a), "link"), controlContext(`Close this Undo: ${a.summary}`, p)),
+      withContext(busy(button(working.has(p.id) ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
+      withContext(busy(button("Done", () => void dismiss(p, a), "link"), p), controlContext(`Close this Undo: ${a.summary}`, p)),
       err,
     );
   }
   const chose = shared.get(p.id);
   if (chose && !withoutAgents(p)) {
-    const label = working === p.id ? "Preparing…" : "Give it its own swarm";
+    const label = working.has(p.id) ? "Preparing…" : "Give it its own swarm";
     return h(
       "div",
       { class: "team-line" },
