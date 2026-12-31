@@ -36,6 +36,11 @@ const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Upd
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const SSH_UNREACHABLE: i32 = 255;
+/// What every script sent over ssh prints on stderr before anything else, so what ssh said on its
+/// way in is told apart from what the script and the tools it ran said ([`login_script`]).
+const SCRIPT_STARTED: &str = "yoke-bridge-script-started";
+/// How the failure reads when the connection dropped after the script started.
+const CONNECTION_DROPPED: &str = "the connection dropped.";
 /// Exit code the remote wrapper uses when the project folder is missing.
 const NO_CWD: i32 = 97;
 /// What a remote command's own exit 255 becomes, so 255 always means ssh failed.
@@ -308,20 +313,28 @@ fn refused_before_queueing(detail: &str) -> bool {
         || detail.contains("ERR_KITCHEN unknown cook ")
 }
 
-/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
-/// such as a connection that closed, can come after the command ran. So can a bare "Permission
-/// denied" from that Mac's own shell or tools: ssh's line ends with the sign-ins it tried, as in
+/// Whether ssh itself was turned away at sign-in. A bare "Permission denied" can come from that
+/// Mac's own shell or tools: ssh's line ends with the sign-ins it tried, as in
 /// `(publickey,password).`
-fn never_connected(said: &str) -> bool {
+fn sign_in_refused(said: &str) -> bool {
     let refused = |line: &str| {
         let line = line.trim_end().strip_suffix(").");
         line.and_then(|l| l.rsplit_once(": Permission denied ("))
             .is_some_and(|(_, ways)| ways.chars().all(|c| matches!(c, 'a'..='z' | '-' | ',')))
     };
+    said.contains("Too many authentication failures") || said.lines().any(refused)
+}
+
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran. Once the script started, no
+/// words count: an ssh or git that Mac ran prints the same ones.
+fn never_connected(said: &str) -> bool {
+    if said.contains(CONNECTION_DROPPED) {
+        return false;
+    }
     [
         "connect to host",
         "Could not resolve hostname",
-        "Too many authentication failures",
         "Host key",
         HOST_KEY_UNCONFIRMED,
         "kex_exchange_identification",
@@ -329,7 +342,7 @@ fn never_connected(said: &str) -> bool {
     ]
     .iter()
     .any(|words| said.contains(words))
-        || said.lines().any(refused)
+        || sign_in_refused(said)
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -1413,6 +1426,21 @@ impl KitchenBridge {
         attempt: &mut SshAttempt<'_>,
     ) -> Result<(Output, String)> {
         self.no_guest()?;
+        // No address is tried after one where the script started: it would run twice.
+        let mut attempt = |address: &str, alias: Option<&str>, timeout: Duration| {
+            let mut out = attempt(address, alias, timeout)?;
+            let mark = format!("{SCRIPT_STARTED}\n");
+            if let Some((before, after)) = out.stderr.split_once(&mark) {
+                out.stderr = format!("{before}{after}");
+                if out.code == Some(SSH_UNREACHABLE) {
+                    let why = out.stderr.trim();
+                    return Err(BridgeError::Unreachable(format!(
+                        "{host}: {CONNECTION_DROPPED} {why}"
+                    )));
+                }
+            }
+            Ok(out)
+        };
         let started = Instant::now();
         let remaining = || {
             timeout
@@ -1446,7 +1474,7 @@ impl KitchenBridge {
             if once && !never_reached(&out.stderr) {
                 let why = out.stderr.trim();
                 return Err(BridgeError::Unreachable(format!(
-                    "{host}: the connection dropped. {why}"
+                    "{host}: {CONNECTION_DROPPED} {why}"
                 )));
             }
         }
@@ -3573,6 +3601,7 @@ impl KitchenBridge {
         let ssh = self.ssh_program();
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
+        let script = format!("echo {SCRIPT_STARTED} >&2\n");
         let mut last = (host.to_string(), None::<String>);
         let mut revoked = false;
         let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
@@ -3583,7 +3612,7 @@ impl KitchenBridge {
                     args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
                     cwd: Path::new("/"),
                     path: &exec::path_for(&[&ssh]),
-                    stdin: Some("true\n"),
+                    stdin: Some(&script),
                     timeout,
                 },
                 cancelled,
@@ -3597,7 +3626,9 @@ impl KitchenBridge {
         let step = match reached {
             Ok(_) => ReachStep::Ready,
             Err(e) if host_key_unconfirmed_error(&e) => ReachStep::HostKey,
-            Err(BridgeError::Unreachable(d)) if d.contains("Permission denied") => ReachStep::Login,
+            Err(BridgeError::Unreachable(d)) if never_connected(&d) && sign_in_refused(&d) => {
+                ReachStep::Login
+            }
             Err(BridgeError::Unreachable(_)) => ReachStep::Unreachable,
             Err(e) => return Err(e),
         };
@@ -4290,7 +4321,8 @@ fn login_script(script: &str) -> String {
         sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
     );
     format!(
-        r#"yoke_bridge_login_path() {{
+        r#"echo {SCRIPT_STARTED} >&2
+yoke_bridge_login_path() {{
   yoke_bridge_shell=${{SHELL:-/bin/sh}}
   case "${{yoke_bridge_shell##*/}}" in sh|bash|zsh|ksh) ;; *) return 0 ;; esac
   yoke_bridge_path_file=$(umask 077; /usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX" 2>/dev/null) || return 0
@@ -4566,6 +4598,9 @@ pub(crate) const WORKER_SIGNIN_TYPED_NAME: &str = "That Mac turned down the sign
 /// sshd answers a wrong account name and a key it doesn't accept the same way, so the sign-in
 /// sentence names both.
 fn worker_unreachable(host: &str, why: &str) -> BridgeError {
+    if why.contains(CONNECTION_DROPPED) {
+        return BridgeError::Unreachable(host.into());
+    }
     if let Some(at) = why.find(HOST_KEY_UNCONFIRMED) {
         let sentence = why[at..].lines().next().unwrap_or_default();
         return BridgeError::Refused(sentence.into());
@@ -4576,7 +4611,7 @@ fn worker_unreachable(host: &str, why: &str) -> BridgeError {
     let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
     let sentence = if has(&["Connection refused"]) {
         WORKER_REMOTE_LOGIN_OFF
-    } else if has(&["Permission denied", "Too many authentication failures"]) {
+    } else if sign_in_refused(said) {
         if host.contains('@') {
             WORKER_SIGNIN_TYPED_NAME
         } else {
@@ -6473,6 +6508,51 @@ exec /bin/sh -s
         }
     }
 
+    /// What an ssh or git the other Mac runs can print, in the words Yoke's own ssh uses.
+    const SSH_SAID_THERE: [&str; 7] = [
+        "git@github.com: Permission denied (publickey).\n",
+        "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures\n",
+        "Host key verification failed.\n",
+        "ssh: connect to host github.com port 22: Connection refused\n",
+        "ssh: Could not resolve hostname mini: nodename nor servname provided, or not known\n",
+        "kex_exchange_identification: Connection closed by remote host\n",
+        "Connection timed out during banner exchange\n",
+    ];
+
+    #[test]
+    fn worker_setup_names_a_sign_in_problem_only_when_ssh_itself_was_refused() {
+        let wait = Duration::from_secs(20);
+        let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+        let setup = || {
+            let out = rig.bridge.worker_script("mini", "true", wait, &|| false);
+            out.map(|out| (out.code, out.stderr))
+        };
+        let reach = || rig.bridge.worker_reach("mini", wait, &|| false).unwrap();
+        let at = |file: &str, said: &str| fs::write(rig.dir.path().join(file), said).unwrap();
+        assert_eq!(setup(), Ok((Some(0), String::new())));
+        assert_eq!(reach().step, ReachStep::Ready);
+        for said in SSH_SAID_THERE
+            .into_iter()
+            .chain(["/etc/zprofile:3: Permission denied\n"])
+        {
+            at("ts-drops", said);
+            let unreachable = Err(BridgeError::Unreachable("mini".into()));
+            assert_eq!(setup(), unreachable, "{said}");
+            assert_eq!(reach().step, ReachStep::Unreachable, "{said}");
+        }
+        // A login file can print one before the script starts.
+        at("ts-down", "/etc/zshenv:3: Permission denied\n");
+        assert_eq!(setup(), Err(BridgeError::Unreachable("mini".into())));
+        assert_eq!(reach().step, ReachStep::Unreachable);
+        at(
+            "ts-down",
+            "mini.tail1.ts.net: Permission denied (publickey).\n",
+        );
+        let refused = Err(BridgeError::Refused(WORKER_SIGNIN_SAME_NAME.into()));
+        assert_eq!(setup(), refused);
+        assert_eq!(reach().step, ReachStep::Login);
+    }
+
     #[test]
     fn a_ticket_cut_off_at_the_tailnet_address_is_not_sent_again_and_may_have_gone() {
         for (home, said) in [
@@ -6481,7 +6561,10 @@ exec /bin/sh -s
             (true, "/etc/zprofile:3: Permission denied\n"),
             (true, "log: Permission denied (os error 13).\n"),
             (true, "rsync: open failed: Permission denied (13)\n"),
-        ] {
+        ]
+        .into_iter()
+        .chain(SSH_SAID_THERE.map(|said| (true, said)))
+        {
             let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
             let project = rig.project("mini", "chef", "/work/chef");
             rig.bridge.status(&project).unwrap();
@@ -6505,6 +6588,9 @@ exec /bin/sh -s
         for said in [
             "",
             "mini.tail1.ts.net: Permission denied (publickey,password).\n",
+            "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures\n",
+            "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 192.0.2.1 port 22\n",
+            "Connection timed out during banner exchange\nConnection to 192.0.2.1 port 22 timed out\n",
         ] {
             for ticket in [true, false] {
                 let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
