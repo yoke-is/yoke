@@ -24,7 +24,7 @@ pub(super) fn read(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The files that belong to project `p-1` alone, and where each is in the image.
-pub(super) const OWN: [(&str, &str); 23] = [
+pub(super) const OWN: [(&str, &str); 24] = [
     ("data/threads/p-1.jsonl", "app/threads/p-1.jsonl"),
     (
         "data/threads/agent-audit/p-1.json",
@@ -58,6 +58,7 @@ pub(super) const OWN: [(&str, &str); 23] = [
     ("data/channels/p-1.jsonl", "app/channels/p-1.jsonl"),
     ("data/audit/p-1.jsonl", "app/audit/p-1.jsonl"),
     ("data/ideas/p-1.jsonl", "app/ideas/p-1.jsonl"),
+    ("data/urgent/p-1.json", "app/urgent/p-1.json"),
     ("data/bd-mirror/p-1.json", "app/bd-mirror/p-1.json"),
     (
         "data/autonomy-policy/p-1.json",
@@ -130,6 +131,14 @@ pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     listed(dir)
 }
 
+/// A Mac with Yoke's folders and none of the project's files, as they are listed.
+pub(super) fn no_originals(dir: &Path) -> Vec<Source> {
+    for root in roots(dir) {
+        std::fs::create_dir_all(root).unwrap();
+    }
+    listed(dir)
+}
+
 fn listed(dir: &Path) -> Vec<Source> {
     with_roots(dir, |r| project_sources(r, "p-1", "acct-1", Some("room-1"))).unwrap()
 }
@@ -160,7 +169,7 @@ fn a_projects_own_files_are_copied_whole_and_nothing_elses() {
     let sources = originals(d.path());
     let before = contents(d.path());
     let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-    assert_eq!(copied.files, 23);
+    assert_eq!(copied.files, 24);
     let want = as_copied(&before);
     assert_eq!(
         copied.bytes,
@@ -224,7 +233,7 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
         std::fs::remove_file(d.path().join("mac/data/memory/p-1.json")).unwrap();
         let sources = listed(d.path());
         let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-        assert_eq!(copied.files, 22, "{at:?}");
+        assert_eq!(copied.files, 23, "{at:?}");
         assert!(!p.at.join("incoming/p-1/app/memory/p-1.json").exists());
     }
 }
@@ -487,6 +496,6 @@ fn a_file_locked_in_finder_doesnt_stop_the_next_copy() {
     // Still locked itself.
     let kept = std::fs::write(&locked, "x").is_err();
     flags("nouchg");
-    assert_eq!(twice, [Ok(23), Ok(23)]);
+    assert_eq!(twice, [Ok(24), Ok(24)]);
     assert!(kept);
 }

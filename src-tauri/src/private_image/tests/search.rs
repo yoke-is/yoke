@@ -94,8 +94,11 @@ fn a_marked_mac(dir: &Path) {
     a_mac(dir);
     let whole = OWN.iter().map(|(from, _)| from.to_string());
     for path in whole.chain(unnamed()).chain(direct()) {
-        // A review and the thread say whose other files are, so theirs keep their own shape, below.
-        let shaped = path.starts_with("data/reply-reviews/") || path == "data/threads/p-1.jsonl";
+        // What says whose it or another file is keeps its own shape, below.
+        let shaped = ["data/reply-reviews/", "yoke/standing/", "temp/yoke-events/"]
+            .iter()
+            .any(|f| path.starts_with(f))
+            || path == "data/threads/p-1.jsonl";
         if !shaped && !path.ends_with(".msg") {
             put(dir, &path, format!("{MARK} of {path}"));
         }
@@ -245,10 +248,12 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("blog_share.rs", "blog-drafts.jsonl blogs.json", NoWords("the blogs, and ids of drafts there")),
     ("bots.rs", "bots.json", NoWords("ids and names")),
     ("bridge.rs", "$d/presence.json .md issues.jsonl metadata.json", NoWords("the tracker's own, which moves apart from these, and whether the person is here")),
+    ("build_cleanup.rs", "build-cleanups.jsonl", NoWords("folders of build output removed, and the disk's free space")),
     ("builder_index_report.rs", "builder-index.jsonl", NoWords("counts and times, by id")),
+    ("calendar.rs", "-", Words(&["temp/yoke-events/{S1}.ics"])),
     ("canvas.rs", "canvas.excalidraw yoke-canvas-{}.png {dir}/brief.md {dir}/canvas.excalidraw {dir}/canvas.png {stem}.excalidraw {stem}.png {}.excalidraw", Words(&["code/.yoke/canvas/b-1/c.excalidraw", "temp/yoke-canvas-{S1}.png"])),
     ("capture.rs", "Drawing-{}.png Screenshot-{}.png", Words(&["temp/yoke-shots/Screenshot-{S1}.png"])),
-    ("channels.rs", "{project}.json {}.jsonl", Words(&["data/channels/p-1.json", "data/channels/p-1.jsonl"])),
+    ("channels.rs", "{project}.json {project}.jsonl", Words(&["data/channels/p-1.json", "data/channels/p-1.jsonl"])),
     ("chat.rs", ".md yoke-preview/{id}.json {REFUSED}{id}.md {UNCONFIRMED}{id}.md", NoWords("names of notes Yoke puts in a chat")),
     ("chat.rs", "{thread}.jsonl", Words(&["data/threads/p-1.jsonl"])),
     ("chat/activity.rs", "{thread}.json", Words(&["data/threads/agent-audit/p-1.json"])),
@@ -258,12 +263,15 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("chat/deliver.rs", "-", NoWords("an empty file held while a message goes")),
     ("chat/front_desk.rs", ".handoff.json .route.json {id}.{extension}.json", NoWords("who got each message, by its id")),
     ("chat/front_desk.rs", ".md {AWAY}{desk}-{id}.md {}.md", NoWords("names of notes Yoke puts in a chat")),
-    ("chat/reply_model.rs", "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json *-$session.jsonl", NoWords("other programs' files, which it only reads")),
+    ("chat/reply_model.rs", "*-$session.jsonl", NoWords("other programs' files, which it only reads")),
+    ("chat/saved_handoff.rs", "{slot}.md", NoWords("names of replies")),
     ("claude_pointer.rs", "AGENTS.md CLAUDE.md", NoWords("the project's own code")),
+    ("commit_sessions.rs", "agents/agents.json {project}.jsonl", NoWords("which agent's session made each commit, by id")),
     ("concierge_brief.rs", "concierge-briefs.json", NoWords("ids and names")),
     ("concierge_model.rs", "concierge-models.json", NoWords("settings")),
     ("control.rs", "control.json", NoWords("the phone's key, and ids")),
     ("control.rs", "phone-actions.jsonl", Words(&["data/phone-actions.jsonl"])),
+    ("device/link/rooms.rs", ".json {room}.json", NoWords("rooms' keys, and ids and names")),
     ("dm.rs", ".jsonl changes.jsonl read.json {other}.jsonl {other}.{at}.jsonl", Words(&["data/dm/p-1/bo.jsonl"])),
     ("envrestore.rs", "-", NoWords("the project's own code")),
     ("epic_deploy.rs", "{project}.json", NoWords("which preview each epic goes to, by id")),
@@ -278,14 +286,15 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("ideas.rs", "{project}.jsonl", Words(&["data/ideas/p-1.jsonl"])),
     ("imessage_inbound.rs", "imessage-inbound-state.json imessage-inbound.json", NoWords("ids of messages")),
     ("instant/files.rs", "$root/taken/$1/$2.md $root/waiting/$1/$2.md {id}.{n}.md", NoWords("nothing yet: no part of the app writes these. List them here and in shared.rs when one does")),
-    ("instant/record.rs", "{ulid}.json", NoWords("nothing yet, the same")),
+    ("instant/notes.rs", "{project}.json", NoWords("nothing yet, the same")),
+    ("instant/record.rs", ".json {id}.json {ulid}.json", NoWords("nothing yet, the same")),
     ("instant/said.rs", "../../front-line/v1.md", NoWords("in the app itself")),
     ("instant/scope.rs", "{project}.json", NoWords("nothing yet, the same")),
     ("instruction_updates.rs", ".json AGENTS.md CLAUDE.md instruction-updates.json", NoWords("Yoke's own words")),
     ("instructions.rs", "agent-instructions.md {role}.md", NoWords("an agent's instructions, kept with its swarm")),
     ("item_shares.rs", "item-shares.json", Words(&["data/item-shares.json"])),
     ("jobs.rs", "jobs.json jobs.jsonl", Words(&["data/jobs.json", "data/jobs.jsonl"])),
-    ("kitchen_revive.rs", "kitchens-seen.json", NoWords("ids and names")),
+    ("kitchen_revive.rs", "kitchen-ids.json kitchens-seen.json", NoWords("ids and names")),
     ("knightwatch.rs", "knightwatch.json", NoWords("settings")),
     ("knightwatch_reviews.rs", "${{f%/verdict.json}}/accepted/aggregator.md", NoWords("another program's file")),
     ("knightwatch_runner.rs", "knightwatch-queue.json", NoWords("pull requests, by number")),
@@ -312,7 +321,11 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("project_chat.rs", "{project}.json", NoWords("ids of messages")),
     ("project_tasks.rs", "-", NoWords("the tracker's own, which moves apart from these")),
     ("prompt_route.rs", "prompt-routes.json", Words(&["data/prompt-routes.json"])),
+    ("question_count.rs", ".md", NoWords("names of replies")),
     ("readings.rs", "readings.jsonl", Words(&["data/readings.jsonl"])),
+    ("remote_limits.rs", "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json", NoWords("another program's file")),
+    ("remote_signin.rs", "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json {dir}/.claude.json", NoWords("other programs' files")),
+    ("repair_context.rs", "problem.md repair_rules.md rules.md", NoWords("what is wrong with Yoke's setup, by its own checks")),
     ("replacements.rs", "replacements.json", NoWords("words the person gave for every project")),
     ("reply_review.rs", "review-tickets.json", NoWords("ids and names")),
     ("reply_review.rs", ".md", NoWords("names of replies")),
@@ -336,9 +349,12 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("sketch_history.rs", "changes.jsonl index.json removed.json {id}.excalidraw {id}.png {}.png", Words(&["data/sketches/history/{P1}/index.json"])),
     ("sparkle.rs", "../../src/memory/momentCatalog.json", NoWords("in the app itself")),
     ("sparkle.rs", "{project}.json", Words(&["data/memory/p-1.json", "data/memory-accounts/acct-1/memory/p-1.json"])),
+    ("standing.rs", "$d/$hash.md", Words(&["yoke/standing/{A}.md"])),
+    ("standing.rs", "$root/kitchen.json $root/kitchens/$k/project.json ${{s%/project.json}}/state.json", NoWords("another program's files, which it only reads")),
     ("starter_ci.rs", "package-lock.json package.json requirements.txt src-tauri/tauri.conf.json starter-ci.jsonl", NoWords("the project's own code, and its pull request")),
     ("stop.rs", "reopening.json stopped.json", NoWords("whether everything is stopped")),
     ("storage/chat.rs", "{id}-{offset:020}.jsonl {id}.json {id}.jsonl {id}.ticket-links.json", NoWords("how much was copied to the person's own storage, by id")),
+    ("storage/chat.rs", "threads/p.jsonl", NoWords("a test's own folder")),
     ("storage/memories.rs", ".md {key}.md", Words(&["data/saved-memories/p-1/KEY.md"])),
     ("store.rs", "project-actions.json", Words(&["data/project-actions.json"])),
     ("store.rs", "allocation-announced.json allocation.json config.json guidelines.md projects.json seed.json shares-gone.json", NoWords("settings, and each project's name and folder")),
@@ -350,6 +366,8 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("unblock_replacement.rs", "unblock-replacements.json", NoWords("hashes")),
     ("unblocker.rs", "unblock-reviews.json", Words(&["data/unblock-reviews.json"])),
     ("updater.rs", "-", NoWords("downloads")),
+    ("urgent.rs", "{project}.json", Words(&["data/urgent/p-1.json"])),
+    ("usage.rs", "projects.json usage-sent.jsonl usage.json whats-new.json", NoWords("counts, with no words, and whether two files are there")),
     ("voice/model.rs", "tokens.txt", NoWords("downloads")),
     ("voice/speaker.rs", "voiceprint.json", NoWords("the person's voice")),
     ("voice/timeline.rs", "../../../src/voice/voiceLog.json src/voice/voiceLog.json voice.log", NoWords("times, with no words")),
@@ -358,6 +376,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("whatsnew.rs", "projects.json whats-new.json", NoWords("settings")),
     ("worker.rs", "worker-actions.jsonl worker-attempts.json worker-cleanup.json worker-connections.json worker-engines.json", NoWords("ids and names")),
     ("worker_deploy.rs", "README.md package.json wrangler.json", NoWords("the project's own code")),
+    ("worker_keys.rs", "worker-keys.jsonl", NoWords("names of a Worker's keys")),
     ("yoked/agents.rs", "agents.json", NoWords("ids and names")),
     ("yoked/agents.rs", "output.log", Words(&["yoke/yoked/agents/a-1/output.log"])),
     ("yoked/contract.rs", "machine.json yoked.log", NoWords("ids and names")),

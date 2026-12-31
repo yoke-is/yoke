@@ -299,6 +299,8 @@ pub(super) fn unnamed() -> Vec<String> {
         format!("yoke/replies/shown/{U1}.md"),
         "yoke/yoked/agents/a-1/system-prompt.txt".into(),
         "yoke/progress/one/ann.picture".into(),
+        format!("yoke/standing/{}.md", "a".repeat(64)),
+        format!("temp/yoke-events/{S1}.ics"),
     ]
 }
 
@@ -322,6 +324,8 @@ fn left() -> Vec<String> {
         "yoke/replies/shown/plan.md".into(),
         "yoke/replies/shown/plan.md.msg".into(),
         "yoke/progress/two/bo.picture".into(),
+        format!("yoke/standing/{}.md", "b".repeat(64)),
+        format!("temp/yoke-events/{S2}.ics"),
     ]
 }
 
@@ -341,6 +345,21 @@ pub(super) fn a_mac(dir: &Path) -> Vec<Source> {
     }
     for path in unnamed().into_iter().chain(left()) {
         put(dir, &path, format!("words of {path}"));
+    }
+    // The second project's id starts as the first's does.
+    for (name, project, rule) in [("a", "p-1", "one's rule"), ("b", "p-10", "ten's rule")] {
+        put(
+            dir,
+            &format!("yoke/standing/{}.md", name.repeat(64)),
+            format!("- write it to ~/.yoke/outbox/{project}/<name>.md\n- {rule}\n"),
+        );
+    }
+    for (name, message, title) in [(S1, M1, "one's launch"), (S2, M2, "two's launch")] {
+        put(
+            dir,
+            &format!("temp/yoke-events/{name}.ics"),
+            format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{message}-1798671600000@yoke.is\r\nSUMMARY:{title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+        );
     }
     let pictures = format!(
         "See\n\nAttached:\n- /a/sketches/Sketch-{S1}.png\n- /t/yoke-paste-{S1}.png\n- /t/yoke-attach-{S1}-notes.pdf\n- /t/yoke-shots/Screenshot-{S1}.png\n- /t/yoke-canvas-{S1}.png"

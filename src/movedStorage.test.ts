@@ -190,15 +190,18 @@ const NO_WORDS: Record<string, string> = {
   "yoke.cameraBubble": "a place on the screen",
   "yoke.dismissed-banners": "Yoke's own notices, with names and errors",
   "yoke.dismissed-limit-move": "an agent's move, by its ids",
+  "yoke.drag-capture": "a setting",
   "yoke.guest.shutOutNote": "why a project was left, and its name",
   "yoke.inbox.filter": "project ids and priorities",
   "yoke.inbox.read": "message ids",
+  "yoke.inbox.shipped": "times, by project and task ids",
   "yoke.kept": "agents' names",
   "yoke.kept.unsent": "that it is unsent",
   "yoke.library.view": "a choice of view",
   "yoke.live-stream.visibility.chosen": "a choice",
   "yoke.mentionsOpened": "message ids",
   "yoke.needs.open": "sections left open, by task id",
+  "yoke.oneKey": "a setting",
   "yoke.panes.": "widths",
   "yoke.pkce": "a sign-in under way",
   "yoke.polls": "times",
@@ -211,13 +214,17 @@ const NO_WORDS: Record<string, string> = {
   "yoke.settings-drafts": "words typed in Settings, which are for every project",
   "yoke.setupPending": "that setup isn't done",
   "yoke.severalChannels.": "that there were several",
+  "yoke.shared": "project ids",
   "yoke.side-panel.": "a width",
   "yoke.sub": "a browser's account id",
   "yoke.support-dm.read": "message ids",
+  "yoke.support-tickets.read": "message ids, by ticket number",
   "yoke.task-asks.": "times, by task id",
   "yoke.task-panel-width.": "a width",
   "yoke.theme": "a setting",
+  "yoke.threads-followed.": "message ids, by person's id",
   "yoke.threads-list": "a choice of view",
+  "yoke.threads-pinned.": "message ids",
   "yoke.threads-read.": "times, by message id",
   "yoke.told.": "a time",
   "yoke.update.auto-restart": "a setting",
@@ -228,6 +235,7 @@ const NO_WORDS: Record<string, string> = {
   "yoke.voice.talkKey": "a setting",
   "yoke.web.arrived": "a browser's sign-in",
   "yoke.web.createAfterSignIn": "a time",
+  "yoke.web.live": "a link opened in a browser",
   "yoke.web.pendingInvite": "an invite opened in a browser",
   "yoke.web.pendingLink": "a link opened in a browser",
   "yoke.web.pendingSharedItem": "a link opened in a browser",
@@ -247,6 +255,8 @@ function sources(dir: string): string[] {
 const keysIn = (source: string) => [...source.matchAll(/["'`](yoke\.(?!is\b)[\w.-]+)/g)].map((m) => m[1]);
 
 /** Those of `keys` that nobody has said about whether they hold a project's words. */
+/** Listed above before the code that saves them is here. */
+const COMING = ["yoke.web.live"];
 const unlisted = (keys: string[]) => [...new Set(keys)].filter((k) => !HELD.includes(k) && !Object.hasOwn(NO_WORDS, k)).sort();
 
 describe("every name the window saves under", () => {
@@ -256,7 +266,7 @@ describe("every name the window saves under", () => {
     const keys = all.flatMap(({ text }) => keysIn(text));
     expect(unlisted(keys)).toEqual([]);
     // One that is gone from the code goes from the lists too.
-    expect([...HELD, ...Object.keys(NO_WORDS)].filter((k) => !keys.includes(k))).toEqual([]);
+    expect([...HELD, ...Object.keys(NO_WORDS)].filter((k) => !keys.includes(k) && !COMING.includes(k))).toEqual([]);
   });
 
   it("fails on a new one", () => {

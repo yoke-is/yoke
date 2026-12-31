@@ -51,10 +51,12 @@ async function run(engine) {
     await page.setViewportSize({ width: 1280, height: 860 });
 
     // The keyboard reaches a row from where the list opened, and a redraw leaves it there.
-    await page.keyboard.press('Tab');
+    // A Mac's WebKit reaches buttons with Option+Tab.
+    const tab = engine === webkit ? 'Alt+Tab' : 'Tab';
+    await page.keyboard.press(tab);
     await page.evaluate(async () => (await import('/src/app.ts')).render());
     assert.match(await page.evaluate(() => document.activeElement.textContent), /^#42 /);
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     await page.keyboard.press('Enter');
     await panel.locator('.ticket-line:not(.mine)').waitFor();
     assert.equal(await panel.locator('h3').innerText(), 'How do I move a project to another Mac?');

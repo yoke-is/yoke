@@ -358,6 +358,55 @@ describe("following the end", () => {
   };
   afterEach(() => vi.unstubAllGlobals());
 
+  it("opens an empty chat at the first-chat guide's heading, and at the end for what waits below it or a reader who went there", async () => {
+    const { chat } = await import("../chat");
+    const { dropScrollers, chatView } = await import("./chatView");
+    await setup();
+    dropScrollers(new Set());
+    chat.threads.set("w", []);
+    document.body.replaceChildren(chatView(p as never));
+    const box = document.body.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    let shows = 800;
+    Object.defineProperty(box, "clientHeight", { get: () => shows });
+    // The heading sits 300 px down a thread of 1000.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.classList.contains("chat-start") ? 300 - box.scrollTop : 0, 100, 100);
+    });
+    const redraw = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    try {
+      expect(await redraw(), "the end already shows the heading").toBe(200);
+      for (const top of [0, 200]) {
+        box.scrollTop = top;
+        box.dispatchEvent(new Event("scroll"));
+      }
+      shows = 100;
+      grow();
+      expect(box.scrollTop, "up and back down never passed the heading").toBe(288);
+      expect(await redraw()).toBe(288);
+      grow();
+      expect(box.scrollTop).toBe(288);
+      chat.sendError.set("w", "offline");
+      expect(await redraw(), "what waits under the guide is shown").toBe(900);
+      chat.sendError.delete("w");
+      expect(await redraw(), "nobody scrolled, so it goes back once that is gone").toBe(288);
+      box.scrollTop = 900;
+      box.dispatchEvent(new Event("scroll"));
+      expect(await redraw()).toBe(900);
+      // Another view takes the thread off the page, which resets its scroll.
+      document.body.replaceChildren();
+      box.scrollTop = 0;
+      expect(await redraw(), "a reader who went to the end finds it there again").toBe(900);
+    } finally {
+      chat.sendError.delete("w");
+      rects.mockRestore();
+    }
+  });
+
   it("restores the end or saved reading position when switching back triggers two renders", async () => {
     const { box } = await setup();
     const { chatView } = await import("./chatView");
@@ -1477,5 +1526,57 @@ describe("unopened messages that @-mention the viewer, far from what's drawn", (
     view = await press(view, 0);
     expect(view.querySelector('[data-msg="t10"].shown')).not.toBeNull();
     expect(blue(view)).toEqual([]);
+  });
+});
+
+describe("messages Yoke stopped asking about unanswered, far from what's drawn", () => {
+  const TRIES = 13;
+  /** 1,000 turns over the last 10 hours: those at `at` never got an answer, and the one at `mention` is another person's, to everyone. */
+  const unanswered = (at: number[], mention?: number): ChatEvent[] => {
+    const from = Date.now() - 36_000_000;
+    return thread(1000).flatMap((e, i): ChatEvent[] => {
+      const n = Math.floor(i / 2);
+      const own = { ...e, at: from + i * 10 } as ChatEvent;
+      if (n === mention && e.type === "sent") return [{ ...own, text: "@all look here", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } } as ChatEvent];
+      if (!at.includes(n)) return [own];
+      return e.type === "sent" ? [{ ...own, text: `Ship ${n}` } as ChatEvent, { type: "asked_again", id: e.id, at: from + i * 10 + 5, resent: false, retry: TRIES, author: { role: "notice", name: "Yoke" } } as ChatEvent] : [];
+    });
+  };
+  const marks = (view: HTMLElement) => [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")].map((b) => [b.classList.contains("unanswered") ? "red" : "blue", b.getAttribute("aria-label")]);
+  const NONE = "No answer when Yoke stopped asking, despite 13 retries: ";
+  let chatView: typeof import("./chatView").chatView;
+  let threads: Map<string, ChatEvent[]>;
+  beforeEach(async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    chatView = view.chatView;
+    view.dropScrollers(new Set());
+    threads = chat.threads;
+    threads.clear();
+  });
+
+  it("keeps a red mark for them without drawing the chat back to them, and goes to the nearest when it is pressed", async () => {
+    threads.set("w", unanswered([10, 200, 990]));
+    let view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(marks(view)).toEqual([["red", `${NONE}Ship 200 (and 1 more above)`], ["red", `${NONE}Ship 990`]]);
+    view.querySelector<HTMLButtonElement>(".rail-answer")!.click();
+    await channelsRead();
+    view = chatView(p as never);
+    expect(view.querySelector('[data-msg="t200"].shown')).not.toBeNull();
+    expect(turnIds(view).length).toBeLessThanOrEqual(130);
+    // Seeing it answers nothing, so it keeps its mark, now where it stands.
+    expect(marks(view)).toEqual([["red", `${NONE}Ship 10`], ["red", `${NONE}Ship 200`], ["red", `${NONE}Ship 990`]]);
+  });
+
+  it("keeps its mark apart from a mention's past the same end, through redraws", () => {
+    threads.set("w", unanswered([200], 100));
+    const both = [["red", `${NONE}Ship 200`], ["blue", "Mentions you: @all look here"]];
+    const view = chatView(p as never);
+    expect(marks(view)).toEqual(both);
+    const buttons = [...view.querySelectorAll(".rail-answer")];
+    const again = chatView(p as never);
+    expect(marks(again)).toEqual(both);
+    expect([...again.querySelectorAll(".rail-answer")].every((b, i) => b === buttons[i])).toBe(true);
   });
 });
