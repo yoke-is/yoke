@@ -163,11 +163,19 @@ function toPeople(e: ChatEvent): boolean {
   return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
+/** Whether `e` is a message to people that no agent was given: an invited person's
+ *  (`given_to_no_agent` in src-tauri/src/chat/people.rs), or the host's own in a project without agents. */
+function noAgent(e: ChatEvent): boolean {
+  return e.type === "sent" && !e.label && !e.cook && toPeople(e);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
   /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
   toPeople?: boolean;
+  /** No agent was given it, so none can be told to drop it. */
+  noAgent?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -296,6 +304,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
       if (toPeople(e)) t.toPeople = true;
+      if (noAgent(e)) t.noAgent = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {

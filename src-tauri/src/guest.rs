@@ -3399,10 +3399,10 @@ impl GuestRoom {
         // the project's name when the host never named its Concierge.
         let chief = shared.or_else(|| {
             self.j.events.values().rev().find_map(|e| {
-                if let Event::Sent { label, .. } = e {
-                    Some(label.clone())
-                } else {
-                    None
+                match e {
+                    // One no agent was given has none.
+                    Event::Sent { label, .. } if !label.is_empty() => Some(label.clone()),
+                    _ => None,
                 }
             })
         });
@@ -7181,6 +7181,13 @@ pub(crate) mod tests {
             "Yoke",
             "an older host: the label is all there is"
         );
+        // A later message no agent was given has no label.
+        let mut to_people = said("T1", "@Bo hi");
+        if let Event::Sent { label, .. } = &mut to_people {
+            label.clear();
+        }
+        g.j.events.insert(1, to_people);
+        assert_eq!(g.project().chief, "Yoke");
         for chief in ["", "AD"] {
             let snap = serde_json::json!({"kitchen_id": "k", "agents": [], "chief": chief});
             let f = h.snapshot("agents", &snap).unwrap();

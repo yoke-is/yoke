@@ -2340,6 +2340,8 @@ impl KitchenBridge {
         hand_off: bool,
         card_discussion: bool,
     ) -> Result<(String, Option<u64>)> {
+        let context = crate::chat::context_for_agents(threads, thread, context, author);
+        let context = context.as_deref();
         let text = with_library(self.store.dir(), project, thread, author, text);
         let text = self.guest_images_for(project, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();

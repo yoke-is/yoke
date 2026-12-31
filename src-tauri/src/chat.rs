@@ -44,6 +44,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
+pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -391,6 +392,7 @@ pub enum Event {
         at: u64,
         text: String,
         to: String,
+        /// Empty when no agent was given it ([`people::given_to_no_agent`]).
         label: String,
         /// Set when the message went to this cook in `to`'s kitchen, not to its chief of staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2216,9 +2218,12 @@ impl Threads {
             }
             _ => {}
         }
-        if !open_messages(&events, now_ms())
-            .iter()
-            .any(|(id, _)| id == message)
+        // One no agent was given waits for none, so it isn't among the open ones.
+        let for_people = sent_with_id(&events, message).is_some_and(given_to_no_agent);
+        if !for_people
+            && !open_messages(&events, now_ms())
+                .iter()
+                .any(|(id, _)| id == message)
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
@@ -3481,6 +3486,7 @@ impl OpenIndex {
                 context,
                 ..
             } if author.role != Role::Notice
+                && !given_to_no_agent(event)
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
             {
                 self.asked.push(Asked {
