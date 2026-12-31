@@ -122,7 +122,8 @@ impl Open {
                 Event::Sent { author, .. } | Event::Steered { author, .. } => {
                     matches!(author.role, Role::Host | Role::Guest)
                 }
-                Event::Posted { .. } => true,
+                // Yoke's note about a message has that message's id here.
+                Event::Posted { .. } => about_message(e).is_none(),
                 _ => false,
             };
             *shut |= host_only(e, &ids)

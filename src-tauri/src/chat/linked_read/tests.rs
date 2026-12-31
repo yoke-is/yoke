@@ -268,6 +268,7 @@ fn only_what_names_open_messages_alone_crosses_and_the_rest_reads_as_not_there()
         sent("01AFTR1", "Now open", "host"),
         sent("01GUST1", "Me too", "guest"),
         sent("01NOTE1", "A notice", "notice"),
+        event(json!({ "type": "posted", "id": "01POST1", "at": 1, "file": "send-refused-01NOTE1.md", "text": "Not sent" })),
         sent("01PHON1", &format!("{IMESSAGE_MARK}x -->\nHi"), "host"),
         sent("01DELE1", "Never mind", "host"),
         deleted("01DELE1"),
@@ -521,6 +522,35 @@ fn an_answer_written_as_its_link_ends_is_deleted() {
 }
 
 #[test]
+fn an_answer_whose_write_fails_as_its_link_ends_is_deleted() {
+    let desk = Desk::new();
+    // The answer is in place, but the write says it failed.
+    let links = desk.dir().join("project-links.json");
+    let script = format!(
+        "*.md.linked) rm -f '{}'; /bin/mv \"$@\"; exit 1",
+        links.display()
+    );
+    desk.fails("mv", &script);
+    assert!(!links.exists() && desk.logged() == ["tasks: p-1"]);
+    assert!(!desk.left("claimed/a.md.linked"));
+}
+
+#[test]
+fn an_answer_is_private_also_when_its_unfinished_file_was_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new();
+    // Deleted before the words go in, so the shell makes it again.
+    let made = "*.note.linked.*) t=$(/usr/bin/mktemp \"$@\"); rm -f \"$t\"; echo \"$t\"; exit";
+    desk.stand_in(
+        "mktemp",
+        &format!("umask 022; case \"$*\" in {made} ;; esac"),
+    );
+    assert!(desk.read("p-1").contains("> Plan"));
+    let file = fs::metadata(desk.outbox().join("sent/r.md.linked")).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
 fn an_answer_cut_off_while_it_is_written_goes_as_any_other_does() {
     let desk = Desk::new();
     let left = || {
@@ -562,6 +592,22 @@ fn answers_left_by_a_removed_project_are_deleted_once_its_mac_lets_them_be() {
         (fs::rename(up, &down).or_else(|_| fs::remove_file(&down))).unwrap();
         assert_eq!(look(), (false, false), "{host}");
     }
+}
+
+#[test]
+fn a_noted_id_that_isnt_a_projects_deletes_nothing() {
+    let desk = Desk::new();
+    desk.search("plan");
+    let file = desk.dir().join("project-links.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["answered"] = json!({ "../../other": LOCAL });
+    fs::write(&file, saved.to_string()).unwrap();
+    let other = desk.rig.dir.path().join("other/sent/a.md.linked");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "kept").unwrap();
+    let t = Threads::new(desk.dir());
+    t.read_outbox(&desk.rig.bridge, "../../other", false, &|| true);
+    assert!(other.exists());
 }
 
 #[test]

@@ -3232,7 +3232,7 @@ impl KitchenBridge {
     /// `host`, other than those from `sources`, and say whether that worked.
     pub(crate) fn clear_linked(&self, reader: &str, host: &str, sources: &[Project]) -> bool {
         let script = format!("{}exit $bad\n", linked_script(reader, sources));
-        let done = self.run_script(host, &script);
+        let done = check_id(reader).and_then(|()| self.run_script(host, &script));
         let worked = done.as_ref().is_ok_and(Output::success);
         if !worked {
             eprintln!("yoke: deleting answers from linked projects: {done:?}");
