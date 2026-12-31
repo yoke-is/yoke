@@ -39,6 +39,7 @@ import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
+import { dragCaptureOn, setDragCapture } from "./drag/capturePreference";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
@@ -46,6 +47,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
+import { sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -357,6 +359,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
   const conciergeModel = conciergeModelSection(call);
+  const sharing = sharingSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const codex = codexElsewhere(call, ownProjects, () => state.status);
@@ -829,11 +832,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         ))
       : null;
 
+    const dragBox = h("input", { type: "checkbox", name: "drag_capture" });
+    dragBox.checked = dragCaptureOn();
+    dragBox.addEventListener("change", () => setDragCapture(dragBox.checked));
+
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
       autonomySection,
       conciergeModel,
+      sharing,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
@@ -848,6 +856,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         guidelinesKept.note,
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
+      h("section", {}, h("h2", {}, "Drag to capture"),
+        h("label", { class: "check" }, dragBox, "Dragging over empty space in Yoke takes a picture of that area"),
+        settingsHelp("Experimental. The picture opens with buttons to copy it, save it, draw on it, share it, ask about it or record the area as a video. With this off, dragging never opens it. You can still select text, move cards and take a screenshot from the message box.")),
       h("section", {},
         h("h2", {}, "Risk levels"),
         settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
@@ -993,7 +1004,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay, " in:"),
         h("div", { class: "retire-in", role: "group", "aria-label": "Projects whose idle agents are retired" }, ...retireIn),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. An agent that builds stays while a task it could take is waiting, unless its Mac is short on memory. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
+        settingsHelp(`Its ⋯ menu says how long is left. Choose Keep there to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. An agent that builds stays while a task it could take is waiting, unless its Mac is short on memory. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

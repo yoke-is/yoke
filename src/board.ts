@@ -35,7 +35,7 @@ import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll, redrawing } from "./scroll";
 import { cardDraft, cardDraftsStand, cardFailure, cardPostGoing, clearCardFailure, keepCardDraft, setCardFailure } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
-import { prReferences } from "./prReferenceLogic";
+import { prReferences, saysPr } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
@@ -113,6 +113,7 @@ import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { taskAlone } from "./components/taskAlone";
 import { docLink } from "./components/docLink";
+import { dragCaptureOn } from "./drag/capturePreference";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -139,6 +140,7 @@ import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
+import { mergePrs, taskCard } from "./inboxCardLogic";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -162,6 +164,8 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  /** On a guest's board: whether any task, open or closed, didn't fit the snapshot. */
+  tasksLeftOut?: () => boolean;
   /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
   omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
@@ -180,6 +184,8 @@ export interface ChatLinks {
   cardFilesKey?: (id: string) => string;
   /** A tile for each file added on a task or epic, to list them on another card. */
   cardTiles?: (id: string) => HTMLElement[];
+  /** The way to the session of the agent that worked on a task, or why there is none. */
+  session?: (b: Bead) => HTMLElement;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -232,6 +238,12 @@ function asUiError(e: unknown): UiError {
 export interface DetailPresentation {
   close(): void;
   showLabel(label: string): void;
+  /** Called before a link in the task opens another view of its project. */
+  leave?(): void;
+  /** What a blocked task needs leads the card, above its description, whoever it waits on. */
+  needsFirst?: boolean;
+  /** An approval was posted on this task, and the Concierge was told if the project has agents. */
+  approved?(id: string): void;
 }
 
 const NO_BEADS: Bead[] = [];
@@ -421,6 +433,7 @@ class Board {
   private onCardsKey = "";
   /** What the cards and the open task last said about the Macs that took them. */
   private drawnLeases = "";
+  private drawnLeftOut = false;
   /** Tasks whose Stop or Allow again is on its way. */
   private leasing = new Set<string>();
   /** `deferredKey` when last drawn. */
@@ -428,6 +441,8 @@ class Board {
   private drawnStartReason: string | null = null;
   /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
   private drawnMove: string | null = null;
+  /** The open task's session line, as drawn. */
+  private drawnSession: { of: Bead; html: string } | null = null;
   /** Whether the drawn "not here yet" said its tasks were on their way. */
   private drawnOnItsWay = false;
   private stopPillOverflow = () => {};
@@ -536,7 +551,7 @@ class Board {
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd. Anything else a
       // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || !!this.links.tasksLeftOut?.() !== this.drawnLeftOut || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       else this.keepSentComments(beads);
@@ -1047,16 +1062,38 @@ class Board {
       this.toast(`Can't move ${this.label(b)} to In progress: ${refusal}`);
       return false;
     }
-    const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    // Undo of Done: closing it took this off.
+    if (to === "blocked" && b.labels.includes(NEEDS_YOU)) await this.write(b.id, { kind: "label", label: NEEDS_YOU });
     used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
-    const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
-    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${this.untold(told)}`, undo);
+    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${this.untold(told)}`, () => void this.moveBack(b, from, to));
     await this.reread();
     return true;
+  }
+
+  /** Undo of a move: `b`, as it was in `from`, gets its status back, and its needs-you, which leaving
+   *  Blocked took off. One that changed since the move, or needs you now and didn't before it, is left alone. */
+  private async moveBack(b: Bead, from: Column, moved: Column) {
+    const now = await this.fresh();
+    if (!now) return this.toast(`Couldn't read the board, so ${this.label(b)} was left as it is.`);
+    const cur = now.get(b.id);
+    const asked = cur?.labels.includes(NEEDS_YOU) && !b.labels.includes(NEEDS_YOU);
+    if (asked || cur?.status !== DROP_STATUS[moved] || (cur.assignee ?? "") !== (b.assignee ?? "")) return this.toast(`${this.label(b)} was left as it is: it changed since you moved it.`);
+    const known = Object.values(DROP_STATUS).includes(b.status) ? b.status : DROP_STATUS[from];
+    // In progress is refused while nobody is Responsible; such a task waits in Backlog as an open one does.
+    const status = known === "in_progress" && startRefusal(b) ? "open" : known;
+    const actor = await this.write(b.id, { kind: "status", status }, UNTOLD);
+    if (actor === null) return;
+    used("task_moved");
+    const asks = from === "blocked" && b.labels.includes(NEEDS_YOU);
+    const marked = !asks || (await this.write(b.id, { kind: "label", label: NEEDS_YOU })) !== null;
+    await this.write(b.id, { kind: "comment", text: moveComment(from, actor, "undone") });
+    const told = await this.tell(moveTicket(b, from));
+    this.toast(`Moved ${this.label(b)} back${marked ? ` to ${columnTitle(from)}` : ", but couldn't mark that it needs you again"}.${this.untold(told)}`);
+    await this.reread();
   }
 
   /** Poll now, dropping a poll that started before the write. */
@@ -1112,7 +1149,10 @@ class Board {
       this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
       this.render();
       void this.tell(commentTicket(b, actor, text)).then(
-        (told) => told || this.links.noAgents?.() || this.toast("Posted, but couldn't tell the Concierge."),
+        (told) => {
+          if (!told && !this.links.noAgents?.()) this.toast("Posted, but couldn't tell the Concierge.");
+          else if (text === APPROVED) this.presentation?.approved?.(b.id);
+        },
         () => this.toast("Posted, but couldn't tell the Concierge."),
       );
       await this.reload(b.id);
@@ -1523,6 +1563,8 @@ class Board {
       title: bead.title,
       text: bead.description ?? "",
     })) : null;
+    // A redraw while the link is read replaces the button; another card's must not pass for it.
+    if (secretLink) focusKeyed(secretLink, `task-secret-link:${this.project.id}:${id}`);
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
     const chip = this.idChip(id, data, heading, canvasOpen);
@@ -1530,9 +1572,10 @@ class Board {
     return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
-  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
+  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask,
+   *  unless the person turned that off. */
   private press(down: PointerEvent, b: Bead, card: HTMLElement) {
-    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
+    if (down.button !== 0 || (down.altKey && dragCaptureOn()) || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
     const start = { x: down.clientX, y: down.clientY };
     let ghost: HTMLElement | null = null;
     const laneAt = (e: PointerEvent) => (e.target instanceof Element ? e.target.closest<HTMLElement>(".board-view .lane") : null);
@@ -1699,10 +1742,12 @@ class Board {
   private renderContent() {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.drawnMove = null;
+    this.drawnSession = null;
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnDeferred = deferredKey(this.beads ?? []);
     this.drawnLeases = this.leasesKey();
+    this.drawnLeftOut = !!this.links.tasksLeftOut?.();
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;
@@ -1838,9 +1883,9 @@ class Board {
     const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
     if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
     if (epic) focusKeyed(epic.querySelector<HTMLElement>(".pill-open")!, "card-epic");
-    // On a project server nothing else changes a task's status without a mouse.
-    const state = this.server?.write && !isEpic(b)
-      ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), statusPicker(status, (to) => void this.move(b, to)))
+    // What a drag on the Board does, without a mouse.
+    const state = !this.fixed && !isEpic(b)
+      ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), focusKeyed(statusPicker(status, (to) => void this.move(b, to)), "task-status"))
       : status === "blocked" && blocked ? null : h("span", { class: "task-status-word", "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status));
     return h("div", { class: "task-state", role: "group", "aria-label": "Status and epic" }, state, blocked,
       epic ? h("span", { class: "task-from" }, "From", epic) : null);
@@ -2503,10 +2548,11 @@ class Board {
     return known;
   }
 
-  /** Reference controls stop at their own action, even inside a clickable card. */
-  private references(text: string): (HTMLElement | string)[] {
+  /** Reference controls stop at their own action, even inside a clickable card. `prs`: the text around
+   *  this run speaks of pull requests. `agent`: an agent wrote it, as `markdown` in markdownView.ts takes it. */
+  private references(text: string, prs = false, agent = false): (HTMLElement | Text | string)[] {
     const { byId, ids } = this.known();
-    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, ids).map((run) => {
+    const decorate = (plain: string) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, ids).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       if (run.kind === "pr") {
@@ -2516,7 +2562,8 @@ class Board {
       const pill = this.identityPill(byId.get(run.text)!, byId);
       pill.classList.add("task-reference");
       return pill;
-    }), this.project.id), this.call));
+    }), this.project.id);
+    return codeRuns(text, (plain) => agent ? prText(plain, this.project.id, decorate, this.call, prs, true) : prText(plain, this.project.id, decorate, this.call, prs));
   }
 
   /** One task's card. `refresh()` draws the lanes again only when its `changed` check sees a
@@ -2574,7 +2621,7 @@ class Board {
         "data-epic": b.id,
         "data-status": column,
         ...(this.room ? {} : { "data-drag": "" }),
-        [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
+        [CONTEXT_ATTR]: JSON.stringify(epicContext(b, this.drawnLeftOut ? null : s)),
       },
       rank >= 0 ? this.rankBadge(b, rank + 1) : null,
       h("p", { class: "epic-kind" }, "EPIC"),
@@ -2998,15 +3045,20 @@ class Board {
       const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       // What only the person can clear stays on the card; any other block is a button away.
-      this.blockedDetail = waitsForPerson || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
+      const needsFirst = !!this.presentation?.needsFirst;
+      const inline = waitsForPerson || needsFirst;
+      this.blockedDetail = inline || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
       state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
+      const session = isEpic(known) ? null : this.links.session?.(assignee) ?? null;
+      this.drawnSession = session && { of: assignee, html: session.outerHTML };
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
+        needsFirst ? unblock : null,
         b.description ? this.description(b.description) : null,
-        waitsForPerson ? unblock : null,
+        inline && !needsFirst ? unblock : null,
         h("div", { class: "task-side" },
           h("div", { class: `task-labels labels${chips.length ? "" : " in-header"}`, role: "group", "aria-label": "Priority, size, risk, agents and labels" }, ...inHeader, ...chips),
-          this.peopleRows(assignee, byId, responsible)),
+          this.peopleRows(assignee, byId, responsible), session),
         this.mediaSection(data),
         this.filesSection(known),
         // Each child as its task ID pill, under its status column.
@@ -3238,7 +3290,9 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    const canApprove = plan.approve && !this.room;
+    // Over the Inbox, a merge is approved with Review, which first checks its pull request on GitHub.
+    const byReview = plan.approve && !!this.presentation?.needsFirst && !!mergePrs(taskCard(plan)!);
+    const canApprove = plan.approve && !this.room && !byReview;
     if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here${this.links.noAgents?.() ? "" : "; the Concierge is told too"}` }, "Approve");
       approve.disabled = this.posting;
@@ -3248,6 +3302,7 @@ class Board {
       });
       actions.push(approve);
     }
+    if (byReview) actions.push(h("p", { class: "muted" }, "To approve it, press Review under Merge approvals."));
     // The move Share offers, here where the task asks for it, so the person needn't find the menu.
     const offersMove = plan.appAction === "move-live" && !this.room;
     if (offersMove) this.drawnMove = liveServerMoveKey(this.project);
@@ -3413,13 +3468,15 @@ class Board {
   }
 
   /** Pictures live together in Media; their captions never expose encoded bytes in the prose.
-   *  `markdown`: the text is a chat message, drawn as the chat draws it. */
-  private mediaProse(text: string, markdown = false): HTMLElement[] {
+   *  `markdown`: the text is a chat message, drawn as the chat draws it; `agent`: an agent's. */
+  private mediaProse(text: string, markdown = false, agent = false): HTMLElement[] {
     const hasImage = text.split("\n").some(line => readImageLine(line) !== null);
     if (!hasImage && !markdown) return [h("span", {}, ...this.references(text))];
     const blocks = parseMarkdown(text);
-    const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
-      if (x.kind === "text") return this.references(x.text);
+    // A paragraph or item that says "PR" anywhere makes the bare numbers in it pull requests.
+    const line = (xs: Inline[]) => inline(xs, saysPr(inlineText(xs)));
+    const inline = (xs: Inline[], prs: boolean): (HTMLElement | Text | string)[] => xs.flatMap((x): (HTMLElement | Text | string)[] => {
+      if (x.kind === "text") return this.references(x.text, prs, agent);
       if (x.kind === "code") return [taskAlone(x.text, (t) => this.references(t)) ?? codeChip(x.text)];
       if (x.kind === "link") {
         const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
@@ -3429,17 +3486,17 @@ class Board {
         return [link];
       }
       if (x.kind === "doc") return [docLink(x.path, [inlineText(x.children)], { call: this.call, project: this.project.id, guest: !!this.room })];
-      return [h(x.kind, {}, ...inline(x.children))];
+      return [h(x.kind, {}, ...inline(x.children, prs))];
     });
     const draw = (b: Block): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "quote") return [h("blockquote", { class: "md-quote" }, ...b.blocks.flatMap(draw))];
-      if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
-      if (b.kind === "heading") return [headingEl(b.level, inline(b.inline))];
+      if (b.kind === "p") return [h("p", {}, ...line(b.inline))];
+      if (b.kind === "heading") return [headingEl(b.level, line(b.inline))];
       if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
-      if (b.kind === "table") return [markdownTable(b, inline)];
-      const items = b.items.map((item) => h("li", {}, ...inline(item)));
+      if (b.kind === "table") return [markdownTable(b, line)];
+      const items = b.items.map((item) => h("li", {}, ...line(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
     };
     return blocks.flatMap(draw);
@@ -3495,6 +3552,7 @@ class Board {
       if (onMove) this.el.querySelector<HTMLElement>(".drawer .unblock-move button")?.focus();
       return;
     }
+    if (this.drawnSession && this.links.session?.(this.drawnSession.of).outerHTML !== this.drawnSession.html) return this.render();
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .card-discussion")) return;
@@ -3574,7 +3632,7 @@ class Board {
       const only = l.sending ? sendingHostOnly(events, chat.sending.get(this.project.id)?.find((m) => m.id === l.turn)) : hostOnlyMark(events, l.turn);
       return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key, ...only },
         h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump),
-        h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment)),
+        h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment, l.reply || l.agent)),
         tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
     }));
     const empty = lines.length || !comments ? null : h("p", { class: "muted" }, `No messages about this ${kind} yet.`);

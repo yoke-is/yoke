@@ -396,6 +396,15 @@ pub fn look(
     if threads.holds_message(b, project, cook) {
         return Ok(Look::Waiting);
     }
+    // One kept for one person waits for them, however long that is.
+    match crate::reserved::Reserved::read(b, &project.kitchen.host) {
+        Ok(kept) if !kept.has(&status.kitchen_id, cook) => {}
+        Ok(_) => return Ok(Look::Waiting),
+        Err(e) => {
+            crate::applog::write(&format!("Looking at who is finished: {e}"));
+            return Ok(Look::Waiting);
+        }
+    }
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
     // Stop or Keep can have been pressed during those reads.
@@ -849,42 +858,67 @@ mod tests {
                 "ticket": "t5", "author": {"name": "Ann", "role": "host"}}),
             )
         };
+        // It waited with another message, whose ticket t0 ended without an answer to it, so Yoke
+        // sends it again from the waiting list.
+        let from_list = |s: &Swarm| {
+            let dir = s.rig.bridge.store().dir();
+            let kept = serde_json::json!({"id": "m1", "thread": s.project.id,
+                "project": s.project.id, "agent": "eng", "ticket": "t0", "at": 1,
+                "body": "Fix the map"});
+            crate::waiting::keep(dir, serde_json::from_value(kept).unwrap()).unwrap();
+            (s.rig).kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t5"}' ;;"#);
+            let now = crate::chat::now_ms();
+            for at in [now, now + 60_000] {
+                (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+            }
+            assert_eq!(s.calls("ticket").len(), 1, "sent again once");
+        };
+        /// How it went again before that, if it did.
+        type Again = Option<fn(&Swarm)>;
         /// A ticket, the one it was handed over as, and to whom.
         type Moves = &'static [(&'static str, &'static str, &'static str)];
-        let cases: [(&str, bool, Moves, Look); 5] = [
-            ("moved", false, &[("t0", "t1", "ph-74")], Look::Waiting),
+        let cases: [(&str, Again, Moves, Look); 6] = [
+            ("moved", None, &[("t0", "t1", "ph-74")], Look::Waiting),
             (
                 "moved twice",
-                false,
+                None,
                 &[("t0", "t1", "eng-2"), ("t1", "t2", "ph-74")],
                 Look::Waiting,
             ),
             (
                 "sent again, then moved",
-                true,
+                Some(again),
+                &[("t5", "t6", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "joined, sent again, then moved",
+                Some(from_list),
                 &[("t5", "t6", "ph-74")],
                 Look::Waiting,
             ),
             (
                 "moved to another agent",
-                false,
+                None,
                 &[("t0", "t1", "qa-ph-74")],
                 Look::Retired,
             ),
             (
                 "another message moved",
-                false,
+                None,
                 &[("t9", "t1", "ph-74")],
                 Look::Retired,
             ),
         ];
-        for (case, asked_again, moves, look) in cases {
+        for (case, goes_again, moves, look) in cases {
             let s = Swarm::new(EMPTY);
             s.open_pr(12, "fix-map");
             sent(&s);
-            if asked_again {
-                again(&s);
+            if let Some(go) = goes_again {
+                go(&s);
             }
+            let before = s.threads.load(&s.project.id).unwrap().len();
+            assert_eq!(before > 1, goes_again.is_some(), "{case}");
             for (from, ticket, cook) in moves {
                 let route = crate::limit_move::TicketRoute {
                     ticket: (*ticket).into(),
@@ -898,10 +932,7 @@ mod tests {
                 serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md",
                 "seq": null, "is_final": true, "text": "PR #12 is up."}),
             );
-            assert_eq!(
-                s.threads.load(&s.project.id).unwrap().len(),
-                2 + usize::from(asked_again)
-            );
+            assert_eq!(s.threads.load(&s.project.id).unwrap().len(), before + 1);
             assert_eq!(s.look(WAITS[1]), look, "{case}");
         }
     }
@@ -977,6 +1008,22 @@ mod tests {
             .poll_every_activity(&s.rig.bridge, &s.project.id, &|| false);
         assert!(s.threads.activity_unread(&s.project.id));
         s.kept();
+    }
+
+    #[test]
+    fn an_agent_reserved_for_one_person_is_kept_and_so_is_any_while_that_cant_be_read() {
+        let s = Swarm::new(EMPTY);
+        let dir = s.rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.ph-74"), "m1").unwrap();
+        s.kept();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        s.kept();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("i1.qa-ph-74"), "m1").unwrap();
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
     #[test]

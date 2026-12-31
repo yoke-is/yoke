@@ -1,6 +1,7 @@
 //! Opt-in staffing, bounded once per host and never interrupting a working agent.
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::reply_review;
+use crate::reserved::Reserved;
 use crate::store::{self, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +137,8 @@ pub(crate) struct Pool {
     available: BTreeSet<String>,
     /// Idle agents a person's message still waits for.
     holding: BTreeSet<String>,
+    /// Agents kept for one person (`crate::reserved`), which `agents` leaves out.
+    personal: BTreeSet<String>,
 }
 pub(crate) struct Host {
     name: String,
@@ -658,7 +661,10 @@ fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Cha
                     return false;
                 }
                 match p.agents.iter().find(|a| a.name == m.change.name) {
-                    None => now.saturating_sub(m.change.at) < COOLDOWN,
+                    None => {
+                        p.personal.contains(&m.change.name)
+                            || now.saturating_sub(m.change.at) < COOLDOWN
+                    }
                     Some(a) if a.backend.is_none() => true,
                     Some(a) => {
                         a.backend.as_deref() == Some(m.change.backend.as_str())
@@ -1387,6 +1393,7 @@ impl Live<'_> {
                     claude: 0,
                     pools: Vec::new(),
                 };
+                let kept = Reserved::read(self.b, &host).map_err(|e| e.to_string())?;
                 let kitchens = self.b.list_kitchens(&host).map_err(|e| e.to_string())?;
                 for k in kitchens.into_iter().filter(|k| k.running) {
                     if self.paused() {
@@ -1409,7 +1416,10 @@ impl Live<'_> {
                     h.reviewers += active.iter().filter(|a| a.role == "reviewer").count();
                     h.idle_reviewers += active
                         .iter()
-                        .filter(|a| reply_review::reviewer_ready(a))
+                        .filter(|a| {
+                            reply_review::reviewer_ready(a)
+                                && !kept.has(&roster.kitchen_id, &a.name)
+                        })
                         .count();
                     h.codex += active
                         .iter()
@@ -1431,6 +1441,12 @@ impl Live<'_> {
                         continue;
                     }
                     let p = matches[0];
+                    let mut reserved =
+                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
+                    // A new agent under a name still kept for one person would be theirs.
+                    reserved.extend((kept.names(&roster.kitchen_id)).map(str::to_ascii_lowercase));
+                    let (personal, agents): (Vec<_>, Vec<_>) = (roster.agents.into_iter())
+                        .partition(|a| kept.has(&roster.kitchen_id, &a.name));
                     let signed_in = full && self.work_ready(p, false)?;
                     let work = if signed_in {
                         match crate::beads::ready_work(self.b, p) {
@@ -1460,20 +1476,19 @@ impl Live<'_> {
                         });
                     let work = work.map(|n| staffable(n, activity.quiet, p.improving));
                     let needs_runtime = work.is_some_and(|n| n > 0)
-                        || (reviews_known && ReviewLoad::read(&roster.agents).needs_reviewer())
-                        || needs_researcher(&roster.agents);
-                    let reserved =
-                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
-                    let holding = self.holding(p, &roster.agents);
+                        || (reviews_known && ReviewLoad::read(&agents).needs_reviewer())
+                        || needs_researcher(&agents);
+                    let holding = self.holding(p, &agents);
                     h.pools.push(Pool {
                         holding,
+                        personal: personal.into_iter().map(|a| a.name).collect(),
                         project: p.clone(),
                         ready: work.unwrap_or(0),
                         activity: activity.score,
                         work_known: work.is_some(),
                         reviews_known,
                         reviewer_staffing_enabled,
-                        agents: roster.agents,
+                        agents,
                         owned: owners
                             .projects
                             .get(&p.id)
@@ -1530,7 +1545,7 @@ impl World for Live<'_> {
         }
         if c.work {
             self.check_owner(&p, c)?;
-            let roster = self.b.status(&p).map_err(|e| e.to_string())?;
+            let roster = crate::reserved::others(self.b, &p).map_err(|e| e.to_string())?;
             if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
                 return Err("Agent is no longer idle".into());
             }
@@ -1667,7 +1682,7 @@ impl Live<'_> {
         host_checked_at: Option<Instant>,
     ) -> std::result::Result<Option<Applied>, ApplyError> {
         self.check_owner(p, c)?;
-        let roster = self.b.status(p).map_err(|e| e.to_string())?;
+        let roster = crate::reserved::others(self.b, p).map_err(|e| e.to_string())?;
         let Some(agent) = roster
             .agents
             .iter()
@@ -2246,6 +2261,144 @@ mod tests {
         std::fs::remove_file(dir.join("waiting-messages.json")).unwrap();
         assert!(live.apply(&c).is_ok());
         assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
+    }
+    #[test]
+    fn staffing_leaves_an_agent_reserved_for_one_person_out_of_shared_work() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"},{"name":"Birch","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let store = rig.bridge.store();
+        crate::owners::hired(store, &p.id, "Atlas", crate::owners::current(&rig.bridge)).unwrap();
+        let since = crate::owners::load(store).unwrap().projects[&p.id]["Atlas"].since;
+        let change = |work| Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        // A stand-in reading of a Mac with room.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let room = format!(
+            "{host}case \"$*\" in *kern.memorystatus_level*) echo '18 137438953472 50 40 100 20'; exit 0 ;; esac\n"
+        );
+        std::fs::write(&ssh, script.replacen(host, &room, 1)).unwrap();
+
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.Atlas"), "m1").unwrap();
+        // Kept for one person, and no longer in the swarm; the other swarm's is no matter here.
+        std::fs::write(dir.join("i1.Cedar"), "m1").unwrap();
+        std::fs::write(dir.join("i2.Fern"), "m1").unwrap();
+        let mut hosts = live.snapshot(&State::default()).unwrap();
+        assert_eq!(hosts[0].count, 2, "it still takes room on its Mac");
+        let pool = &mut hosts[0].pools[0];
+        let shared: Vec<_> = pool.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(shared, ["Birch"]);
+        assert!(
+            pool.reserved.contains("atlas"),
+            "no new agent gets its name"
+        );
+        assert!(pool.reserved.contains("cedar") && !pool.reserved.contains("fern"));
+        // Two tasks and one agent to take them, so another is wanted.
+        pool.ready = 2;
+        assert_eq!(pool.unmet_builds(), 1);
+        // Yoke still knows it added this one, for when it is given back.
+        let mut state = State::default();
+        state.managed.push(Managed {
+            change: change(false),
+            owner_since: since,
+        });
+        pick(&mut state, &hosts, 1000 + 10 * COOLDOWN);
+        assert_eq!(state.managed.len(), 1);
+        for work in [true, false] {
+            assert!(
+                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why == "Agent is no longer idle"),
+                "work {work}"
+            );
+        }
+
+        // A file where the folder goes: who is reserved can't be read, so the Mac's staff stay as they are.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert!(live.snapshot(&State::default()).unwrap().is_empty());
+        for work in [true, false] {
+            assert!(
+                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why.contains("can't be read")),
+                "work {work}"
+            );
+        }
+        assert!(!(rig.calls().iter()).any(|args| args[0] == "clock-out" || args[0] == "ticket"));
+
+        // One of that name in another swarm isn't this one.
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("i2.Atlas"), "m1").unwrap();
+        assert!(live.apply(&change(false)).is_ok());
+        assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
+    }
+    #[test]
+    fn a_reviewer_reserved_for_one_person_is_not_a_spare_one_when_another_is_retired() {
+        let reviewer = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","role":"reviewer","state":"idle","queued":0,"backend":"claude"}}"#
+            )
+        };
+        let all = ["reviewer1", "reviewer2", "reviewer3"]
+            .map(reviewer)
+            .join(",");
+        let rig = crate::bridge::tests::Rig::with_status(&format!(
+            r#"{{"kitchen_id":"i1","agents":[{all}]}}"#
+        ));
+        let p = rig.project("box", "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let me = crate::owners::current(&rig.bridge);
+        crate::owners::hired(store, &p.id, "reviewer1", me).unwrap();
+        let on = State {
+            enabled: true,
+            ..State::default()
+        };
+        store::write_json(&store.dir().join(FILE), &on).unwrap();
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "reviewer1".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: true,
+            researcher: false,
+            owner_since: Some(
+                crate::owners::load(store).unwrap().projects[&p.id]["reviewer1"].since,
+            ),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.reviewer3"), "m1").unwrap();
+        assert!(
+            matches!(live.apply(&c), Err(ApplyError::Refused(why)) if why == "The reviewer is needed in the pool")
+        );
+        assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        std::fs::remove_file(dir.join("i1.reviewer3")).unwrap();
+        assert!(live.apply(&c).is_ok());
     }
     #[test]
     fn a_stop_or_keep_while_another_swarm_is_asked_about_a_message_keeps_the_agent() {
@@ -3008,6 +3161,7 @@ mod tests {
             reserved: BTreeSet::new(),
             available: BTreeSet::from(["codex".into(), "claude".into()]),
             holding: BTreeSet::new(),
+            personal: BTreeSet::new(),
         }
     }
     fn host() -> Host {
