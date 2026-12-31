@@ -353,6 +353,17 @@ export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskF
   return own;
 }
 
+/** Why a row is red for its questions, in the row's own line: "Waiting on your answer · 3
+ *  questions since Dec 20", or the time for one asked today. Empty when none waits. */
+export function waitingOnYouLine(asked: readonly { at: number }[], now = Date.now()): string {
+  if (!asked.length) return "";
+  const first = new Date(Math.min(...asked.map((q) => q.at)));
+  const today = first.toDateString() === new Date(now).toDateString();
+  const since = today ? first.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : first.toLocaleDateString([], { month: "short", day: "numeric" });
+  const count = asked.length === 1 ? "1 question" : `${asked.length} questions`;
+  return `Waiting on your answer · ${count} since ${since}`;
+}
+
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const own = ownColor(a, task);

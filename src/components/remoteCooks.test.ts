@@ -154,7 +154,6 @@ it("an open remote cook shows its live screen and ⋯ actions; a closed one read
   expect(open.querySelector('.acts button')).not.toBeNull();
   const closed = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-3"]')!;
   expect(closed.querySelector('.preview')).toBeNull();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it("a remote cook's live screen opens over the project on screen, which stays selected", async () => {
@@ -168,7 +167,6 @@ it("a remote cook's live screen opens over the project on screen, which stays se
   expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });
   // Its screen poll outlives vi.resetModules and would call app.call in later tests.
   closeLive();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it.each([
@@ -191,7 +189,6 @@ it.each([
   expect(dialogOverlay()).toBeNull();
   app.state.selected = "local";
   expect(dialogOverlay()).toBeNull();
-  (await import("./agentPreview")).stopPreviews();
 });
 
 it.each([

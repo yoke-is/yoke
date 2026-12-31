@@ -32,6 +32,7 @@
 .library .lib-memory-disclosure { margin: 0; }
 .library .lib-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
 .library .lib-btn.primary { background: var(--amber); color: var(--ink); }
+.library .lib-btn.danger { background: var(--danger); }
 .library .lib-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
 .library .lib-rec-time { font-variant-numeric: tabular-nums; }
 .library .lib-take { height: 32px; }

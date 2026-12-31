@@ -729,7 +729,7 @@ fn session(
     last_seq: &mut u64,
     on: &mut dyn FnMut(Incoming),
 ) -> Result<End, String> {
-    let key = RoomKey::decode(&t.key).ok_or("the saved room key is damaged")?;
+    let key = RoomKey::decode(&t.key).ok_or("the saved pairing key is damaged")?;
     let mut reader = Reader {
         room: t.room.clone(),
         key,

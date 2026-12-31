@@ -104,7 +104,6 @@
 .settings .autonomy-track { width: 100%; padding: 5px 0; border-bottom: 2px solid transparent; }
 .settings .autonomy-track.custom { border-bottom: 2px dotted var(--muted); }
 .settings .autonomy .autonomy-slider { width: 100%; padding: 0; border: 0; }
-.settings .autonomy-levels { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
 .settings .autonomy details { margin: 12px 0; }
 .settings .autonomy summary { cursor: pointer; font-weight: 500; }
 .settings .autonomy details label { margin-top: 8px; }

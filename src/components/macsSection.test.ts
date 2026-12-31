@@ -133,6 +133,7 @@ it("shows each Mac's pairing with its one control, and a paired Mac with no proj
   expect(rowsShown[1].querySelector(".mac-pairing")!.textContent).toBe("Couldn't start Yoke's node: imac.local didn't answer over SSH");
   expect(rowsShown[1].querySelector("button.mac-pair")).not.toBeNull();
   expect(rowsShown[2].querySelector(".mac-pairing")!.textContent).toBe("Agents stay connected");
+  expect(rowsShown[2].querySelector("button.mac-unpair")!.classList.contains("danger")).toBe(true);
   rowsShown[2].querySelector<HTMLButtonElement>("button.mac-unpair")!.click();
   await settle();
   expect(call).toHaveBeenCalledWith("machine_unpair", { host: "old.local" });

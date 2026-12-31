@@ -34,6 +34,24 @@ it("says which app and which Mac at every sign-in step, and explains the code", 
   expect(signinStep({ ...base, provider: "codex", url: "https://x", code: "A" }, mac, { exchanging: false, timedOut: true }).stage).toBe("timedOut");
   for (const s of [codexStart, code]) expect(`${s.title} ${s.say}`).not.toMatch(/check sign-in|check again/i);
 });
+import { readFileSync } from "node:fs";
+import { keyCopyCommand, workerFix } from "./workerSetupLogic";
+it("knows which worker refusals come with a fix, by the openings bridge.rs writes", () => {
+  const rust = readFileSync(new URL("../src-tauri/src/bridge.rs", import.meta.url), "utf8");
+  const opening = (name: string) => rust.match(new RegExp(`const ${name}: &str = "([^.]+\\.)`))![1];
+  expect(workerFix(opening("WORKER_REMOTE_LOGIN_OFF"))).toBe("remote_login");
+  expect(workerFix(opening("WORKER_SIGNIN_SAME_NAME"))).toBe("key");
+  expect(workerFix(opening("WORKER_SIGNIN_TYPED_NAME"))).toBe("key");
+  for (const other of ["WORKER_ASLEEP", "WORKER_NOT_FOUND"]) expect(workerFix(opening(other))).toBeNull();
+  expect(workerFix(null)).toBeNull();
+});
+it("puts this Mac's key on a plain address in one line, and offers none for any other", () => {
+  expect(keyCopyCommand("pat@mini.local")).toBe("test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub pat@mini.local");
+  expect(keyCopyCommand("-oProxyCommand=x")).toBeNull();
+  expect(keyCopyCommand("me@-oProxyCommand=x")).toBeNull();
+  expect(keyCopyCommand("a b'c")).toBeNull();
+  expect(keyCopyCommand("mini.local\nrm")).toBeNull();
+});
 
 import { contactStep, firstSshCommand, hostKeyCommand, type WorkerContact } from "./workerSetupLogic";
 const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", undo: [] });

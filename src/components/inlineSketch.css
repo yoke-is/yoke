@@ -11,6 +11,7 @@
 .sketch-snapshot:hover:not(:disabled) { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .sketch-snapshot:disabled { opacity: 0.45; cursor: default; }
 .inline-sketch .btn { white-space: nowrap; }
+.inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
 /* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps
    them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */

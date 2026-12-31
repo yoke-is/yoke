@@ -90,7 +90,7 @@ export function voiceprintSection(call: Call): HTMLElement {
         "div",
         { class: "row" },
         recording ? h("button", { type: "button", disabled: "" }, "Listening…") : btn(print ? "Record again" : "Record my voice", record),
-        print && !recording ? btn("Forget my voice", () => void forget()) : null,
+        print && !recording ? btn("Forget my voice", () => void forget(), "danger") : null,
       ),
     ];
     el.replaceChildren(...parts.filter((x): x is Node => x !== null));

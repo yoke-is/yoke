@@ -12,19 +12,37 @@ const flush = async () => {
 };
 const HERE: OwnedRoom = {
   room: "0123456789abcdef0123456789abcdef",
+  relay: "https://yoke.is",
+  test_server: false,
   created: Date.UTC(2026, 10, 2),
   project: "p1",
   name: "Website",
 };
 const ELSEWHERE: OwnedRoom = {
   room: "fedcba9876543210fedcba9876543210",
+  relay: "https://yoke.is",
+  test_server: false,
   created: Date.UTC(2026, 8, 14),
   project: null,
   name: null,
 };
+const TEST: OwnedRoom = {
+  room: "00112233445566778899aabbccddeeff",
+  relay: "https://relay-staging.yoke.is",
+  test_server: true,
+  created: Date.UTC(2026, 7, 3),
+  project: "p2",
+  name: "Arcanist",
+};
 
 function fake(rooms = [HERE, ELSEWHERE]) {
-  const state = { rooms, failDelete: false, failList: false };
+  const state = {
+    rooms,
+    failDelete: false,
+    failList: false,
+    quota: 50 as number | null,
+    unlisted: [] as string[],
+  };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "room_owned") {
       if (state.failList)
@@ -33,7 +51,7 @@ function fake(rooms = [HERE, ELSEWHERE]) {
           message:
             "The relay didn't accept your sign-in. Sign out and log in again.",
         };
-      return { rooms: state.rooms, quota: 50 };
+      return { rooms: state.rooms, quota: state.quota, unlisted: state.unlisted };
     }
     if (cmd === "room_delete") {
       if (state.failDelete)
@@ -90,7 +108,10 @@ describe("room list", () => {
     await flush();
     buttons(el, "Stop sharing")[0].click();
     await flush();
-    expect(call).toHaveBeenCalledWith("room_delete", { room: HERE.room });
+    expect(call).toHaveBeenCalledWith("room_delete", {
+      room: HERE.room,
+      relay: "https://yoke.is",
+    });
     expect(state.rooms).toEqual([ELSEWHERE]);
     expect(el.textContent).toContain("Stopped sharing Website.");
     expect(el.textContent).toContain("1 of 50 shared projects");
@@ -117,6 +138,43 @@ describe("room list", () => {
       "Couldn't stop sharing: couldn't reach the relay",
     );
     expect(el.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("lists a project on the test server apart from the limit, and stops it there", async () => {
+    const { call } = fake([HERE, TEST]);
+    const el = await mount(call);
+    const rows = [...el.querySelectorAll("li")].map(
+      (li) => li.querySelector(".room-name")?.textContent ?? "",
+    );
+    expect(rows[1]).toMatch(/^Arcanist · shared .+ on Yoke's test server$/);
+    expect(el.textContent).toContain("1 of 50 shared projects");
+    buttons(el, "Stop sharing…")[1].click();
+    await flush();
+    buttons(el, "Stop sharing")[0].click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("room_delete", {
+      room: TEST.room,
+      relay: "https://relay-staging.yoke.is",
+    });
+    expect(el.textContent).toContain("Stopped sharing Arcanist.");
+  });
+
+  it("shows the projects it could list and names the server it couldn't read", async () => {
+    const { call, state } = fake([TEST]);
+    state.quota = null;
+    state.unlisted = [
+      "Projects shared on Yoke's server aren't listed: couldn't reach the relay",
+    ];
+    const el = await mount(call);
+    expect(el.textContent).toContain(
+      "Projects shared on Yoke's server aren't listed: couldn't reach the relay",
+    );
+    expect(el.querySelectorAll("li")).toHaveLength(1);
+    expect(el.textContent).not.toContain("shared projects");
+    expect(el.textContent).not.toContain("You haven't shared any projects.");
+    state.rooms = [];
+    const empty = await mount(call);
+    expect(empty.textContent).not.toContain("You haven't shared any projects.");
   });
 
   it("says so when there are no rooms", async () => {

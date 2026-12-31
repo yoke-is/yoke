@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, PEEK_RETRY_MS } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -58,6 +58,40 @@ it("opening existing room controls neither signs in nor creates another room", a
   // It reads who has joined since, and nothing more; the invites are read when Share draws.
   expect(app.call.mock.calls).toEqual([["room_view", { id: "existing" }], ["room_act", { id: "existing", act: "refresh" }]]);
   expect(auth.signedIn).not.toHaveBeenCalled();
+});
+it("a task's move to the live server reads the room first, then moves it on the second press and says so", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  let answer!: (r: unknown) => void;
+  app.call.mockImplementation((cmd: string) => cmd === "room_view" ? new Promise((r) => (answer = r))
+    : cmd === "room_move" ? Promise.resolve({ online: true, members: [], held: [], moved: true }) : Promise.resolve(null));
+  const p = { id: "staging-move", name: "Yoke" } as any;
+  // While the room is being read there is nothing to press yet.
+  expect([liveServerMove(p), liveServerMoveKey(p)]).toEqual([null, "unread"]);
+  expect(app.call).toHaveBeenCalledWith("room_view", { id: "staging-move" });
+  answer({ online: true, members: [], held: [], movable: true });
+  await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("movable"));
+  const first = liveServerMove(p) as HTMLButtonElement;
+  expect(first.textContent).toBe("Move to the live server");
+  first.click();
+  expect(liveServerMoveKey(p)).toBe("confirming");
+  const ask = liveServerMove(p)!;
+  expect(ask.textContent).toBe("It can't be moved back. Move it · Cancel");
+  expect(app.call).not.toHaveBeenCalledWith("room_move", expect.anything());
+  [...ask.querySelectorAll("button")].find((b) => b.textContent === "Move it")!.click();
+  expect(liveServerMoveKey(p)).toBe("moving");
+  await vi.waitFor(() => expect(liveServerMoveKey(p)).toBe("moved"));
+  expect(app.call).toHaveBeenCalledWith("room_move", { id: "staging-move" });
+  expect(liveServerMove(p)!.textContent).toBe("Moved to the live server.");
+});
+it("a task offers no move for a room that was never on the test server, or no room", async () => {
+  app.call.mockReset();
+  app.call.mockResolvedValueOnce({ online: true, members: [], held: [] }).mockResolvedValueOnce(null);
+  const live = { id: "on-live", name: "Yoke" } as any;
+  const none = { id: "no-room", name: "Yoke" } as any;
+  liveServerMove(live);
+  liveServerMove(none);
+  await vi.waitFor(() => expect([liveServerMoveKey(live), liveServerMoveKey(none)]).toEqual(["none", "none"]));
+  expect([liveServerMove(live), liveServerMove(none)]).toEqual([null, null]);
 });
 it("failed sharing-state reads show a retryable error without creating a room", async () => {
   app.call.mockReset(); auth.signedIn.mockClear(); app.call.mockRejectedValue(new Error("locked"));
@@ -235,6 +269,7 @@ it("someone waiting to join is a card in the host's chat with Admit and Remove, 
   await vi.waitFor(() => expect(waitingCards(p)[0].querySelector("h3 .member-avatar img")?.getAttribute("src")).toBe("data:waiting"));
   const buttons = [...cards[0].querySelectorAll("button")];
   expect(buttons.map((b) => b.textContent)).toEqual(["Admit Wren Ito", "Remove"]);
+  expect(buttons.map((b) => b.classList.contains("danger"))).toEqual([false, true]);
   buttons[0].click();
   await vi.waitFor(() => expect(waitingCards(p)).toEqual([]));
   expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });

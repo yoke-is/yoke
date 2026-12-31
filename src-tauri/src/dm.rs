@@ -194,7 +194,7 @@ pub fn open(
         Sealed::Moved { room, secret, .. }
             if !crate::seal::valid_id(room) || !crate::seal::valid_id(secret) =>
         {
-            Err("a move notice that doesn't name a room".into())
+            Err("a move notice that doesn't name where the project moved".into())
         }
         Sealed::Channels { keys, .. }
             if keys.iter().any(|(channel, keys)| {

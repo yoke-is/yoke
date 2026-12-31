@@ -24,7 +24,7 @@ export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): P
       }
     }
   }
-  throw new Error("Couldn't fit the image in the room message.");
+  throw new Error("Couldn't fit the image in the message.");
 }
 
 /** The most pictures one room message carries: each still has 32 KiB, enough for a readable screenshot. */

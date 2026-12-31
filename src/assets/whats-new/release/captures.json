@@ -1,196 +1,60 @@
 {
-  "version": "0.1.29",
-  "source": "32b74e2fbadd00b46d0483614bff2f3fcf207c53",
+  "version": "0.1.30",
+  "source": "70d2cde6c4759348b18023ce3155320d9b134555",
   "images": [
     {
-      "id": "person-panel",
-      "file": "person-panel.png",
-      "alt": "A person’s side panel beside the chat: what waits on them, their messages and Library items",
+      "id": "board-facets",
+      "file": "board-facets.png",
+      "alt": "The Board filtered to high-risk tasks, with the choice shown as a purple pill on its filter button",
       "steps": [
         {
-          "text": "Press a person’s name in the chat to open their panel.",
-          "x": 82.4,
-          "y": 53.9
+          "text": "Filter by size, priority or risk.",
+          "x": 40.5,
+          "y": 10.3
         },
         {
-          "text": "What waits on their answer comes first.",
-          "x": 73,
-          "y": 27.2
-        },
-        {
-          "text": "Write to them with Message.",
-          "x": 71.6,
-          "y": 77.7
+          "text": "Each choice shows on its button. Press × to drop it.",
+          "x": 55.6,
+          "y": 10.4
         }
       ]
     },
     {
-      "id": "new-messages",
-      "file": "new-messages.png",
-      "alt": "The chat scrolled up, with a New messages pill above the message box",
+      "id": "invite-people",
+      "file": "invite-people.png",
+      "alt": "Share the project, with an email invite and someone waiting to be admitted",
       "steps": [
         {
-          "text": "Scrolled up, the chat stays where you put it.",
-          "x": 47.1,
-          "y": 50
+          "text": "Choose a role and enter the person’s email address.",
+          "x": 43.1,
+          "y": 70.3
         },
         {
-          "text": "New messages wait below. Press the pill to go to the end.",
-          "x": 50,
-          "y": 68.8
+          "text": "Select Email invite to prepare the single-use invitation.",
+          "x": 58.5,
+          "y": 70.3
+        },
+        {
+          "text": "When the person joins, admitting them sends the project key.",
+          "x": 69.5,
+          "y": 85.6
         }
       ]
     },
     {
-      "id": "settled-ask",
-      "file": "settled-ask.png",
-      "alt": "An agent’s question in the chat marked Settled in, with a pill to the message that settled it",
+      "id": "agents-rows",
+      "file": "agents-rows.png",
+      "alt": "The Agents panel: one row per agent, with a caret to open it",
       "steps": [
         {
-          "text": "A question its agent settled says so under it.",
-          "x": 35.3,
-          "y": 50
+          "text": "Each agent is one row. Click its caret to see what it’s doing today.",
+          "x": 85.1,
+          "y": 24.9
         },
         {
-          "text": "Press the pill to read the message that settled it.",
-          "x": 39.1,
-          "y": 49.9
-        }
-      ]
-    },
-    {
-      "id": "arci-rows",
-      "file": "arci-rows.png",
-      "alt": "A task’s panel with Accountable, Responsible, Consult and Inform rows above Details",
-      "steps": [
-        {
-          "text": "Who is Accountable, Responsible, Consulted and Informed: four rows above Details.",
-          "x": 59.5,
-          "y": 33.9
-        },
-        {
-          "text": "Add more people to Consult and Inform.",
-          "x": 59.5,
-          "y": 52.4
-        }
-      ]
-    },
-    {
-      "id": "reply-mentions",
-      "file": "reply-mentions.png",
-      "alt": "An agent’s reply that @mentions two people and an agent, each drawn as a pill",
-      "steps": [
-        {
-          "text": "People an agent @mentions show as pills with their faces.",
-          "x": 40.1,
-          "y": 78
-        },
-        {
-          "text": "So do the agents it names.",
-          "x": 50.7,
-          "y": 81.4
-        }
-      ]
-    },
-    {
-      "id": "command-k",
-      "file": "command-k.png",
-      "alt": "Command-K with results drawn like the @ menu, including people and chats",
-      "steps": [
-        {
-          "text": "Each result has its icon, its name and a detail line.",
-          "x": 50,
-          "y": 18.6
-        },
-        {
-          "text": "The open project’s people and chats are among the results.",
-          "x": 27.7,
-          "y": 14.1
-        }
-      ]
-    },
-    {
-      "id": "node-agents",
-      "file": "node-agents.png",
-      "alt": "The Agents panel with a Claude agent running on this Mac’s Yoke node",
-      "steps": [
-        {
-          "text": "Agents started on this Mac’s node are listed here, with their state.",
-          "x": 75.3,
-          "y": 93.5
-        },
-        {
-          "text": "Each running one has its own Stop.",
-          "x": 91.6,
-          "y": 93.4
-        }
-      ]
-    },
-    {
-      "id": "agent-counts",
-      "file": "agent-counts.png",
-      "alt": "The Agents panel, with each Mac’s and each person’s agents counted as working and idle",
-      "steps": [
-        {
-          "text": "Each Mac’s row counts its agents: working in green, idle in gray.",
-          "x": 96.9,
-          "y": 16.5
-        },
-        {
-          "text": "A person’s row adds up all their Macs.",
-          "x": 95.8,
-          "y": 12.4
-        }
-      ]
-    },
-    {
-      "id": "move-paused",
-      "file": "move-paused.png",
-      "alt": "Settings → Usage limits, with Also move agents already paused on a limit unticked",
-      "steps": [
-        {
-          "text": "After you upgrade this is off: agents paused on a limit stay where they are.",
-          "x": 4.6,
-          "y": 55.1
-        },
-        {
-          "text": "Tick it to move them to another account again.",
-          "x": 23.1,
-          "y": 55
-        }
-      ]
-    },
-    {
-      "id": "one-year-token",
-      "file": "one-year-token.png",
-      "alt": "A Claude account’s card in Settings → Accounts, with Use a one-year token",
-      "steps": [
-        {
-          "text": "Press Use a one-year token to run this account’s agents on a token.",
-          "x": 15.3,
-          "y": 93.1
-        },
-        {
-          "text": "Sign in as the account’s own email: another one is refused.",
-          "x": 50,
-          "y": 76.6
-        }
-      ]
-    },
-    {
-      "id": "keep-improving",
-      "file": "keep-improving.png",
-      "alt": "Settings opening on Keep improving, above Autonomy",
-      "steps": [
-        {
-          "text": "Keep improving is now the first section of Settings.",
-          "x": 10.8,
-          "y": 25.5
-        },
-        {
-          "text": "A project you add with Beads tasks starts with it on.",
-          "x": 16.6,
-          "y": 38.8
+          "text": "Closed rows stay short, so you see every agent at once.",
+          "x": 86.1,
+          "y": 11.8
         }
       ]
     }

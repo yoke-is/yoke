@@ -16,7 +16,7 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}?hands&needs=4`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('nav.side').waitFor();
-    await page.locator('.build-bar .needs-step').click();
+    await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
     await tasks.locator('.inbox-item').first().waitFor();
     await page.waitForTimeout(500);

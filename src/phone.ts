@@ -184,7 +184,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   }
 
   function unpairButton() {
-    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
+    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair(), "danger");
     b.setAttribute("aria-describedby", "phone-unpair-help");
     b.disabled = unpairing || pairingNow;
     return h("div", { class: "row" }, b);

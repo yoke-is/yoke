@@ -174,8 +174,8 @@ describe("status mark contrast", () => {
     expect(contrast("#ffffff", "var(--warn-mark)")).toBeGreaterThanOrEqual(4.5);
   });
 
-  // The Board's blocked dot and epic strip sit on its white cards, its #fafaf8 page and the
-  // sidebar-grey epic column; the same dot is a bead pill's in chat bubbles and sidebar rows.
+  // The Board's blocked dot and epic strip sit on its white cards and its #fafaf8 page; the same
+  // dot is a bead pill's in chat bubbles and sidebar rows.
   const BOARD = ["var(--white)", "#fafaf8", "var(--side)", "var(--side-sel)", BUBBLE];
   it("the Board's blocked colour is at least 3:1 where its dots and strips sit", () => {
     for (const bg of BOARD) expect(contrast(STATUS_COLOR.blocked, bg), bg).toBeGreaterThanOrEqual(3);

@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import keyAsk from "../../test-fixtures/key-ask.json";
-import { BACKLOG_MAX, HELD_MAX, Room, YJS_BACKLOG_MAX, type Frame } from "../src/room";
+import { BACKLOG_MAX, BACKLOG_MS, HELD_MAX, Room, YJS_BACKLOG_MAX, type Frame } from "../src/room";
 
 it("keeps append reads bounded for both full frame classes after a legacy room upgrades", async () => {
   const stub = env.ROOMS.get(env.ROOMS.newUniqueId());
@@ -114,9 +114,13 @@ it("refuses a guest's key ask past the day's cap without counting the backlog ag
     }
     expect(sql.exec("SELECT count(*) AS n FROM frames").one().n).toBe(BACKLOG_MAX);
 
-    // Well within the day, the host's frames push the guest's oldest ask out of the backlog: the same
-    // socket's next ask goes through.
+    // The host's frames push out the host's own, never the guest's asks, so the guest is still refused.
     for (let i = 0; i <= BACKLOG_MAX - HELD_MAX; i++) inner.forward({ v: 1, from: owner, type: "event", body: `more ${i}` });
+    expect(sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ?", guest).one().n).toBe(HELD_MAX);
+    await ask();
+    refused();
+    // Once the guest's oldest ask leaves the day's backlog, the same socket's next ask goes through.
+    sql.exec("UPDATE frames SET ts = ? WHERE seq = (SELECT min(seq) FROM frames WHERE json_extract(frame, '$.from') = ?)", Date.now() - BACKLOG_MS - 1000, guest);
     await ask();
     expect(sent).toEqual([]);
     expect(sql.exec("SELECT json_extract(frame, '$.from') AS from_, json_extract(frame, '$.body') AS body FROM frames ORDER BY seq DESC LIMIT 1").one())

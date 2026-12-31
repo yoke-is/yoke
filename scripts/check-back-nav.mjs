@@ -10,13 +10,12 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL + '?filed&silent=1&update=none');
   await page.locator('.build-views button[aria-label^="Board"]').click();
   await page.locator('.board .card').first().waitFor();
-  // `?filed` seeds a reply that names this task, so its drawer lists that message.
+  // `?filed` seeds a reply that names this task, so its discussion lists that message.
   const title = 'Mock data for the board';
   await page.locator('.board .card', {hasText: title}).first().click();
-  await page.locator('.drawer .mentions-toggle').waitFor({timeout: 15000});
-  await page.locator('.drawer .mentions-toggle').click();
+  await page.locator('.drawer .card-discussion .msg-pill').first().waitFor({timeout: 15000});
   await page.screenshot({path:`${out}/1-board-card.png`});
-  await page.locator('.drawer .mention-jump').first().click();
+  await page.locator('.drawer .card-discussion .msg-pill').first().click();
   await page.locator('main.chat').waitFor();
   await page.screenshot({path:`${out}/2-message-in-chat.png`});
   // ⌘← from a text field is the caret's: the composer keeps it, and nothing navigates.
@@ -28,7 +27,7 @@ try {
   await page.keyboard.press('Meta+ArrowLeft');
   const where = () => page.evaluate(async () => { const a = await import('/src/app.ts'); const b = await import('/src/board.ts'); return { view: a.state.view, task: b.boardTask(a.state.selected) }; });
   await page.waitForFunction(async () => (await import('/src/board.ts')).boardTask((await import('/src/app.ts')).state.selected) === 'yoke-7k2.7', null, {timeout: 15000});
-  await page.locator('.board .drawer .mentions-toggle').waitFor();
+  await page.locator('.board .drawer .card-discussion').waitFor();
   const back = await where();
   assert.deepEqual(back, {view: 'board', task: 'yoke-7k2.7'}, 'back on the Board with the same card open');
   await page.screenshot({path:`${out}/3-back-to-board-card.png`});

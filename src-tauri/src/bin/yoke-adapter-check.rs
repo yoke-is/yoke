@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use yoke_lib::adapters::{Adapter, Event, Live, Outcome, Session, Want, ADAPTERS};
+use yoke_lib::adapters::{Adapter, Event, Live, Outcome, Session, Tool, Want, ADAPTERS};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -56,12 +56,19 @@ fn check(adapter: &'static dyn Adapter) -> bool {
             return false;
         }
     };
-    let checks: [(&str, Check); 4] = [
+    let mut checks: Vec<(&str, Check)> = vec![
         ("answers messages", answers),
         ("ends a turn when interrupted, then goes on", interrupts),
         ("goes on with a saved conversation", resumes),
         ("sees only its own folder", keeps_to_its_folder),
     ];
+    // Only Claude Code carries the caller's tools over its own stdin and stdout so far.
+    if program == "claude" {
+        checks.push((
+            "asks the caller's tools over its own stdin and stdout",
+            asks_tools,
+        ));
+    }
     let mut ok = true;
     for (name, run) in checks {
         match run(&bench) {
@@ -137,6 +144,52 @@ fn keeps_to_its_folder(b: &Bench) -> Result<(), String> {
     Ok(())
 }
 
+/// The tool [`asks_tools`] offers.
+const WHOAMI: Tool = Tool {
+    name: "whoami",
+    description: "Who you are.",
+    input: r#"{"type":"object","properties":{}}"#,
+};
+
+fn asks_tools(b: &Bench) -> Result<(), String> {
+    let a = b.start_with(None, &[WHOAMI])?;
+    b.asked.lock().unwrap().clear();
+    a.live.send("TOOL<mcp__yoke__whoami>").map_err(text)?;
+    let until = Instant::now() + TIMEOUT;
+    let mut called = false;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match a.events.recv_timeout(left) {
+            Ok(Event::Call { id, tool, .. }) => {
+                if tool != "whoami" {
+                    return Err(format!("it called {tool:?}"));
+                }
+                called = true;
+                a.live
+                    .answer(&id, Ok("ASKED-AGENT-check".into()))
+                    .map_err(text)?;
+            }
+            Ok(Event::TurnEnded {
+                outcome: Outcome::Completed,
+                ..
+            }) => break,
+            Ok(Event::TurnEnded { outcome, text }) => {
+                return Err(format!("its turn ended as {outcome:?}: {text}"))
+            }
+            Ok(Event::Broken(e)) => return Err(e),
+            Ok(_) => {}
+            Err(e) => return Err(format!("its turn never ended ({e})")),
+        }
+    }
+    if !called {
+        return Err("it never called the tool".into());
+    }
+    if !b.was_told("ASKED-AGENT-check") {
+        return Err("the tool's answer never reached the model".into());
+    }
+    Ok(())
+}
+
 /// A message the stand-in model answers by reading `path`.
 fn read(path: &Path) -> String {
     format!("READ<{}>", path.display())
@@ -203,6 +256,10 @@ impl Bench {
     }
 
     fn start(&self, resume: Option<&str>) -> Result<Running, String> {
+        self.start_with(resume, &[])
+    }
+
+    fn start_with(&self, resume: Option<&str>, tools: &[Tool]) -> Result<Running, String> {
         // Claude Code refuses a session id it has used, and its id is made from the agent's.
         let n = self.started.fetch_add(1, Ordering::Relaxed);
         let id = format!("check-{n}");
@@ -214,6 +271,7 @@ impl Bench {
             effort: None,
             resume,
             access: yoke_lib::adapters::Access::Ask,
+            tools,
         };
         let launch = self.adapter.launch(&self.home, &want)?;
         let session = Session::new(self.adapter.protocol(&want));
@@ -293,8 +351,17 @@ impl Drop for Running {
     }
 }
 
-/// The stand-in model, speaking both vendors' APIs: it reads the file a message names, never
-/// answers "WAIT", and says "ready" to anything else.
+/// What the stand-in model does with a message.
+enum Act<'a> {
+    Say,
+    /// Read the file at this path.
+    Read(&'a str),
+    /// Call the tool of this name, with no arguments.
+    Call(&'a str),
+}
+
+/// The stand-in model, speaking both vendors' APIs: it reads the file a message names, calls the
+/// tool a message names (Claude only), never answers "WAIT", and says "ready" to anything else.
 fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
     let mut body = String::new();
     let _ = request.as_reader().read_to_string(&mut body);
@@ -325,10 +392,19 @@ fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
         .split_once("READ<")
         .and_then(|(_, r)| r.split_once('>'));
     let file = file.filter(|_| !done).map(|(path, _)| path);
+    let tool = last
+        .split_once("TOOL<")
+        .and_then(|(_, r)| r.split_once('>'));
+    let tool = tool.filter(|_| !done).map(|(name, _)| name);
+    let act = match (file, tool) {
+        (Some(path), _) => Act::Read(path),
+        (None, Some(name)) => Act::Call(name),
+        (None, None) => Act::Say,
+    };
     let events = if claude {
-        messages_api(file)
+        messages_api(act)
     } else {
-        responses_api(file)
+        responses_api(act)
     };
     let sse: String = events
         .iter()
@@ -339,14 +415,19 @@ fn respond(mut request: tiny_http::Request, asked: &Mutex<Vec<String>>) {
         .respond(tiny_http::Response::from_string(sse).with_header(header.expect("a header")));
 }
 
-fn messages_api(file: Option<&str>) -> Vec<Value> {
-    let (block, delta, why) = match file {
-        Some(path) => (
+fn messages_api(act: Act) -> Vec<Value> {
+    let (block, delta, why) = match act {
+        Act::Read(path) => (
             json!({"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}),
             json!({"type": "input_json_delta", "partial_json": json!({"file_path": path}).to_string()}),
             "tool_use",
         ),
-        None => (
+        Act::Call(name) => (
+            json!({"type": "tool_use", "id": "toolu_2", "name": name, "input": {}}),
+            json!({"type": "input_json_delta", "partial_json": "{}"}),
+            "tool_use",
+        ),
+        Act::Say => (
             json!({"type": "text", "text": ""}),
             json!({"type": "text_delta", "text": "ready"}),
             "end_turn",
@@ -366,11 +447,13 @@ fn messages_api(file: Option<&str>) -> Vec<Value> {
     ]
 }
 
-fn responses_api(file: Option<&str>) -> Vec<Value> {
-    let item = match file {
-        Some(path) => json!({"type": "function_call", "call_id": "call_1", "name": "exec_command",
-            "arguments": json!({"cmd": format!("cat '{path}'")}).to_string()}),
-        None => json!({"type": "message", "id": "m1", "role": "assistant",
+fn responses_api(act: Act) -> Vec<Value> {
+    let item = match act {
+        Act::Read(path) => {
+            json!({"type": "function_call", "call_id": "call_1", "name": "exec_command",
+            "arguments": json!({"cmd": format!("cat '{path}'")}).to_string()})
+        }
+        Act::Say | Act::Call(_) => json!({"type": "message", "id": "m1", "role": "assistant",
             "content": [{"type": "output_text", "text": "ready", "annotations": []}]}),
     };
     vec![

@@ -124,6 +124,7 @@ describe("one-year tokens", () => {
       expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
       // Stop using token is the way back, and says what deleting the token doesn't do.
       saved = false;
+      expect(el.querySelector('.account[data-id="w"] button.stop-token')!.classList.contains("danger")).toBe(true);
       el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
       await vi.advanceTimersByTimeAsync(10);
       expect(call).toHaveBeenCalledWith("account_stop_token", { id: "w" });
