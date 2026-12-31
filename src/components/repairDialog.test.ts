@@ -61,7 +61,7 @@ it.each([["sign_in", "sign_in"], ["install_claude", "claude"]])("%s runs Yoke's 
   expect(steps()).toEqual([["setup_install", { step }]]);
 });
 
-it("says an install is under way and when it ends, and offers no second one meanwhile", async () => {
+it("says an install is under way and when it ends, and drops a second ask for it", async () => {
   let installed = () => {};
   const plain = app.call.getMockImplementation()!;
   app.call.mockImplementation((cmd: string, a?: { id: string }) =>
@@ -78,8 +78,12 @@ it("says an install is under way and when it ends, and offers no second one mean
   await vi.waitFor(() => expect(answers()).toContainEqual({ id: "c", yes: false }));
   expect(dialogs()).toHaveLength(0);
   installed();
-  await shown();
+  await vi.waitFor(() => expect(answers()).toContainEqual({ id: "b", yes: false }));
   expect(app.showNotice).toHaveBeenLastCalledWith("Claude Code is installed.");
+  expect(dialogs()).toHaveLength(0);
+  asks = [ask("d", { kind: "button", button: "install_claude" })];
+  changed();
+  await shown();
 });
 
 it("checks for an update, and says what went wrong with a button", async () => {

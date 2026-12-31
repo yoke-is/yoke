@@ -44,7 +44,7 @@ function show(ask: Ask) {
   const project = state.projects.find((p) => p.id === ask.project)?.name ?? "this project";
   const answer = (yes: boolean) => {
     up = null;
-    void call("repair_answer", { id: ask.id, yes }).catch(() => {}).then(refresh);
+    return call("repair_answer", { id: ask.id, yes }).catch(() => {}).then(refresh);
   };
   const press = ask.kind === "button" ? BUTTONS[ask.button] : null;
   const words = press
@@ -57,21 +57,25 @@ function show(ask: Ask) {
     look: "repair-ask",
     from: document.activeElement as HTMLElement | null,
     act: () => {
-      if (ask.kind === "button") void run(ask.button);
-      answer(true);
+      const told = answer(true);
+      if (ask.kind === "button") void run(ask.button, told);
     },
-    no: () => answer(false),
+    no: () => void answer(false),
   });
   if (dismiss) up = { id: ask.id, dismiss };
 }
 
-async function run(button: Button) {
+async function run(button: Button, told: Promise<void>) {
   const { run, doing, done } = BUTTONS[button];
   running.add(button);
   if (doing) showNotice(doing);
   try {
     await run();
+    await told;
     if (done) showNotice(done);
+    // Asked for again meanwhile: it has just been done.
+    const again = (await call<Ask[]>("repair_asks").catch(() => [])).filter((a) => a.kind === "button" && a.button === button);
+    await Promise.all(again.map((a) => call("repair_answer", { id: a.id, yes: false }).catch(() => {})));
   } catch (e) {
     showNotice(`That didn't work: ${(e as UiError).message ?? String(e)}`);
   }

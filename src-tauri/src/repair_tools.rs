@@ -533,14 +533,12 @@ impl Tools {
             Program::Here(version) => version.filter(|v| numeric(v)),
             Program::Missing => None,
         };
-        let project = self.b.store().get_project(&self.project);
-        let starting = project.is_ok_and(|p| agents_start::under_way(&self.b, &p.kitchen));
         // Kitchen's own process holds the lock for as long as it serves these agents.
         let held_by = match (
             kitchen["running"].as_bool(),
             kitchen["supervisor"]["alive"].as_bool(),
         ) {
-            _ if starting => "yoke_starting_them",
+            _ if self.starting() => "yoke_starting_them",
             (Some(false), _) => "nobody",
             (Some(true), Some(true)) => "these_agents",
             (Some(true), _) => "something_else",
@@ -557,6 +555,12 @@ impl Tools {
             },
             "free_disk_kib": agents_start::free_kib(&self.b, LOCAL),
         }))
+    }
+
+    /// Whether Yoke is starting these agents now.
+    fn starting(&self) -> bool {
+        let project = self.b.store().get_project(&self.project);
+        project.is_ok_and(|p| agents_start::under_way(&self.b, &p.kitchen))
     }
 
     fn read_files(&self) -> Result<Value, Refusal> {
@@ -605,6 +609,7 @@ impl Tools {
         match agents_start::progress(&self.b, &self.project) {
             Ok(Progress::Up { .. }) => return Err("already_running"),
             Ok(Progress::Starting) => return Err("starting"),
+            _ if self.starting() => return Err("starting"),
             Ok(Progress::Waiting { code }) => return Err(known(&code)),
             Ok(Progress::Ended) | Err(_) => {}
         }

@@ -11,7 +11,7 @@ const CANARY: &str = "canary-3f9a";
 
 /// A fake Kitchen that lists what `ls.json` holds. `up` is a lead that is up, `says` a code to
 /// refuse a start with, and `starts` counts the starts it was asked for. `slow-ls` keeps a listing
-/// from ending; `listing` says one has begun.
+/// from ending; `listing` says one has begun. `slow-start` keeps a start from ending.
 const KITCHEN: &str = r#"  ls)
     root=$(dirname "$0")
     if [ -e "$root/slow-ls" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
@@ -22,6 +22,7 @@ const KITCHEN: &str = r#"  ls)
     echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"blocked":null,"paused":null,"alive":true}],"delivery":{"awaiting_release":null}}'; exit 0 ;;
   resume-only)
     root=$(dirname "$0"); echo "$*" >> "$root/starts"
+    while [ -e "$root/slow-start" ]; do sleep 0.05; done
     if [ -e "$root/says" ]; then echo "{\"code\":\"$(cat "$root/says")\",\"text\":\"canary-3f9a\"}"; exit 0; fi
     : > "$root/up"; sed 's/"running":false/"running":true/' "$root/ls.json" > "$root/ls.new"; mv "$root/ls.new" "$root/ls.json"
     echo '{"code":"resumed","text":"canary-3f9a","attempt":"a1"}'; exit 0 ;;
@@ -491,6 +492,28 @@ fn a_yes_starts_these_agents_once() {
         state["lock_held_by"], "something_else",
         "the fake's supervisor isn't alive"
     );
+}
+
+#[test]
+fn agents_yoke_is_starting_are_not_asked_about() {
+    let f = Fake::new();
+    let tools = f.open().unwrap();
+    fs::write(f.path("slow-start"), "").unwrap();
+    // one-shot: ends with its test
+    std::thread::scope(|s| {
+        let start = s.spawn(|| agents_start::press(&f.b, &f.stop, &f.id));
+        let end = Instant::now() + Duration::from_secs(60);
+        while f.starts() == 0 {
+            assert!(Instant::now() < end, "the start never began");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let state = tools.call(READ_STATE, &json!({}));
+        assert_eq!(state["lock_held_by"], "yoke_starting_them");
+        let answer = f.unasked(&tools, START_AGENTS);
+        fs::remove_file(f.path("slow-start")).unwrap();
+        assert_eq!(answer, json!({"code": "starting"}));
+        assert_eq!(start_code(&start.join().unwrap()), "started");
+    });
 }
 
 #[test]
