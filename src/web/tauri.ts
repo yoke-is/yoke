@@ -1,7 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
-import { itemContent, latestPictures, listedItems, picturesProblem } from './library';
+import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 import { namesHelp } from '../help';
@@ -465,6 +465,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const asked = commandRoom(args.id);
         if (!asked) throw new Error('Open a project first.');
         try { result = latestPictures(await asked.askLibrary({ op: 'pictures', have: args.have as Record<string, string> })); } catch (error) { throw picturesProblem(error); }
+        break;
+      }
+      case 'check_in': case 'check_ins': {
+        const told = commandRoom(args.id);
+        if (!told) throw new Error('Open a project first.');
+        const answer = await told.askLibrary({ op: cmd });
+        result = cmd === 'check_ins' ? checkInAges(answer) : null;
         break;
       }
       case 'chat_history': result = thread(requested); break;

@@ -128,7 +128,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryCard, libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
+import { deliveryDetail, deliveryUnconfirmed, FROM_LIST, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -1917,13 +1917,18 @@ function mentionPill(p: Project, roster: readonly Mentionable[], written: string
   return group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written);
 }
 
-/** `text` with each @name the chat knows as its pill, and the rest as `plain` draws it. */
-export function withMentions(p: Project, text: string, plain: (text: string) => (Node | string)[]): (Node | string)[] {
+/** `text` with each @name the chat knows as its pill, and the rest as `plain` draws it. `leave` is called
+ *  before a pill opens someone's panel, for a task open over a page that shows none. */
+export function withMentions(p: Project, text: string, plain: (text: string) => (Node | string)[], leave?: () => void): (Node | string)[] {
   if (!text.includes("@")) return plain(text);
   const [roster, whole] = [knownMentions(p, "host"), wholeNames(p)];
+  const opens = (pill: HTMLElement) => {
+    if (leave && pill.matches("button")) pill.addEventListener("click", leave, true);
+    return pill;
+  };
   // A person's whole name first, or its first word would name an agent.
-  return spacedNameRuns(text, whole).flatMap((run) => typeof run !== "string" ? [personMentionPill(p, run.mention, run.text)]
-    : splitMentions(run, roster).flatMap((r) => (r.mention ? [mentionPill(p, roster, r.text, whole)] : plain(r.text))));
+  return spacedNameRuns(text, whole).flatMap((run) => typeof run !== "string" ? [opens(personMentionPill(p, run.mention, run.text))]
+    : splitMentions(run, roster).flatMap((r) => (r.mention ? [opens(mentionPill(p, roster, r.text, whole))] : plain(r.text))));
 }
 
 /** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills,
@@ -2032,10 +2037,12 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         } : {}),
       } : null,
     })];
+    // An open thread's first message shows in the channel too.
+    const again = drawing?.panel && read(() => drawing?.threads.top(t.id) === t.id);
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p, `${again ? "thread:" : ""}own ${t.group_id ?? t.id}`), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -2407,7 +2414,8 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
   for (const e of events) {
     // This line is written once the ask has gone, with when that began: an interrupt made meanwhile is
     // already read, and came after it.
-    if (e.type === "asked_again" && e.id === t.id && e.at > stopped) stopped = 0;
+    // One the waiting list sent without a ticket may never have reached its agent.
+    if (e.type === "asked_again" && e.id === t.id && e.at > stopped && !(e.retry === FROM_LIST && !e.ticket)) stopped = 0;
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
     if (e.type === "interrupted") stopped = Math.max(stopped, e.at);
     // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.

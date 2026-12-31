@@ -767,6 +767,8 @@ describe("joining with no name on the account", () => {
     expect(joins()).toEqual([]);
     const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
     const form = dialog.querySelector("form")!;
+    expect(dialog.querySelector("p")!.textContent).toBe(
+      "Everyone in the project sees it, and so does everyone in the projects you are in, now or later. You can change it in Edit profile.");
     // An address is what the host would have seen as no name, so it isn't taken.
     name.value = "sam@example.com";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -928,6 +930,23 @@ describe("opening a shared project with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).toBeNull();
     openedAgain(askNameOnOpen);
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+  });
+
+  it.each([["Create", { mode: { kind: "add" } }], ["the Inbox", { mode: { kind: "inbox" } }], ["Settings", { mode: { kind: "settings" } }], ["People", { mode: { kind: "people" } }], ["setup", { setup: true }], ["a Create they signed in for", {}]])("waits while %s is on screen, then asks once in the project", async (page, over) => {
+    const askNameOnOpen = await signIn(nameless);
+    if (page === "a Create they signed in for") sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    Object.assign(app.state, over);
+    openedAgain(askNameOnOpen);
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    sessionStorage.clear();
+    // Its row can be open for a new name.
+    for (const mode of [{ kind: "rename", id: "r" }, { kind: "view" }]) {
+      Object.assign(app.state, { mode, setup: false });
+      void askNameOnOpen();
+      expect(!!document.querySelector("dialog.join-name"), mode.kind).toBe(mode.kind === "rename");
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")?.click();
+      await new Promise((r) => setTimeout(r));
+    }
   });
 
   it("keeps the name they type on their account", async () => {
@@ -1851,9 +1870,9 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.selected = "r";
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
   });
-  // Only location: the file's localStorage stand-in stays.
-  const realLocation = window.location;
-  afterEach(() => void vi.stubGlobal("location", realLocation));
+  // The file's localStorage stand-in stays.
+  const { location: realLocation, sessionStorage: realSession } = window;
+  afterEach(() => void vi.stubGlobal("location", realLocation).stubGlobal("sessionStorage", realSession));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
   it("says that the agents they started for it here were stopped", async () => {
@@ -1917,6 +1936,35 @@ describe("a guest the host shut out leaves on their own", () => {
     await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  it("in the web app, tells them once in each tab that was in the project, however late, and in no other", async () => {
+    platform.browser = true;
+    const tabs = [new Map<string, string>(), new Map<string, string>()];
+    let tab = tabs[0], type = "reload";
+    vi.stubGlobal("sessionStorage", { getItem: (k: string) => tab.get(k) ?? null, setItem: (k: string, v: string) => void tab.set(k, v), removeItem: (k: string) => void tab.delete(k) });
+    const entries = vi.spyOn(performance, "getEntriesByType").mockImplementation(() => [{ type }] as never);
+    const opened = () => (vi.resetModules(), import("./guest"));
+    for (tab of tabs) {
+      app.state.joined = [view({ removed: true, revoked: true, host: { name: "DROdio" } })];
+      reload.mockReset();
+      (await opened()).watchGuest();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    }
+    app.state.joined = [];
+    const told = async (which: Map<string, string>, how = "reload") => {
+      [tab, type] = [which, how];
+      (await opened()).tellShutOut();
+      const said = toasts();
+      await toastOver();
+      return said;
+    };
+    const NOTE = ["DROdio removed you from Hooli."];
+    expect(await told(new Map(tabs[0]), "navigate"), "a copied or restored tab").toEqual([]);
+    expect(await told(new Map()), "a tab opened later").toEqual([]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([NOTE, NOTE]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([[], []]);
+    entries.mockRestore();
   });
 
   const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };

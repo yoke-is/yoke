@@ -148,10 +148,11 @@ def activity(cwd):
     return [path for pid, items in paths.items() if pid != os.getpid() for path in items]
 
 
-def merged_pr(snapshot, tree):
-    """The merged PR whose head is exactly this checkout's commit, on its branch if it has one."""
-    return next((pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-                 (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
+def merged_prs(snapshot, tree):
+    """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
+    one into another branch, say. None, when the checkout has a branch and no such PR is of it."""
+    prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
+    return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
 
 @functools.lru_cache(maxsize=None)
@@ -455,9 +456,14 @@ class ProjectReader(Reader):
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "trees": trees, "sharing": list(dict.fromkeys([*trees, *places]))}
 
     def cited(self, snapshot, tree):
-        pr = merged_pr(snapshot, tree)
-        if pr is None:
+        prs = merged_prs(snapshot, tree)
+        if not prs:
             raise Kept("checkout does not match a merged PR")
+        # What a commit adds differs by base branch, so each of its PRs has to allow this.
+        return sorted(set().union(*(self.cited_in(pr, snapshot, tree) for pr in prs)))
+
+    def cited_in(self, pr, snapshot, tree):
+        """The tasks cited by the commits this checkout adds to one merged PR's base branch."""
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
             raise Kept("the merged PR's base branch is unknown")
@@ -561,6 +567,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
@@ -574,6 +581,7 @@ def used_elsewhere(snapshot, artifact):
     """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    own += [one_name(folder) for folder in own]
     return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
@@ -629,7 +637,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
-    if merged_pr(snapshot, tree) is None:
+    if not merged_prs(snapshot, tree):
         return "checkout does not match a merged PR"
     if not reader.holds(tree):
         return "another checkout is in its place"
@@ -689,7 +697,8 @@ def record(manifest, row):
     if manifest is None:
         return
     with open(manifest, "a", encoding="utf-8") as out:
-        out.write(json.dumps(row) + "\n")
+        # Starts on a line of its own even after one a crash cut off.
+        out.write("\n" + json.dumps(row) + "\n")
         out.flush()
         os.fsync(out.fileno())
 

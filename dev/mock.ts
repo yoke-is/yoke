@@ -196,6 +196,7 @@
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
+//   checkins=none       the host's app can't say who checked in, as an older Yoke can't
 //   pictures            two agents of the first project have a latest picture; app saves another before
 //                       each later read. With mode=guest, only access=owner is sent them
 //   posted              the local Concierge posts unasked, as from its outbox
@@ -246,7 +247,7 @@
 //                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
-//   shared              a second local project, DROdio's
+//   shared              a second local project, Orchard
 //   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -459,16 +460,22 @@ if (params.has("members") && params.has("held"))
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
 // `&heldhire=busy`: what the host's app says of Finch after an Approve, as HostRoom::hired settles it.
-type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string } }; approved?: unknown };
+type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string }; no_room?: boolean; unchecked?: boolean }; approved?: unknown };
 const hireQueues = params.get("heldhire") === "busy";
 if (hireQueues) (window as unknown as { __hire: (to: string) => void }).__hire = (to) => {
   const room = rooms.get("01SEEDLOCAL") as { held: MockHire[]; added?: unknown[] };
   const x = room.held.find((m) => m.hire);
   if (!x?.hire) throw new Error("no new agent is held");
   delete x.approved;
+  delete x.hire.no_room;
+  delete x.hire.start;
   if (to === "added") {
     room.held = room.held.filter((m) => m !== x);
     room.added = [{ member: x.member, id: x.id, name: x.hire.name, at: Date.now() }];
+  } else if (to === "room" || to === "unchecked") {
+    x.hire.no_room = true;
+    x.hire.unchecked = to === "unchecked";
+    x.approved = { state: "approved_by", name: "Me" };
   } else x.hire.start = to === "starting" ? { state: "starting" } : { state: "failed", error: to };
   void emit("room-changed", "01SEEDLOCAL");
 };
@@ -1161,7 +1168,7 @@ const mockRegistry = (id: string) => ({ project_id: id, revision: 0, repositorie
   storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } });
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
-const guestHires: { id: string; name: string; state: "waiting" }[] = [];
+const guestHires: { id: string; name: string; state: "waiting" | "room" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
 const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
@@ -1243,13 +1250,13 @@ const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.se
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
-  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
-  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
-  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
-  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
+  { name: "sun-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
+  { name: "sun-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
+  { name: "sun-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
+  { name: "sun-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
 ] };
-const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
-const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
+const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-sun${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
+const remoteBrief = { tickets: { "remote-1": "yoke-sun1: Build the remote feature", "remote-2": "yoke-sun2: Review the changes", "remote-4": "yoke-sun4: Check permissions" }, last_reports: {} };
 if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name: string, state: string | null) => void }).__remoteCookState = (name, state) => {
   if (state === null) remoteStatus.agents = remoteStatus.agents.filter((a) => a.name !== name);
   else { const a = remoteStatus.agents.find((a) => a.name === name); if (a) a.state = state; }
@@ -2693,6 +2700,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id)) {
         if (cutOff) throw CUT_OFF;
         if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Admin or Collaborator can cancel a message." };
+        const hire = guestHires.findIndex((x) => x.id === message);
+        if (hire >= 0) {
+          guestHires.splice(hire, 1);
+          return referImages(a.id, thread(a.id));
+        }
         const waiting = guestOutbox.findIndex((x) => x.id === message);
         if (waiting >= 0) {
           guestOutbox.splice(waiting, 1);
@@ -2914,7 +2926,7 @@ mockIPC(async (cmd, args) => {
     case "bead_comments":
     case "bead_show": {
       if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
-      const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
+      const b = (remoteSample(a.id) ? remoteTasks : a.id === SHARED ? sharedBeads() : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       const detail = { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
       return cmd === "bead_comments" ? detail.comments : detail;
@@ -3521,7 +3533,7 @@ mockIPC(async (cmd, args) => {
       const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
       if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
       if (params.has("held")) {
-        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: "waiting" });
+        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: params.get("held") === "room" ? "room" : "waiting" });
         // The host's answer reaches the real guest as a room frame, and the room loop then fires guest-changed.
         void emit("guest-changed", null);
         return { state: "waiting", name: a.name };
@@ -3590,6 +3602,12 @@ mockIPC(async (cmd, args) => {
       if (at >= 0) guestHires.splice(at, 1);
       return null;
     }
+    case "check_in":
+      return null;
+    case "check_ins":
+      // `?checkins=none`: an older Yoke hosts it, or nobody has checked in.
+      if (params.get("checkins") === "none") throw { kind: "room", message: "not a Library ask: unknown variant `check_ins`." };
+      return { host: 20, people: { m0: 150, user_ana: 1500 } };
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
@@ -3799,7 +3817,7 @@ mockIPC(async (cmd, args) => {
     }
     case "codex_limits": {
       await new Promise((r) => setTimeout(r, 300));
-      return a.id === "01SEEDREMOTE" ? { "ph-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
+      return a.id === "01SEEDREMOTE" ? { "sun-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
     }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));

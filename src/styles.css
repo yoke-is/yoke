@@ -1272,6 +1272,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-rename[hidden] { display: none; }
 .thread-rename:is(:hover, :focus-visible) { color: var(--ink); background: rgb(var(--tint) / 0.06); }
 .thread-rename .icon { width: 14px; height: 14px; }
+/* Shown while the name's row is pointed at or it has keyboard focus, its place kept; always where nothing can hover. */
+@media (hover: hover) { .thread-name:not(:hover) > .thread-rename:not(:focus-visible) { opacity: 0; } }
 .thread-name-note { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
 .thread-name-note:empty { display: none; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
@@ -1953,6 +1955,10 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .merge-ask-about { flex: 1; min-width: 0; }
 .merge-ask-where { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .merge-ask-title { display: block; margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
+/* A task's title in the Inbox, which opens the task beside it. */
+.task-open { font: inherit; color: inherit; text-align: left; text-decoration: inherit; cursor: pointer; }
+.task-open:hover { text-decoration: underline; }
+.task-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .merge-ask-why { margin: 2px 0 0; overflow-wrap: anywhere; }
 .merge-ask-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
@@ -2018,6 +2024,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .person-page .ship-stats > p { margin: 0 0 6px; }
 .person-page .ship-stats > ul > li { border-top: 0; padding: 0; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
+.directory .dir-checked-in { font-size: 12px; font-weight: 400; color: var(--muted); }
+.directory .dir-checked-in.recent { color: var(--ink); }
 .directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .directory .dir-roles strong { color: var(--ink); font-weight: 600; }
 .directory .dir-agents { list-style: none; margin: 0; padding: 0; }

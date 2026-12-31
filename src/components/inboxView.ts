@@ -30,6 +30,7 @@ import { needsYouTasks } from "./needsYouTasks";
 import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
+import { openInboxTask, opensInboxTask } from "./chatTaskPanel";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
@@ -37,7 +38,7 @@ import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
 import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
+import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -311,6 +312,7 @@ function tasksNeedingYou(): { project: string; id: string }[] {
 }
 
 /** The tasks waiting on the host: blocked ones they answer for, then those labelled needs-you.
+ *  Each opens beside the Inbox and stays listed: looking at a task isn't acting on it.
  *  Left out when there are none. */
 function needsYouSection(allTasks: { project: string; id: string }[], allNews: TaskNews[], now: number, f: InboxFilter): HTMLElement | null {
   // One order for both kinds, P0 first; at one priority, blocked news (newest first) leads.
@@ -335,8 +337,9 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Blocked"),
       h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
       h("span", { class: "inbox-ago muted" }, blockedFor(n.project, n.id, now) ?? ago(n.at, now)),
-    ], () => openNews(n), "inbox-item");
+    ], () => openInboxTask(n.project, n.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
+    opensInboxTask(row, n.project, n.id);
     return h("li", {}, row);
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
@@ -349,8 +352,9 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Needs you"),
       h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
       howLong ? h("span", { class: "inbox-ago muted" }, howLong) : null,
-    ], () => openTaskCard(t.project, t.id), "inbox-item");
-    row.setAttribute("title", `Open in ${project}'s Board`);
+    ], () => openInboxTask(t.project, t.id, row), "inbox-item");
+    row.setAttribute("title", "Open what it needs from you");
+    opensInboxTask(row, t.project, t.id);
     return h("li", {}, row);
   };
   return h(
@@ -410,7 +414,7 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
-/** Those that wait for the host to press something: not a new agent already queued or starting. */
+/** Those that wait for the host to press something: not a new agent already queued, waiting for room or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
 /** How many of them are `project`'s. */
 export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
@@ -471,7 +475,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
-      const deny = button("Deny", () => answerRequest(x, false), "btn");
+      const deny = button(denyLabel(x.held), () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
@@ -721,13 +725,6 @@ function openTaskCard(project: string, id: string) {
   if (onBoard) openBead(id);
   else landOn(id, false);
   setView("board");
-}
-
-/** A blocked task opens its card, which says what it needs; a done one opens on the Board. */
-function openNews(n: TaskNews) {
-  if (n.to !== "blocked") return openTask(n);
-  // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
 }
 
 function open(item: InboxItem, answer: boolean) {

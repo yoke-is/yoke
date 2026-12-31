@@ -111,8 +111,8 @@ function cardMentions(p: Project): CardMentions {
   };
 }
 
-export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
-  return content(p, {close, showLabel});
+export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void, more: Omit<DetailPresentation, "close" | "showLabel"> = {}): HTMLElement {
+  return content(p, {close, showLabel, ...more});
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
@@ -128,7 +128,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     epicDeploy: (epic) => epicDeployFor(p, epic),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
-    withMentions: (text, plain) => withMentions(p, text, plain),
+    withMentions: (text, plain) => withMentions(p, text, plain, presentation?.leave),
     messageStatus: (sends) => messageStatus(p, sends),
     cardMentions: cardMentions(p),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
@@ -136,7 +136,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
-    session: (b) => taskSession(p, b),
+    session: (b) => taskSession(p, b, presentation?.leave),
     discuss: async (id, words, epic, holder) => {
       // Words to an Owner's own agent are for it alone, never for the agent that has the card.
       const owned = ownerAgentFor(p, words.trim());
@@ -152,10 +152,17 @@ function content(p: Project, presentation?: DetailPresentation) {
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
-    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showTaskMessage(p, key)),
-    refer: (id) => referTo(p, id),
+    show: (key) => {
+      if (!key.startsWith(AGENT_LINE)) return showTaskMessage(p, key, presentation?.leave);
+      presentation?.leave?.();
+      openAgentChatLog(p.id);
+    },
+    refer: (id) => {
+      presentation?.leave?.();
+      referTo(p, id);
+    },
     secretLink: (read) => secretLinkButton(p.id, read),
-    memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
   }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }

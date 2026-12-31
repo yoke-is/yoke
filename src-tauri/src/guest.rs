@@ -733,6 +733,8 @@ struct Asking {
     answer: Option<Result<Answer, String>>,
     /// The host keeps it for their Approve, as only an Owner's new agent is kept.
     held: bool,
+    /// It is approved, and waits for room on the host's Mac.
+    no_room: bool,
     /// Not sent again: the host holds it, and its person isn't known to have picked the agent
     /// (`GuestRoom::open`). Kept only so the host's answer can be opened.
     quiet: bool,
@@ -780,6 +782,7 @@ impl Offer {
             reply: RoomKey::decode(&a.reply)?,
             answer: None,
             held: self.unpicked(),
+            no_room: false,
             quiet: self.unpicked(),
             hire: None,
             before: a.before.clone(),
@@ -886,8 +889,12 @@ pub struct HeldHire {
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum HireState {
     Waiting,
+    /// Approved, and waiting for room on the host's Mac.
+    Room,
     Added,
-    Refused { error: String },
+    Refused {
+        error: String,
+    },
 }
 
 /// A refusal as the guest shows it: a decline comes in the words apps send each other.
@@ -1453,6 +1460,7 @@ impl GuestRoom {
             reply,
             answer: None,
             held: false,
+            no_room: false,
             quiet: false,
             hire,
             before: Vec::new(),
@@ -1926,8 +1934,9 @@ impl GuestRoom {
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(in_words(error)))),
             // Kept for the host's Approve: the answer comes when they give it.
-            Ack::Held { .. } => {
+            Ack::Held { error } => {
                 a.held = true;
+                a.no_room = error.as_deref() == Some(crate::room::WAITS_FOR_ROOM);
                 return;
             }
             Ack::Sent { .. } | Ack::Waiting => return,
@@ -1954,9 +1963,11 @@ impl GuestRoom {
     /// Drop a message of ours the host's app just cancelled before its Approve. False when it
     /// wasn't waiting here: an agent had it, and the thread shows it cancelled.
     fn withdraw(&mut self, id: &str) -> bool {
-        let before = self.j.outbox.len();
+        let before = self.j.outbox.len() + self.asks.len();
         self.j.outbox.retain(|p| p.id != id);
-        let dropped = self.j.outbox.len() < before;
+        // A new agent of theirs the host kept.
+        self.asks.retain(|a| a.id != id);
+        let dropped = self.j.outbox.len() + self.asks.len() < before;
         if dropped {
             self.persist();
         }
@@ -2851,6 +2862,11 @@ impl GuestRoom {
         {
             return Err(format!("{}.", crate::library_room::OWNERS_PICTURES));
         }
+        if matches!(ask, crate::library_room::Ask::CheckIns {})
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_CHECK_INS));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -3080,6 +3096,7 @@ impl GuestRoom {
                         id: a.id.clone(),
                         name: a.hire.clone()?,
                         state: match &a.answer {
+                            None if a.no_room => HireState::Room,
                             None => HireState::Waiting,
                             Some(Ok(_)) => HireState::Added,
                             Some(Err(error)) => HireState::Refused {
@@ -6271,6 +6288,32 @@ pub(crate) mod tests {
         }
         g.hello(true, None, Some(RoomRole::Owner));
         assert!(g.queue_library(&ask, &[]).is_ok());
+    }
+
+    #[test]
+    fn everyone_let_in_checks_in_but_only_an_owner_asks_who_did() {
+        use crate::library_room::{Ask, OWNERS_CHECK_INS};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        for access in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&Ask::CheckIns {}, &[]).unwrap_err(),
+                format!("{OWNERS_CHECK_INS}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+            assert!(g.queue_library(&Ask::CheckIn {}, &[]).is_ok(), "{access:?}");
+            g.library_out.clear();
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&Ask::CheckIns {}, &[]).is_ok());
     }
 
     #[test]
@@ -10805,6 +10848,41 @@ pub(crate) mod tests {
             said.iter().any(|a| a.contains("denied adding eng6")),
             "{said:?}"
         );
+    }
+
+    #[test]
+    fn whoever_asked_sees_their_agent_wait_for_room_and_can_cancel_it() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        h.room.auto_approve = false;
+        sous.full.set(Some(crate::autoscale::NO_ROOM));
+        let mut seq = 0;
+        let ask = OwnerAsk::Hire {
+            name: "eng5".into(),
+            backend: "codex".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        let out = h.approve("m1", &id, &sous).0;
+        for f in relayed(out, HOST, &mut seq) {
+            // An older Yoke reads this ack as still waiting too, never as an error.
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.is_held(&id));
+        assert_eq!(g.view(Instant::now()).hires[0].state, HireState::Room);
+        let cancel = OwnerAsk::Cancel {
+            message: id.clone(),
+        };
+        let (cancelled, _) = ask_with(&mut h, &mut g, &relay, cancel, &mut seq, &sous);
+        assert_eq!(g.answer(&cancelled), Some(Ok(Answer::Cancelled)));
+        assert!(h.room.held.is_empty());
+        // Gone from their window as well.
+        assert!(g.withdraw(&id) && g.view(Instant::now()).hires.is_empty());
     }
 
     #[test]
