@@ -14,6 +14,7 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { inMessageBox } from "./attachments";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
@@ -127,6 +128,11 @@ function shelf(id: string): Shelf {
   return s;
 }
 
+/** `i` as it is labelled now: what the message box holds is attached before it is sent. */
+const labelled = (project: string, i: LibraryItem): LibraryItem => (!i.attached && i.copied_from && inMessageBox(project, i.copied_from) ? { ...i, attached: true } : i);
+/** The items read so far, as they are labelled now. */
+const listed = (project: string, s: Shelf) => (Array.isArray(s.items) ? s.items.map((i) => labelled(project, i)) : []);
+
 const REFRESH_FAILED = "Couldn't refresh the Library:";
 
 /** Makes a change the host confirmed to the list shown, and keeps it so a list read that
@@ -177,7 +183,8 @@ function watch(p: Project) {
   const w = { project: p.id, timer: 0, reading: false };
   w.timer = window.setInterval(() => {
     // A first read that failed is tried again too; only one still loading is left alone.
-    if (w.reading || document.hidden || !connectionsRunning() || shelf(p.id).items === "loading") return;
+    // The web app has no Stop, so connectionsRunning() is never true there.
+    if (w.reading || document.hidden || !(browserGuest || connectionsRunning()) || shelf(p.id).items === "loading") return;
     w.reading = true;
     void load(p, true).finally(() => (w.reading = false));
   }, REFRESH_MS);
@@ -266,7 +273,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(withLabels(s.items, s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
+  const shown = matching(withLabels(listed(p.id, s), s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id);
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -566,6 +573,11 @@ function inputs(p: Project) {
   return f;
 }
 
+/** Closes panel `from`, unless another has been opened since. */
+function closeAdder(s: Shelf, from: Adder) {
+  if (s.adder === from) s.adder = null;
+}
+
 async function addPaste(p: Project, find = false) {
   if (find && !connectionsRunning()) return;
   const f = inputs(p);
@@ -586,7 +598,7 @@ async function addPaste(p: Project, find = false) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
     if (f.paste.value === text) f.kept.paste.sent();
     if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
-    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
+    if (!f.paste.value && !f.pasteTitle.value) closeAdder(shelf(p.id), "paste");
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -626,7 +638,7 @@ async function addUrl(p: Project) {
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.kept.url.sent();
-    shelf(p.id).adder = null;
+    closeAdder(shelf(p.id), "url");
     render();
   }
 }
@@ -698,8 +710,11 @@ async function saveTake(p: Project) {
     return;
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
-    if (take === t) discardTake();
-    shelf(p.id).adder = null;
+    // Discarded meanwhile: the panel may hold a new recording by now.
+    if (take === t) {
+      discardTake();
+      closeAdder(shelf(p.id), "record");
+    }
     render();
   }
 }
@@ -900,7 +915,7 @@ export function openLibraryItem(project: string, item: string) {
   const i = libraryItem(project, item);
   if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   const chosen = shelf(project).labels;
-  if (i && typeof i !== "string" && !withLabels([i], chosen.chosen).length) chosen.chosen = [];
+  if (i && typeof i !== "string" && !withLabels([labelled(project, i)], chosen.chosen).length) chosen.chosen = [];
   setView("library");
 }
 
@@ -1140,8 +1155,8 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
-  // box or a memory's text, the item goes in as its reference.
-  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  // box or a memory's text, the item goes in as its reference. `data-drag` keeps drag-to-ask off it.
+  const head = h("div", { class: "lib-item-head", draggable: "true", "data-drag": "" }, icon(KIND_ICON(i)), title, actions(p, i));
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
   const local = localFile ? localThumbnailKind(i) : null;
@@ -1189,7 +1204,7 @@ export function libraryView(p: Project): HTMLElement {
   visibleThumbnails.clear();
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id && onScreen !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
@@ -1207,7 +1222,7 @@ export function libraryView(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(density === d.key));
     views.append(b);
   }
-  const all = Array.isArray(s.items) ? s.items : [];
+  const all = listed(p.id, s);
   const shown = matching(withLabels(all, s.labels.chosen), f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;

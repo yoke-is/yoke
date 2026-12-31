@@ -20,6 +20,13 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
   return b;
 }
 
+/** A mouse press on `el` moves no focus. For a control in a pop-up that closes when focus leaves it:
+ *  WebKit focuses the nearest parent that takes focus (a thread's list, a dialog) instead of the pressed
+ *  button, so the pop-up would close before the click lands. */
+export function pressKeepsFocus(el: HTMLElement) {
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+}
+
 /** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
  *  is. Taking an element out of the page, even to put it straight back, resets the scroll of every
  *  box inside it and stops a scroll under way, so a redraw that keeps an element keeps it mounted.
@@ -108,7 +115,9 @@ export function focusAgain(el: HTMLElement): HTMLElement | null {
   const tries = el.isConnected ? [el] : [el.dataset.focusKey, ...(el.dataset.focusFallback?.split("\n") ?? [])].map(keyed);
   for (const to of tries) {
     if (!to) continue;
-    // It had focus where it is now: don't scroll to it.
+    // It had focus where it is now: don't scroll to it. WebKit forgets preventScroll for a field not yet
+    // laid out where the redraw put it, and scrolls to it in the next frame, so lay it out first.
+    to.getBoundingClientRect();
     to.focus({ preventScroll: true });
     if (document.activeElement === to) return to;
   }
@@ -128,6 +137,11 @@ export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbac
 function keyed(key: string | undefined): HTMLElement | null {
   if (!key) return null;
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
+}
+
+/** Whether `el` is on the page, or a redraw put another element with its key there (see focusKeyed). */
+export function stillShown(el: HTMLElement): boolean {
+  return el.isConnected || keyed(el.dataset.focusKey) !== null;
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {

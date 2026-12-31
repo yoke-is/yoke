@@ -421,14 +421,17 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   };
   box.addEventListener("copy", copy(false));
   box.addEventListener("cut", copy(true));
-  // A textarea keeps its selection while it isn't focused; so does the box.
+  // A textarea keeps its selection while it isn't focused; so does the box. An input method still
+  // composing when the window comes back has its caret on the page, and `sel` is from before it.
   box.addEventListener("focus", () => {
-    showSelection();
+    if (!composing) showSelection();
     follow();
   });
   box.addEventListener("blur", () => {
     syncSelection(true);
-    following?.abort();
+    // Another app in front leaves the box the page's active element, and the caret can still move:
+    // macOS may finish a word there. Not followed, coming back would undo that move.
+    if (!focused()) following?.abort();
   });
 
   Object.defineProperties(box, {

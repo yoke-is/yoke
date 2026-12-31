@@ -37,9 +37,11 @@
 .sketch-dm[hidden] { display: none; }
 .sketch-dm-people { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; }
 .sketch-dm-people > p { margin: 0; }
-.sketch-dm-person { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 5px 10px; border: 1px solid var(--rule-mid); border-radius: 6px; cursor: pointer; }
-.sketch-dm-person > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sketch-dm-person:has(input:checked) { border-color: var(--muted); background: var(--wash); }
+.sketch-dm-groups { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.sketch-dm-pick { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 5px 10px; border: 1px solid var(--rule-mid); border-radius: 6px; cursor: pointer; }
+.sketch-dm-pick > .muted { flex: none; font-size: 12px; }
+.sketch-dm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-dm-pick:has(input:checked) { border-color: var(--muted); background: var(--wash); }
 .sketch-dm-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 12px; }
 .sketch-dm-foot > .muted { flex: 1 1 220px; }
 .sketch-by-dm { background: none; color: var(--ink); border: 1px solid var(--rule-mid); }

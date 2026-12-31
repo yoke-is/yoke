@@ -22,6 +22,7 @@ import { escapeProfile } from "./profile";
 import { focusSettingsSearch } from "./settings";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
+import { KEY_TAKEN } from "./voice/pushToTalk";
 import { ONE_KEY_CHANGED, oneKeyChoice, oneKeyOn } from "./oneKey";
 import { ariaKeys, glyphs, oneKeyFor, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -82,7 +83,7 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
-  "settings-search": () => state.mode.kind === "settings" && focusSettingsSearch(),
+  "settings-search": () => (state.mode.kind === "settings" ? focusSettingsSearch() : ACTIONS.find()),
   // While it is open, ⌘K goes on to the palette, which closes itself.
   find: () => {
     if (state.role === "fresh" || state.setup) return false;
@@ -218,6 +219,18 @@ export function installShortcuts(): () => void {
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
     if (s.id === "back" && (editable(e.target) || (e.target instanceof Element && !!e.target.closest(".canvas-host")) || shownPopup(e.target))) return;
+    if (s.id === "settings-search") {
+      // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
+      // the window and would take the keyboard from anywhere else, Find included.
+      if ((e.target as Element | null)?.closest?.(".canvas-host")) return;
+      if (document.querySelector(".canvas-host")) {
+        e.stopImmediatePropagation();
+        // ⌘ can be the talk key, held for this press: letting go of it mustn't send the draft.
+        window.dispatchEvent(new Event(KEY_TAKEN));
+      }
+      // Outside Settings, ⌘F in a field or the terminal is left to the system.
+      if (state.mode.kind !== "settings" && editable(e.target)) return;
+    }
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;

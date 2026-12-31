@@ -73,7 +73,7 @@ const read = (page) => page.evaluate(() => {
     scrollers, current, talk: box('.task-chat'), head: box('.task-top'),
     panel: box('.task-panel-content'), window: { width: innerWidth, height: innerHeight },
     title: box('.drawer-head'), state: box('.task-state'), arci: box('.arci-rows > h3'), meta: box('.task-meta'), chat: box('.task-scroll'),
-    compose: box('.task-compose'), text: box('.task-compose .vc-text'), send: box('.task-compose .vc-send'),
+    compose: box('.task-compose'), text: box('.task-compose .vc-text'), send: box('.task-compose .vc-send'), hint: box('.task-compose .send-key-hint'),
     modes: [...panel.querySelectorAll('.task-compose .vc-row button')].filter((b) => b.offsetParent).map((b) => { const r = b.getBoundingClientRect(); return { name: b.textContent.trim(), left: r.left, right: r.right, bottom: r.bottom }; }),
     top: chat.scrollTop, fromEnd: chat.scrollHeight - chat.scrollTop - chat.clientHeight, long: chat.scrollHeight > chat.clientHeight * 2,
     panelTop: panel.querySelector('.task-panel-content').scrollTop + panel.scrollTop,
@@ -89,7 +89,7 @@ async function layout(browser, engine, size, kind) {
   const at = await read(page);
   if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-${kind}.png` });
   const inView = (r, what) => assert.ok(r && r.height !== 0 && r.top >= 0 && r.bottom <= at.window.height + 0.5 && r.left >= 0 && r.right <= at.window.width + 0.5, `${name}: ${what} is in the window: ${JSON.stringify(r)}`);
-  inView(at.title, 'the title'); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box');
+  inView(at.title, 'the title'); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box'); inView(at.hint, 'the line naming the send key');
   const names = at.modes.map((m) => m.name);
   assert.ok(names.some((n) => /to talk/.test(n)) && names.includes('Speak') && names.includes('Send'), `${name}: ${names}`);
   for (const m of at.modes) assert.ok(m.left >= 0 && m.right <= at.window.width + 0.5 && m.bottom <= at.window.height + 0.5, `${name}: ${m.name} is in the window`);

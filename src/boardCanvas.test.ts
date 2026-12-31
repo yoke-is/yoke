@@ -35,7 +35,7 @@ vi.mock("./components/dialogs", () => dialogs);
 /** Where the backend's save panel says to export; null is Cancel. */
 const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
-import { boardView, landOn, openBead, stopBoard } from "./board";
+import { boardView, landOn, openBead, stopBoard, type ChatLinks } from "./board";
 import { hostProject as proj } from "./boardTestFixtures";
 
 const bead = (id: string, issue_type: string) => ({
@@ -117,8 +117,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openCard(id: string, room = false) {
-  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell);
+async function openCard(id: string, room = false, links?: ChatLinks) {
+  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell, undefined, links);
   await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
   await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer h2, .drawer .title-edit")).not.toBeNull());
@@ -645,6 +645,26 @@ describe("Send to agents", () => {
     expect(tell.mock.calls[0][0]).toBe(
       "t-1: work from the canvas at .yoke/canvas/t-1/sends/20261213T090000Z-c1/ (brief.md first, canvas.png for layout). It's a snapshot: read it, not the live canvas.",
     );
+  });
+
+  it("isn't offered in a project without agents, even one found to have none only after the canvas opened", async () => {
+    added("t-1", "c1", drawing);
+    let none = true;
+    const links = { mentions: () => [], noAgents: () => none } as unknown as ChatLinks;
+    let el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(true);
+    stopBoard();
+    none = false;
+    el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(false);
+    none = true;
+    sendButton(el).click();
+    expect(sendButton(el).hidden).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sends()).toHaveLength(0);
+    expect(el.querySelector(".canvas-status")?.textContent).not.toContain("Concierge");
   });
 
   it("sends a drawing opened and not changed, and says when the Concierge wasn't told", async () => {

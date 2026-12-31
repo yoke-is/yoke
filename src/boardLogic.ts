@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
@@ -85,11 +86,11 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
  *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
- *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
+ *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, a support ticket, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", "ticket", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -253,13 +254,20 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }, noAgents = false): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    if (noAgents) {
+      return {
+        blocked, why, blockers, approve: false, inChat: true,
+        blocker: "Two people asked for different things here, so it is held until one reading is agreed.",
+        how: reading?.card ? "Answer the card in the chat." : "Agree on one reading in the project's chat.",
+      };
+    }
     return {
       blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
@@ -296,7 +304,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      ? `No unblock instructions yet.${noAgents ? "" : " Ask the Concierge in Comments."}`
       : "Comments stay on the project owner's Mac. Ask the project owner.";
   return { blocked, why, how, blockers, approve: false };
 }
@@ -667,8 +675,8 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
-// A chat message id is a ULID: 26 Crockford base-32 characters.
-const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
+const FIRST_CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
@@ -680,7 +688,7 @@ const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
 export function citedMessages(beads: Bead[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const b of beads) {
-    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+    for (const m of new Set((b.description ?? "").match(ANY_MESSAGE) ?? [])) {
       const ids = out.get(m);
       if (ids) ids.push(b.id);
       else out.set(m, [b.id]);
@@ -756,11 +764,11 @@ const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${part
 const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
-export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column, noAgents = false): string {
   const one = tasks.length === 1;
   const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
   const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
-  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog${noAgents ? "" : `, and the Concierge tells ${one ? "its agent" : "their agents"} to stop`}.${stays}`;
 }
 
 /** The Concierge's ticket when an epic is dragged to In progress. */
@@ -886,7 +894,7 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   const at = Date.parse(b.created_at ?? "") || 0;
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
-  const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
+  const msg = FIRST_CITED.exec(b.description ?? "");
   return { at, who: spelled(b.created_by ?? ""), text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 
