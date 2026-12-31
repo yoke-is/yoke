@@ -6710,6 +6710,7 @@ pub(crate) mod tests {
             title: "Sam's".into(),
             mime: String::new(),
             url: None,
+            card: None,
             follows: None,
         };
         assert!(library_round(&mut h, &mut g, &viewer, add(), b"x").is_err());
@@ -6914,6 +6915,7 @@ pub(crate) mod tests {
             title: "notes".into(),
             mime: String::new(),
             url: None,
+            card: None,
             follows: None,
         };
         g.queue_library(&add, b"meeting notes").unwrap();
@@ -6992,6 +6994,7 @@ pub(crate) mod tests {
             title: "notes".into(),
             mime: String::new(),
             url: None,
+            card: None,
             follows: None,
         };
         let req = g.queue_library(&add, &vec![b'x'; 3 * 1024 * 1024]).unwrap();
@@ -14491,22 +14494,31 @@ pub(crate) mod tests {
             for f in relayed(vec![h.presence()], HOST, &mut 0) {
                 g.on_frame(f, Instant::now());
             }
-            let add = Ask::Add {
+            let add = |card: &str| Ask::Add {
                 kind: Kind::Text,
                 title: String::new(),
                 mime: String::new(),
                 url: None,
+                card: Some(card.into()),
                 follows: None,
             };
             crate::store::keep_test_project(&d.path().join("host"), "P");
-            let added = library_round(&mut h, &mut g, &relay, add, b"meeting notes").unwrap();
+            // One that can't be a card's id is refused, not kept without its card.
+            let bad = library_round(&mut h, &mut g, &relay, add("../t1"), b"notes");
+            assert_eq!(bad.unwrap_err(), "That task or epic can't be named.");
+            let added =
+                library_round(&mut h, &mut g, &relay, add("yoke-t1"), b"meeting notes").unwrap();
             let Reply::Added { item } = added.0 else {
                 panic!("{actor:?} adding: {added:?}");
             };
             // A Team lead may change what they added themselves.
             assert_eq!(item.lead_edit, actor == Lead, "{actor:?}");
+            assert_eq!(item.card.as_deref(), Some("yoke-t1"), "{actor:?}");
             let lib = Library::of(&d.path().join("host"), "P").unwrap();
-            let id = lib.list().unwrap()[0].id.clone();
+            let kept = lib.list().unwrap();
+            assert_eq!(kept.len(), 1, "{actor:?}");
+            assert_eq!(kept[0].card.as_deref(), Some("yoke-t1"), "{actor:?}");
+            let id = kept[0].id.clone();
             assert!(
                 !lib.list().unwrap()[0].lead_edit,
                 "the mark isn't kept in the files"
@@ -14523,6 +14535,7 @@ pub(crate) mod tests {
                     title: "Next day".into(),
                     mime: String::new(),
                     url: None,
+                    card: None,
                     follows: Some(earlier.into()),
                 };
                 library_round(&mut h, &mut g, &relay, add, b"it still holds")
