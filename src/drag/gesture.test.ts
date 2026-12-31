@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withContext } from "../context";
+import { captureNote } from "./capturePreference";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
@@ -71,7 +72,7 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   expect(document.querySelector(".yk-box")).not.toBeNull();
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
-  expect(view.mock.calls[0]?.[0]).toEqual({ name: "Selection", picture });
+  expect(view.mock.calls[0]?.[0]).toEqual({ name: "Selection", picture, extra: captureNote });
   expect(ask).toHaveBeenCalledTimes(1);
   expect(app.call).toHaveBeenCalledWith("selection_capture", { rect: { left: 205, top: 205, right: 280, bottom: 250 } });
   expect(document.querySelector(".yk-box")).toBeNull();
@@ -117,6 +118,144 @@ it("a drag beside words draws no box, and one with Option held does", async () =
     space.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, altKey, clientX: 60, clientY: 60 }));
     expect(document.querySelectorAll(".yk-box").length, `Option=${altKey}`).toBe(altKey ? 1 : 0);
     window.dispatchEvent(new Event("pointercancel"));
+  }
+});
+
+it("turned off, no drag draws the box or takes a picture, Option held or not, and turned on again it does", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "blank" });
+  document.body.append(blank);
+  const drag = async (altKey: boolean) => {
+    for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, altKey, clientX: at, clientY: at }));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(document.documentElement.className).toBe("");
+    return app.call.mock.calls.filter(([cmd]) => cmd === "selection_capture").length;
+  };
+  try {
+    setDragCapture(false);
+    expect(await drag(false)).toBe(0);
+    expect(await drag(true)).toBe(0);
+    setDragCapture(true);
+    expect(await drag(false)).toBe(1);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("an Option-drag beside words selects them only once drag to capture is off", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const p = document.createElement("p");
+  p.className = "beside";
+  p.textContent = "Hello reply text";
+  document.body.append(p);
+  const selects = () => {
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, altKey: true, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.selectNodeContents(p.firstChild!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, altKey: true, clientX: 90, clientY: 20 }));
+    return !!document.querySelector(".yk-copy");
+  };
+  try {
+    expect(selects()).toBe(false);
+    setDragCapture(false);
+    expect(selects()).toBe(true);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("turned off, a drag from empty space selects none of the words it passes", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const blank = document.createElement("div");
+  const words = document.createElement("p");
+  words.textContent = "Words the drag passes";
+  document.body.append(blank, words);
+  const send = (type: string, at: number) => blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
+  try {
+    setDragCapture(false);
+    send("pointerdown", 205);
+    // What the browser does by itself as the pointer moves.
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    send("pointermove", 280);
+    expect(window.getSelection()!.toString()).toBe("");
+    expect(document.querySelector(".yk-box")).toBeNull();
+    send("pointerup", 280);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("turned off, a drag out of a dialog doesn't click its backdrop, and a slip on a button still presses it", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const scrim = document.createElement("div");
+  const dialog = document.createElement("div");
+  const button = document.createElement("button");
+  const [label, mark] = [document.createElement("span"), document.createElement("span")];
+  button.append(label, mark);
+  dialog.append(button);
+  scrim.append(dialog);
+  document.body.append(scrim);
+  const clicked = vi.fn();
+  scrim.addEventListener("click", clicked);
+  /** Drags from one element to another; the browser then clicks what holds both. */
+  const drag = async (from: Element, to: Element, by: number, click: Element) => {
+    clicked.mockClear();
+    from.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+    to.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 205 + by, clientY: 205 }));
+    to.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 205 + by, clientY: 205 }));
+    click.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 1));
+    return clicked.mock.calls.length;
+  };
+  try {
+    setDragCapture(false);
+    expect(await drag(dialog, scrim, 75, scrim)).toBe(0);
+    expect(await drag(button, scrim, 75, scrim)).toBe(0);
+    expect(await drag(label, mark, 12, button)).toBe(1);
+    expect(await drag(scrim, scrim, 3, scrim)).toBe(1);
+    // A row that shows the hand is pressed as a button is.
+    const row = document.createElement("div");
+    row.style.cursor = "pointer";
+    row.append(label, mark);
+    dialog.append(row);
+    expect(await drag(label, mark, 12, row)).toBe(1);
+    expect(await drag(label, scrim, 75, scrim)).toBe(0);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("turned off, a Library item can still be dragged, and a picture or link still can't", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const item = document.createElement("div");
+  item.setAttribute("draggable", "true");
+  const picture = document.createElement("img");
+  document.body.append(item, picture);
+  const drags = (el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+    el.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 280 }));
+    const e = new Event("dragstart", { bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    el.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 280 }));
+    return !e.defaultPrevented;
+  };
+  try {
+    setDragCapture(false);
+    expect(drags(item)).toBe(true);
+    expect(drags(picture)).toBe(false);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
   }
 });
 

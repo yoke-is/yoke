@@ -163,11 +163,12 @@ export type Hire = { state: "hired" } | { state: "problem"; message: string; com
 export type GuestHire = { state: "added" | "waiting"; name: string };
 
 /** An Owner guest's new agent the host kept for their Approve, and how it went. */
-export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
+  if (x.state === "room") return `The owner approved ${x.name}. It waits for room on their Mac and starts by itself.`;
   if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }

@@ -283,6 +283,26 @@ fn a_login_that_mac_already_has_is_refused_and_leaves_nothing() {
 }
 
 #[test]
+fn a_login_only_one_kitchen_there_keeps_is_found_too() {
+    let elsewhere = r#"["/bin/sh", "-c", "exec env CLAUDE_CONFIG_DIR=$HOME/x \"$@\"", "sh"]"#;
+    let kept = ".kitchen/kitchens/k2/accounts/pat's";
+    // The last has no folder in any kitchen, so it is asked as it is.
+    for (launcher, folder) in [(r#"["/usr/bin/env"]"#, kept), (elsewhere, "x")] {
+        let m = mac();
+        let config = format!(r#"{{"accounts": {{"pat's": {{"launcher": {launcher}}}}}}}"#);
+        m.put(".kitchen/kitchen.json", &config);
+        for dir in [".kitchen/kitchens/k1", ".kitchen/kitchens/k3", folder] {
+            fs::create_dir_all(m.at(dir)).unwrap();
+        }
+        m.put(&format!("{folder}/who"), "new@example.com org-new\n");
+        m.begin();
+        m.link();
+        m.signins.code("good#st4te").unwrap();
+        assert!(m.failed().contains("already has that Claude login"));
+    }
+}
+
+#[test]
 fn a_sign_in_that_fails_leaves_nothing() {
     let cases = [
         ("", "bad", "Claude's sign-in ended before it finished. Start it again."),
