@@ -748,10 +748,8 @@ mod tests {
             agents: Vec<String>,
             cases: Vec<Case>,
         }
-        let all: Cases = serde_json::from_str(include_str!(
-            "../../../test-fixtures/whole-name-mentions.json"
-        ))
-        .unwrap();
+        let written = include_str!("../../../test-fixtures/whole-name-mentions.json");
+        let all: Cases = serde_json::from_str(written).unwrap();
         let mut people = all.people;
         people.retain(|n| !all.agents.contains(&handles(n)[0]));
         for c in all.cases {
