@@ -795,7 +795,7 @@ async function refreshGuest(room: string) {
   }
   const began = Date.now();
   const read = ++reads;
-  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
+  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus | UiError>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
@@ -937,6 +937,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 /** What a guest is told once their Yoke has left the projects a host shut them out of. Kept in
  *  storage until their toast is over, since leaving the last one reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+/** A browser's tabs share localStorage, where the first tab done telling would take the others' notes. */
+const noteStorage = () => (browserGuest ? sessionStorage : localStorage);
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
 /** Ends the keeping once the toast is over. */
@@ -991,8 +993,8 @@ async function leaveNow(v: GuestView) {
 function keepNotes(notes: ShutOutNote[]) {
   untold = notes;
   try {
-    if (notes.length) localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
-    else localStorage.removeItem(SHUT_OUT_NOTE);
+    if (notes.length) noteStorage().setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
+    else noteStorage().removeItem(SHUT_OUT_NOTE);
   } catch {
     /* told from memory, unless leaving reloads */
   }
@@ -1020,7 +1022,9 @@ function tellNotes() {
 export function tellShutOut() {
   let kept: unknown = null;
   try {
-    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
+    // A copied or restored tab has the notes of the one that started over.
+    const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    if (!browserGuest || entry?.type === "reload") kept = JSON.parse(noteStorage().getItem(SHUT_OUT_NOTE) ?? "null");
   } catch {
     /* nothing kept */
   }
