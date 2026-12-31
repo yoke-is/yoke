@@ -523,16 +523,16 @@ const unreachable = params.has("unreachable");
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
 let mockStart = params.get("start");
-/** `?repair=`: what Fix with Claude asks the person for. */
-const askedRepair = params.get("repair");
-let mockRepair: object | null = !askedRepair ? null
-  : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+/** `?repair=`: what Fix with Claude asks the person for. */
+const askedRepair = params.get("repair");
+let mockRepair: object | null = !askedRepair ? null
+  : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 /** The recent log as `log_copy::text` cleans it. */

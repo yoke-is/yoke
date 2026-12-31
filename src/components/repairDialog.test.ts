@@ -18,7 +18,11 @@ beforeEach(async () => {
   update.mockClear();
   app.call.mockReset().mockImplementation(async (cmd: string, a?: { id: string }) => {
     if (cmd === "repair_asks") return asks;
-    if (cmd === "repair_answer") asks = asks.filter((x) => (x as { id: string }).id !== a!.id);
+    if (cmd === "repair_answer") {
+      const before = asks.length;
+      asks = asks.filter((x) => (x as { id: string }).id !== a!.id);
+      return asks.length < before;
+    }
   });
   (await import("./repairDialog")).watchRepairs();
 });
@@ -58,7 +62,31 @@ it.each([["sign_in", "sign_in"], ["install_claude", "claude"]])("%s runs Yoke's 
   const steps = () => app.call.mock.calls.filter(([c]) => c === "setup_install");
   expect(steps()).toEqual([]);
   press("yes");
-  expect(steps()).toEqual([["setup_install", { step }]]);
+  await vi.waitFor(() => expect(steps()).toEqual([["setup_install", { step }]]));
+});
+
+it.each(["sign_in", "install_claude", "update_yoke"])("%s runs nothing when its question no longer waits, or the answer doesn't arrive", async (button) => {
+  const plain = app.call.getMockImplementation()!;
+  for (const refused of [async () => false, async () => { throw { message: "gone" }; }, async () => undefined]) {
+    app.call.mockClear();
+    app.call.mockImplementation((cmd: string, a?: { id: string }) => {
+      if (cmd !== "repair_answer") return plain(cmd, a);
+      asks = [];
+      return refused();
+    });
+    asks = [ask("old", { kind: "button", button })];
+    changed();
+    await shown();
+    const looked = () => app.call.mock.calls.filter(([c]) => c === "repair_asks").length;
+    const before = looked();
+    press("yes");
+    await vi.waitFor(() => expect(looked(), "the answer was handled").toBeGreaterThan(before));
+    await new Promise((r) => setTimeout(r));
+    expect(app.call.mock.calls.filter(([c]) => c === "setup_install")).toEqual([]);
+    expect(update).not.toHaveBeenCalled();
+    expect(app.showNotice).not.toHaveBeenCalled();
+    expect(dialogs()).toHaveLength(0);
+  }
 });
 
 it("says an install is under way and when it ends, and drops a second ask for it", async () => {
@@ -70,7 +98,7 @@ it("says an install is under way and when it ends, and drops a second ask for it
   changed();
   await shown();
   press("yes");
-  expect(app.showNotice).toHaveBeenLastCalledWith("Installing Claude Code…");
+  await vi.waitFor(() => expect(app.showNotice).toHaveBeenLastCalledWith("Installing Claude Code…"));
   asks = [ask("b", { kind: "button", button: "install_claude" }), ask("c", { kind: "start" })];
   changed();
   await vi.waitFor(() => expect(dialogs()[0]?.querySelector("h2")?.textContent).toContain("Start"));
@@ -92,7 +120,7 @@ it("checks for an update, and says what went wrong with a button", async () => {
   changed();
   await shown();
   press("yes");
-  expect(update).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
   await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("That didn't work: no network"));
 });
 
