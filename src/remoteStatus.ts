@@ -80,6 +80,6 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
     if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(raw)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
     return { label: "Status unavailable", action: `Check Yoke on ${where}.`, ...cause };
   }
-  if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
+  if (!st.agents.length && !st.without_agents) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
   return null;
 }

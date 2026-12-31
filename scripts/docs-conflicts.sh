@@ -20,7 +20,7 @@ set -uo pipefail
 
 repo=${DOCS_CONFLICTS_REPO:-yoke-is/yoke}
 base=${DOCS_CONFLICTS_BASE:-origin/main}
-limit=500
+limit=5000
 
 usage() { echo "usage: scripts/docs-conflicts.sh FILE [--section HEADING]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
