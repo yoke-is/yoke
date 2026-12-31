@@ -1176,6 +1176,9 @@ mod tests {
                     r.sign_in(id, || Ok(()));
                 }
                 r.sign_in_new("01new", || Ok(()));
+                if step == "renewal cut off" {
+                    r.sign_in("01new", || Ok(()));
+                }
                 if step == "removal not saved" {
                     let mode = |m| std::fs::set_permissions(dir, PermissionsExt::from_mode(m));
                     mode(0o500).unwrap();
