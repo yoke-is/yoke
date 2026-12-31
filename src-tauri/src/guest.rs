@@ -15634,6 +15634,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_from_when_the_channel_was_open_reaches_everyone_once_it_is_open_again() {
+        // Opened again, with a restart between, or made private for Cy before that.
+        for (restarts, next) in [(false, None), (true, None), (false, Some("m3"))] {
+            let mut t = Trio::new(&["m2"]);
+            t.make_for(&[&[]]);
+            t.look();
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"]]);
+            t.look();
+            assert_eq!(t.look(), 0, "it waits");
+            assert_eq!(t.readers("first"), ["m2"]);
+            for (m, g, _) in t.guests.iter().filter(|(m, ..)| *m != "m2") {
+                assert!(g.j.events.is_empty(), "{m} isn't handed the line");
+                assert!(g.j.channel_keys.is_empty(), "nor a key");
+            }
+            if restarts {
+                let kept = serde_json::to_string(&t.h.room).unwrap();
+                t.h.room = serde_json::from_str(&kept).unwrap();
+            }
+            if let Some(next) = next {
+                t.make_for(&[&[], &[next]]);
+                t.look();
+                assert_eq!(t.readers("first"), ["m3"], "Bo's window shows it no more");
+                assert!(t.guests[0].1.j.channel_keys.is_empty());
+            }
+            t.make_for(&[&[]]);
+            t.look();
+            assert_eq!(t.readers("first"), ["m1", "m2", "m3"], "{next:?}");
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            assert!(t.h.going_again(&all).is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn a_line_from_when_the_channel_was_open_waits_for_someone_waiting_for_admit() {
+        let mut t = Trio::new(&["m2"]);
+        t.make_for(&[&[]]);
+        t.look();
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"]]);
+        // A link that gives Sam more has them wait for Admit again.
+        let raised = Frame {
+            role: Some(crate::room::RoomRole::Owner),
+            ..relays_word_on_sam(8)
+        };
+        (t.h).on_frame(raised, &FakeSous::default(), &sam_back());
+        let sams = t.h.room.members.iter().find(|m| m.id == "m1").unwrap();
+        assert!(!sams.admitted);
+        t.look();
+        // Dee comes only once the line was shared, so it is from before them.
+        t.h.room.members.push(crate::room::Member {
+            id: "m4".into(),
+            name: "Dee".into(),
+            ..Default::default()
+        });
+        t.make_for(&[&[]]);
+        t.look();
+        let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        assert!(t.h.going_again(&all).is_empty(), "not while they wait");
+        let admit = |t: &mut Trio, id: &str| {
+            let who = t.h.room.members.iter_mut().find(|m| m.id == id);
+            who.unwrap().admitted = true;
+        };
+        admit(&mut t, "m4");
+        assert!(t.h.going_again(&all).is_empty(), "not for Dee");
+        admit(&mut t, "m1");
+        assert_eq!(t.h.going_again(&all).len(), 1);
+        t.look();
+        assert_eq!(t.readers("first"), ["m1", "m2", "m3"]);
+        assert!(t.h.going_again(&all).is_empty(), "once");
+    }
+
+    #[test]
     fn who_a_channel_is_private_for_next_cant_open_a_line_that_went_with_a_key_of_its_own() {
         let mut t = Trio::new(&["m1"]);
         t.placed("first");

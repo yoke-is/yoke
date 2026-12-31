@@ -23,6 +23,7 @@
 //! nothing of the time before. Within one such time, what is written is for the people it had then
 //! and those added since. Someone taken out before the room sent a line gets it once that time is
 //! over or they are back (`HostRoom::missed_now`), and no key while it is still private without them.
+//! So does everyone else, of a line from before it was private that the room sent only then.
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
@@ -599,6 +600,9 @@ pub struct Spell<'a> {
     /// Everyone it was for from when the line asked about was written until it was over, or until
     /// now: some may have been taken out since.
     pub meant: BTreeSet<&'a str>,
+    /// Whether the line asked about was in the thread before then, while the channel was open: it
+    /// is everyone's again once that time is over.
+    pub was_open: bool,
 }
 
 impl<'a> Spell<'a> {
@@ -662,6 +666,7 @@ impl Written {
             people,
             over: false,
             meant: people.iter().map(String::as_str).collect(),
+            was_open: false,
         })
     }
 
@@ -678,6 +683,7 @@ impl Written {
             people: p.people(nth),
             over: c.people.is_none() || nth != p.ended.len(),
             meant: p.people(nth).iter().map(String::as_str).collect(),
+            was_open: false,
         })
     }
 }
@@ -1680,10 +1686,16 @@ pub fn private_at<'a>(
                 true => p.people(nth).iter().map(String::as_str).collect(),
                 false => p.meant(nth, at, e),
             },
+            was_open: false,
         })
     };
-    let noted = written.0.get(&channel.id).and_then(of);
-    noted.or_else(|| written.now(channel))
+    let kept = written.0.get(&channel.id);
+    kept.and_then(of).or_else(|| {
+        let now = written.now(channel)?;
+        // With nothing kept of when it became private, no line is known to be from before.
+        let was_open = kept.is_some();
+        Some(Spell { was_open, ..now })
+    })
 }
 
 /// The message `e` is the words of; none for an answer to one, a change of one, or Yoke's note
