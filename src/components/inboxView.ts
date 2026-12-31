@@ -38,7 +38,7 @@ import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
 import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
+import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -414,7 +414,7 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
-/** Those that wait for the host to press something: not a new agent already queued or starting. */
+/** Those that wait for the host to press something: not a new agent already queued, waiting for room or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
 /** How many of them are `project`'s. */
 export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
@@ -475,7 +475,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
-      const deny = button("Deny", () => answerRequest(x, false), "btn");
+      const deny = button(denyLabel(x.held), () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);

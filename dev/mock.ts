@@ -460,16 +460,22 @@ if (params.has("members") && params.has("held"))
 if (params.has("members") && params.has("heldhire"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
 // `&heldhire=busy`: what the host's app says of Finch after an Approve, as HostRoom::hired settles it.
-type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string } }; approved?: unknown };
+type MockHire = { member: string; id: string; hire?: { name: string; start?: { state: string; error?: string }; no_room?: boolean; unchecked?: boolean }; approved?: unknown };
 const hireQueues = params.get("heldhire") === "busy";
 if (hireQueues) (window as unknown as { __hire: (to: string) => void }).__hire = (to) => {
   const room = rooms.get("01SEEDLOCAL") as { held: MockHire[]; added?: unknown[] };
   const x = room.held.find((m) => m.hire);
   if (!x?.hire) throw new Error("no new agent is held");
   delete x.approved;
+  delete x.hire.no_room;
+  delete x.hire.start;
   if (to === "added") {
     room.held = room.held.filter((m) => m !== x);
     room.added = [{ member: x.member, id: x.id, name: x.hire.name, at: Date.now() }];
+  } else if (to === "room" || to === "unchecked") {
+    x.hire.no_room = true;
+    x.hire.unchecked = to === "unchecked";
+    x.approved = { state: "approved_by", name: "Me" };
   } else x.hire.start = to === "starting" ? { state: "starting" } : { state: "failed", error: to };
   void emit("room-changed", "01SEEDLOCAL");
 };
@@ -1162,7 +1168,7 @@ const mockRegistry = (id: string) => ({ project_id: id, revision: 0, repositorie
   storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } });
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
-const guestHires: { id: string; name: string; state: "waiting" }[] = [];
+const guestHires: { id: string; name: string; state: "waiting" | "room" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
 const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
@@ -2694,6 +2700,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id)) {
         if (cutOff) throw CUT_OFF;
         if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Admin or Collaborator can cancel a message." };
+        const hire = guestHires.findIndex((x) => x.id === message);
+        if (hire >= 0) {
+          guestHires.splice(hire, 1);
+          return referImages(a.id, thread(a.id));
+        }
         const waiting = guestOutbox.findIndex((x) => x.id === message);
         if (waiting >= 0) {
           guestOutbox.splice(waiting, 1);
@@ -3522,7 +3533,7 @@ mockIPC(async (cmd, args) => {
       const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
       if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
       if (params.has("held")) {
-        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: "waiting" });
+        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: params.get("held") === "room" ? "room" : "waiting" });
         // The host's answer reaches the real guest as a room frame, and the room loop then fires guest-changed.
         void emit("guest-changed", null);
         return { state: "waiting", name: a.name };

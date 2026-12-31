@@ -25,7 +25,7 @@ mod key_change;
 mod owner_asks;
 
 pub use check_ins::Ages as CheckInAges;
-pub use hires::{AddedHire, HireStart};
+pub use hires::{AddedHire, HireStart, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -399,6 +399,15 @@ pub struct HeldHire {
     /// How its start went since the host's Approve; none while it waits for one or is queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<HireStart>,
+    /// The Mac had no room for it: approved, it starts by itself once there is some.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_room: bool,
+    /// The last look for room couldn't tell whether there is any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
+    /// The Approve it goes on is in the project's audit log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    entered: bool,
 }
 
 /// An Owner's own agent, which runs on their Mac, waiting for the host's Approve of its first
@@ -1333,6 +1342,11 @@ pub trait Sous {
     fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
         done(self.hire(name, backend))
     }
+    /// Whether the Mac that runs the project's agents has room for one more, told to `done`: off
+    /// the room's thread where this sous can.
+    fn room_then(&self, done: RoomDone) {
+        done(Ok(()))
+    }
     /// The latest pictures of the `only` agents, but for those `have` names, then `done` with them: off the
     /// room's thread where this sous can, as their Mac can be slow to answer. Here there are none.
     fn pictures_then(
@@ -1616,6 +1630,9 @@ pub enum OwnerAsk {
 
 /// Told how an Owner's new agent's start went.
 pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+/// Told whether there is room for another agent, or why not.
+pub type RoomDone = HireDone;
 
 /// Whether an Owner's new agent may still be added, asked again just before it is.
 pub struct HirePermit(std::sync::Weak<hires::Permit>);
@@ -2008,6 +2025,9 @@ pub struct HostRoom {
     hiring: Vec<Hiring>,
     /// How long one may go unanswered (`hires::PATIENCE`).
     hire_patience: std::time::Duration,
+    /// The last look for room for those that wait for it, and how long until the next.
+    look: Option<hires::Look>,
+    look_every: std::time::Duration,
     /// Those added on the host's Approve, for the window. Never kept.
     added: Vec<AddedHire>,
     hires_changed: bool,
@@ -2261,6 +2281,8 @@ impl HostRoom {
             answers: 0,
             hiring: Vec::new(),
             hire_patience: hires::PATIENCE,
+            look: None,
+            look_every: hires::LOOK_EVERY,
             added: Vec::new(),
             hires_changed: false,
             host_keys: None,
@@ -3083,9 +3105,9 @@ impl HostRoom {
                 &if waiting {
                     Ack::Waiting
                 } else {
-                    Ack::Held {
-                        error: h.capped.clone(),
-                    }
+                    let room = h.waits_for_room().then(|| hires::WAITS_FOR_ROOM.into());
+                    let error = h.capped.clone().or(room);
+                    Ack::Held { error }
                 },
             )];
         }
@@ -4066,6 +4088,9 @@ impl HostRoom {
                 backend: backend.into(),
                 reply: reply.encode(),
                 start: None,
+                no_room: false,
+                unchecked: false,
+                entered: false,
             }),
             offer: None,
             held_at: Some(crate::chat::now_ms()),
@@ -6961,6 +6986,7 @@ impl HostRoom {
         sous: &dyn Sous,
         admission: Option<&str>,
     ) -> (Vec<Frame>, Result<(), String>) {
+        self.look_for_room(sous);
         let mut frames = self.settle_going(sous);
         frames.extend(self.refuse_moved(sous));
         let changed: Vec<(Held, String)> = (self.room.held.iter())
@@ -8771,6 +8797,13 @@ impl Sous for AppSous<'_> {
             done(hire_on(&bridge, &project, &name, &backend, permit))
         });
     }
+    fn room_then(&self, done: RoomDone) {
+        let (shared, project) = (self.shared.clone(), self.project.clone());
+        let Some(bridge) = shared else {
+            return done(has_room(self.bridge, &project));
+        };
+        crate::stop::spawn("owner-hire-room", move || done(has_room(&bridge, &project)));
+    }
     fn pictures_then(
         &self,
         have: BTreeMap<String, String>,
@@ -8806,6 +8839,15 @@ fn pictures_on(
 /// Whether nothing is stopped in the app's folder `dir`.
 fn running_in(dir: &Path) -> bool {
     matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether the Mac that runs `project`'s agents has room for one more.
+fn has_room(bridge: &crate::bridge::KitchenBridge, project: &str) -> Result<(), String> {
+    let p = bridge
+        .store()
+        .get_project(project)
+        .map_err(|e| e.to_string())?;
+    crate::autoscale::room_for_another(bridge, &p.kitchen.host)
 }
 
 /// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
@@ -8847,7 +8889,10 @@ fn hire_on(
     match hire {
         crate::agents::Hire::Hired => {}
         crate::agents::Hire::Problem { message, .. } => {
-            return Err(if message == crate::agents::name_taken_text(name) {
+            return Err(if message.contains(" isn't signed in on ") {
+                let kind = kind_name(backend);
+                format!("{kind} isn't signed in on the owner's Mac, so {name} couldn't start")
+            } else if message == crate::agents::name_taken_text(name) {
                 message
             } else {
                 // Written for the host at their Mac ("this Mac", its commands): kept there.
@@ -9489,6 +9534,9 @@ pub(crate) mod tests {
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
         pub later: RefCell<Option<Vec<HireDone>>>,
+        /// Set: why the Mac takes no other agent; and how often it was looked at.
+        pub full: std::cell::Cell<Option<&'static str>>,
+        pub looks: std::cell::Cell<usize>,
         /// Each read of the agents' pictures, unfinished, for the test to finish.
         pub pictures: RefCell<Vec<PicturesDone>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
@@ -9691,7 +9739,14 @@ pub(crate) mod tests {
             self.hired.borrow_mut().push((name.into(), backend.into()));
             Ok(())
         }
+        fn room_then(&self, done: RoomDone) {
+            self.looks.set(self.looks.get() + 1);
+            done(self.full.get().map_or(Ok(()), |why| Err(why.into())));
+        }
         fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
+            if let Some(why) = self.full.get() {
+                return done(Err(why.into()));
+            }
             match self.later.borrow_mut().as_mut() {
                 Some(later) => {
                     self.hired.borrow_mut().push((name.into(), backend.into()));
@@ -10318,6 +10373,9 @@ pub(crate) mod tests {
                 backend: "claude".into(),
                 reply: RoomKey::random().encode(),
                 start: None,
+                no_room: false,
+                unchecked: false,
+                entered: false,
             }),
             ..said.clone()
         });
