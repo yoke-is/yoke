@@ -254,6 +254,13 @@ export function onlyWorkerTimedOut(output) {
   return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
 }
 
+/** The first line of each error Vitest caught outside any test, but for its worker's timeouts: they fail the run, and no
+ *  failed test names them. */
+export function unhandledErrors(output) {
+  const text = stripVTControlCharacters(output);
+  return [...text.matchAll(/^⎯+ (?:Unhandled (?:Error|Rejection)|Uncaught Exception) ⎯+\n+(.+)$/gm)].map((m) => m[1].trim()).filter((l) => !l.startsWith('Error: [vitest-worker]: Timeout calling "'));
+}
+
 /** What to say about the tests in changed files that passed here but may take longer than CI allows (`slowTests`
  *  in scripts/vitest-slot.mjs lists them), or null. A hint, since this Mac's load alone can slow a test. */
 export function slowAdvice(slow, changed) {
@@ -448,7 +455,10 @@ function main() {
     const command = ["npm", "--silent", "test", ...args];
     console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
     const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: { ...(process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1" } : {}), ...process.env, YOKE_SLOW_TESTS: join(kept, "slow") } });
-    const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    const out = r.status !== 0 && existsSync(join(kept, "log")) ? readFileSync(join(kept, "log"), "utf8") : "";
+    const timedOut = onlyWorkerTimedOut(out);
+    const caught = unhandledErrors(out);
+    if (caught.length) advice.push(`The UI run also failed on ${caught.length === 1 ? "an error" : `${caught.length} errors`} outside any test (Vitest's Unhandled Errors):\n${[...new Set(caught)].slice(0, 5).map((l) => `  ${l.slice(0, 300)}`).join("\n")}`);
     const slow = r.status === 0 && existsSync(join(kept, "slow")) && slowAdvice(JSON.parse(readFileSync(join(kept, "slow"), "utf8")), changed);
     if (slow) advice.push(slow);
     rmSync(kept, { recursive: true, force: true });

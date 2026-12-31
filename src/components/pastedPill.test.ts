@@ -37,7 +37,8 @@ describe("a sent message's pastes", () => {
   });
 
   it("keep the keyboard on the button pressed, in its own copy of the message, when a redraw replaces it", async () => {
-    const [{ markdown }, { h, keepingFocus }] = await Promise.all([import("./markdownView"), import("../dom")]);
+    const { markdown } = await import("./markdownView");
+    const { h, keepingFocus } = await import("../dom");
     // An agent's question is in the chat and in the agent log, which draws it in a scope of its own.
     const copy = (cls: string, scope: string) => h("div", { class: cls }, ...markdown(MESSAGE, undefined, undefined, scope));
     const draw = () => keepingFocus(() => document.body.replaceChildren(copy("in-chat", "p:m5"), copy("in-log", "p:log:m5")));

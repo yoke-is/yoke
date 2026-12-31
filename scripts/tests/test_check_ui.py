@@ -628,11 +628,11 @@ server.serve_forever()
         git("add", "server.py")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
 
-    def compare_said(self, code="raise SystemExit(1)"):
+    def compare_said(self, code="raise SystemExit(1)", **options):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
-                                server_command=self.command, startup_timeout=5)
+                                server_command=self.command, startup_timeout=5, **options)
         return result, out.getvalue()
 
     def test_base_says_vite_didnt_start_on_the_base_instead_of_comparing_exit_codes(self):
@@ -672,6 +672,21 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", out.getvalue())
         self.assertNotIn("didn't start", out.getvalue())
         self.assert_server_gone()
+
+    def test_base_shows_each_sides_first_error_when_both_fail(self):
+        self.base_repo()
+        for name, code, wants in (
+                ("two errors", "import os, sys\nprint('ready')\nprint('AssertionError [ERR_ASSERTION]: no ' + os.environ['SHOT_TAG'], file=sys.stderr)\nprint('    at x')\nsys.exit(1)",
+                 ("AssertionError [ERR_ASSERTION]: no after", "AssertionError [ERR_ASSERTION]: no before")),
+                ("no line that opens like one", "import sys\nprint('\\x1b[31mstopped early\\x1b[0m\\nNode.js v24.1.0')\nsys.exit(1)", ("stopped early", "stopped early")),
+                ("nothing printed", "raise SystemExit(1)", ("it printed nothing", "it printed nothing"))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as logs:
+                result, said = self.compare_said(code, log_dir=logs)
+                self.assertEqual(result, 1)
+                self.assertIn(f"  First error on this checkout: {wants[0]}\n  First error on HEAD: {wants[1]}\n", said)
+        with tempfile.TemporaryDirectory() as logs:
+            _, said = self.compare_said("import os; raise SystemExit(os.environ['SHOT_TAG'] == 'after')", log_dir=logs)
+            self.assertNotIn("First error", said, "one side passed, so there is nothing to tell apart")
 
     def summary(self, source, *before_node, after=1, before=0, **options):
         """What compare() ends with for a check file holding `source`, given both runs' exit statuses."""

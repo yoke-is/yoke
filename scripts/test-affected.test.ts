@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { checkCommand, knownFlakes, onlyWorkerTimedOut, pick, rustFilters } from "./test-affected.mjs";
+import { checkCommand, knownFlakes, onlyWorkerTimedOut, unhandledErrors, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -79,6 +79,12 @@ it("knows a run where only Vitest's worker timed out", () => {
   expect(onlyWorkerTimedOut(`${WORKER_TIMEOUT}\nTypeError: x is not a function\n${vitestSummary("2 passed (2)", 2)}`)).toBe(false);
   expect(onlyWorkerTimedOut(vitestSummary("2 passed (2)", 0))).toBe(false);
   expect(onlyWorkerTimedOut("npm error Missing script: test")).toBe(false);
+});
+
+it("finds the errors Vitest caught outside any test, but not its worker's timeouts", () => {
+  const caught = `${WORKER_TIMEOUT}\n\x1b[31m⎯⎯⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯⎯⎯\x1b[39m\n\x1b[31mTypeError: x is not a function\x1b[39m\n ❯ src/a.ts:1:1\n⎯⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯⎯⎯\nError: gone\n`;
+  expect(unhandledErrors(caught)).toEqual(["TypeError: x is not a function", "Error: gone"]);
+  expect(unhandledErrors(vitestSummary("2 passed (2)", 0))).toEqual([]);
 });
 
 describe("the UI tests a change can break", () => {
@@ -457,6 +463,9 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
     expect(bad.stdout).toContain("\nFailed: UI tests\n");
     expect(bad.stdout).not.toContain("cargo: test");
+    expect(bad.stdout).not.toContain("outside any test");
+    write(dir, { "ui.err": WORKER_TIMEOUT.replace('[vitest-worker]: Timeout calling "snapshotSaved"', "letIn is defined twice") });
+    expect(run("--ui").stdout).toMatch(/\nFailed: UI tests\nThe UI run also failed on an error outside any test \(Vitest's Unhandled Errors\):\n  Error: letIn is defined twice\n$/);
     write(dir, { "package.json": '{"scripts":{"test":"echo ui:"}}' });
     const good = run("--ui");
     expect(good.status).toBe(0);

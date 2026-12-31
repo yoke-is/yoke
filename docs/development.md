@@ -135,6 +135,44 @@ Parts of the voice code are adapted from Sparkle under the Apache License 2.0; s
 file says so in its header. The agent adapters (`src-tauri/src/adapters/`) are adapted from the open-source
 swarm runtime under the same license, and their notice is beside Sparkle's.
 
+## Testing that a secret in the environment stays out
+
+To check that code never writes out what is in its environment, plant a made-up secret in a child process, not in the test run's own environment: that is shared with every test running beside it. The parent test starts the same test binary again, with the secret set only there, and asks for one ignored test by its full name. Then it checks that exactly one test ran, since a name that matches nothing also exits 0.
+
+```rust
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    /// Stands in for the code under test.
+    fn report() -> String {
+        format!("{} settings read", std::env::vars_os().count())
+    }
+
+    #[test]
+    fn a_secret_in_the_environment_stays_out_of_the_report() {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["tests::report_probe", "--exact", "--ignored"])
+            .env("EXAMPLE_CANARY", "zqxv_made_up_secret")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("test result: ok. 1 passed;"), "the probe didn't run: {said}");
+        assert!(std::env::var_os("EXAMPLE_CANARY").is_none());
+    }
+
+    #[test]
+    #[ignore = "run in a child by the test above, with a planted secret"]
+    fn report_probe() {
+        assert_eq!(std::env::var("EXAMPLE_CANARY").unwrap(), "zqxv_made_up_secret");
+        assert!(!report().contains("zqxv_made_up_secret"));
+    }
+}
+```
+
+To try it, save it as `canary.rs` and run `rustc --edition 2021 --test canary.rs && ./canary`. In the app, the test's full name includes its module, such as `repair_context::tests::…`. `src-tauri/src/repair_context.rs` does this for the documents a repair agent reads: `private_environment_logs_tickets_project_and_settings_reach_neither_file` starts `repair_context_environment_probe`, which also plants made-up secrets in logs, tickets and settings.
+
 ## Worktree hygiene
 
 `python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
