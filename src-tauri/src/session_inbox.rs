@@ -95,7 +95,7 @@ pub(crate) fn leave_answer(
 }
 
 /// Tell `session` that its request, the outbox file `outbox_file` saying `words` (none when it
-/// couldn't be read), went nowhere, and `why`: it can't see the note the chat has instead.
+/// couldn't be read), went nowhere or may not have arrived, and `why`: it can't see the note the chat has instead.
 pub(crate) fn leave_refusal(
     b: &KitchenBridge,
     project: &Project,
@@ -118,8 +118,8 @@ pub(crate) fn leave_refusal(
     let file = json!({
         "type": "refused", "id": id, "at": crate::chat::now_ms(),
         "outbox_file": outbox_file, "request": words, "text": why,
-        "context": "From Yoke, about your own request: it was not sent, or not delivered, so no \
-            answer will come. Read why, then submit a new request file if it still matters.",
+        "context": "From Yoke, about your own request: it was not sent, or not delivered, or \
+            Yoke can't tell. Read why before you submit a new request file.",
     });
     write(b, project, session, &id, LEAVE, &file)
 }

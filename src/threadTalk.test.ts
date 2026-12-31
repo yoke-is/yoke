@@ -83,6 +83,18 @@ it("works out what waits once for the chat and the Inbox", () => {
   expect(looks).toBe(0);
 });
 
+it("a saved note that an agent's request may not have arrived is no post, question or news to anyone", () => {
+  const note = { type: "posted", id: "n", at: 2, file: "agent-uncertain-01REQUEST.md", text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request." } as ChatEvent;
+  const { turns: drawn, items, waiting } = read([sent("a"), note]);
+  expect(drawn.map((t) => t.id)).toEqual(["a"]);
+  expect([items, waiting]).toEqual([[], []]);
+  expect(unreadIn([sent("a"), note], seenAll([sent("a")]), HOST, "chat")).toBe(0);
+  // Any other post still is one, whatever it says.
+  const post = { ...note, file: "note.md" } as ChatEvent;
+  expect(turns([post]).map((t) => t.id)).toEqual(["n"]);
+  expect(unreadIn([sent("a"), post], seenAll([sent("a")]), HOST, "chat")).toBe(1);
+});
+
 const DELIVERY = "Yoke couldn't confirm that AD got this message. It may have arrived: check before sending it again.";
 // As Yoke wrote it until now, marked urgent, and as it writes it.
 it.each([`<!-- yoke:urgent -->\n${DELIVERY}`, DELIVERY])("Yoke's note that a message may not have arrived is no post, question or news to anyone", (text) => {

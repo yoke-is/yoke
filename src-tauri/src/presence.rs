@@ -1224,11 +1224,10 @@ fn between_agents(events: &[Event], request: &str) -> bool {
         .any(|e| matches!(e, Event::AgentChat { id, from, .. } if id == request && !from.person))
 }
 
-/// Whether `e` only says that one agent's request to another wasn't delivered, may not have been, or
-/// isn't known to be picked up: the agents settle that themselves.
+/// Whether `e` only says that one agent's request to another wasn't delivered, or isn't known to be
+/// picked up: the agents settle that themselves.
 fn agents_request_note(events: &[Event], e: &Event) -> bool {
     let request = match e {
-        Event::Posted { file, .. } => crate::chat::uncertain_request(file),
         Event::AgentChat {
             id,
             reply_to: Some(about),
@@ -1296,6 +1295,7 @@ fn feedback<'a>(
     routed: bool,
 ) -> Option<Feedback<'a>> {
     let (quiet, urgent, to_person) = match e {
+        Event::Posted { file, .. } if crate::chat::is_uncertain_file(file) => (true, false, false),
         Event::Reply { text, .. } | Event::Posted { text, .. } => {
             let (quiet, urgent, _) = feedback_markers(text);
             let to_person = !copy_text(text).is_empty() && !asks_an_agent(text, names);
@@ -2730,7 +2730,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let undelivered = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
         let note = yokes_line(&s, "not-delivered", "r1", 2_030, undelivered);
         add(&s, &serde_json::from_value(note).unwrap());
-        assert_eq!(tick(&s, 3_000, true).pending, 3);
+        // The answer and the "not delivered" line: the note that r1 may not have arrived never waits.
+        assert_eq!(tick(&s, 3_000, true).pending, 2);
         // The same length, so the thread file reads as unchanged.
         let thread =
             (s.rig.bridge.store().dir().join("threads")).join(format!("{}.jsonl", s.project));
@@ -2764,7 +2765,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         add(s, &serde_json::from_value(e).unwrap());
     }
 
-    /// The note that request `id` may not have arrived, as `uncertain_note` writes it.
+    /// The note that request `id` may not have arrived, as earlier versions posted it.
     fn uncertain(s: &Setup, id: &str, at: u64) {
         let e = Event::Posted {
             id: format!("u-{id}"),
@@ -2881,11 +2882,11 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         tick(&s, 22 * MINUTE, true);
         assert!(sends(&s.plow).is_empty());
 
-        // The host's own message to an agent isn't agents' business.
+        // Nor does the host's own message to an agent: its line in the log says it.
         request(&s, "r2", 23 * MINUTE, true);
         uncertain(&s, "r2", 23 * MINUTE + 1);
         tick(&s, 24 * MINUTE, true);
-        assert_eq!(sends(&s.plow).len(), 1);
+        assert!(sends(&s.plow).is_empty());
     }
 
     #[test]
@@ -4073,6 +4074,20 @@ mod hands_feedback_tests {
             };
             assert!(feedback("p", &[], &post, &Names::default(), false).is_none());
         }
+    }
+
+    #[test]
+    fn a_saved_note_that_an_agents_request_may_not_have_arrived_stays_in_yoke() {
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 1,
+            file: "agent-uncertain-01REQUEST.md".into(),
+            text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request."
+                .into(),
+            by_concierge: false,
+            answers: None,
+        };
+        assert!(feedback("p", &[], &note, &Names::default(), false).is_none());
     }
 }
 
