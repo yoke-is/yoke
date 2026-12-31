@@ -830,17 +830,26 @@ fn an_owner_is_asked_about_one_message_at_a_time() {
         ..scout()
     };
     let kim = Author::guest("m2", "Kim");
-    let (_, frames) =
+    let (two, frames) =
         t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
             .unwrap();
     t.deliver(frames);
     t.step(&node);
+    t.step(&node);
+    // Let in again, a private one waits for what the relay kept, with its prompt still open.
+    {
+        let mut g = t.g.lock().unwrap();
+        g.j.events.insert(0, said(&two, "two"));
+        g.hello(false, None, None);
+        g.hello(true, None, None);
+    }
     t.step(&node);
     assert_eq!(
         node.words(),
         ["one", "one"],
         "rover's opened a second prompt"
     );
+    t.gets(&[], true);
     *node.taken.borrow_mut() = Taken::Yes;
     t.step(&node);
     assert_eq!(node.words(), ["one", "one", "one", "two"]);

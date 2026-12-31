@@ -595,7 +595,9 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
         let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
-        asking = open().find(|a| a.unanswered).map(|a| a.ask.id.clone());
+        // One that waits again after Admit still has its prompt up.
+        let prompt = (r.j.asks.iter()).find(|a| a.unanswered && !a.step.ended());
+        asking = prompt.map(|a| a.ask.id.clone());
         open().map(|a| a.ask.id.clone()).collect()
     };
     for id in ids {
