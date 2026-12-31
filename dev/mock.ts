@@ -74,7 +74,7 @@
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
 //                       a chat added on the page, so a browser that ran once with it keeps one
 //                       without the flag: start a check from cleared storage
-//   hands               the Inbox lists two things only you can do
+//   hands               the Inbox lists two things only you can do (hands=tasks: two tasks, one asking for an approval)
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
 //                       access=owner so do the agents Sam adds
@@ -883,6 +883,10 @@ const urgentView = () => structuredClone({ urgent: URGENT_BEADS.length, ...urgen
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
+// `?hands=tasks`: two needs-you tasks under Only you can do, one asking for an approval and one for a step.
+if (params.get("hands") === "tasks") NEEDS_BEADS.push(
+  { id: "yoke-h1", title: "Give the launch page its own address", status: "open", issue_type: "task", priority: 1, labels: ["needs-you"] },
+  { id: "yoke-h2", title: "Send receipts from the company's address", status: "open", issue_type: "task", priority: 2, labels: ["needs-you"] });
 // `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
 if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS, ...URGENT_BEADS);
@@ -1019,6 +1023,10 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (params.get("hands") === "tasks") {
+  comments.set("yoke-h1", [{ author: "app", text: "Unblock:\nThe blocker: The launch page has no address of its own, and buying one spends money.\nProposed fix: Buy orchard-launch.example for $12 a year and point it at the page.\nWhat you can do: Approve buying orchard-launch.example.", created_at: "2026-12-12T09:30:00Z" }]);
+  comments.set("yoke-h2", [{ author: "app", text: "Unblock:\nThe blocker: The mail service sends receipts only once the company's address is confirmed.\nProposed fix: Confirm the address; the agents turn receipts on after that.\nWhat you can do: Press the link in the mail service's message to billing@orchard.example.", created_at: "2026-12-12T09:40:00Z" }]);
+}
 if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "Unblock:\nThe blocker: Yoke itself now makes production invites, but the project you share is still saved on the old staging server, so its invites open the staging site.\nProposed fix: Move the project to the live server, then send a fresh invite.\nWhat you can do: in Yoke, open the project's menu and choose Move to the live server, then share the project again.", created_at: "2026-12-18T17:43:00Z" }]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
@@ -4774,6 +4782,13 @@ if (params.has("attach")) {
 function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string; todo?: string }[] } {
   const saved = localStorage.getItem("yoke-mock-hands");
   if (saved) return JSON.parse(saved);
+  if (params.get("hands") === "tasks") {
+    const project = load()[0]?.id ?? "";
+    return { items: [
+      { id: "address", project, source: `task/${project}/yoke-h1`, need: { title: "Buy the launch page's address", steps: ["Check the name and the price.", "Say whether to buy it."] }, done: false, active: true },
+      { id: "receipts", project, source: `task/${project}/yoke-h2`, need: { title: "Confirm the billing address", steps: ["Open the message from the mail service.", "Press Confirm."] }, done: false, active: true },
+    ] };
+  }
   return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true, ...(params.get("hands") === "swept" ? { todo: "Wake the other Mac and join it to this Mac's network." } : {}) },

@@ -2052,6 +2052,13 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-todo { margin: 8px 0 0; font-weight: 600; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
+.hands-list > li.opens { cursor: pointer; }
+.hands-ask { margin: 8px 0 12px; }
+.hands-ask-part { margin-top: 8px; overflow-wrap: anywhere; }
+.hands-ask-part p { margin: 0; }
+.hands-ask-said { margin: 8px 0 0; }
+.hands-ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; cursor: default; }
+.hands-ask-actions .approve { padding: 5px 12px; border-radius: 4px; background: var(--amber); color: var(--on-light); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 .inbox-card-part { margin: 12px 0; }
 .inbox-card-part p { margin: 2px 0 0; }

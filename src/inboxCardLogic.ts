@@ -140,15 +140,18 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
  *  a merge commit, a merge request and the like. */
 const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base|requests?|train|window|strategy|settings|rules)\b)/i;
 
+/** The words of a card that can ask for a merge. */
+const askWords = (card: InboxCard) => [card.needs, card.recommend, card.why];
+export const asksMerge = (card: InboxCard): boolean => askWords(card).some((t) => MERGE_VERB.test(t));
+
 /** Every pull request a merge approval names, in what it needs from the person, the recommendation
  *  and why it waits, each once, when the card asks about merging; null when it doesn't, or names
  *  none. `repo` is null for a bare number, which is the project's own repository's. Which of them is
  *  the one to merge isn't guessed from the words: the card shows them all. */
 export function mergePrs(card: InboxCard): { repo: string | null; number: number }[] | null {
-  const fields = [card.needs, card.recommend, card.why];
-  if (!fields.some((t) => MERGE_VERB.test(t))) return null;
+  if (!asksMerge(card)) return null;
   const named = new Map<string, { repo: string | null; number: number }>();
-  for (const text of fields)
+  for (const text of askWords(card))
     for (const ref of prReferences(text, true)) {
       if (ref.kind !== "pr") continue;
       // A repository is the same whatever its case.
