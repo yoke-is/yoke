@@ -2923,14 +2923,14 @@ export const SCENES = {
         said('report', 95, 'How did the open day go?'),
         answer('report', 90, '84 people came, about twice as many as last year.'),
         said('beds', 60, 'Which beds do we plant first?'),
-        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        answer('beds', 55, 'The south beds: they get the most sun.'),
         said('letter', 40, 'Draft the thank-you letter to the volunteers'),
         said('seeds', 30, 'Are we short of any seeds?'),
         answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
       ], 'seeds');
       await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
       await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
-      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("most sun")').waitFor();
       await settled(page, 'main.catch-up section');
       return { selector: '.window', pad: 0 };
     },
@@ -2954,7 +2954,7 @@ export const SCENES = {
   },
   'other-mac-login': {
     alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
-    query: 'accounts&othermacs&signedin=1&update=none',
+    query: 'accounts&othermacs=picture&signedin=1&update=none',
     steps: [
       { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
       { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
@@ -2963,11 +2963,11 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await settings(page, 'Accounts on your other Macs');
       const box = page.locator('.mac-logins');
-      await box.locator('.mac-sign-in').click();
+      await box.locator('.mac-sign-in').first().click();
       await box.locator('input[name="signin-code"]').waitFor();
       await settled(page, '.mac-logins input[name="signin-code"]');
       await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      return { selector: '.window', pad: 0 };
+      return { selector: '.mac-logins' };
     },
   },
   'thread-names': {

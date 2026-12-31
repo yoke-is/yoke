@@ -1526,6 +1526,10 @@ exit $rc
         // Yoke's own reopen: down, read as a restart.
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the kitchen is reopened", || f.path("up").exists());
+        // Yoke still hands out the waiting work then, and a swarm that goes down reads as starting.
+        until("the reopen is over", || {
+            !crate::agents_start::under_way(&f.b, &k)
+        });
         read(&f, &k).unwrap();
         assert_eq!(
             load(f.b.store().dir())[0].boot,

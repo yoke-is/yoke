@@ -62,6 +62,25 @@ does. Before it says CAUGHT it runs the command once more on the restored file: 
 is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
 4 when nothing was proven. Apply one mutation per run.
 
+For several mutations, `scripts/mutate-list.py LIST.json -- COMMAND` still builds one at a time, but
+waits for a build slot once and runs the unmutated tests once. It works in a throwaway worktree that
+starts from your files as they are, uncommitted ones included, so you can go on working. From `src-tauri`:
+
+```bash
+list=$(mktemp)
+cat > "$list" <<'EOF'
+[{"file": "src-tauri/src/keywrap.rs", "old": "body.starts_with(ASK) || body.starts_with(WRAP)", "new": "body.starts_with(ASK)"},
+ {"file": "src-tauri/src/keywrap.rs", "old": "const ASK: &str = \"keyask.k1.\";", "new": "const ASK: &str = \"keyask.k2.\";"}]
+EOF
+../scripts/mutate-list.py "$list" -- ../scripts/cargo-slot.sh test --lib --features dev-tools,update-e2e keywrap::
+```
+
+It ends with a line per mutation: `CAUGHT by` the tests it turned red, `SURVIVED`, `HUNG` (still going
+after `--timeout` seconds, 1200 by default) or `NOT PROVEN`. Add `--cargo` when the command runs
+`cargo-slot.sh` without naming it, as `time-rust-tests.sh` does. Its first Rust build starts from the
+third-party crates `cargo-slot.sh` keeps and compiles the app itself, so for one or two mutations in a
+warm checkout `mutate.py` can be quicker.
+
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
 Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
