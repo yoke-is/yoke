@@ -1636,6 +1636,8 @@ pub fn name_thread(
     let names = saved.names.entry(root.into()).or_default();
     match names.iter().rposition(|(n, _)| undo && *n == name) {
         Some(at) => names.truncate(at + 1),
+        // The first name undone: the thread had none.
+        None if undo && name.is_empty() => names.clear(),
         None => names.push((name.clone(), now)),
     }
     let before = if name.is_empty() {
@@ -1772,11 +1774,11 @@ pub(crate) fn move_messages(
         (c.id == from || c.id == to) && c.id != GENERAL && past_unknown(dir, &saved, project, &c.id)
     };
     // Whose a name is goes by a time its channel was private, which means nothing in another one.
-    let named = (saved.names.iter())
-        .any(|(m, names)| thread.contains(m) && names.iter().any(|(_, given)| given.is_some()));
+    let kept = |(name, given): &(String, Option<_>)| !name.is_empty() && given.is_some();
+    let named = (saved.names.iter()).any(|(m, names)| thread.contains(m) && names.iter().any(kept));
     if named || before.channels.iter().any(unsure) || private(&before) || private(&after) {
         return refused(format!(
-            "Yoke can't move this to {} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written or named while either channel was private.",
+            "Yoke can't move this to {}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private.",
             channel.name
         ));
     }

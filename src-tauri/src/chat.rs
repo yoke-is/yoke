@@ -6601,7 +6601,7 @@ exit 5
             crate::channels::set_people(m.3.app_dir(), &m.1.id, &product, people, "Ana").unwrap();
         };
         let stays = |root: &str, to: &str| {
-            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written or named while either channel was private."), "{root}");
+            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private."), "{root}");
         };
         m.say("OPEN", "General", "");
         m.say("SECRET", "Plans", "");

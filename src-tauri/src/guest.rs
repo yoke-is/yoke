@@ -16953,6 +16953,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_thread_with_no_private_name_left_moves() {
+        for before in ["", "Open"] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+            let host_dir = d.path().join("host");
+            let add = |name| crate::channels::add(&host_dir, "P", name, None, None, "Dan").unwrap();
+            let (from, to) = (add("Bos").0.id, add("Launch").0.id);
+            let turn = |people| {
+                crate::channels::set_people(&host_dir, "P", &from, people, "Dan").unwrap();
+            };
+            let name = |to: &str, undo| {
+                crate::channels::name_thread(&host_dir, "P", "s1", to, "Dan", undo).unwrap()
+            };
+            crate::channels::place(&host_dir, "P", "s1", &from).unwrap();
+            let mut seq = 0;
+            round(&host_dir, &mut h, &mut g, &mut seq, &[said("s1", "Hi all")]);
+            if !before.is_empty() {
+                name(before, false);
+            }
+            // A first name undone in private, or an open one taken off there.
+            turn(Some(vec!["m2".into()]));
+            if before.is_empty() {
+                name("For Bo", false);
+            }
+            name("", before.is_empty());
+            turn(None);
+            let threads = crate::chat::Threads::new(&host_dir);
+            let moved = threads.move_thread("P", "s1", &to, "Dan", &[]);
+            assert!(moved.is_ok(), "{before}: {moved:?}");
+            round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+            let shared = &g.j.shared.as_ref().unwrap().threads;
+            assert_eq!(shared.get("s1").map_or("", String::as_str), before);
+        }
+    }
+
+    #[test]
     fn private_thread_names_stay_with_earlier_members_when_the_channel_opens() {
         for (people, reads) in [(["m2"], false), (["m1"], true)] {
             let d = tempfile::tempdir().unwrap();
