@@ -566,6 +566,32 @@ pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
     }
 }
 
+/// Take the Codex hooks an earlier `bd init` left out of every project this Mac hosts, on
+/// whichever Mac its folder is, so no Codex agent stops to ask about them. A Mac that can't be
+/// reached is tried at the next launch.
+pub fn drop_bd_codex_hooks(
+    b: &KitchenBridge,
+    hosts: &dyn Fn(&str) -> bool,
+    running: &dyn Fn() -> bool,
+) {
+    for p in b.store().load_projects().ok().flatten().unwrap_or_default() {
+        if !running() {
+            return;
+        }
+        if !hosts(&p.id) {
+            continue;
+        }
+        match b.drop_bd_codex_hooks(&p) {
+            Ok(false) => {}
+            Ok(true) => crate::applog::write(&format!(
+                "Removed .codex/hooks.json, which bd init made, from {}",
+                p.name
+            )),
+            Err(e) => crate::applog::write(&format!("Codex hooks in {}: {e}", p.name)),
+        }
+    }
+}
+
 /// Edit metadata without routing a project back through another swarm.
 pub fn edit_project(
     b: &KitchenBridge,

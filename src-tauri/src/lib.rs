@@ -11200,6 +11200,7 @@ pub fn run() {
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
+    let hooks_guest = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
         store_dir.clone(),
         Arc::clone(&bridge),
@@ -11781,6 +11782,14 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let folders = local_folders(&accounts_bridge).unwrap_or_default();
                     accounts::trust_folders(accounts_bridge.store(), &folders);
+                });
+            }
+            if !stop.is_stopped() {
+                let b = Arc::clone(app.state::<Bridge>().inner());
+                let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));
+                // one-shot: looks once at each project's folder, and ends early on Stop
+                std::thread::spawn(move || {
+                    setup::drop_bd_codex_hooks(&b, &|id| g.hosts(id), &|| !s.is_stopped())
                 });
             }
             let sketches = Arc::clone(app.state::<Bridge>().inner());
