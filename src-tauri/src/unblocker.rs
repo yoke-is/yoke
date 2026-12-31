@@ -215,6 +215,7 @@ fn sweep_ready(task: &Bead) -> bool {
                     | "risk:very-high"
                     | "one-reading"
                     | "discussion"
+                    | "ticket"
             )
         })
 }
@@ -249,9 +250,11 @@ const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
 preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
-reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
+reviewers, the Concierge and the improver on their existing duties. Give none to an agent
+reserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>. No such folder
+means nobody is; if it can't be read, hand out nothing. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, human-only, one-reading (on the task or any bead above it), discussion,
-yoke:idea and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
 Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
 Queue one specific task, and record the assignment in
@@ -305,9 +308,12 @@ One that may be private is yours to decide only if you can record the decision w
 it was about, and a question only if you can record the decision and its reason as a comment on the
 task it is about; otherwise it stays for the host.
 
-Each question is a message of yours: its id and how it starts. If it is settled, or you may decide
-it, record any decision as described above, then post one ordinary outbox message, even when nothing
-was decided. It holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
+Each question is a message: its id and how it starts. One with \"from\" is that agent's: never decide
+or resolve it. If it looks settled, ask that agent once, naming only msg-<id>, to recheck it and post
+the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no agent has
+that name, it is yours, as the rest are. If one of yours is settled, or you may decide it, record any
+decision as described above, then post one ordinary outbox message, even when nothing was decided. It
+holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
 No answer is needed any more.
 Everyone in the project may read that message and the question may have been private, so add nothing
 about it. If you can't tell what a question asked, leave it. Leave the others as they are, and don't
@@ -861,8 +867,7 @@ impl Port for LivePort<'_> {
     }
     fn can_assign_work(&self, p: &Project) -> Result<bool> {
         let bridge = &self.live.bridge;
-        if !bridge
-            .status(p)?
+        if !crate::reserved::others(bridge, p)?
             .agents
             .iter()
             .any(|a| a.name != "improver" && crate::autoscale::free(a))
@@ -1231,6 +1236,7 @@ mod tests {
             questions: (ids.iter())
                 .map(|id| hands::Question {
                     id: id.to_string(),
+                    from: None,
                     text: "Ship it?".into(),
                 })
                 .collect(),
@@ -1418,6 +1424,40 @@ Ship it?","by_concierge":true}),
         answer(&new);
         assert!(port.finished(&p, &new, true).unwrap());
         assert_eq!(open(), ["sign-in"]);
+    }
+    #[test]
+    fn a_sweep_has_no_one_to_give_work_when_the_idle_agent_is_reserved_for_one_person() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle","queued":0}]}"#,
+        );
+        let task = r#"[{"id":"a","status":"open","issue_type":"task"}]"#;
+        rig.kitchen_cases(&format!("  ready|list) echo '{task}' ;;"));
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let reserved = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let dir = bridge.store().dir().to_path_buf();
+        let reviews = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        // One shared agent is enough for a sweep, whose message says how to tell who isn't.
+        let handoff = full_prompt(&[], &Asks::default(), true, true);
+        assert!(handoff.contains("Give none to an agent\nreserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>."));
+        assert!(port.can_assign_work(&p).unwrap());
+        std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
+        assert!(!port.can_assign_work(&p).unwrap());
+        std::fs::remove_dir_all(&reserved).unwrap();
+        std::fs::write(&reserved, "").unwrap();
+        assert!(port.can_assign_work(&p).is_err());
     }
     #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {
@@ -1626,6 +1666,7 @@ Ship it?","by_concierge":true}),
             questions: (0..80)
                 .map(|n| hands::Question {
                     id: format!("question-{n}"),
+                    from: None,
                     text: "Only a person can do this.".into(),
                 })
                 .collect(),
@@ -1685,6 +1726,7 @@ Ship it?","by_concierge":true}),
         port.asks.borrow_mut().questions = (0..80)
             .map(|n| hands::Question {
                 id: format!("question-{n}"),
+                from: None,
                 text: "Only a person can do this.".into(),
             })
             .collect();
@@ -1837,6 +1879,7 @@ Ship it?","by_concierge":true}),
             questions: (0..400)
                 .map(|n| hands::Question {
                     id: format!("q-{n}"),
+                    from: None,
                     text: "A long question".repeat(500),
                 })
                 .collect(),
@@ -2654,7 +2697,7 @@ mod selection_tests {
             "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
         ));
         assert!(one_line.contains(
-            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea and risk:very-high"
+            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high"
         ));
         assert!(one_line.contains("Exclude epics, tasks with an open child, assigned work"));
     }
@@ -2673,6 +2716,7 @@ mod selection_tests {
             "one-reading",
             "discussion",
             "human-only",
+            "ticket",
         ] {
             assert!(!sweep_ready(&task("held", "open", &[label])));
         }

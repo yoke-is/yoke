@@ -6,7 +6,7 @@ import { decodeReply, quoteText } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { goneFrom, isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { goneFrom, isMine, onlyRoomMarker, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -78,6 +78,14 @@ export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t)
  *  message there is one of its replies. */
 export const underRoot = (t: Turn, root: string): boolean => (t.posted ? t.id !== root : answersInThread(t));
 
+/** Whether reply `r` to `t`, the first message of a thread, shows in the thread. The front line's shows
+ *  under the message in the channel. */
+export const replyInThread = (t: Turn, r: { front?: boolean } | undefined): boolean => answersInThread(t) && !r?.front;
+
+/** The first message of a thread with only the replies that show in the thread. */
+export const rootInThread = (group: TurnGroup): TurnGroup =>
+  group.map((t) => (t.replies.some((r) => r.front) ? { ...t, replies: t.replies.filter((r) => !r.front) } : t)) as TurnGroup;
+
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
   /** Messages under the first: people's, and agents' answers. */
@@ -95,13 +103,14 @@ export interface ThreadSummary {
 
 /** `project` is the one the thread is in, whose Concierge posts there. */
 export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
+  root = rootInThread(root);
   const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
     const [first] = group;
     if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
     for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
-      if (r.note) continue;
+      if (r.note || onlyRoomMarker(r.text)) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;
@@ -124,14 +133,22 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   return sum;
 }
 
-/** One thread the viewer is in, for the list of them all. `named`: when someone else last @-mentioned
+/** One thread the viewer is in or follows, for the list of them all. `named`: when someone else last @-mentioned
  *  them there, 0 for never. */
 export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
 
-/** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
- *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
- *  one they are in. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string): MyThread[] {
+/** When someone else last @-mentioned `viewer`, by one of the handles `me`, in `turns`; 0 for never. */
+const lastNamed = (turns: readonly Turn[], viewer: Author, me: readonly string[]): number =>
+  Math.max(0, ...turns.flatMap((t) => [!isMine(t, viewer) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0))]));
+
+/** Whether a thread made of `turns` is the viewer's without following it: they wrote in it or are named there. */
+export const takesPart = (turns: readonly Turn[], viewer: Author, me: readonly string[]): boolean =>
+  turns.some((t) => isMine(t, viewer)) || lastNamed(turns, viewer, me) > 0;
+
+/** The threads with replies that `viewer` started, wrote in, was @-mentioned in (by one of the
+ *  handles `me`) or follows (`followed`, by first message), in every channel of `view`, the one with
+ *  the newest reply first. `project` is the one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, followed: ReadonlySet<string> = new Set()): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -140,7 +157,6 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const namedAt = (t: Turn) => Math.max(!mine(t) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0)));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
@@ -151,8 +167,8 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
-      const named = Math.max(...turns.map(namedAt));
-      if (sum?.count && (named || turns.some(mine))) out.push({ root, turns, channel, sum, named });
+      const named = lastNamed(turns, viewer, me);
+      if (sum?.count && (named || turns.some(mine) || followed.has(root.id))) out.push({ root, turns, channel, sum, named });
     }
   }
   return out.sort((a, b) => b.sum.last - a.sum.last);
@@ -185,7 +201,7 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
 }
 
 /** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
-export const THREAD_NAME_MAX = 60;
+export const THREAD_NAME_MAX = 140;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
 /** A block of code, where the mark is only an example. */
 const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;
