@@ -216,6 +216,43 @@ it("shows what a blocked task needs above its description, labelled needs-you or
   told.mockRestore();
 });
 
+it("approving over the Inbox in a project with no agents settles its news, with nobody to tell", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  addTaskNews("q", [{ change: { id: "demo-1", title: "A real task", to: "blocked" }, why: "accountable" }], 1);
+  app.state.status.set("q", { agents: [], without_agents: true });
+  const told = vi.spyOn(await import("../chat"), "tellConcierge");
+  const note = { author: "vale", text: "Unblock: approve the new price.", created_at: "2026-12-17T10:00:00Z" };
+  try {
+    const { panel } = await overInbox({ ...task, status: "blocked" }, [note]);
+    await vi.waitFor(() => expect(panel.querySelector(".unblock .approve")).not.toBeNull());
+    panel.querySelector<HTMLButtonElement>(".unblock .approve")!.click();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "q", bead: "demo-1", write: { kind: "comment", text: "Approved. Go ahead." } }));
+    await vi.waitFor(() => expect(readTaskNews()).toEqual([]));
+    expect(told).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("couldn't tell the Concierge");
+  } finally {
+    told.mockRestore();
+    app.state.status.clear();
+  }
+});
+
+it("opening an agent's session from an Inbox task leaves the Inbox for that project's chat", async () => {
+  app.state.status.set("q", { agents: [{ name: "vale", role: "eng" }] });
+  const live = await import("./liveView");
+  const open = vi.spyOn(live, "openLive").mockImplementation(() => {});
+  try {
+    const { panel } = await overInbox({ ...task, status: "in_progress", assignee: "vale" });
+    const session = () => [...panel.querySelectorAll<HTMLButtonElement>(".task-session button")].find((b) => b.textContent === "Open vale's session");
+    await vi.waitFor(() => expect(session()).toBeDefined());
+    session()!.click();
+    expect([app.state.mode.kind, app.state.selected, app.state.view]).toEqual(["view", "q", "chat"]);
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "q" }), "vale");
+  } finally {
+    open.mockRestore();
+    app.state.status.clear();
+  }
+});
+
 it("leaves approving a merge to Review, which checks its pull request; the task still says what it asks", async () => {
   const note = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
   const { panel } = await overInbox({ ...task, status: "blocked", labels: ["needs-you"] }, [note]);

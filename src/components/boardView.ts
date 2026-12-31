@@ -91,7 +91,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
-    session: (b) => taskSession(p, b),
+    session: (b) => taskSession(p, b, presentation?.leave),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
