@@ -49,8 +49,9 @@ try {
   const task = await rows(page);
   console.log('task', task);
   assert.deepEqual(task.map((r) => [r.letter, r.label]), [['A', 'Accountable'], ['R', 'Responsible'], ['C', 'Consult'], ['I', 'Inform']]);
-  // The rows come before Details.
-  assert.equal(await page.locator('.drawer .arci-rows ~ .task-section h3', { hasText: 'Details' }).count(), 1);
+  // The rows sit above the card's chat, under a heading of their own.
+  assert.equal(await page.locator('.drawer .arci-rows > h3').textContent(), 'ARCI');
+  assert.equal(await page.locator('.drawer .task-meta:has(.arci-rows) + .task-chat').count(), 1);
   for (const r of task) assert.equal(r.box, r.pills.length === 0, `${r.label}: a name box only when nobody is chosen`);
   assert.equal(await page.locator('.drawer').getByText('nobody yet').count(), 0);
 

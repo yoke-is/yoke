@@ -50,6 +50,13 @@ clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes
 clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
+# Where anonymous usage goes: anything but an https address stops the release before the build.
+events() { clerk YOKE_EVENTS_URL= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@"; }
+events GH_ANSWERS=; check "no address for usage warns and goes on" "yes yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=https://x/ph/app; check "an address goes on" "no yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=http://x/ph/app; check "an open one stops it" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+events GH_ANSWERS=YOKE_EVENTS_URL; check "the repository variable is read, and checked too" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
 notary() { env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -87,7 +94,7 @@ stub() { # file body: an executable that logs its name and arguments, then runs 
 }
 for s in build-tmux.sh verify-bundle.sh updater-artifacts.sh; do stub "$repo/scripts/$s" ''; done
 stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCDE12345)\""'
-for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
+for t in node codesign gh python3; do stub "$tmp/fake/$t" ''; done
 stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
@@ -115,8 +122,9 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
 }
 # Named on purpose, the keychain profile is used even with no terminal attached, as here.
 with_profile() { release NOTARY_PROFILE=yoke-notary "$@"; }
-# The gate, uploads, staples, final check and update files, in order, with paths shortened.
-steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh)' "$log" \
+# The gate, uploads, staples, the DMG's window and signature, final check and update files, in
+# order, with paths shortened.
+steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh|python3|codesign)' "$log" \
   | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
 # The notary and updater credentials the build was handed, if any; "unseen" if it never ran.
 leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
@@ -124,12 +132,16 @@ leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
 P=--keychain-profile
 copy="node scripts/changelog/release-copy.mjs notes.md"
 gate="$copy
-node scripts/ci/release-gate.mjs --log release-gate.log"
+node scripts/ci/release-gate.mjs --log release-gate.log --notes notes.md"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
+# The window goes in before the signature, which covers it.
+dmg_made="python3 -I scripts/dmg_window.py dmg/Yoke_1.0_aarch64.dmg
+codesign --force --sign Developer ID Application: Test (ABCDE12345) --timestamp dmg/Yoke_1.0_aarch64.dmg"
 staged="$gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up
 xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
 verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized
@@ -150,23 +162,34 @@ check "it prints the publish steps, with the notes it was given and the DMG also
 # Run the printed export and publish steps as a person would paste them, against stand-ins.
 step() { grep -F -- "$1" "$tmp/out" | sed 's/^ *//'; }
 mkdir -p "$tmp/site/tools"
-stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
+stub "$tmp/fake/python3" 'case " $* " in *" -- "*) ;; *) exit 0 ;; esac
+while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
 stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
 app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
   "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+check "between the export and the merge, it says to list the pictures in yoke-website's release-changes.js" "export list merge" \
+  "$(grep -oE 'export-release-visuals.mjs|pictured item of vX.Y.Z in yoke-website.s src/release-changes.js|^Merge it' "$tmp/out" \
+    | sed 's/^export.*/export/; s/^pictured.*/list/; s/^Merge.*/merge/' | paste -sd ' ' -)"
 tip=0123456789abcdef0123456789abcdef01234567
 stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
 : > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
 check "the deploy step dispatches yoke-site's Deploy with yoke-website main's full sha" \
   "gh api repos/yoke-is/yoke-website/commits/main -q .sha
 gh workflow run deploy.yml -R yoke-is/yoke-site -f sha=$tip" "$(cat "$log")"
+stub "$tmp/fake/gh" ''
+: > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
+check "the deploy step starts nothing when gh gives no sha" "gh api repos/yoke-is/yoke-website/commits/main -q .sha" "$(cat "$log")"
+: > "$log"; step 'gh run list' | PATH="$tmp/fake:$PATH" /bin/bash
+check "a step after it shows yoke-site's Deploy run" "gh run list -R yoke-is/yoke-site -w deploy.yml -L 1" "$(cat "$log")"
+# An interactive zsh has no comments: it hands a pasted "# note" to the command as arguments.
+check "no step ends in a note, which zsh would pass to the command" "" "$(grep -E '^  (gh|curl|python3|sha=)' "$tmp/out" | grep -E '(^|[[:space:]])#')"
 # GH_REPO, or another remote's default, would send a release step without -R to another repository.
 check "every release step names Yoke's repository" \
   "create yes, upload yes, view yes, edit yes" \
   "$(for s in create upload view edit; do
-    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | sed 's/ *#.*//' | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
+    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
     printf '%s %s' "$s" "$r"; [ "$s" = edit ] || printf ', '
   done)"
 stub "$tmp/fake/node" ''
@@ -205,6 +228,7 @@ check "Apple rejecting the DMG stops the release with only the app stapled" "1 y
 $gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up" "$(with_profile FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
 $(steps)"
 check "with no terminal, the profile nobody named stops it before the gate and the build" "1 yes

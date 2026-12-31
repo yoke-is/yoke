@@ -28,7 +28,7 @@ const app = {
   state: {
     role: "host",
     relayUp: true,
-    joined: null as unknown,
+    joined: [] as unknown[],
     projects: [p],
     selected: "p" as string | null,
     status: new Map<string, unknown>(),
@@ -41,6 +41,8 @@ const openLive = vi.hoisted(() => vi.fn());
 vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
 const openAgentPanel = vi.hoisted(() => vi.fn());
 vi.mock("./agentPanel", async (actual) => ({ ...(await actual<typeof import("./agentPanel")>()), openAgentPanel }));
+const signedIn = vi.hoisted(() => ({ person: null as { user_id: string; name: string } | null }));
+vi.mock("../signin", async (actual) => ({ ...(await actual<typeof import("../signin")>()), signedInPerson: () => signedIn.person }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -72,7 +74,8 @@ describe("@-mentioning the project's people", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
+    signedIn.person = null;
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
   });
 
@@ -159,6 +162,53 @@ describe("@-mentioning the project's people", () => {
     expect(reply.textContent).toContain("ana@mary.com");
   });
 
+  it("sets apart the messages that name the reader, and the reader's name in them", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    const mark = { author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    const sent = (id: string, at: number, text: string, more: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...more });
+    chat.threads.set("p", [
+      sent("name", 1, "@Ana and @Mary, is it up?", mark), { type: "reply", id: "name", at: 2, file: "n.md", seq: null, is_final: true, text: "@Ana Lee it is." },
+      sent("all", 3, "@all lunch", mark), sent("people", 4, "@all-people lunch", mark), sent("agents", 5, "@all-agents stop", mark),
+      sent("other", 6, "@Mary lunch?", mark), sent("code", 7, "Run `@Ana` as is", mark), sent("quote", 8, "> @Ana said so", mark),
+      sent("mine", 9, "@all I am late"), sent("reminder", 10, "@Ana renew the domain"),
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const set = [...document.querySelectorAll<HTMLElement>(".msg.names-you")];
+    expect(set.map((m) => [m.dataset.msg, [...m.querySelectorAll(".mention.you")].map((x) => x.textContent)])).toEqual([
+      ["name", ["AL@Ana"]],
+      ["name#0", ["AL@Ana Lee"]],
+      ["all", ["@all"]],
+      ["people", ["@all-people"]],
+      ["reminder", ["AL@Ana"]],
+    ]);
+  });
+
+  it("sets apart an agent's message that names the reader in full, where someone else shares their first name", async () => {
+    members.push({ id: "m4", name: "Ana Kim", admitted: true, role: "viewer" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      const reply = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+      chat.threads.set("p", [
+        { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" }, reply("s1", 2, "@Ana Lee it is."),
+        { type: "sent", id: "s2", at: 3, text: "who else?", to: "p", label: "AD" }, reply("s2", 4, "@Ana Kim, or @Ana, not `@Ana Lee`."),
+      ] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg)).toEqual(["s1#0"]);
+    } finally {
+      members.pop();
+    }
+  });
+
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");
@@ -177,7 +227,10 @@ describe("@-mentioning the project's people", () => {
       ["MS@mark", true, false],
       ["@marble", false, true],
     ]);
-    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    expect([pills[1].getAttribute("aria-description"), pills[1].hasAttribute("title")]).toEqual(["Mark Smith", false]);
+    // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
+    expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
+    expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
     // Each person's pill opens their side panel: a room member by their id, the host as themself.
     const { personPanelOpen } = await import("./personPanel");
     (pills[1] as HTMLElement).click();
@@ -190,12 +243,12 @@ describe("@-mentioning the project's people", () => {
     expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
-  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
-    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; a first name an agent has is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mark", role: "eng" }] });
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
-    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mark", to: "p", label: "AD" }] as never);
     for (let i = 0; i < 3; i++) {
       draw();
       await settle();
@@ -204,13 +257,69 @@ describe("@-mentioning the project's people", () => {
     expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
       // Written in another case, the pill names the agent as it is named.
       ["BUTTON", "@marble", true],
-      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
-      ["BUTTON", "@mary", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mark Smith the person.
+      ["BUTTON", "@mark", true],
     ]);
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
     expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @marble/);
     (pills[0] as HTMLElement).click();
     expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it.each(["host", "guest"])("draws a person's whole name as the person where an agent has it too, and the agent's icon only on what the agent wrote (%s)", async (role) => {
+    const guest = role === "guest";
+    app.state.role = role;
+    if (guest) app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Mary"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+    else signedIn.person = { user_id: "u1", name: "Ana" };
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", backend: "claude" }, { name: "Mary", role: "eng", backend: "claude" }, { name: "cx-1", role: "eng", backend: "claude" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { "cx-1": "Ana" };
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const text = "@Ana and @mary: Ana told Mary (@Mary)";
+    chat.threads.set("p", [
+      { type: "sent", id: "s6", at: 1, text, to: "p", cook: "Mary", label: "Mary", author: { id: "m2", name: "Mary", role: "guest" } },
+      { type: "reply", id: "s6", at: 2, file: "s6.md", seq: null, is_final: true, text },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      document.body.replaceChildren(view.chatView(p as never));
+      await settle();
+    }
+    for (const words of [".msg .bubble", ".reply-body"]) {
+      const said = document.querySelector(words)!;
+      expect([...said.querySelectorAll(".person-mention")].map((m) => m.textContent)).toEqual(["A@Ana", "M@mary"]);
+      expect(said.querySelectorAll(".agent-pill, .kind")).toHaveLength(0);
+    }
+    const faces = [...document.querySelectorAll(".msg.spoken > .who > .msg-face")];
+    expect(faces.map((f) => f.getAttribute("aria-label") ?? f.textContent)).toEqual(["M", "Claude Code"]);
+  });
+
+  it.each(["host", "guest"])("never draws an agent inside a person's whole name of two words, and still draws one whose name is the first of them (%s)", async (role) => {
+    const guest = role === "guest";
+    app.state.role = role;
+    if (guest) app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Mark Smith", "Mark O'Neil"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+    else members.push({ id: "m4", name: "Mark O'Neil", admitted: true, role: "collaborator" });
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Mark", role: "eng", backend: "claude" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const text = "Mark Smith's copy, **Mark Smith**, [Mark Smith](https://x.test), `Mark Smith`, mark smith/Mark O’Neil. @Mark Smith, _ask @mark smith_ and @Mark Smith.\n\n> @Mark Smith\n\nMark, @mark or Mark Smithson? Mark Smith";
+    chat.threads.set("p", [
+      { type: "sent", id: "s7", at: 1, text, to: "p", label: "AD" },
+      { type: "reply", id: "s7", at: 2, file: "s7.md", seq: null, is_final: true, text },
+    ] as never);
+    try {
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      for (const words of [".msg .bubble", ".reply-body"]) {
+        const said = document.querySelector(words)!;
+        expect([...said.querySelectorAll(".agent-pill")].map((m) => m.textContent)).toEqual(["Mark", "@Mark", "Mark"]);
+        expect([...said.querySelectorAll(".person-mention")].map((m) => m.textContent).slice(0, 3)).toEqual(["MS@Mark Smith", "MS@mark smith", "MS@Mark Smith"]);
+      }
+    } finally {
+      members.splice(3);
+    }
   });
 
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
@@ -250,6 +359,28 @@ describe("@-mentioning the project's people", () => {
     expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
   });
 
+  it("spells a person's name as they do in their pill's description or hover text, whether or not it opens their page", async () => {
+    members.push({ id: "m4", name: "drodio", admitted: true, role: "collaborator" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      const pill = () => document.querySelector<HTMLElement>(".msg .bubble .person-mention")!;
+      expect([pill().tagName, pill().getAttribute("aria-description")]).toEqual(["BUTTON", "DROdio"]);
+      expect(pill().textContent, "what was written stays").toContain("@drodio");
+      members[3].id = "";
+      chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      document.body.replaceChildren(view.chatView(p as never));
+      expect([pill().tagName, pill().title]).toEqual(["SPAN", "DROdio"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("offers and draws a person typed without their name's accents, or with them", async () => {
     members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
     try {
@@ -266,7 +397,7 @@ describe("@-mentioning the project's people", () => {
         draw();
         await settle();
       }
-      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("aria-description"))).toEqual(["Łukasz Nowak", "Zoë"]);
     } finally {
       members.splice(3);
     }
@@ -293,9 +424,53 @@ describe("@-mentioning the project's people", () => {
 
   it("offers a guest the host and the room's other people, then themself", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
     const { type } = await composerOn();
     await type("hi @");
     expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
+  });
+
+  const offered = () => [...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"));
+
+  it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana", "Mark Smith", "Ana Test You"]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "room_accountable")).toEqual([]);
+  });
+
+  it("marks a mention of the host by their Mac's account name as theirs too, unless a member has that name", async () => {
+    signedIn.person = { user_id: "u1", name: "Dana" };
+    const { type, rows } = await composerOn();
+    const { ownHandles, selfHandles } = await import("./chatView");
+    expect(selfHandles(p as never)).toEqual(["Dana", "Ana", "Ana-Lee"]);
+    expect(ownHandles(p as never)).toEqual(expect.arrayContaining(["Dana", "Ana", "Ana-Lee"]));
+    // Offered once, by the name they go by.
+    await type("@");
+    expect(rows().filter((r) => r!.endsWith("You"))).toEqual(["Dana You"]);
+    members.push({ id: "m4", name: "Ana Lee", admitted: true, role: "collaborator" });
+    try {
+      expect(selfHandles(p as never)).toEqual(["Dana"]);
+      // A first name two people share is no one's, the Mac's account name included.
+      members.splice(3, 1, { id: "m4", name: "Ana Kim", admitted: true, role: "collaborator" }, { id: "m5", name: "Ana Fox", admitted: true, role: "collaborator" });
+      expect(selfHandles(p as never)).toEqual(["Dana", "Ana-Lee"]);
+      signedIn.person = { user_id: "u1", name: "Ana Rodio" };
+      members.pop();
+      expect(selfHandles(p as never)).toEqual(["Ana-Rodio", "Ana-Lee"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("offers everyone let in to a project on the server, whatever their role", async () => {
+    app.state.role = "guest";
+    const person = (id: string, name: string, role: string, admitted = true) => ({ id, name, photo: null, role, admitted, online: false });
+    const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false), person("u4", "Someone with no name", "viewer")];
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana Lee", "Mary", "Sam You"]);
   });
 });

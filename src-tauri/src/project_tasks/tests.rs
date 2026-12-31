@@ -113,6 +113,45 @@ impl Fake {
     }
 }
 
+/// A server that makes every write and answers it with something Yoke can't read.
+pub(crate) struct Unread(pub std::rc::Rc<Fake>);
+
+impl Server for Unread {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let said = self.0.ask(method, path, body)?;
+        if method == "GET" {
+            return Ok(said);
+        }
+        Err(Refusal {
+            code: None,
+            why: UNREAD_WRITE.into(),
+        })
+    }
+}
+
+/// A server that gives no answer to a read (`reads`) or to a write, after the first `answers`.
+pub(crate) struct Silent {
+    pub server: std::rc::Rc<Fake>,
+    pub reads: bool,
+    pub answers: std::cell::Cell<u32>,
+}
+
+impl Server for Silent {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method == "GET") == self.reads {
+            if let Some(left) = self.answers.get().checked_sub(1) {
+                self.answers.set(left);
+                return self.server.ask(method, path, body);
+            }
+            return Err(Refusal {
+                code: None,
+                why: "Yoke can't reach the project server: timed out.".into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -655,6 +694,226 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
+#[test]
+fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
+    let Some((_dir, bd)) = tracker() else { return };
+    if too_old(&bd) {
+        return;
+    }
+    for args in [
+        &[
+            "create",
+            "Scratch",
+            "--id",
+            "tt-4",
+            "--ephemeral",
+            "-l",
+            "red",
+            "-d",
+            "words",
+        ][..],
+        &["dep", "add", "tt-4", "tt-1", "--type", "parent-child"],
+        &["dep", "add", "tt-3", "tt-4"],
+        &["comment", "tt-4", "Said on it"],
+        &[
+            "create",
+            "Over",
+            "--id",
+            "tt-5",
+            "--ephemeral",
+            "--wisp-type",
+            "ping",
+        ],
+        &["close", "tt-5"],
+        &[
+            "create",
+            "bd's own",
+            "--id",
+            "tt-6",
+            "--ephemeral",
+            "-t",
+            "message",
+        ],
+    ] {
+        bd.run(args, None).unwrap();
+    }
+    let ids = |bd: &Bd| bd.tasks().unwrap().into_keys().collect::<Vec<_>>();
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3"], "bd's export omits them");
+
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (5, 2));
+    let there = server.task("tt-4");
+    assert_eq!(
+        [
+            &there["title"],
+            &there["description"],
+            &there["parent"],
+            &there["labels"][0]
+        ],
+        ["Scratch", "words", "tt-1", "red"]
+    );
+    assert_eq!(server.task("tt-5")["status"], "closed");
+    assert_eq!(server.task("tt-6"), Value::Null);
+
+    // bd's copy gets them as ordinary tasks, which nobody put back.
+    let quiet = |seq| Mirrored {
+        seq,
+        ..Default::default()
+    };
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3", "tt-4", "tt-5"]);
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Scratch");
+    assert_eq!(now["tt-4"].comments[0]["text"], "Said on it");
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(bd.tasks().unwrap(), now);
+
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "labels": [], "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let seq = moved.seq + 1;
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(seq));
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Kept");
+    assert!(now["tt-4"].labels().is_empty());
+}
+
+/// A tracker whose bd answers the reads of a move with `plain`, `all`, `infra` and `listed`: what bd
+/// 1.2.2 printed for two records under one id. bd 1.4 makes no second one, but keeps those it finds
+/// when it upgrades a tracker.
+fn answering([plain, all, infra, listed]: [&str; 4]) -> Option<(tempfile::TempDir, Bd)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut bd) = tracker_with(&[])?;
+    let real = std::env::split_paths(&bd.path)
+        .map(|d| d.join("bd"))
+        .find(|f| f.is_file())
+        .unwrap();
+    let stub = dir.path().join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    for (name, said) in [
+        ("plain", plain),
+        ("all", all),
+        ("infra", infra),
+        ("listed", listed),
+        ("version", "bd version 1.2.2 (6c124203e: 6c124203e771)\n"),
+    ] {
+        std::fs::write(stub.join(name), said).unwrap();
+    }
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+"export --include-memories") cat '{0}/plain' ;;
+"export --all") cat '{0}/all' ;;
+"export --include-infra") cat '{0}/infra' ;;
+"list --include-templates --all --limit 0 --json") cat '{0}/listed' ;;
+version) cat '{0}/version' ;;
+*) exec '{1}' "$@" ;;
+esac
+"#,
+        stub.display(),
+        real.display()
+    );
+    let file = stub.join("bd");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bd.path = format!("{}:{}", stub.display(), bd.path);
+    Some((dir, bd))
+}
+
+const ORDINARY: &str = r#"{"_type":"issue","id":"tt-4","title":"Ordinary","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:14Z","created_by":"fern","updated_at":"2026-12-25T10:44:14Z"}"#;
+const SCRATCH: &str = r#"{"_type":"issue","id":"tt-4","title":"Scratch","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:28Z","created_by":"fern","updated_at":"2026-12-25T10:44:28Z","ephemeral":true}"#;
+
+fn moves_nothing_for_tt_4(said: [&str; 4]) {
+    let Some((_dir, bd)) = answering(said) else {
+        return;
+    };
+    let server = Fake::default();
+    assert_eq!(
+        import(&bd, &server).unwrap_err(),
+        "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+#[test]
+fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
+    let message = r#"{"_type":"issue","id":"tt-4","title":"Note","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:09Z","created_by":"fern","updated_at":"2026-12-25T10:44:09Z","ephemeral":true}"#;
+    for ephemeral in [SCRATCH, message] {
+        moves_nothing_for_tt_4([ORDINARY, ephemeral, ORDINARY, "[]"]);
+    }
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_hidden_ordinary_message_moves_nothing() {
+    let hidden = r#"{"_type":"issue","id":"tt-4","title":"Original","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:26Z","created_by":"fern","updated_at":"2026-12-25T10:44:27Z"}"#;
+    moves_nothing_for_tt_4(["", SCRATCH, hidden, "[]"]);
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_template_moves_nothing() {
+    let template = r#"[{"id":"tt-4","title":"Pattern","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:35Z","updated_at":"2026-12-25T10:44:35Z","is_template":true}]"#;
+    moves_nothing_for_tt_4(["", SCRATCH, "", template]);
+}
+
+#[test]
+fn a_bd_that_cant_make_an_ephemeral_task_ordinary_moves_nothing() {
+    let Some((_dir, bd)) = answering(["", SCRATCH, "", "[]"]) else {
+        return;
+    };
+    let server = Fake::default();
+    assert_eq!(
+        import(&bd, &server).unwrap_err(),
+        "This bd can't make a task created with --ephemeral an ordinary one: tt-4. Nothing was moved. Update bd, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+/// Whether this machine's bd is too old for a move with ephemeral tasks. CI's never is.
+fn too_old(bd: &Bd) -> bool {
+    let old = !bd.keeps_ephemeral().unwrap();
+    assert!(
+        !old || std::env::var_os("CI").is_none(),
+        "CI's bd is too old"
+    );
+    if old {
+        eprintln!("skipped: this machine's bd is older than 1.4");
+    }
+    old
+}
+
+#[test]
+fn a_repeat_move_takes_what_the_last_one_left_of_an_ephemeral_task() {
+    let Some((_dir, bd)) = tracker_with(&[
+        &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
+        &["comment", "tt-4", "Said on it"],
+    ]) else {
+        return;
+    };
+    if too_old(&bd) {
+        return;
+    }
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let mirrored = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(mirrored.put_back.is_empty(), "{mirrored:?}");
+    let left = bd.ephemeral().unwrap().0;
+    assert!(left.is_empty(), "one record under the id: {left:?}");
+
+    let again = Fake::default();
+    let moved = import(&bd, &again).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (1, 1));
+    assert_eq!(again.task("tt-4")["title"], "Kept");
+    assert_eq!(again.comments("tt-4"), ["Said on it"]);
+}
+
 /// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
 /// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
@@ -936,7 +1195,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let server = Project::new(
         &var("YOKE_LIVE_RELAY"),
         &var("YOKE_LIVE_ROOM"),
-        std::sync::Arc::new(move || Ok(token.clone())),
+        std::sync::Arc::new(move |_| Ok(token.clone())),
     );
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),
@@ -969,6 +1228,50 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
+    let server = Fake::default();
+    server.change(
+        "p-1",
+        json!({ "status": "closed", "close_reason": "Merged in #12", "labels": ["bug", "needs-you"] }),
+    );
+    let status = |s: &str| {
+        let w = crate::beads::Write::Status { status: s.into() };
+        board::write(&server, "p-1", &w).unwrap();
+        server.task("p-1")["close_reason"].clone()
+    };
+    // Closed again with no reason, it must not still name the pull request that didn't work.
+    assert_eq!(status("open"), Value::Null);
+    assert_eq!(status("closed"), Value::Null);
+    server.change("p-1", json!({ "close_reason": "Merged in #12" }));
+    assert_eq!(status("blocked"), Value::Null);
+    status("open");
+    let close = crate::beads::Write::Close {
+        reason: " Merged in #12 ".into(),
+    };
+    board::write(&server, "p-1", &close).unwrap();
+    let task = server.task("p-1");
+    assert_eq!(task["status"], "closed");
+    assert_eq!(task["close_reason"], "Merged in #12");
+    assert_eq!(task["labels"], json!(["bug"]));
+
+    // Someone else's change, whatever the bd copy still says, is left as it is.
+    let changed = |w: &crate::beads::Write| {
+        let before = server.task("p-1");
+        let e = board::write(&server, "p-1", w).unwrap_err();
+        assert!(matches!(e, crate::bridge::BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(server.task("p-1"), before);
+    };
+    server.change("p-1", json!({ "close_reason": "Not needed" }));
+    changed(&close);
+    server.change(
+        "p-1",
+        json!({ "status": "in_progress", "close_reason": null }),
+    );
+    changed(&close);
+    changed(&crate::beads::Write::Reopen);
+}
+
+#[test]
 fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
     use crate::site_deploy::tests::{relay, token};
     for body in ["<html>not json</html>", ""] {
@@ -976,7 +1279,7 @@ fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
         let server = Project::new(&url, "r1", token());
         assert_eq!(
             board::priority(&server, "p-1", 1),
-            Err("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".to_string()),
+            Err(crate::bridge::BridgeError::Unconfirmed("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".into())),
             "{body:?}"
         );
         // A memory says so too, and is still worth asking again: the write's id is run once.
@@ -1031,7 +1334,7 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     let (server, _) = answering(vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
     assert_eq!(
         board::priority(&server, "p-1", 1),
-        Err(SIGN_IN_AGAIN.to_string())
+        Err(crate::bridge::BridgeError::Refused(SIGN_IN_AGAIN.into()))
     );
 
     let (server, _) = answering(vec![("404 Not Found", r#"{"error":"no_memory"}"#)]);
@@ -1320,4 +1623,130 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         done.error.as_deref(),
         Some("bd didn't take the project server's version of empty.")
     );
+}
+
+/// A real `Project` asked to add a task, over a server that gives each connection the next of
+/// `answers` (an empty one hangs up); its sign-in works `tokens` times.
+fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    let add = Some(json!({ "title": "Water" }));
+    over_http("POST", add, answers, tokens)
+}
+
+fn over_http(
+    method: &str,
+    body: Option<Value>,
+    answers: &'static [&'static str],
+    tokens: usize,
+) -> Refusal {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An open connection keeps the port from every other test once the stand-in stops listening.
+    let _near = std::net::TcpStream::connect(addr).unwrap();
+    let (_far, _) = listener.accept().unwrap();
+    let at = format!("http://{addr}");
+    let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains(end) {
+                match c.read(&mut part) {
+                    Ok(n) if n > 0 => got.extend(&part[..n]),
+                    _ => break,
+                }
+            }
+            let _ = c.write_all(answer.as_bytes());
+        }
+    });
+    let left = AtomicUsize::new(tokens);
+    let server = at.clone();
+    let token: crate::relay::Token = std::sync::Arc::new(move |asked: &str| {
+        assert_eq!(asked, server, "asked for another server's token");
+        if left.load(SeqCst) == 0 {
+            return Err("Signed out.".to_string());
+        }
+        left.fetch_sub(1, SeqCst);
+        Ok("token".to_string())
+    });
+    super::Project::new(&at, "room", token)
+        .ask(method, "/tasks", body)
+        .unwrap_err()
+}
+
+#[test]
+fn an_idea_says_it_may_have_been_added_only_when_it_was_sent() {
+    use crate::bridge::BridgeError::{Refused, Unconfirmed};
+    use crate::site_deploy::tests::{relay, token};
+    let add = |url: &str, token: crate::relay::Token| {
+        let server = Project::new(url, "r1", token);
+        board::add_labelled(&server, "Pocket", "Words", &["yoke:idea"])
+    };
+    // Nobody listens there, so nothing is sent, signed in or not.
+    let nowhere = "http://127.0.0.1:9";
+    let signed_out: crate::relay::Token = std::sync::Arc::new(|_: &str| Err("Signed out.".into()));
+    assert_eq!(add(nowhere, signed_out), Err(Refused("Signed out.".into())));
+    assert_eq!(
+        add(nowhere, token()),
+        Err(Refused(
+            "Yoke couldn't connect to the project server: Connection Failed.".into()
+        ))
+    );
+    let (url, _) = relay(vec![("401 Unauthorized", "{}")]);
+    assert_eq!(
+        add(&url, token()),
+        Err(Refused("The project server didn't accept your sign-in. Sign out, log in again, then try again.".into()))
+    );
+    // It was sent, and the answer doesn't say what became of it.
+    for (body, why) in [
+        ("oops", "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."),
+        ("{}", "the project server didn't say what it added"),
+    ] {
+        let (url, _) = relay(vec![("200 OK", body)]);
+        assert_eq!(add(&url, token()), Err(Unconfirmed(why.into())), "{body}");
+    }
+}
+
+#[test]
+fn a_write_the_server_may_have_taken_says_so() {
+    const GARBLED: &str =
+        "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
+    const REFUSED: &str =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
+    let signed_out = asked_over_http(&["", REFUSED], 2);
+    assert!(signed_out.maybe_done());
+    assert_eq!(
+        signed_out.why,
+        "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
+    );
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
+    let read = over_http("GET", None, &[GARBLED], 1);
+    assert!(!read.maybe_done());
+    assert!(read
+        .why
+        .starts_with("Yoke couldn't read the project server's answer"));
+    // Sent at the first try, and then nobody listens any more.
+    assert!(asked_over_http(&[""], 3).maybe_done());
+    const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert!(asked_over_http(&[BUSY], 3).maybe_done());
+    // Nobody listens there, so no try sent it.
+    let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
+    let unsent = super::Project::new("http://127.0.0.1:9", "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err();
+    assert!(!unsent.maybe_done(), "{unsent:?}");
+    assert_eq!(
+        unsent.why,
+        "Yoke couldn't connect to the project server: Connection Failed."
+    );
+    assert!(super::no_answer(&unsent.why));
+    // Nothing was sent, or it was turned away at the first try.
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
 }

@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setView, state } from "./app";
 import { openSharedBead } from "./board";
-import { isGuestIn } from "./role";
+import { isGuestIn, joinedIn } from "./role";
 import { showInChat } from "./components/chatView";
 import { threadLinked } from "./threadLogic";
 import { toast } from "./components/toast";
@@ -11,7 +11,8 @@ export type SharedItemDestination = { project: string; kind: "message" | "task" 
 /** Navigate inside a project the current account already has open or available. */
 export function openSharedItem({ project, kind, id }: SharedItemDestination): boolean {
   if (state.role === "fresh" || state.setup || !state.projects.some((p) => p.id === project)) return false;
-  if (isGuestIn(project) && (!state.joined?.admitted || state.joined.removed || state.joined.deleted || state.joined.left_org)) return false;
+  const room = joinedIn(project);
+  if (isGuestIn(project) && (!room?.admitted || room.removed || room.deleted || room.left_org)) return false;
   select(project);
   const missing = () => toast("This item isn't available in the project.");
   if (kind === "message") {
@@ -27,7 +28,7 @@ export function openSharedItem({ project, kind, id }: SharedItemDestination): bo
 
 /** What to say when a link names a project this Mac's Yoke doesn't have open. */
 export function notHere({ kind }: SharedItemDestination): string {
-  return kind === "message" ? "That message is in a project that isn't in Yoke on this Mac." : "Open this project before opening the shared item.";
+  return kind === "message" ? "That message is in a project this Mac doesn't host." : "Open this project before opening the shared item.";
 }
 
 /** Listen before taking the launch link so an opening during startup is picked up too. */

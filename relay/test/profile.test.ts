@@ -89,8 +89,19 @@ describe("GET /api/account", () => {
 
   it("says the name is empty when the person never set one, rather than passing off their email as it", async () => {
     Object.assign(me, { first_name: null, last_name: null });
-    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO });
+    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO, needs_name: true });
   });
+});
+
+it("says the app should ask for a name only when others see none", async () => {
+  const needs = async (held: object) => {
+    Object.assign(me, { first_name: null, last_name: null, username: null }, held);
+    return ((await (await call("GET")).json()) as { needs_name?: true }).needs_name ?? false;
+  };
+  expect(await needs({ username: "ada" })).toBe(false);
+  expect(await needs({ last_name: "Sato" })).toBe(false);
+  expect(await needs({ first_name: "\u3164" })).toBe(true);
+  expect(await needs({ first_name: "ada@example.com" })).toBe(true);
 });
 
 describe("PATCH /api/account", () => {
@@ -107,14 +118,37 @@ describe("PATCH /api/account", () => {
     expect(seen).toEqual([{ method: "PATCH", url: ME, authorization: `Bearer ${secret}`, json: { first_name, last_name } }]);
   });
 
+  it("takes the shared item page's browser session for a name alone, only on this relay's own sign-in origin", async () => {
+    const session = async (azp: string) => new SignJWT({ azp, sid: "sess_1" })
+      .setProtectedHeader({ alg: "RS256", typ: "JWT" })
+      .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1m")
+      .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    const here = await session("https://relay.test");
+    const as = (auth: string, method = "PATCH", path = "/api/account") =>
+      call(method, path, method === "PATCH" ? '{"name":"Nora Quill"}' : method === "PUT" ? JPEG : undefined, {}, auth);
+    // A relay with no sign-in origin, or another one, takes none.
+    expect((await as(here)).status).toBe(401);
+    settings = { ...settings, DEPLOY_LOGIN_ORIGIN: "https://elsewhere.test" };
+    expect((await as(await session("https://elsewhere.test"))).status).toBe(401);
+    settings = { ...settings, DEPLOY_LOGIN_ORIGIN: "https://relay.test" };
+    expect((await as(await session("https://elsewhere.test"))).status).toBe(401);
+    for (const [method, path] of [["GET", "/api/account"], ["DELETE", "/api/account"], ["PUT", "/api/account/photo"], ["DELETE", "/api/account/photo"]])
+      expect((await as(here, method, path)).status, `${method} ${path}`).toBe(401);
+    expect(seen).toEqual([]);
+    const r = await as(here);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ name: "Nora Quill", photo: PHOTO });
+    expect(seen).toEqual([{ method: "PATCH", url: ME, authorization: `Bearer ${secret}`, json: { first_name: "Nora", last_name: "Quill" } }]);
+  });
+
   it("takes only the name from what the app sends", async () => {
     const body = JSON.stringify({ name: "Ada", first_name: "x", username: "x", public_metadata: { admin: true }, user: "user_victim" });
     expect((await call("PATCH", "/api/account", body)).status).toBe(200);
     expect(seen[0].json).toEqual({ first_name: "Ada", last_name: null });
   });
 
-  it("refuses a name that is empty, too long, not text or holds invisible characters, without asking Clerk", async () => {
-    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", "\u200d Ada", "Ada \ufe0f", "\u0301", "Ada\u00ad", "\u061cAda", "🏴\u{e0067}\u{e0062}\u{e007f}", 7, null, undefined, ["Ada"]]) {
+  it("refuses a name that is empty, too long, not text or holds invisible characters or an email address, without asking Clerk", async () => {
+    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", "\u200d Ada", "Ada \ufe0f", "\u0301", "Ada\u00ad", "\u061cAda", "🏴\u{e0067}\u{e0062}\u{e007f}", "ada@example.com", "Ada ada@example.com", 7, null, undefined, ["Ada"]]) {
       const r = await rename(name);
       expect(r.status, JSON.stringify(name)).toBe(400);
       expect(await r.text()).toBe('{"error":"bad_name"}');
