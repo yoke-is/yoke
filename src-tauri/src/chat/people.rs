@@ -118,9 +118,14 @@ pub(crate) fn not_for_model(e: &Event) -> bool {
     }
 }
 
-/// Whether `context` quotes one of those in `events`, or an answer to one, by its id. A thread
-/// quotes its first message in each one written there.
+/// Whether `context` brings, or may bring, the words of one of those in `events`. A quote names
+/// what it quotes, or the message that answers, by its id; one written in a thread quotes the
+/// thread's newest answer, else the message it hangs from. What was selected in the window
+/// (`contextBlock` in src/drag/selection.ts) doesn't say whose words it holds.
 pub(super) fn quotes_not_for_model(events: &[Event], context: Option<&str>) -> bool {
+    if context.is_some_and(|c| c.trim_start().starts_with("[Selected in Yoke]")) {
+        return true;
+    }
     let kept = events.iter().filter(|e| not_for_model(e));
     let mut ids = kept.filter_map(crate::channels::message_of);
     context.is_some_and(|c| ids.any(|id| c.contains(id)))

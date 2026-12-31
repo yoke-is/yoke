@@ -316,17 +316,29 @@ fn words_of_invited_people_and_words_for_people_alone_never_go_with_a_later_mess
         label: "Dragon".into(),
         cook: "eng1".into(),
         entered: true,
-        author: sam,
+        author: sam.clone(),
+    };
+    let bot = Event::Bot {
+        id: crate::store::new_id(),
+        at: now_ms(),
+        alias: "ada".into(),
+        role: "me".into(),
+        from: "Sam".into(),
+        text: "Is the zqxvbot build done?".into(),
+        author: sam.clone(),
     };
     let eligible = sent("The zqxvhost release is on Friday", &host, false);
     let quoting = |e: &Event| {
         let id = crate::channels::message_of(e).unwrap();
         format!("[Quoted Yoke message]\n{{\"source\":\"message|{id}\",\"text\":\"zqxvquote\"}}")
     };
-    let apart = [&theirs, &people, &steer].map(quoting);
+    let selected =
+        "[Selected in Yoke]\nIn Chat\n{\"kind\":\"region\",\"text\":\"The zqxvguest page\"}";
+    let mut apart = [&theirs, &people, &steer, &bot].map(quoting).to_vec();
+    apart.push(selected.into());
     let quotes_own = quoting(&eligible);
     d.threads
-        .append(&p, &[theirs, people, steer, eligible])
+        .append(&p, &[theirs, people, steer, bot, eligible])
         .unwrap();
     d.ready();
     let known = || {
@@ -349,11 +361,11 @@ fn words_of_invited_people_and_words_for_people_alone_never_go_with_a_later_mess
     let given = d.node.words();
     assert_eq!(given.len(), 1);
     assert!(given[0].contains("zqxvhost"), "{}", given[0]);
-    for word in ["zqxvguest", "zqxvpeople", "zqxvsteer", "Sam"] {
+    for word in ["zqxvguest", "zqxvpeople", "zqxvsteer", "zqxvbot", "Sam"] {
         assert!(!given[0].contains(word), "{word} in {}", given[0]);
     }
 
-    // Written in such a message's thread, or as a reply to it, it brings the words with it.
+    // A quote of one brings its words, and so may what was selected in the window.
     for context in &apart {
         let context = Some(context.as_str());
         let m = HostMessage {
