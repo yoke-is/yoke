@@ -598,6 +598,7 @@ describe("the thread panel", () => {
       expect(heading()).toBe("New logo");
       note().querySelector("button")!.click();
       await flush();
+      expect(call).toHaveBeenLastCalledWith("thread_rename", { id: "p", message: "a", name: "", undo: true });
       expect(mac.threads).toEqual({});
       expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
       mac.done();
