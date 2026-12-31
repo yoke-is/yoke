@@ -498,8 +498,9 @@ pub fn redact_for_memory(text: &str) -> String {
         } else if let sign @ 1.. = encoded_sign(text, at..at + len) {
             len = sign;
             after_sign = Some(at + len);
-        } else if after_sign == Some(at) {
-            // Not a web token after all: go on from the end of the word as written.
+        }
+        if after_sign == Some(at) {
+            // What a web token joins past its first word is also read as written, a link in it whole.
             len = end(&is_word);
         }
         at += len;
@@ -926,7 +927,7 @@ mod tests {
     #[test]
     fn a_percent_that_starts_no_sign_and_an_encoded_link_stay() {
         for said in [
-            "50% ghp and 100%sure, %zz, %3 D, 5%",
+            "50% ghp and 100%sure, 100%risk-assessment, a desk-organizer, %3 D, 5%",
             "https://a.example/?q=caf%C3%A9%20au%20lait&next=%2Fdocs%2Fstart%3Fa%3D1",
             "a%3",
         ] {
@@ -942,6 +943,8 @@ mod tests {
             redact_for_memory(link),
             format!("%2F{MARKER}%3DeyJ-.{MARKER}")
         );
+        let link = "%3DeyJhbGciOiJ...https://chief.bot/shared/chat/ghp_ABCDEFGHIJKL ok";
+        assert_eq!(redact_for_memory(link), format!("%3D{MARKER} ok"));
     }
 
     #[test]

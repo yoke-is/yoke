@@ -432,6 +432,9 @@ mod tests {
                 assert_eq!(redact(&text(key), None), text("«redacted»"));
             }
         }
+        // A web token whose long middle part is hidden by its length, as the parts beside it are not.
+        let long = format!("a%3DeyJhbGciOiJub25lIn0.{}.c2ln ok", "aB3d".repeat(9));
+        assert_eq!(redact(&long, None), "a%3D«redacted» ok");
         let said = "100%sure, %3 D, a%20b and caf%C3%A9%2Fmenu";
         assert_eq!(redact(said, None), said);
     }

@@ -20,7 +20,7 @@ function prefixed(word: string): boolean {
 }
 
 // What is left of a sign written as `%3D`, or encoded again as `%253D`, once its `%` has ended the word before.
-const ENCODED_SIGN = /^(?:25(?=[0-9a-f]{2}))*[0-9a-f]{2}/i;
+const ENCODED_SIGN = /^(?:25)*[0-9a-f]{2}/i;
 
 function suspicious(word: string): boolean {
   if (prefixed(word)) return true;
