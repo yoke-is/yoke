@@ -164,7 +164,7 @@ Keep these in the shared interface, because the house rule is that no feature ma
 
 ### 6.2 Where it runs
 
-The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node owns the pool, and Stop ends every front-line process tree as it does for other agents.
+The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node runs the sessions, and Stop ends every front-line process tree as it does for other agents. The app decides which to keep, start and end (`src-tauri/src/instant/pool.rs`), since it knows the accounts, the settings and who may read each channel. They end when it does.
 
 **Check this first:** no node was running on the MacBook Pro on 2026-12-22. The app must make sure it's installed and running (`node_local::ensure`) before turning this feature on. If the node isn't there, messages take today's path and the app says so.
 
@@ -240,7 +240,7 @@ A running session remembers what it has seen, so sharing one between channels co
 - A spare session has seen no project content.
 - On its first message it is **bound** to one project, one channel and one audience (the host, or a particular invited person).
 - It never serves any other combination. After 10 idle minutes it is ended, not returned to the pool.
-- It also ends after 40 messages or 60,000 tokens, and a spare takes over using the recent chat.
+- It also ends after 40 messages or 60,000 tokens (counted as a third of the bytes it was sent and answered), and a spare takes over using the recent chat.
 - The snapshot is built from what that person is allowed to see. Section 16.2 says how; it covers task titles, counts and notes as well as chat.
 - Invited people's handoffs keep today's limits. Their words never approve merging, spending or destructive work.
 
@@ -252,7 +252,7 @@ A running session remembers what it has seen, so sharing one between channels co
 | Accounts for those spares | Different, when two have room |
 | When a spare is taken | Start a replacement immediately |
 | Most front-line processes at once | 8, about 1.7 GB |
-| Several messages arriving in a burst | Raise spares to 4 for 10 minutes |
+| Several messages arriving in a burst (3 within a minute) | Raise spares to 4 for 10 minutes |
 | Memory under pressure | Drop to 1 spare; never 0 while the feature is on |
 
 A new spare counts as ready only after it has answered a short warm-up message containing no project content.
@@ -486,7 +486,7 @@ These close gaps found when the design was checked against `AGENTS.md` and the c
 
 1. **Researchers find, the lead answers.** Today Yoke gives a host's message to a researcher only when the host names one (tests in `src-tauri/src/chat/front_desk.rs`). Section 1 quotes the founder accepting "I passed this to a researcher", so `HANDOFF researcher` changes that, for the host's own messages only. The founder's rule that the lead owns the final answer stays (msg-01MAEWX9CWKVAXHPXRZCN9RRVK). Findings show in the thread and the handoff becomes `findings in`: "Findings are in, waiting for Dragon", then "Dragon is finishing the answer" once the lead picks them up. At 60 s Yoke moves the findings up at the lead, at 5 min it says what is ahead of them, and at 15 min it marks the handoff as needing attention. It never goes back to a researcher. The lead's answer marks it `answered`. The PR that turns this on updates `AGENTS.md` and those tests.
 2. **Yoke settles who gets a message before it calls the model.** The first line that fits decides:
-   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, or a Send to agents from a canvas, take today's path.
+   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, a Send to agents from a canvas, or a message that @mentions only people (`only_people` in `src-tauri/src/chat/people.rs`), which nobody waits on, take today's path.
    2. It has an attachment or a link: the lead.
    3. An agent has an open question to that person in that thread: the lead. A question is an agent's message marked `yoke:needs-answer`, or one `asks_unmarked` (`src-tauri/src/presence.rs`) finds. The front line's own questions don't count. It closes when an agent next posts there without asking, at `yoke:resolved`, or after 24 hours. Task 7 keeps this record.
    4. It is a bare approval or refusal ("yes", "approve", "go ahead", "no"), by a short word list in code: the lead.

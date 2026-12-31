@@ -922,8 +922,14 @@ mod tests {
         assert!(!draw(&root.join("outside.png"), &dir.join("leak.png")));
         assert!(!draw(&dir.join("in.png"), &root.join("escape.png")));
 
-        // sips's scratch file ends in four characters on macOS 26 and six on 27.
-        let temp = std::env::temp_dir().canonicalize().unwrap();
+        // sips's scratch file ends in four characters on macOS 26 and six on 27. It goes in the
+        // person's own temporary folder, whatever TMPDIR says.
+        let own = std::process::Command::new("/usr/bin/getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .unwrap();
+        let temp = Path::new(std::str::from_utf8(&own.stdout).unwrap().trim());
+        let temp = temp.canonicalize().unwrap();
         for (end, open) in [("Ab1d", true), ("Ab1dE2", true), ("Ab.png", false)] {
             let id = format!("0B9C4E5A-1111-4222-8333-4444{:08X}", std::process::id());
             let scratch = temp.join(format!(".{id}-{end}"));
@@ -935,7 +941,7 @@ mod tests {
         // Beside sips's scratch file, another app's file stays closed to it.
         let beside = tempfile::Builder::new()
             .prefix("0B9C4E5A-1111-4222-8333-444455556666-")
-            .tempfile()
+            .tempfile_in(&temp)
             .unwrap();
         let kept = include_bytes!("../icons/128x128.png");
         fs::write(beside.path(), kept).unwrap();

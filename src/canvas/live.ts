@@ -6,10 +6,10 @@
 // host refuses any other, so a guest can't make files on the host's Mac.
 import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
-import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { CanvasRoom, mayOpenSoon, NotOnTask, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
-import { plainWords } from "../logic";
+import { plainWords, refusedWhilePreparing } from "../logic";
 import { canvasBrief, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
@@ -86,7 +86,7 @@ function hostRoom(id: string, call: Call): CanvasRoom {
       "host",
       async (doc) => {
         const k = key(doc);
-        if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new Error("that canvas isn't added to its task");
+        if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new NotOnTask("that canvas isn't added to its task");
         return call<string | null>("canvas_load", { id, ...k });
       },
       (doc, scene, empty) =>
@@ -154,7 +154,8 @@ export async function hostTake(id: string, call: Call) {
     if (parts.length) await hostRoom(id, call).receive(parts);
   } finally {
     // Each ask is answered, so none waits on parts that couldn't be taken in.
-    for (const a of asks) await answerAsk(id, call, a);
+    // Side by side: one may wait minutes for its canvas.
+    await Promise.all(asks.map((a) => answerAsk(id, call, a)));
   }
 }
 
@@ -168,16 +169,24 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
   const key = `${id}/${a.member}/${a.id}`;
   if (answering.has(key)) return;
   answering.add(key);
+  const room = hostRoom(id, call);
+  const until = Date.now() + OPENING_MS;
   try {
-    const scene = (await hostRoom(id, call).open(`${a.bead}/${a.canvas}`)).text();
-    if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
-    const brief = canvasBrief(scene, a.bead, a.canvas);
-    if (!brief) throw new Error("the canvas couldn't be put into words for agents");
-    const png = await loadAdapter()
-      .then((lib) => picture(lib, scene))
-      .catch(() => null);
-    await call("room_canvas_send_for", { ...ask, scene, png, brief });
+    let e: unknown = null;
+    do {
+      if (e) await new Promise((done) => setTimeout(done, OPEN_AGAIN_MS));
+      // Its project stopped being shared meanwhile, and the Send went with it.
+      if (hosts.get(id) !== room) return;
+      e = await inTurn(`${id}/${a.bead}/${a.canvas}`, () => snapshot(room, call, ask, a)).then(() => null, (x: unknown) => x);
+      // Once an edit was lost there is no point in waiting, but until its agents are checked the
+      // project refuses the answer too.
+    } while (e && mayOpenSoon(e) && (refusedWhilePreparing(e) || !room.lost.has(`${a.bead}/${a.canvas}`)) && Date.now() < until);
+    if (e) throw e;
   } catch (e) {
+    // Everything was stopped first, whatever it then failed for: guests can't answer meanwhile. It stays
+    // in Rust, which offers it again at Resume.
+    if ((e as { kind?: string } | null)?.kind === "stopped") return;
+    if ((await call<{ stopped: boolean } | null>("stop_state").catch(() => null))?.stopped) return;
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
     await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
   } finally {
@@ -185,8 +194,43 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
   }
 }
 
+/** The last try to send each canvas, until it is over. */
+const turns = new Map<string, Promise<void>>();
+
+/** Run `f` once every earlier try with this canvas is over. Side by side, two would mostly start saving in
+ *  the same second, to one folder, and Rust refuses the later. */
+function inTurn(canvas: string, f: () => Promise<void>): Promise<void> {
+  const mine = (turns.get(canvas) ?? Promise.resolve()).then(f);
+  const over = mine.catch(() => {}).then(() => {
+    if (turns.get(canvas) === over) turns.delete(canvas);
+  });
+  turns.set(canvas, over);
+  return mine;
+}
+
+async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
+  const doc = `${a.bead}/${a.canvas}`;
+  const canvas = await room.open(doc);
+  // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
+  while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
+  if (room.lost.has(doc)) throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");
+  const scene = canvas.text();
+  if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
+  const brief = canvasBrief(scene, a.bead, a.canvas);
+  if (!brief) throw new Error("the canvas couldn't be put into words for agents");
+  const png = await loadAdapter()
+    .then((lib) => picture(lib, scene))
+    .catch(() => null);
+  await call("room_canvas_send_for", { ...ask, scene, png, brief });
+}
+
 /** Guests' Sends this window is snapshotting now. */
 const answering = new Set<string>();
+
+/** How long a Send tries again while its project can't be read: at launch and at Resume its Mac can
+ *  take minutes to answer. */
+const OPENING_MS = 10 * 60_000;
+const OPEN_AGAIN_MS = 10_000;
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(id: string, call: Call) {

@@ -160,7 +160,7 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
   if (tag === 'before' && name !== 'webkit') continue;
   const browser = await engine.launch({ headless: true });
   try {
-    const page = await open(browser, { [HERE]: [asked, answered, ...log(27)], [THERE]: log(3).map((e) => ({ ...e, from: ap, to: { name: 'ph-1', project: THERE } })) });
+    const page = await open(browser, { [HERE]: [asked, answered, ...log(27)], [THERE]: log(3).map((e) => ({ ...e, from: ap, to: { name: 'sun-1', project: THERE } })) });
     const panel = panelOf(page);
     await page.locator('.remote-mac').first().waitFor();
     if (name === 'webkit') await page.screenshot({ path: `${out}/${tag}-chat.png` });

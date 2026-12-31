@@ -16,6 +16,10 @@ pub const LOCAL: &str = "local";
 /// (`--kitchen-id`), never by a name that another swarm could take.
 pub const BY_KITCHEN_ID: &str = "kitchen-id:";
 
+/// Before a project's id in `KitchenRef::name`, it says the project was made without agents, so it
+/// has no swarm until the person starts one. An empty name means its swarm is still to be found.
+const NO_SWARM: &str = "no-swarm:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
     /// `"local"` or an ssh host (e.g. a Tailscale name).
@@ -72,7 +76,36 @@ impl OldSplit {
     }
 }
 
+impl KitchenRef {
+    /// What project `project` on this Mac has when it was made without agents.
+    pub fn no_swarm(project: &str) -> Self {
+        Self {
+            host: LOCAL.into(),
+            name: format!("{NO_SWARM}{project}"),
+        }
+    }
+
+    pub fn is_no_swarm(&self) -> bool {
+        self.name.starts_with(NO_SWARM)
+    }
+
+    /// Whether it names a swarm.
+    pub fn is_named(&self) -> bool {
+        !self.name.is_empty() && !self.is_no_swarm()
+    }
+}
+
+/// The project whose lead is the Concierge of all of them: the first that has agents.
+pub fn concierge_of(projects: &[Project]) -> Option<&Project> {
+    projects.iter().find(|p| !p.without_agents())
+}
+
 impl Project {
+    /// Whether its people use it without a swarm of its own (`KitchenRef::no_swarm`).
+    pub fn without_agents(&self) -> bool {
+        self.kitchen.is_no_swarm()
+    }
+
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
     }
@@ -140,6 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
@@ -637,59 +674,38 @@ impl Store {
         apply(old, &|| self.save_projects_file(&file))
     }
 
-    // The change log, current list and undo target are one atomic write.
-    pub(crate) fn registry(
-        &self,
-        id: &str,
-        edit: Option<crate::registry::Edit>,
-    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
-        use crate::registry::{repositories, Change, Registry};
+    pub(crate) fn registry(&self, id: &str) -> io::Result<crate::registry::Registry> {
+        use crate::registry::{repositories, Registry};
         let _guard = self.lock();
-        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        let file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
         if !file.projects.iter().any(|p| p.id == id) {
             return Err(not_found(id));
         }
-        let history = file.repo_history.entry(id.to_owned()).or_default();
-        let mut current = match history.last() {
-            Some(c) => repositories(&c.repositories)?,
-            None => Vec::new(),
-        };
-        let mut changed = false;
-        if let Some(edit) = edit {
-            if edit.revision != history.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The repository list changed. Reopen the registry and try again.",
-                ));
-            }
-            let next = repositories(&edit.repositories)?;
-            if next != current {
-                current = next;
-                history.push(Change {
-                    at: crate::chat::now_ms(),
-                    repositories: current.clone(),
-                });
-                changed = true;
-            }
-        }
-        let revision = history.len();
-        let previous = match revision {
-            0 => None,
-            1 => Some(Vec::new()),
-            n => Some(repositories(&history[n - 2].repositories)?),
-        };
-        if changed {
-            self.save_projects_file(&file)?;
-        }
-        Ok((
-            Registry {
-                project_id: id.into(),
-                repositories: current,
-                storage: file.storage.get(id).copied().unwrap_or_default(),
-                revision,
+        let history = file.repo_history.get(id).map_or(&[][..], Vec::as_slice);
+        Ok(Registry {
+            project_id: id.into(),
+            repositories: match history.last() {
+                Some(c) => repositories(&c.repositories)?,
+                None => Vec::new(),
             },
-            previous,
-        ))
+            storage: file.storage.get(id).copied().unwrap_or_default(),
+            revision: history.len(),
+        })
+    }
+
+    /// A repository list as an earlier version saved it: this one only reads them.
+    #[cfg(test)]
+    pub(crate) fn save_repositories(&self, id: &str, repositories: &[&str]) {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file().unwrap().unwrap();
+        file.repo_history
+            .entry(id.to_owned())
+            .or_default()
+            .push(crate::registry::Change {
+                at: 1,
+                repositories: repositories.iter().map(|r| r.to_string()).collect(),
+            });
+        self.save_projects_file(&file).unwrap();
     }
 
     pub(crate) fn add_with_storage(
@@ -846,6 +862,9 @@ impl Store {
         drop(_g);
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
+        }
+        if let Err(e) = crate::worker_keys::forget_project(id) {
+            eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
         }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());

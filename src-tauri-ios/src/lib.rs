@@ -6,6 +6,7 @@ pub mod auth;
 mod files;
 mod link;
 mod mirror;
+mod opened;
 mod pairing;
 mod push;
 mod reinstall;
@@ -15,6 +16,7 @@ mod reinstall;
 #[path = "../../src-tauri/src/seal.rs"]
 mod seal;
 mod store;
+mod usage;
 
 use auth::{Attempt, Auth, AuthError, Callback, Config, Person};
 use serde::Serialize;
@@ -23,6 +25,7 @@ use store::Secret;
 use tauri::{Emitter, Manager};
 use tauri_plugin_yoke_push::{PushError, PushExt};
 use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
+use usage::{Feature, Now};
 
 /// The app's pairing store.
 #[derive(Clone)]
@@ -30,6 +33,9 @@ struct Pairing(Arc<dyn Secret>);
 
 /// The connection to the paired Mac, kept by its own thread.
 struct Wire(Arc<link::Link>);
+
+/// Anonymous usage: what is counted, and the switch.
+type Usage = Arc<usage::Usage>;
 
 #[derive(Clone)]
 struct Notifications(Arc<push::Push>);
@@ -83,8 +89,10 @@ fn pair(
     link: String,
     s: tauri::State<'_, Pairing>,
     w: tauri::State<'_, Wire>,
+    usage: tauri::State<'_, Usage>,
 ) -> Result<PairedView, String> {
     let v = pair_with(s.0.as_ref(), &link)?;
+    usage.count(Feature::Paired, &Now::read());
     w.0.wake();
     Ok(v)
 }
@@ -95,8 +103,10 @@ fn unpair(
     w: tauri::State<'_, Wire>,
     push: tauri::State<'_, Notifications>,
     session: tauri::State<'_, Session>,
+    usage: tauri::State<'_, Usage>,
 ) -> Result<(), String> {
     let receipt = push.0.unpair(s.0.as_ref())?;
+    usage.count(Feature::Unpaired, &Now::read());
     // Local Unpair never waits for the network. A revoke that fails now stays queued.
     if receipt.is_some() {
         retry_revokes(&session, &push.0);
@@ -244,6 +254,13 @@ async fn send_clip(
     let op = file_message(&project, &text, &name, &file)?;
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     Ok(w.0.command_with(&t.room, op, file))
+}
+
+/// The message link the app was opened with, once: the page asks when it starts and on each
+/// `message-link` event.
+#[tauri::command]
+fn take_message_link(o: tauri::State<'_, opened::Opened>) -> Option<opened::MessageLink> {
+    o.0.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Where one of this phone's commands is, for a page that may have missed its events.
@@ -418,8 +435,9 @@ async fn sign_in(
     session: tauri::State<'_, Session>,
     w: tauri::State<'_, Wire>,
     push: tauri::State<'_, Notifications>,
+    usage: tauri::State<'_, Usage>,
 ) -> Result<Account, String> {
-    let r = sign_in_with(app, &session).await;
+    let r = sign_in_with(app, &session, &usage).await;
     // A cancelled or failed sign-in changed nothing: the connection stays as it is.
     if r.is_ok() {
         retry_revokes(&session, &push.0);
@@ -428,7 +446,11 @@ async fn sign_in(
     r
 }
 
-async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Account, String> {
+async fn sign_in_with(
+    app: tauri::AppHandle,
+    session: &Session,
+    usage: &usage::Usage,
+) -> Result<Account, String> {
     let sheet = app.clone();
     let callback = tauri::async_runtime::spawn_blocking(move || {
         Callback::pick(auth::HTTPS_CALLBACK, || sheet.web_auth().takes_https())
@@ -456,7 +478,9 @@ async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Accoun
         Err(WebAuthError::Cancelled) => Err(AuthError::Cancelled),
         Err(WebAuthError::Failed(why)) => Err(AuthError::Failed(why)),
     };
-    match settle(finished) {
+    let settled = settle(finished);
+    count_sign_in(&settled, usage, &Now::read());
+    match settled {
         Settled::Now(a) => Ok(a),
         Settled::AsBefore => Ok(account(off_thread(session, Auth::person).await)),
         Settled::Failed(why) => Err(why),
@@ -468,6 +492,22 @@ enum Settled {
     /// The person closed the sheet: no error to show, just how things stood.
     AsBefore,
     Failed(String),
+}
+
+/// A command the Mac took, by its kind.
+fn count_taken(op: &str, usage: &usage::Usage, now: &Now) {
+    match op {
+        "stop" => usage.count(Feature::StopUsed, now),
+        "send" | "send_file" => usage.count(Feature::MessageSent, now),
+        _ => {}
+    }
+}
+
+/// Only a sign-in that finished: one the person closed also ends well, as things stood before.
+fn count_sign_in(settled: &Settled, usage: &usage::Usage, now: &Now) {
+    if matches!(settled, Settled::Now(_)) {
+        usage.count(Feature::SignedIn, now);
+    }
 }
 
 fn settle(finished: Result<Person, AuthError>) -> Settled {
@@ -483,6 +523,7 @@ async fn sign_out(
     session: tauri::State<'_, Session>,
     w: tauri::State<'_, Wire>,
     push: tauri::State<'_, Notifications>,
+    usage: tauri::State<'_, Usage>,
 ) -> Result<Account, String> {
     push.0.invalidate();
     let notifications = Arc::clone(&push.0);
@@ -499,7 +540,46 @@ async fn sign_out(
     }
     w.0.wake();
     r.map_err(|e| e.to_string())?;
+    usage.count(Feature::SignedOut, &Now::read());
     Ok(Account::SignedOut)
+}
+
+/// Off the main thread, as each of these can read the Keychain or a file.
+#[tauri::command(async)]
+fn usage_view(usage: tauri::State<'_, Usage>) -> usage::View {
+    usage.view()
+}
+
+#[tauri::command(async)]
+fn usage_noted(seconds: u32, usage: tauri::State<'_, Usage>) -> bool {
+    usage.noted(seconds, &Now::read())
+}
+
+#[tauri::command(async)]
+fn usage_set(on: bool, usage: tauri::State<'_, Usage>) -> Result<(), String> {
+    usage.set(on, &Now::read())
+}
+
+/// The app was opened or came back to the screen. `signed_in`: what the page knows of it.
+#[tauri::command(async)]
+fn usage_opened(
+    signed_in: Option<bool>,
+    s: tauri::State<'_, Pairing>,
+    usage: tauri::State<'_, Usage>,
+) {
+    let paired = target(s.0.as_ref()).ok().map(|t| t.is_some());
+    usage.opened(paired, signed_in, &Now::read());
+    usage.send();
+}
+
+#[tauri::command(async)]
+fn usage_count(feature: usage::OnPage, usage: tauri::State<'_, Usage>) {
+    usage.count(feature.into(), &Now::read());
+}
+
+#[tauri::command(async)]
+fn usage_sent(usage: tauri::State<'_, Usage>) -> Result<usage::Record, String> {
+    usage.sent()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -534,22 +614,37 @@ pub fn run() {
         .manage(session.clone())
         .manage(pairing.clone())
         .manage(Wire(Arc::clone(&wire)))
+        .manage(opened::Opened::default())
         .setup(move |app| {
             // A reinstalled app starts unpaired and signed out, though the deleted one's Keychain
             // items are still there; its push registration is queued for removal like an Unpair's.
-            match app.path().app_data_dir() {
-                Ok(dir) => match reinstall::forget_previous_install(
+            let dir = app.path().app_data_dir().ok();
+            let mut first = true;
+            match &dir {
+                Some(dir) => match reinstall::forget_previous_install(
                     &dir.join("installed"),
                     &[pairing.0.as_ref(), auth::keychain().as_ref()],
                 ) {
                     Ok(true) => {
                         revokes.invalidate();
                     }
-                    Ok(false) => {}
+                    Ok(false) => first = false,
                     Err(e) => eprintln!("reinstall check: {e}"),
                 },
-                Err(_) => eprintln!("reinstall check: no app data folder"),
+                None => eprintln!("reinstall check: no app data folder"),
             }
+            let usage: Usage = Arc::new(usage::Usage::open(
+                dir.as_deref(),
+                first,
+                usage::events_url(),
+                &app.package_info().version.to_string(),
+                usage::os_version(),
+                Arc::new(store::Keychain {
+                    service: "is.yoke.ios",
+                    account: "usage-phone",
+                }),
+            ));
+            app.manage(Arc::clone(&usage));
             let handle = app.handle().clone();
             // Launch: removals left by an earlier run go out as soon as there's a token.
             retry_revokes(&session, &revokes);
@@ -572,6 +667,10 @@ pub fn run() {
                             "control-command",
                             serde_json::json!({"id": id, "state": state}),
                         ),
+                        link::Update::Taken { op } => {
+                            count_taken(&op, &usage, &Now::read());
+                            Ok(())
+                        }
                     };
                 })
             });
@@ -592,11 +691,30 @@ pub fn run() {
             stop_mac,
             send_message,
             send_clip,
+            take_message_link,
             command_state,
-            withdraw_command
+            withdraw_command,
+            usage_view,
+            usage_noted,
+            usage_set,
+            usage_opened,
+            usage_count,
+            usage_sent
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Yoke");
+        .build(tauri::generate_context!())
+        .expect("error while running Yoke")
+        .run(|app, event| {
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                if let Some(link) = urls.iter().find_map(opened::message_link) {
+                    let held = app.state::<opened::Opened>();
+                    *held.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(link);
+                    let _ = app.emit("message-link", ());
+                }
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]
@@ -717,6 +835,50 @@ mod tests {
             settle(Ok(jane.clone())),
             Settled::Now(Account::SignedIn { person }) if person == jane
         ));
+    }
+
+    #[test]
+    fn a_message_or_stop_the_mac_took_counts_and_other_commands_dont() {
+        let (usage, now) = usage::tests::sharing("taken");
+        let send = message("p1", "zqxv").unwrap();
+        let video = files::Outgoing {
+            path: "/tmp/x.mp4".into(),
+            size: 4,
+            sha256: "ab".into(),
+        };
+        let with_video = file_message("p1", "zqxv", "a.mp4", &video).unwrap();
+        for op in ["stop", "zqxv"]
+            .into_iter()
+            .chain([&send, &with_video].map(|m| m["op"].as_str().unwrap()))
+        {
+            count_taken(op, &usage, &now);
+        }
+        assert_eq!(
+            usage::tests::counted(&usage),
+            serde_json::json!({"stop_used": 1, "message_sent": 2})
+        );
+    }
+
+    #[test]
+    fn a_closed_sheet_counts_no_sign_in_even_with_someone_signed_in() {
+        let (usage, now) = usage::tests::sharing("sheet");
+        let jane = Person {
+            sub: "u1".into(),
+            name: "Jane".into(),
+            email: String::new(),
+        };
+        for finished in [
+            Err(AuthError::Cancelled),
+            Err(AuthError::Failed("couldn't reach Clerk".into())),
+        ] {
+            count_sign_in(&settle(finished), &usage, &now);
+        }
+        assert_eq!(usage::tests::counted(&usage), serde_json::json!({}));
+        count_sign_in(&settle(Ok(jane)), &usage, &now);
+        assert_eq!(
+            usage::tests::counted(&usage),
+            serde_json::json!({"signed_in": 1})
+        );
     }
 
     #[test]

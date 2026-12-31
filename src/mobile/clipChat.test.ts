@@ -20,6 +20,7 @@ function mount() {
     read: vi.fn(async (): Promise<CommandState | null> => ({ state: "queued" })),
     back: vi.fn(),
     voice: { start: vi.fn(async () => {}), stop: vi.fn(async () => ({ text: "Use this scene", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
+    voiceUsed: vi.fn(),
     clips: { pick: vi.fn(() => new Promise<Clip | null>((take, fail) => picks.push({ take, fail }))), drop: vi.fn(), forget: vi.fn() },
   };
   const chat = createChat(deps);

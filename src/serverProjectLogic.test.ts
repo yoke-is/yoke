@@ -62,6 +62,17 @@ it("never calls a task stopped before its Mac says so, and says each way a Stop 
   expect(said({ state: "done", outcome: "already_finished" }, "open")).toEqual([null]);
 });
 
+it("spells the name of whose Mac has a task as its owner does", () => {
+  const theirs = { agent: "app", owner: "drodio", mine: false, otherMac: true } as const;
+  expect(said({ owner: "drodio" })).toEqual([null, "web on DROdio's Mac has this task."]);
+  expect(said({ takeover: { at: 0, from: theirs } })[1]).toBe("web on Ana's Mac took this over from app on DROdio's other Mac 1 h ago.");
+  expect(said({ owner: "drodio", state: "stopping" })[1]).toBe("Not stopped yet: DROdio's Mac hasn't answered, and web may still be working.");
+});
+
+it("spells the names of who can allow a stopped task again as they do", () => {
+  expect(said({ state: "stopped", outcome: "cancelled", allowers: ["Ana", "drodio"] })[2]).toBe("No agent can take it until Ana or DROdio allows it again.");
+});
+
 it("says nothing of a stopped task someone closed, but still that an agent may be working on one", () => {
   expect(said({ state: "stopped", outcome: "cancelled" }, "closed")).toEqual([null]);
   expect(said({ state: "stopping" }, "closed")[1]).toMatch(/^Not stopped yet/);
