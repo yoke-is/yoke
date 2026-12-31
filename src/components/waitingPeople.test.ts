@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [] as unknown[], joined: [] as unknown[], selected: "h", relayUp: true, mode: { kind: "view" } },
-  call: vi.fn(), render: vi.fn(),
+  call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true),
 }));
 vi.mock("../app", () => app);
 const { waitingBar, waitingList } = await import("./waitingPeople");
