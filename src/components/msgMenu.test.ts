@@ -60,3 +60,11 @@ it("has no Delete for a message that can't be deleted", () => {
   menu.open = true; menu.dispatchEvent(new Event("toggle"));
   expect(menu.querySelector("button.delete-message")).toBeNull();
 });
+
+it("a press on an item doesn't take focus from the menu, which would close it before the click", () => {
+  const menu = msgMenu(() => "Text", undefined, () => {}) as HTMLDetailsElement;
+  menu.open = true; menu.dispatchEvent(new Event("toggle"));
+  const press = (on: Element) => on.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  expect([...menu.querySelectorAll("button.item")].map(press)).toEqual([false, false, false]);
+  expect(press(menu.querySelector("summary")!)).toBe(true);
+});

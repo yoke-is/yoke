@@ -116,11 +116,13 @@ input, select { font: inherit; color: inherit; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
-.side .lockup { width: 92px; margin: 4px 10px 14px; object-fit: contain; object-position: left; }
+.side .lockup { width: 92px; object-fit: contain; object-position: left; }
 :root[data-theme="dark"] .lockup { content: url("./assets/yoke-logo-dark.svg"); }
 :root[data-theme="dark"] .lockup-line { content: url("./assets/yoke-lockup-line-dark.svg"); }
-.side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
+.side .lockup-line { width: auto; height: 22px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
+.side-top .side-home { display: flex; min-width: 0; margin: 2px 4px 10px 6px; padding: 4px; border-radius: var(--radius-control); }
+.side-top .side-home:hover { background: var(--side-hover); }
 .side-top .lockup { min-width: 0; }
 .side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
 /* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
@@ -595,10 +597,12 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads-when { flex: none; }
 .threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-item .threads-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .threads-last { color: var(--muted); font-size: 13px; }
 .threads-last b { font-weight: 500; }
 :is(.threads-item, .catch-up-item).unread .threads-about { font-weight: 700; }
 .threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-count { display: flex; flex-wrap: wrap; align-items: center; gap: inherit; }
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
 .threads-needs-you { background: var(--bad, #a61b1b); }
@@ -1136,6 +1140,9 @@ main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-he
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
 main.chat > .notice { box-sizing: border-box; width: calc(100% - var(--chat-left) - var(--chat-right) - 2 * var(--chat-inset)); align-self: center; position: relative; left: calc((var(--chat-left) - var(--chat-right)) / 2); margin: 0 0 8px; }
+main.chat > .notice { display: flex; align-items: flex-start; gap: 10px; flex: none; }
+.chat-notice-words { min-width: 0; max-height: 25vh; overflow-y: auto; overflow-wrap: anywhere; }
+main.chat > .notice > .banner-close { margin-block: -4px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
