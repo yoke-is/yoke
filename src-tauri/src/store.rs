@@ -16,6 +16,10 @@ pub const LOCAL: &str = "local";
 /// (`--kitchen-id`), never by a name that another swarm could take.
 pub const BY_KITCHEN_ID: &str = "kitchen-id:";
 
+/// Before a project's id in `KitchenRef::name`, it says the project was made without agents, so it
+/// has no swarm until the person starts one. An empty name means its swarm is still to be found.
+const NO_SWARM: &str = "no-swarm:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
     /// `"local"` or an ssh host (e.g. a Tailscale name).
@@ -72,7 +76,36 @@ impl OldSplit {
     }
 }
 
+impl KitchenRef {
+    /// What project `project` on this Mac has when it was made without agents.
+    pub fn no_swarm(project: &str) -> Self {
+        Self {
+            host: LOCAL.into(),
+            name: format!("{NO_SWARM}{project}"),
+        }
+    }
+
+    pub fn is_no_swarm(&self) -> bool {
+        self.name.starts_with(NO_SWARM)
+    }
+
+    /// Whether it names a swarm.
+    pub fn is_named(&self) -> bool {
+        !self.name.is_empty() && !self.is_no_swarm()
+    }
+}
+
+/// The project whose lead is the Concierge of all of them: the first that has agents.
+pub fn concierge_of(projects: &[Project]) -> Option<&Project> {
+    projects.iter().find(|p| !p.without_agents())
+}
+
 impl Project {
+    /// Whether its people use it without a swarm of its own (`KitchenRef::no_swarm`).
+    pub fn without_agents(&self) -> bool {
+        self.kitchen.is_no_swarm()
+    }
+
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
     }
@@ -140,6 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
@@ -825,6 +862,9 @@ impl Store {
         drop(_g);
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
+        }
+        if let Err(e) = crate::worker_keys::forget_project(id) {
+            eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
         }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());

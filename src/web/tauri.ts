@@ -1,7 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
-import { itemContent, latestPictures, listedItems, picturesProblem } from './library';
+import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 import { namesHelp } from '../help';
@@ -117,12 +117,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_stop_task': return p.lease(args.bead, 'stop');
       case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
-      case 'guest_leave':
-        if (!p.view().removed) await p.write('POST', '/leave', {});
+      case 'guest_leave': {
+        const { removed, revoked } = p.view();
+        if (!removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
         p.stop(); mine = null;
-        await dropSaved(p.sub, copy);
+        // A join another tab made meanwhile stays, and so does what the tabs show of it.
+        if (!await joinedAgain(p.sub, p.id, copy)) channel?.postMessage({ project: p.id, person: p.sub, revoked });
+        await dropSaved(p.sub, copy, revoked);
         return undefined;
+      }
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
   }
@@ -145,12 +149,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   };
   /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
    *  the server stops listing it. */
-  async function dropSaved(person: string, saved?: RoomRecord) {
+  async function dropSaved(person: string, saved?: RoomRecord, revoked = false) {
     if (!saved) return;
     recoveries.get(saved.room)?.stop(); recoveries.delete(saved.room);
     try {
       const { room, join_id } = await store.removeRoom(person, saved);
-      channel?.postMessage({ room, join_id });
+      channel?.postMessage({ room, join_id, revoked });
     } catch (error) {
       // Another tab removed it first, or joined again since: that one stays.
       if (!(error instanceof RoomChangedError)) throw error;
@@ -168,6 +172,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
     },
   });
+  /** The person left a server project in another tab, or that tab cleared away one they were taken out of (`revoked`). */
+  const leftElsewhere = (id: string, revoked: boolean) => {
+    // With it open, this tab finds out for itself and says why it's gone.
+    if (revoked && server?.id === id) return;
+    // A copy this tab has open from when the project was on a Mac closes with the message about that copy.
+    if (room?.record.room === id) return;
+    if (server?.id === id) { server.stop(); server = null; }
+    // The list held, or on its way, can be from before the leave.
+    mine = null; asking = null;
+    emit('guest-forgotten', { room: id });
+    emit('guest-changed');
+  };
   /** Each saved message that holds pictures, as the window gets it: a refresh reads the whole thread
    *  again, and the host's app never changes what it numbered. */
   const referred = new Map<string, Record<string, any>>();
@@ -246,6 +262,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person === sub()) verifyRooms(records);
   }
   if (channel) channel.onmessage = ({ data }) => {
+    if (typeof data?.project === 'string') { if (data.person && data.person === sub()) leftElsewhere(data.project, data.revoked === true); return; }
     if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
     const person = sub();
     void store.rooms(person, true).then(records => {
@@ -253,7 +270,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       const open = room?.record.room === data.room ? room : recoveries.get(data.room);
       const saved = records.find(record => record.room === data.room);
       if (saved && saved.join_id === data.join_id) return;
-      if (!saved || (open && open.record.join_id === data.join_id)) forgotten(data.room, data.join_id);
+      if (saved && !(open && open.record.join_id === data.join_id)) return;
+      // Taken out of a project this tab has open on the server: it finds out for itself, as in `leftElsewhere`.
+      if (data.revoked === true && server?.id === data.room) { recoveries.get(data.room)?.stop(); recoveries.delete(data.room); return; }
+      forgotten(data.room, data.join_id);
     }).catch(() => {});
   };
   const lifecycle = () => void check();
@@ -447,6 +467,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         try { result = latestPictures(await asked.askLibrary({ op: 'pictures', have: args.have as Record<string, string> })); } catch (error) { throw picturesProblem(error); }
         break;
       }
+      case 'check_in': case 'check_ins': {
+        const told = commandRoom(args.id);
+        if (!told) throw new Error('Open a project first.');
+        const answer = await told.askLibrary({ op: cmd });
+        result = cmd === 'check_ins' ? checkInAges(answer) : null;
+        break;
+      }
       case 'chat_history': result = thread(requested); break;
       case 'chat_image': result = picture(requested, String(args.reference)); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(requested), errors: [], agent_requests: [], cursor: null, full: true }; break;
@@ -454,7 +481,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'list of agents'); break;
+      case 'kitchen_status': {
+        const sent = need(requested?.agents, 'list of agents') as { closed?: boolean; owner_agents?: unknown };
+        // Views read an empty list as every agent having left, so none running is said by its kind.
+        result = sent.closed ? { kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: sent.owner_agents ?? [] } : sent;
+        break;
+      }
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);

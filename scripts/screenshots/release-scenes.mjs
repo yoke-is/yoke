@@ -57,9 +57,10 @@ const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selec
 const SAM = { id: 'm1', name: 'Sam Ortiz', role: 'guest' }, PRIYA = { id: 'm2', name: 'Priya Nair', role: 'guest' };
 const said = (id, minutes, text, author) => ({ type: 'sent', id, at: Date.now() - minutes * 60_000, label: 'AD', text, author });
 
-/** Shows the selected project's chat holding only `events`, once the message `last` is drawn. The page
- *  keeps the work it started: Chromium can drop a promise only `evaluate` waits on, which fails it
- *  with "Execution context was destroyed" though nothing navigated. */
+/** Shows the selected project's chat holding only `events`, once the message `last` is drawn; without
+ *  `last`, once the chat shows as empty. The page keeps the work it started: Chromium can drop a
+ *  promise only `evaluate` waits on, which fails it with "Execution context was destroyed" though
+ *  nothing navigated. */
 const chatOf = async (page, events, last) => {
   await view(page, 'chat');
   await page.evaluate((events) => {
@@ -71,7 +72,7 @@ const chatOf = async (page, events, last) => {
       render();
     })();
   }, events);
-  await page.locator(`.thread [data-msg="${last}"]`).waitFor();
+  await page.locator(last ? `.thread [data-msg="${last}"]` : '.chat-start').waitFor();
 };
 
 /** Rewinds every project's read marks, for its chat and its agents' talk, so the mock's lines count as new. */
@@ -122,6 +123,173 @@ const selectPart = async (page) => {
 };
 
 export const SCENES = {
+  'share-social': {
+    alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
+    steps: [
+      { text: 'Write a caption to go with the picture.', at: '.viewer-share-options textarea' },
+      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button:text-is("Open X composer")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 1100 });
+      await page.evaluate(async () => {
+        const { openViewer } = await import('/src/components/attachmentViewer.ts');
+        const canvas = document.createElement('canvas');
+        canvas.width = 480; canvas.height = 240;
+        const c = canvas.getContext('2d');
+        c.fillStyle = '#e1eee4'; c.fillRect(0, 0, 480, 240);
+        c.fillStyle = '#315f46'; c.font = '28px sans-serif'; c.fillText('The garden is open', 70, 100);
+        c.font = '18px sans-serif'; c.fillText('Saturday · Come and grow with us', 70, 150);
+        openViewer({ name: 'Garden opening.png', picture: canvas.toDataURL('image/png') });
+      });
+      await page.getByRole('button', { name: 'Share', exact: true }).click();
+      await page.locator('.viewer-share-options textarea').fill('Come to our garden open day this Saturday.');
+      return { selector: '.viewer-share-options', pad: 40 };
+    },
+  },
+  'search-filters': {
+    alt: 'Chat search with filters for the writer, mentions, links, threads and Activity',
+    steps: [
+      { text: 'Combine these filters to narrow the loaded chat history.', at: '.command-filters' },
+      { text: 'Search with words or use a modifier such as is:thread.', at: '.command-search input' },
+    ],
+    run: async ({ page }) => {
+      await page.keyboard.press('Meta+k');
+      await page.getByRole('combobox', { name: 'Search commands' }).fill('is:thread');
+      await page.locator('.command-filters button[aria-pressed="true"]').waitFor();
+      return { selector: '.command-palette', pad: 50 };
+    },
+  },
+  'project-without-agents': {
+    alt: 'A new project without agents, ready for messages and inviting someone with agents',
+    query: 'calm&relay=up&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Write to the people in the project without setting up agents.', at: '.vc-text' },
+      { text: 'Invite someone who can bring their own agents.', at: '.no-agents button:text-is("Invite someone with agents")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.keyboard.press('Meta+n');
+      await page.locator('main input[name=name]').fill('Garden');
+      await page.getByRole('checkbox', { name: 'Make it without agents', exact: true }).check();
+      await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
+      await page.locator('.no-agents').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'support-inbox': {
+    alt: 'The Inbox lists support tickets, including an answer ready to open',
+    query: 'supporttickets&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'New support updates appear here.', at: 'section[aria-label="Support tickets"] h2' },
+      { text: 'Press a ticket to read it in your browser.', at: 'section[aria-label="Support tickets"] .ticket-inbox-item' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('section[aria-label="Support tickets"] .ticket-inbox-item').nth(2).waitFor();
+      return { selector: 'section[aria-label="Support tickets"]', pad: 30 };
+    },
+  },
+  'ask-worked': {
+    alt: 'An ask that has shipped, with Works and Not yet to answer whether it worked',
+    query: 'shipped&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Yoke asks once the work from your message is out.', at: '.shipped-row .shipped-ask' },
+      { text: 'Answer Works, or explain what is still wrong with Not yet.', at: '.shipped-row button:text-is("Not yet")' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        const { loadBeadIds } = await import('/src/chat.ts');
+        HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: 'garden-shipped', title: 'Stop recording with Escape', status: 'closed', issue_type: 'task', parent: null,
+          description: 'Yoke msg-01MADK2QG7A1B2C3D4E5F6G7H8', closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: 'Merged in #213 (c38c9287)' });
+        await loadBeadIds('01SEEDLOCAL');
+      });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('.shipped-row').waitFor();
+      return { selector: '.shipped-row', pad: 50 };
+    },
+  },
+  'urgent-tasks': {
+    alt: 'The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each',
+    query: 'urgent=12&signedin=1&silent=1&calm&update=none',
+    steps: [
+      { text: 'Each row says why this task was offered.', at: '.urgent-rows' },
+      { text: 'Nothing is lowered until you press this.', at: 'button:text-is("Lower 4 to High")' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        const { loadBeadIds } = await import('/src/chat.ts');
+        const titles = ['Say why a sign-in failed', 'Retry a dropped upload', 'Keep the draft when the window closes', "Show the host's local time"];
+        for (let i = 0; i < 12; i++) {
+          HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: `yoke-u${i + 1}`, title: titles[i] ?? `Check garden note ${i + 1}`, status: i === 2 ? 'in_progress' : 'open', assignee: i === 2 ? 'eng1' : null, issue_type: 'task', priority: 0, labels: [], dependencies: [], parent: null });
+        }
+        await loadBeadIds('01SEEDLOCAL');
+      });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.getByRole('button', { name: 'Lower 4 to High', exact: true }).waitFor();
+      return { selector: 'section[aria-label$="Urgent tasks"]', pad: 30 };
+    },
+  },
+  'sketch-group': {
+    alt: 'A sketch with a group selected and the individual recipients checked below it',
+    query: 'demochannels&demogroup&calm&silent&signedin=1&update=none&relay=up&members=7',
+    steps: [
+      { text: 'Pick a group to select its people.', at: '.inline-sketch [role="group"][aria-label="Groups"]' },
+      { text: 'Check who will get a DM, and untick anyone you like.', at: '.inline-sketch .sketch-dm-people' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
+      const sketch = page.locator('.inline-sketch');
+      await sketch.locator('.excalidraw').waitFor();
+      await sketch.locator('label:has([data-testid="toolbar-rectangle"])').click();
+      const canvas = await sketch.locator('canvas').last().boundingBox();
+      await page.mouse.move(canvas.x + canvas.width * 0.35, canvas.y + canvas.height * 0.3);
+      await page.mouse.down();
+      await page.mouse.move(canvas.x + canvas.width * 0.65, canvas.y + canvas.height * 0.65, { steps: 6 });
+      await page.mouse.up();
+      await sketch.getByLabel('Sketch note', { exact: true }).fill('A sign for the garden entrance');
+      await sketch.getByRole('button', { name: 'or Send as a DM', exact: true }).click();
+      await sketch.getByRole('group', { name: 'Groups' }).getByRole('checkbox', { name: 'Engineering, 3 of 4 people' }).check();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'viewer-channels': {
+    alt: 'A Viewer reading a public channel, with Join available beside its name',
+    query: 'mode=guest&access=viewer&demochannels&joinchannel',
+    steps: [
+      { text: 'Choose a public channel to read its messages.', at: '.channels [data-channel="c-engineering"]' },
+      { text: 'Viewers can join or leave a public channel.', at: '.channel-leave, .channel-join' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.getByRole('navigation', { name: 'Channels' }).locator('[data-channel="c-engineering"]').click();
+      await page.locator('.channel-leave, .channel-join').first().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'build-disk-space': {
+    alt: 'Settings Disk space explains automatic cleanup and reports its last runs',
+    steps: [
+      { text: 'Cleanup runs only at the autonomy levels described here.', at: '.build-cleanup > p.help' },
+      { text: 'Check when build output was cleared and what was kept.', at: '.build-cleanup .cleanup-runs' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(() => {
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          if (cmd === 'build_cleanup_state') answer.runs = answer.runs.map((r, i) => ({ ...r, host: i ? 'Garden Mac' : 'local' }));
+          return answer;
+        };
+      });
+      await settings(page, 'Disk space');
+      await page.locator('.build-cleanup .cleanup-runs li').nth(2).waitFor();
+      return { selector: '.build-cleanup', pad: 30 };
+    },
+  },
   'board-view': {
     alt: 'The Board, with tasks in columns',
     steps: [
@@ -211,7 +379,7 @@ export const SCENES = {
     query: 'needs=3',
     steps: [
       { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
-      { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
+      { text: 'Each task that needs you is listed here. Click one to open it beside the Inbox.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
@@ -224,11 +392,12 @@ export const SCENES = {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
     steps: [
       { text: 'Pick a kind to see only those moments.', at: '.mem-kind-filter' },
-      { text: 'Each kind has its own label and icon, like Decisions.', at: ".mem-map .mem-thought-title:text-is('Decisions')" },
+      { text: 'Each kind has its own label and icon, like Decisions.', at: '.mem-timeline .mem-kind' },
     ],
     run: async ({ page }) => {
       await view(page, 'memory');
-      await page.locator('.mem-kind-filter').waitFor();
+      await page.locator('.mem-kind-filter').selectOption('decision');
+      await page.locator('.mem-timeline .mem-kind').first().waitFor();
       return { selector: '.mem-head', pad: 120 };
     },
   },
@@ -470,11 +639,10 @@ export const SCENES = {
     alt: 'Memory in the sidebar, just above Search, with Memory open beside it',
     steps: [
       { text: 'Click Memory, or press ⌘⇧M, to open it.', at: "nav.side button.add[aria-current='page']" },
-      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-map .mem-thought-title' },
+      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-timeline .mem-text' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side button.add').filter({ hasText: /^Memory$/ }).click();
-      // The map shows before its moments load.
       await page.locator('main').getByText(/^(Loading|Reading the chat)…$/).first().waitFor({ state: 'hidden' });
       return { selector: "nav.side button.add[aria-current='page']", pad: 380 };
     },
@@ -1445,7 +1613,7 @@ export const SCENES = {
     query: 'hands&needs=2',
     steps: [
       { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
-      { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
+      { text: 'Tasks that need you, in all your projects. Click one to open it beside the Inbox.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -1938,7 +2106,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const prompt = page.locator('.update-prompt');
       if (await prompt.count()) await prompt.locator('button').first().click();
-      await page.locator('aside.panel .remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15_000 });
+      await page.locator('aside.panel .remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15_000 });
       await page.locator('aside.panel .mac-head .agent-counts').first().waitFor();
       await settled(page, 'aside.panel .owner-head .agent-counts');
       return { selector: 'aside.panel', pad: 0 };
@@ -1997,8 +2165,8 @@ export const SCENES = {
       await page.locator('main.chat .thread-bar').last().click();
       const panel = page.locator('.thread-panel');
       const b = panel.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-      // Option B came in a progress update, which folds into one line once the answer is in.
-      await panel.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+      // Option B came in a progress update, which stays in view once the answer is in, since it holds an option.
+      await b.waitFor();
       await b.scrollIntoViewIfNeeded();
       await b.hover();
       await b.getByRole('button', { name: 'Choose option B' }).click();
@@ -2048,15 +2216,17 @@ export const SCENES = {
     },
   },
   'paired-macs': {
-    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    alt: 'The Macs paired with your account, in Settings, with this Mac first and two others',
     query: 'signedin=1&nodemacs=paired&silent=1&update=none',
     steps: [
       { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
       { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
     ],
     run: async ({ page }) => {
-      await settings(page, 'Paired Macs');
-      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      await settings(page, 'Macs');
+      const paired = page.locator('.your-macs-section');
+      await paired.locator('.your-macs li').nth(2).waitFor();
+      await paired.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       return { selector: '.your-macs-section', pad: 24 };
     },
   },
@@ -2753,14 +2923,14 @@ export const SCENES = {
         said('report', 95, 'How did the open day go?'),
         answer('report', 90, '84 people came, about twice as many as last year.'),
         said('beds', 60, 'Which beds do we plant first?'),
-        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        answer('beds', 55, 'The south beds: they get the most sun.'),
         said('letter', 40, 'Draft the thank-you letter to the volunteers'),
         said('seeds', 30, 'Are we short of any seeds?'),
         answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
       ], 'seeds');
       await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
       await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
-      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("most sun")').waitFor();
       await settled(page, 'main.catch-up section');
       return { selector: '.window', pad: 0 };
     },
@@ -2784,7 +2954,7 @@ export const SCENES = {
   },
   'other-mac-login': {
     alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
-    query: 'accounts&othermacs&signedin=1&update=none',
+    query: 'accounts&othermacs=picture&signedin=1&update=none',
     steps: [
       { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
       { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
@@ -2793,10 +2963,64 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await settings(page, 'Accounts on your other Macs');
       const box = page.locator('.mac-logins');
-      await box.locator('.mac-sign-in').click();
+      await box.locator('.mac-sign-in').first().click();
       await box.locator('input[name="signin-code"]').waitFor();
       await settled(page, '.mac-logins input[name="signin-code"]');
       await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      return { selector: '.mac-logins' };
+    },
+  },
+  'thread-names': {
+    alt: 'A reply thread headed with its own name, Open day plans, and a pencil to change it',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'What this thread is about, named by the agent that answered.', at: '.thread-panel .thread-name h3' },
+      { text: 'In your own project, point at the name and press its pencil to change it.', at: '.thread-panel .thread-rename' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('beds', 40, 'Which beds do we plant first?'),
+        answer('beds', 37, 'The south beds. They get the most sun in March.\n\n<!-- yoke:thread-name Spring planting order -->'),
+        said('plans', 9, 'What do we still need for the open day on Saturday?'),
+        answer('plans', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
+      ], 'plans');
+      const panel = await openReplies(page, 'open day on Saturday');
+      // Its pencil shows only while the name is pointed at.
+      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).hover();
+      await settled(page, '.thread-panel .thread-name h3');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'one-key-shortcuts': {
+    alt: 'The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Press F to find, from anywhere you aren’t typing.', at: '[role="dialog"][aria-label="Keyboard shortcuts"] dt:has-text("Find")' },
+      { text: 'Turn the single keys off here.', at: '[role="dialog"][aria-label="Keyboard shortcuts"] label:has(input[name="one-key"])' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.keyboard.press('Meta+/');
+      await page.locator('[role="dialog"][aria-label="Keyboard shortcuts"] input[name="one-key"]').waitFor();
+      await settled(page, '[role="dialog"][aria-label="Keyboard shortcuts"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'first-examples': {
+    alt: 'A new project’s chat, which says what the Concierge does and lists four examples to press',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Press an example to put it in the message box.', at: '.chat-guide li button' },
+      { text: 'Change it if you like, then send it.', at: '.composer-wrap .vc-text' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, []);
+      await page.locator('.chat-guide li button').nth(1).click();
+      await settled(page, '.chat-guide li button');
       return { selector: '.window', pad: 0 };
     },
   },

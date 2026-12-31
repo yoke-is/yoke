@@ -167,6 +167,29 @@ server.serve_forever()
         self.assertIn("links to a copy other checkouts share", message)
         self.assertNotIn("run npm ci", message)
 
+    def test_a_checker_that_exits_as_it_is_stopped_still_gets_the_server_stopped(self):
+        # macOS refuses killpg with PermissionError for a child that has exited but hasn't been reaped.
+        spawn, killpg = subprocess.Popen, os.killpg
+        for refused in (signal.SIGTERM, signal.SIGKILL):
+            checkers = []
+            def started(*args, **kwargs):
+                child = spawn(*args, **kwargs)
+                if "-c" in child.args:
+                    checkers.append(child.pid)
+                return child
+            def refuse(pid, sig):
+                if pid not in checkers:
+                    return killpg(pid, sig)
+                if sig == refused:
+                    killpg(pid, signal.SIGKILL)
+                    raise PermissionError(1, "Operation not permitted")
+            with self.subTest(refused.name), patch.object(ui.subprocess, "Popen", side_effect=started), \
+                    patch.object(ui.os, "killpg", side_effect=refuse):
+                self.assertEqual(self.run_check("import time; time.sleep(60)", timeout=0.2), 124)
+            self.assertEqual(len(checkers), 1)
+            self.assert_server_gone()
+            self.port = self.free_port()
+
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
@@ -649,6 +672,42 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", out.getvalue())
         self.assertNotIn("didn't start", out.getvalue())
         self.assert_server_gone()
+
+    def summary(self, source, *before_node, after=1, before=0, **options):
+        """What compare() ends with for a check file holding `source`, given both runs' exit statuses."""
+        if not (self.repo / ".git").exists():
+            self.base_repo()
+        (self.repo / "x.check.mjs").write_text(source)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(ui, "run_check", side_effect=[(after, True), (before, True)]):
+            self.assertEqual(ui.compare(self.repo, [*before_node, "node", "x.check.mjs", "my shots"], "HEAD", **options), after)
+        return out.getvalue().split("Before (HEAD):\n")[1]
+
+    def test_base_names_a_check_that_may_have_skipped_its_asserts_and_how_to_run_them(self):
+        for source in ("const tag = process.env.SHOT_TAG ?? 'after';\nif (tag === 'before') process.exit(0);",
+                       'if (process.env.SHOT_TAG !== "before") assert.ok(ok);',
+                       "const tag = process.env.SHOT_TAG ?? '';\nif (!tag.startsWith('before')) assert.ok(ok);",
+                       "const tag = process.env.SHOT_TAG;\nif (tag === 'after') assert.ok(ok);",
+                       "const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';\nif (tag === '-before') process.exit(0);"):
+            with self.subTest(source):
+                said = self.summary(source)
+                self.assertTrue(said.startswith("Check exited 1 on this checkout and 0 on HEAD\nThat 0 on HEAD may mean nothing: x.check.mjs "), said)
+                self.assertIn("python3 scripts/check-ui.py --base HEAD -- env SHOT_TAG=after node x.check.mjs 'my shots' (", said)
+
+    def test_base_keeps_the_callers_time_limits_in_the_command_it_gives(self):
+        said = self.summary("if (process.env.SHOT_TAG === 'before') process.exit(0);", timeout=900.0, startup_timeout=45.0)
+        self.assertIn("check-ui.py --timeout 900 --startup-timeout 45 --base HEAD -- env", said)
+
+    def test_base_adds_nothing_when_the_check_skipped_nothing_there(self):
+        skips = "if (process.env.SHOT_TAG === 'before') process.exit(0);"
+        for name, source, env, before in (
+                ("never reads the tag", "assert.ok(ok);", (), 0),
+                ("only names its shots by the tag", "const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';", (), 0),
+                ("defaults the tag", "const tag = process.env.SHOT_TAG ?? 'after';", (), 0),
+                ("ran with the tag set in the command", skips, ("env", "SHOT_TAG=after"), 0),
+                ("failed there", skips, (), 1)):
+            with self.subTest(name):
+                self.assertEqual(self.summary(source, *env, before=before), f"Check exited 1 on this checkout and {before} on HEAD\n")
 
     def fake_node(self, version):
         bin_dir = self.repo / "fake-bin"

@@ -34,7 +34,7 @@ export interface Speaker {
 }
 
 /** `stopped`: everything is stopped, so the charge was refused with what Resume would allow. */
-export type MeterReason = "ai_off" | "no_credits" | "unavailable" | "too_long";
+export type MeterReason = "ai_off" | "no_credits" | "verify_email" | "unavailable" | "too_long";
 export type MeterRefusal = { ok: false; reason: MeterReason } | { ok: false; reason: "stopped"; notice: string };
 export type MeterReply = { ok: true } | MeterRefusal;
 
