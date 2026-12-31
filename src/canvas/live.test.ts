@@ -360,6 +360,63 @@ describe("a guest's Send to agents for a canvas the task hasn't added", () => {
   });
 });
 
+describe("a guest's request for a canvas the task hasn't added", () => {
+  afterEach(() => vi.useRealTimers());
+  it("has the task read once more, then not again, and never loads the canvas", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const parts: unknown[] = [];
+    await new CanvasRoom({ send: async (p) => void parts.push(...p.map((x) => ({ ...x, from: "m1", role: "collaborator" }))) }, "guest").open("yoke-1/private");
+    const calls: string[] = [];
+    const call = (async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === "room_canvas_take") return { parts: parts.splice(0), cursors: [] };
+      return cmd === "bead_show" ? added : null;
+    }) as never;
+    await live.hostTake("p9", call);
+    expect(calls).toEqual(["room_canvas_take", "bead_show"]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    live.hostClosed("p9");
+    expect(calls.filter((c) => c !== "canvas_stamp")).toEqual(["room_canvas_take", "bead_show", "bead_show"]);
+  });
+});
+
+describe("a guest's request for a canvas the host couldn't read", () => {
+  afterEach(() => vi.useRealTimers());
+  it("reads nothing while everything is stopped, and is answered after Resume", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const parts: unknown[] = [];
+    await new CanvasRoom({ send: async (p) => void parts.push(...p.map((x) => ({ ...x, from: "m1", role: "viewer" }))) }, "guest").open("yoke-1/c1");
+    const mac = { locked: true, stopped: false };
+    const calls: string[] = [];
+    const sent: string[] = [];
+    const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
+      calls.push(cmd);
+      if (cmd === "room_canvas_take") return { parts: parts.splice(0), cursors: [] };
+      // Stop refuses this one; the task and the canvas can still be read.
+      if (cmd === "canvas_stamp" && mac.stopped) throw { kind: "stopped", message: "Everything is stopped" };
+      if (cmd === "bead_show" && mac.locked) throw { kind: "failed", message: "database is locked" };
+      if (cmd === "room_canvas_send") sent.push(...a.parts!.map((p) => p.op));
+      return cmd === "bead_show" ? added : null;
+    }) as never;
+    await live.hostTake("p10", call);
+    expect(calls).toEqual(["room_canvas_take", "bead_show"]);
+    mac.stopped = true;
+    mac.locked = false;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(calls).not.toContain("canvas_load");
+    expect(calls.filter((c) => c === "bead_show")).toHaveLength(1);
+    expect(sent).toEqual([]);
+    mac.stopped = false;
+    await vi.advanceTimersByTimeAsync(70_000);
+    live.hostClosed("p10");
+    expect(sent).toContain("sync2");
+  });
+});
+
 describe("a guest's Send to agents while the project can't be read yet", () => {
   const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
   const box = (id: string): El => ({ id, version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 });

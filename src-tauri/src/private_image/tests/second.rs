@@ -436,6 +436,29 @@ fn a_second_copy_in_use_isnt_deleted() {
     assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
+/// 40 tries are 12 seconds of macOS holding the disk by itself.
+#[test]
+fn a_second_copy_macos_holds_is_waited_for_and_then_goes_only_if_the_first_ones_key_is_good() {
+    let (d, keys, disk, p) = stand_ins();
+    moved(d.path(), &keys, &disk, &p);
+    let dropped = || {
+        open(&p.second(), &keys, &disk).unwrap();
+        disk.held.set(40);
+        let done = drop_second(&p, &keys, &disk, days_on(30));
+        assert_eq!(disk.held.get(), 0, "waited first: {done:?}");
+        done
+    };
+    let id = p.id().unwrap();
+    let good = keys.get(&id).unwrap().unwrap();
+    keys.set(&id, b"other bytes").unwrap();
+    let why = dropped().unwrap_err();
+    assert!(why.ends_with("the second copy stays"), "{why}");
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
+    keys.set(&id, &good).unwrap();
+    assert_eq!(dropped(), Ok(true));
+    assert!(!p.second().bundle.exists());
+}
+
 /// The first image was opened with a key that has since gone bad in the Keychain: it stays readable
 /// until it closes, and then never opens again.
 #[test]

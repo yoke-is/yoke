@@ -12,13 +12,16 @@ import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
+import { CornerDownRight } from "lucide";
+import { threadOf } from "../libraryLogic";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { inMessageBox } from "./attachments";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
-import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
+import { keepSettingsDraft, keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
+import { whenNear } from "./messageImage";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
 import { chat } from "../chat";
@@ -52,6 +55,7 @@ interface Shelf {
    *  a rename and as the rename left it. */
   edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string; filter: string[]; left: string[] }; unfinished?: { name: string; to: string | null } };
   labels: LabelFilter;
+  follow?: FollowUp;
   memoryItem?: LibraryItem;
   finding: Map<string, string>;
   found?: { title: string; count: number };
@@ -64,6 +68,17 @@ interface Editing extends EditState {
   labels: HTMLInputElement;
   /** A text item's words box; absent for other kinds. */
   box?: HTMLTextAreaElement;
+}
+type Earlier = Pick<LibraryItem, "id" | "title">;
+/** A follow-up being written, kept across redraws. */
+interface FollowUp {
+  /** What it follows up; none once the person chose not to link it. */
+  to?: Earlier;
+  title: HTMLInputElement;
+  box: HTMLTextAreaElement;
+  /** Its words, kept through a restart. */
+  kept: Entry[];
+  saving?: boolean;
 }
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
@@ -124,6 +139,7 @@ function shelf(id: string): Shelf {
     s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), labels: labelFilter(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
     s.adder = unsent(id);
+    s.follow = unsentFollowUp(id);
   }
   return s;
 }
@@ -573,6 +589,11 @@ function inputs(p: Project) {
   return f;
 }
 
+/** Closes panel `from`, unless another has been opened since. */
+function closeAdder(s: Shelf, from: Adder) {
+  if (s.adder === from) s.adder = null;
+}
+
 async function addPaste(p: Project, find = false) {
   if (find && !connectionsRunning()) return;
   const f = inputs(p);
@@ -593,7 +614,7 @@ async function addPaste(p: Project, find = false) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
     if (f.paste.value === text) f.kept.paste.sent();
     if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
-    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
+    if (!f.paste.value && !f.pasteTitle.value) closeAdder(shelf(p.id), "paste");
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -633,7 +654,7 @@ async function addUrl(p: Project) {
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.kept.url.sent();
-    shelf(p.id).adder = null;
+    closeAdder(shelf(p.id), "url");
     render();
   }
 }
@@ -705,8 +726,11 @@ async function saveTake(p: Project) {
     return;
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
-    if (take === t) discardTake();
-    shelf(p.id).adder = null;
+    // Discarded meanwhile: the panel may hold a new recording by now.
+    if (take === t) {
+      discardTake();
+      closeAdder(shelf(p.id), "record");
+    }
     render();
   }
 }
@@ -864,8 +888,27 @@ function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), spelled(i.added_by ?? ""), when(i.added_at)].filter(Boolean);
   // Added on a task or epic: its pill names the card and opens it.
   const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  // Not among the actions beside the title: one more there leaves a card's title no room.
+  const follow = rights(p).add ? iconButton(CornerDownRight, `Write a follow-up to ${i.title}`, () => followUp(p, i), "lib-icon lib-follow") : null;
+  if (follow) follow.disabled = !!shelf(p.id).follow?.saving;
+  const label = changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null;
   return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i),
-    labelChips(shelf(p.id).labels, i, changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null));
+    labelChips(shelf(p.id).labels, i, label || follow ? h("span", { class: "lib-meta-actions" }, label, follow) : null));
+}
+
+/** The thread `i` is part of: what it follows up, and what follows it up, each a way there. */
+function thread(p: Project, i: LibraryItem): HTMLElement | null {
+  const items = shelf(p.id).items;
+  const { earlier, later } = threadOf(Array.isArray(items) ? items : [], i);
+  if (earlier === undefined && !later.length) return null;
+  const to = (x: LibraryItem) => {
+    const b = focusKeyed(button(x.title, () => openLibraryItem(p.id, x.id), "lib-thread-link"), `library-thread:${i.id}:${x.id}`);
+    b.setAttribute("title", x.title);
+    return h("span", { class: "lib-thread-to" }, b, h("span", {}, ` ${when(x.added_at)}`));
+  };
+  return h("div", { class: "lib-thread" },
+    earlier === undefined ? null : h("div", {}, h("span", {}, "Follows up "), earlier ? to(earlier) : "an item that is no longer in the Library"),
+    later.length ? h("div", {}, h("span", {}, later.length === 1 ? "Follow-up: " : `${later.length} follow-ups: `), ...later.map(to)) : null);
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -941,6 +984,93 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     changes(p, i) ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
     changes(p, i) ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
+}
+
+const FOLLOW_TO = "library-follow-to";
+
+/** The box for a follow-up in `project`, with the words kept for it. */
+function newFollowUp(project: string): FollowUp {
+  const title = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
+  const box = h("textarea", { class: "lib-paste", rows: "4", placeholder: "Write the follow-up", "aria-label": "Follow-up" });
+  return { title, box, kept: [keptEntry(projectBox("library-follow-title", project), title), keptEntry(projectBox("library-follow", project), box)] };
+}
+
+/** What `f` follows up from now on, kept with its words. */
+function linkTo(project: string, f: FollowUp, to?: Earlier) {
+  f.to = to && { id: to.id, title: to.title };
+  keepSettingsDraft(projectBox(FOLLOW_TO, project), f.to ? JSON.stringify(f.to) : null);
+}
+
+/** The follow-up whose words were typed before a restart, and neither added nor cancelled. */
+function unsentFollowUp(project: string): FollowUp | undefined {
+  const f = newFollowUp(project);
+  if (!f.box.value && !f.title.value) return undefined;
+  try {
+    const to = JSON.parse(settingsDraft(projectBox(FOLLOW_TO, project)) ?? "null") as Earlier | null;
+    if (to) f.to = to;
+  } catch { /* it opens without its link */ }
+  return f;
+}
+
+/** Opens the box for a note that follows up `i`; words already in it stay. */
+function followUp(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  if (s.follow?.saving) return;
+  s.follow ??= newFollowUp(p.id);
+  linkTo(p.id, s.follow, i);
+  render();
+  s.follow.box.scrollIntoView?.({ block: "center" });
+  s.follow.box.focus();
+}
+
+/** Closes the box; focus goes back to the button that opened it rather than dropping to the page. */
+function endFollowUp(p: Project) {
+  const f = shelf(p.id).follow;
+  const to = f?.to;
+  if (f) {
+    for (const e of f.kept) e.unkeep();
+    linkTo(p.id, f);
+  }
+  shelf(p.id).follow = undefined;
+  render();
+  // Focus the person moved elsewhere during a save stays where they put it.
+  if (document.activeElement && document.activeElement !== document.body) return;
+  if (to) document.querySelector<HTMLElement>(`.lib-item[data-item="${CSS.escape(to.id)}"] .lib-follow`)?.focus();
+}
+
+async function saveFollowUp(p: Project) {
+  const s = shelf(p.id);
+  const f = s.follow;
+  if (!f || f.saving) return;
+  if (!f.box.value.trim()) {
+    s.error = "Write some words to add.";
+    render();
+    return;
+  }
+  // Held as they are until it is saved, so nothing typed meanwhile goes with the box.
+  const hold = (on: boolean) => (f.saving = f.title.readOnly = f.box.readOnly = on);
+  hold(true);
+  const title = f.title.value;
+  const added = await add(p, title.trim() || "the follow-up", { kind: "text", title, titled: true, text: f.box.value, ...(f.to ? { follows: f.to.id } : {}) });
+  hold(false);
+  if (added) endFollowUp(p);
+  else render();
+}
+
+function followPanel(p: Project, f: FollowUp): HTMLElement {
+  const s = shelf(p.id);
+  // By its name now, if it was renamed since.
+  const to = f.to && ((Array.isArray(s.items) ? s.items.find((i) => i.id === f.to!.id) : undefined) ?? f.to);
+  const unlink = button("Don't link", () => (linkTo(p.id, f), render(), f.box.focus()), "lib-clear");
+  const save = button(to ? "Add follow-up" : "Add to Library", () => void saveFollowUp(p), "lib-btn primary");
+  const cancel = button("Cancel", () => endFollowUp(p), "lib-btn");
+  f.box.onkeydown = (ev) => {
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void saveFollowUp(p);
+  };
+  for (const b of [unlink, save, cancel]) b.disabled = !!f.saving;
+  return h("div", { class: "lib-panel lib-follow-panel", role: "group", "aria-label": to ? `Follow-up to ${to.title}` : "New note" },
+    to ? h("div", { class: "lib-row lib-follows-row" }, h("span", { class: "lib-muted" }, "Follow-up to ", h("strong", {}, to.title)), unlink) : null,
+    f.title, f.box, h("div", { class: "lib-row" }, save, cancel));
 }
 
 function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
@@ -1043,16 +1173,17 @@ function drawnUnasked(i: LibraryItem, kind: "pdf" | "image"): boolean {
   return !!i.host_added || kind === "image";
 }
 
-/** `now`: read the picture at once rather than when the card scrolls into view, for a view that
- *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
+/** `now`: a tile outside the Library, whose own observer stops when the Library leaves the screen:
+ *  its picture is read once the tile comes near the view. */
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
+  const drawn = (src: string) => h("img", { src, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
   const show = async (requested = false) => {
     const key = thumbnailKey(p.id, i, requested);
     const picture = await readThumbnail(p, i, requested);
     if (!picture?.startsWith("data:image/png;base64,")) return offer();
-    const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
+    const img = drawn(picture);
     try { await img.decode(); } catch {
       if (thumbnails.get(key) === picture) thumbnails.set(key, null);
       return offer();
@@ -1083,12 +1214,18 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = fals
     offer();
     return box;
   }
+  if (now && typeof seen === "string") {
+    // Drawn before, so a redraw shows it at once.
+    box.classList.replace("none", "image");
+    box.replaceChildren(drawn(seen));
+    return box;
+  }
   if (seen !== undefined) {
     void show();
     return box;
   }
   if (now) {
-    void show();
+    whenNear(box, () => void show());
     return box;
   }
   if (typeof IntersectionObserver === "undefined") return box;
@@ -1151,6 +1288,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
     { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
     head,
     density === "compact" ? meta(p, i) : h("div", { class: "lib-item-body" }, meta(p, i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
+    thread(p, i),
     content,
   );
   if (on && focused && !focused.scrolled) {
@@ -1187,7 +1325,7 @@ export function libraryView(p: Project): HTMLElement {
   visibleThumbnails.clear();
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id && onScreen !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
@@ -1243,6 +1381,7 @@ export function libraryView(p: Project): HTMLElement {
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
     may.add ? adderPanel(p, s) : null,
+    s.follow && may.add ? followPanel(p, s.follow) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && joinedIn(p.id)?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,
     ...status,

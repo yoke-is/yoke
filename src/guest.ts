@@ -320,6 +320,9 @@ let askedOn: string | null = null;
 /** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
 let askAgain: ReturnType<typeof setTimeout> | undefined;
 
+/** Whether the window shows the open project, not another page, or one it is about to go to instead. */
+const projectShown = () => ["view", "rename"].includes(state.mode.kind) && !state.setup && !leftCreate();
+
 /** Someone whose account has no name has a project open where others know them by it: ask for one,
  *  once each time they open it, and let them go on without it. Called after every draw, since what
  *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
@@ -327,7 +330,7 @@ export async function askNameOnOpen(): Promise<void> {
   const id = state.selected;
   if (askedOn !== id) askedOn = null;
   const person = signedInPerson();
-  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
+  if (!id || !projectShown() || askedOn || busy || askingName() || !person || !needsName(person)) return;
   if (!seenByOthers(joinedIn(id), id, person.user_id)) return;
   clearTimeout(askAgain);
   if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
@@ -521,14 +524,16 @@ function signUpForCreate() {
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
+/** Whether someone left Create to sign in, not too long ago to go on with it. */
+const leftCreate = () => Date.now() - Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) < SIGN_IN_WAIT;
+
 /** Goes on to naming the project someone left to sign in for, once someone is signed in: the page
  *  is drawn signed out on the way to sign-in and back. Whether there was one to go on to. */
 function resumeCreate(): boolean {
   if (!signedInPerson()) return false;
-  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
-  if (!left) return false;
+  const left = leftCreate();
   sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-  if (Date.now() - left >= SIGN_IN_WAIT) return false;
+  if (!left) return false;
   webStep = "yoke";
   return true;
 }
@@ -795,7 +800,7 @@ async function refreshGuest(room: string) {
   }
   const began = Date.now();
   const read = ++reads;
-  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
+  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus | UiError>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
@@ -937,6 +942,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 /** What a guest is told once their Yoke has left the projects a host shut them out of. Kept in
  *  storage until their toast is over, since leaving the last one reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+/** A browser's tabs share localStorage, where the first tab done telling would take the others' notes. */
+const noteStorage = () => (browserGuest ? sessionStorage : localStorage);
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
 /** Ends the keeping once the toast is over. */
@@ -991,8 +998,8 @@ async function leaveNow(v: GuestView) {
 function keepNotes(notes: ShutOutNote[]) {
   untold = notes;
   try {
-    if (notes.length) localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
-    else localStorage.removeItem(SHUT_OUT_NOTE);
+    if (notes.length) noteStorage().setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
+    else noteStorage().removeItem(SHUT_OUT_NOTE);
   } catch {
     /* told from memory, unless leaving reloads */
   }
@@ -1020,7 +1027,9 @@ function tellNotes() {
 export function tellShutOut() {
   let kept: unknown = null;
   try {
-    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
+    // A copied or restored tab has the notes of the one that started over.
+    const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    if (!browserGuest || entry?.type === "reload") kept = JSON.parse(noteStorage().getItem(SHUT_OUT_NOTE) ?? "null");
   } catch {
     /* nothing kept */
   }

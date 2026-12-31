@@ -14,8 +14,8 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
 }
 
 /// Forgets what Yoke keeps of project `id`'s agents and channels: the agents' names, accounts,
-/// autonomy, model choices and ticket routes, the project's autonomy policy, the connected sessions
-/// and the channels. Its agents' owners move to the past. The project is gone either way, so what
+/// autonomy, model choices and ticket routes, the project's autonomy policy, its links to other
+/// projects, the connected sessions and the channels. Its agents' owners move to the past. The project is gone either way, so what
 /// couldn't be cleared is logged.
 pub fn forget_records(b: &KitchenBridge, id: &str) {
     let (store, dir) = (b.store(), b.store().dir());
@@ -55,6 +55,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         (
             "Concierge's model",
             crate::concierge_model::forget_project(store, id),
+        ),
+        (
+            "links to other projects",
+            crate::project_links::project_removed(dir).map_err(Into::into),
         ),
     ] {
         if let Err(e) = done {
@@ -220,6 +224,7 @@ pub(crate) mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         let thumb = b"\x89PNG\r\n\x1a\nthumb";
         crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
@@ -253,6 +258,7 @@ pub(crate) mod tests {
                 url: None,
                 titled: true,
                 card: None,
+                follows: None,
             };
             crate::library::Library::add_for(b.store(), id, new, "Host", 1).unwrap();
         } else {

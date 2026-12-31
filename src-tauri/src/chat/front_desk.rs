@@ -1600,7 +1600,7 @@ mod tests {
         owed
     }
 
-    const NAME_LINE: &str = "<!-- yoke:thread-name Checkout page crash -->";
+    const NAME_LINE: &str = "<!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->";
 
     /// The one ticket in `lead` asks it to act on the findings in `file` and answer the person.
     fn asked_to_follow_up(lead: &[String], id: &str, file: &str, answer: &str) {
