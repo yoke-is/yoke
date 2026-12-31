@@ -328,7 +328,7 @@ fn kept_from_agents(
     }
     let dir = bridge.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
-    let written = crate::channels::written(dir, &project.id)?;
+    let written = crate::channels::written(dir, &project.id)?.through(&view, events);
     let private = crate::channels::private_at(&view, &written, at, event).is_some();
     Ok(private.then(|| format!("that {what} is in a private channel, so only the owner can share it, from its Secret link button")))
 }
@@ -537,9 +537,13 @@ impl Threads {
             Ok(done) => done,
             Err(LinkRefusal::Stopped) => return Ok(false),
             Err(LinkRefusal::No(why)) => {
+                // Asked once, so the reason is left and the file is done with, or neither.
+                if !deliver() {
+                    return Ok(false);
+                }
                 let why = format!("No link was made: {}.", why.trim_end_matches('.'));
                 let why = (why.as_str(), crate::session_inbox::NOT_SENT);
-                agent::tell_session(bridge, project, &from, (&post.file, None), why, deliver);
+                agent::tell_session(bridge, project, &from, (&post.file, None), why, &|| true);
                 return Ok(true);
             }
         };

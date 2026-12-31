@@ -66,6 +66,14 @@ staging Worker. Until then that run skips with a notice and staging is deployed 
 Production is never deployed from CI.
 A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
+Both deploy scripts first compare the names of the Worker secrets set on that relay (`wrangler secret list`,
+which never returns a value) with [secrets.json](secrets.json), and stop before deploying when one the
+relay requires there is missing or the names can't be read. **A PR that needs a new Worker secret adds it to
+`secrets.json`**: `required` names the relays that must have it before that code goes live (`staging`,
+`production`, or `[]` for an optional one), and `without` says what is lost otherwise. Staging
+deploys itself on merge, so set the secret there before merging. A secret moved to a plain variable leaves
+`required`, since the check sees only secrets.
+
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
 deploy from there couldn't reach the production Worker: not signed in to Cloudflare, no
@@ -760,6 +768,9 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
+**Who has left.** `GET /members` also answers `former`, each `{id, name}` of someone not in `members` whose name the log's
+`member` events hold, so that what they wrote can say who wrote it.
+
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
@@ -1423,7 +1434,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
    joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
-   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   out; a project they had been taken out of, or left with no device chain of theirs in it,
+   can drop off the list the next time their projects are listed (`GET /api/projects`), and then its log
+   keeps their name, which `GET /members` still gives as `former`; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
