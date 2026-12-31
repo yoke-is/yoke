@@ -508,15 +508,16 @@ impl Session {
         {
             (p.since, p.answer) = (None, None);
         }
-        // A reveal answers this Mac's answer, so one read along with its commit is an older exchange's.
+        // A reveal follows this Mac's answer, so one read along with a commit not yet answered is an
+        // older exchange's.
         let mut stale = false;
         for (n, text) in mail.unwrap_or_default().frames {
             self.after = self.after.max(n);
             match Frame::read(&text) {
                 Some(Frame::Commit(commit)) => {
-                    stale = true;
                     let answer = p.end.commit(&commit, w.count, w.now);
                     if let Some(answer) = answer.map_err(Early::Refused)? {
+                        stale = true;
                         // The code on screen was for the exchange this one ends (§6).
                         if self.link.take().is_some() {
                             self.early = Some(Early::Replaced);

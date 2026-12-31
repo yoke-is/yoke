@@ -704,6 +704,26 @@ fn an_old_mac_opened_again_shows_no_code_of_the_exchange_before() {
 }
 
 #[test]
+fn a_commit_sent_twice_does_not_hide_the_reveal_read_with_it() {
+    let (relay, post): (Relay, Post) = Default::default();
+    let mut t = Two::new(&relay, &post, 1);
+    t.step(Of::New);
+    t.step(Of::New);
+    t.step(Of::Old);
+    // The new Mac heard nothing back for its commit, so it goes again, and the reveal after it.
+    let first = post.frames.borrow()[0].2.clone();
+    post.land(Of::New, first, relay.now.get());
+    t.step(Of::New);
+    let kinds: Vec<_> = (post.frames.borrow().iter())
+        .map(|f| kind(&frame(&f.2)))
+        .collect();
+    assert_eq!(kinds, ["commit", "answer", "commit", "reveal"]);
+    t.step(Of::Old);
+    assert!(t.code(Of::Old).is_some());
+    assert_eq!(t.code(Of::Old), t.code(Of::New));
+}
+
+#[test]
 fn three_mismatches_close_linking_and_say_until_when() {
     let (relay, post): (Relay, Post) = Default::default();
     let mut t = Two::new(&relay, &post, 0);
