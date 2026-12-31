@@ -165,7 +165,7 @@ it("an Inbox with nothing in it, or a search, has no such line", async () => {
 
 it.each([
   ["an Inbox card, moved to the chat since", "card", false, "You wrote that inside an Inbox card. The card is about: AD asks: Which colour?"],
-  ["an Ask window about a task", "task", false, "You wrote that in the window for asking about something you selected. You had selected: t-9 Colours"],
+  ["an Ask window about two tasks", "task", false, "You wrote that in the window for asking about something you selected. You had selected: t-9 Colours +1 more"],
   ["an Ask window about text", "text", false, "You wrote that in the window for asking about something you selected."],
   ["a card, where the chat shows it", "card", true, ""],
 ])("pressing a shipped ask says at once where it was written: %s", async (_, from, inChat, says) => {
@@ -175,7 +175,7 @@ it.each([
   const id = "01MADK2QG7A1B2C3D4E5F6G7H8";
   const about = { card: "ask:p:q1", about: "AD asks: Which colour?" };
   const secret = { kind: "region" as const, text: "door code zqxv" };
-  const context = from === "card" ? encodeCardChat(about) : contextBlock(from === "task" ? [secret, { kind: "bead", id: "t-9", title: "Colours" } as never] : [secret], "Board");
+  const context = from === "card" ? encodeCardChat(about) : contextBlock(from === "task" ? [secret, { kind: "bead", id: "t-9", title: "Colours" } as never, { kind: "bead", id: "t-10", title: "Fonts" } as never] : [secret], "Board");
   document.body.replaceChildren();
   vi.mocked(chatTurns).mockReturnValue(inChat ? [{ id } as never] : []);
   localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: 0, answered: {} }));

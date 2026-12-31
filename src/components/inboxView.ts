@@ -624,7 +624,7 @@ function writtenIn(p: Project, message: string): string | null {
   if (!isSelectionBlock(context)) return null;
   // Only a task or epic is named: anything else selected can be text with a secret in it.
   const picked = parseContextBlock(context).filter((c) => c.kind === "bead" || c.kind === "epic");
-  return `You wrote that in the window for asking about something you selected.${picked.length ? ` You had selected: ${selectionTag(picked)}` : ""}`;
+  return `You wrote that in the window for asking about something you selected.${picked.length ? ` You had selected: ${selectionTag(picked, 1)}` : ""}`;
 }
 
 /** The host's asks that are out, each asking whether it worked. Nothing waits on the answer, so the
