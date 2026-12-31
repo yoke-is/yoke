@@ -53,7 +53,7 @@ pub(crate) fn is_yokes(program: &str) -> bool {
 }
 
 /// A kitchen id as Kitchen makes them, so one is never read as a path.
-fn plain(id: &str) -> bool {
+pub(crate) fn plain(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()

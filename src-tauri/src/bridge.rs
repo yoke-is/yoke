@@ -1338,7 +1338,9 @@ impl KitchenBridge {
                 host: host.into(),
                 name: after("--kitchen")?,
             };
+            // Kitchen takes an id there too, and Yoke may have saved none for it.
             crate::kitchen_revive::last_id(self.store().dir(), &k)
+                .or_else(|| Some(k.name).filter(|n| crate::kitchen_builds::plain(n)))
         })
     }
 

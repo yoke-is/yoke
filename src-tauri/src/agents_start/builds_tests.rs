@@ -11,7 +11,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 /// supervisor answers no newer client, and a client no newer supervisor. In the home folder, `up`
 /// holds the build whose supervisor runs, `builds.log` every call, and `refuse-V` the code that
 /// build V refuses a start with, after it has changed the link when `late-V` exists too, and saved
-/// all the same when `saves-V` does.
+/// all the same when `saves-V` does. `cwd` holds another folder for it, where a stopped one (id i0)
+/// is listed first.
 const BUILD: &str = r#"#!/bin/sh
 v=@V@ reads=@READS@ ops='@OPS@' home=@HOME@
 k="$home/.kitchen/kitchens/i1"; up=$(cat "$home/up" 2>/dev/null)
@@ -23,7 +24,9 @@ own() { [ "$up" = "$v" ] || { echo "ERR_KITCHEN UNSUPPORTED: this kitchen's supe
 case "$1" in
   ls) running=false; [ -z "$up" ] || running=true
     [ -e "$home/no-format" ] && format=null
-    echo "{\"formats\":{\"request\":8,\"state\":$reads},\"operations\":[$ops],\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running,\"state_format\":$format,\"supervisor\":$said}]}" ;;
+    cwd=$(cat "$home/cwd" 2>/dev/null) || cwd=/work/chef
+    also=; [ -e "$home/cwd" ] && also="{\"id\":\"i0\",\"name\":\"old\",\"cwd\":\"$cwd\",\"running\":false},"
+    echo "{\"formats\":{\"request\":8,\"state\":$reads},\"operations\":[$ops],\"kitchens\":[$also{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"$cwd\",\"running\":$running,\"state_format\":$format,\"supervisor\":$said}]}" ;;
   resume-only)
     if [ -n "$up" ]; then own; echo '{"code":"already_running","text":"t","attempt":"a1"}'; exit; fi
     if [ "$format" -gt "$reads" ]; then echo '{"code":"version_unsupported","text":"newer"}'; exit; fi
@@ -342,6 +345,43 @@ fn a_kitchen_chosen_in_settings_is_used_as_before() {
     f.run(&chosen);
     assert_eq!(f.press(), up());
     assert_eq!(f.asked("resume-only"), ["mine"]);
+}
+
+#[test]
+fn a_kitchen_called_by_an_id_yoke_never_saved_gets_its_own_build() {
+    for host in HOSTS {
+        let f = Fake::on(host);
+        f.set("up", "39");
+        f.b.kitchen_call(host, "i1", &["status"]).unwrap();
+        assert_eq!(f.asked("status"), ["39"], "{host}");
+    }
+}
+
+#[test]
+fn a_scheduled_check_without_an_id_uses_the_build_of_the_one_running_in_its_folder() {
+    for host in HOSTS {
+        for (running, stopped) in [("40", "39"), ("39", "40")] {
+            let f = Fake::on(host);
+            let work = f.home.join("work");
+            let other = f.home.join(".kitchen/kitchens/i0/bin");
+            fs::create_dir_all(&work).unwrap();
+            fs::create_dir_all(&other).unwrap();
+            let at = |v: &str| f.served_by().replace("0.1.0-39", &format!("0.1.0-{v}"));
+            symlink(at(stopped), other.join("kitchen")).unwrap();
+            f.link(&at(running));
+            f.set("up", running);
+            f.set("cwd", work.to_str().unwrap());
+            f.b.publish_keep_busy(host).unwrap();
+            let keep = crate::keep_busy::keep_line(work.to_str().unwrap(), "sous", None);
+            let _ =
+                f.b.run_script(host, &format!("cd '{}'\n{keep}", work.display()));
+            let asked = f.asked("schedule");
+            assert!(
+                !asked.is_empty() && asked.iter().all(|v| v == running),
+                "{host} {running}: {asked:?}"
+            );
+        }
+    }
 }
 
 #[test]

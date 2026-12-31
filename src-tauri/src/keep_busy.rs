@@ -105,7 +105,7 @@ fn prelude(at: u8) -> String {
 yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
 id=${{{at}:-}}\n\
 case \"$yk\" in */.yoke/kitchen/*|*/.local/share/yoke-worker/*) here=$id; \
-[ -n \"$here\" ] || here=$(kitchen ls | jq -r --arg d \"$(pwd -P)\" 'first(.kitchens[] | select(.cwd == $d) | .id) // empty'); \
+[ -n \"$here\" ] || here=$(kitchen ls | jq -r --arg d \"$(pwd -P)\" '[.kitchens[] | select(.cwd == $d and .running) | .id] | if length == 1 then .[0] else empty end'); \
 [ -z \"$here\" ] || yk=$(yoke_build \"$here\" \"$yk\") ;; esac\n\
 kc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n",
         build = crate::kitchen_builds::SHELL,
