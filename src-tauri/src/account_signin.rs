@@ -1016,7 +1016,12 @@ mod tests {
         }
         fn sign_in(&self, id: &str, save: impl FnOnce() -> io::Result<()>) -> Signin {
             let acc = accounts::saved(&self.store).unwrap();
-            let acc = acc.into_iter().find(|a| a.id == id).unwrap();
+            let Some(acc) = acc.into_iter().find(|a| a.id == id) else {
+                return Signin::Failed {
+                    provider: "claude".into(),
+                    message: "removed".into(),
+                };
+            };
             let delete = |id: &str| self.delete(id);
             let keychain = (|_: &str, _: &str, _: &str| save(), |_: &str| None, delete);
             file_in(
@@ -1090,6 +1095,32 @@ mod tests {
                 assert!(!r.kitchen().contains(id), "{id} {step}");
             }
         }
+    }
+
+    #[test]
+    fn a_removal_during_a_renewal_has_the_logs_last_word_so_a_start_finishes_it() {
+        let mut renewed_first = 0;
+        for round in 0..150 {
+            let r = Rig::new();
+            // one-shot: one renewal, and one removal whose Keychain delete is refused
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    r.sign_in("01w", || {
+                        r.take("01w");
+                        Ok(())
+                    })
+                });
+                std::thread::sleep(Duration::from_micros(round % 50 * 300));
+                accounts::remove_in(&r.store, "01w", &r.root, |_| {}).unwrap();
+            });
+            let log = std::fs::read_to_string(r.store.dir().join("account-tokens.jsonl")).unwrap();
+            let last = log.lines().last().unwrap();
+            assert!(last.contains("\"remove token\""), "{log}");
+            renewed_first += usize::from(log.contains("\"renew token\""));
+            r.start();
+            assert_eq!(r.held(), ["01x"], "{log}");
+        }
+        assert!((1..150).contains(&renewed_first), "{renewed_first} of 150");
     }
 
     #[test]

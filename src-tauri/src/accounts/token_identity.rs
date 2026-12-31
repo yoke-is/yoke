@@ -151,7 +151,7 @@ pub(crate) fn file_token(
         } else {
             SAVE_STARTED
         };
-        renewing = write_token_log(store, id, &acc.label, action);
+        renewing = log_unless_removed(store, id, &acc.label, action);
     }
     // The Keychain's own write can outlast a power cut that these, not yet on the disk, don't.
     let ours = [FILE, TOKEN_LOG].map(|f| store.dir().join(f));

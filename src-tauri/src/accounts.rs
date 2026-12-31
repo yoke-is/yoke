@@ -1460,11 +1460,22 @@ pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
 }
 
 fn log_token(store: &Store, id: &str, label: &str, action: &str) {
-    if let Err(e) = write_token_log(store, id, label, action) {
+    if let Err(e) = log_unless_removed(store, id, label, action) {
         eprintln!("accounts: logging token change for {id}: {e}");
     }
 }
 
+/// Log `action` for account `id`, refused once it was removed. Holds the lock its removal is logged
+/// under, so that line stays its last.
+fn log_unless_removed(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
+    let _g = store.lock();
+    if !load(store)?.accounts.iter().any(|x| x.id == id) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    write_token_log(store, id, label, action)
+}
+
+/// Add a line to the token log in one write, so two at once can't mix.
 fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1474,12 +1485,13 @@ fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Re
         "label": label,
         "action": action,
     });
+    let line = format!("{line}\n");
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(store.dir().join(TOKEN_LOG))
-        .and_then(|mut f| writeln!(f, "{line}").and_then(|()| f.sync_all()))
+        .and_then(|mut f| f.write_all(line.as_bytes()).and_then(|()| f.sync_all()))
 }
 
 /// Save a new account's token with `save` and then the account with `add`; `delete` takes the
@@ -1549,7 +1561,8 @@ pub(crate) fn drop_leftover_tokens(
                 .unwrap_or_else(|e| eprintln!("accounts: removing {id}'s agent routes: {e}"));
         }
         if !token_used(store, kitchen_root, &id) && delete(&id) {
-            log_token(store, &id, &label, DELETED);
+            write_token_log(store, &id, &label, DELETED)
+                .unwrap_or_else(|e| eprintln!("accounts: logging {id}'s deleted token: {e}"));
         }
     }
     Ok(())
@@ -1759,7 +1772,8 @@ pub(crate) fn remove_in(
     let gone = a.accounts.iter().find(|x| x.id == id).cloned();
     if let Some(acc) = gone.as_ref().filter(|x| x.keychain) {
         // Before the record goes, so the next start finishes a removal cut off after that.
-        log_token(store, id, &acc.label, REMOVE);
+        write_token_log(store, id, &acc.label, REMOVE)
+            .unwrap_or_else(|e| eprintln!("accounts: logging {id}'s removal: {e}"));
     }
     a.sign_ins.remove(id);
     a.accounts.retain(|x| x.id != id);
@@ -1768,7 +1782,7 @@ pub(crate) fn remove_in(
     }
     if let Err(e) = write_json(&store.dir().join(FILE), &a) {
         if let Some(acc) = gone.filter(|x| x.keychain) {
-            log_token(store, id, &acc.label, REMOVE_FAILED);
+            let _ = write_token_log(store, id, &acc.label, REMOVE_FAILED);
         }
         return Err(e);
     }
@@ -3401,6 +3415,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(deleted, ["01tok"]);
+        // A sign-in that ends only now can't take the removal back.
+        log_token(&s, "01tok", "Tok", IN_USE);
         assert_eq!(token_log(&s), ["remove token"]);
     }
 
@@ -3417,6 +3433,15 @@ mod tests {
                 v["action"].as_str().unwrap().to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn token_log_lines_written_at_once_stay_whole() {
+        let (_d, s) = store();
+        let write = || (0..50).for_each(|_| write_token_log(&s, "a", "a", REMOVE).unwrap());
+        // one-shot: each thread ends after its 50 lines
+        std::thread::scope(|t| (0..4).for_each(|_| drop(t.spawn(write))));
+        assert_eq!(token_log(&s), [REMOVE; 200]);
     }
 
     #[test]
