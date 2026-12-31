@@ -130,7 +130,8 @@
 //   nodemacs=paired|revoked|fail  Settings → Macs, paired ones (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
-//                       Claude login; signin=fail refuses the sign-in on the other as a login it has
+//                       Claude login; signin=fail refuses the sign-in on the other as a login it has;
+//                       othermacs=picture names both as a release picture may show them, and both can
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   repair=start|permissions|sign_in|install_claude|update_yoke  Fix with Claude asks for that press,
@@ -506,6 +507,12 @@ if (params.has("members") && params.has("requests"))
     void emit("room-changed", id);
   }
 };
+// `window.__heldIn(name)`: with members, a message Sam sent in the channel called that comes to wait for the host's Approve.
+(window as unknown as { __heldIn: (name: string) => void }).__heldIn = (name) => {
+  const channel = mockChannels("01SEEDLOCAL").channels.find((c) => c.name === name)!.id;
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-in-${name}`, text: "Could we name it after the lake?", channel, held_at: Date.now() });
+  void emit("room-changed", "01SEEDLOCAL");
+};
 // `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
 (window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
@@ -623,7 +630,9 @@ let workerContact: "trust" | "login" | "ready" = "trust";
 let workerContactUndo: ("trust" | "authorize")[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 // Settings → Accounts: the person's other Macs, one whose Kitchen can't take a second login.
-const otherMacs: { host: string; logins: number; added: { id: string; at: number }[]; problem?: string }[] = params.has("othermacs")
+const otherMacs: { host: string; logins: number; added: { id: string; at: number }[]; problem?: string }[] = params.get("othermacs") === "picture"
+  ? [{ host: "Sunroom iMac", logins: 1, added: [] }, { host: "Garden Mac mini", logins: 1, added: [] }]
+  : params.has("othermacs")
   ? [{ host: "studio-mini", logins: 1, added: [] }, { host: "den-imac", logins: 1, added: [], problem: "The Kitchen on den-imac is too old to start agents on a second login. Update it there first." }]
   : [];
 let otherSignin: { host: string; polls: number; coded: boolean } | null = null;
@@ -2591,6 +2600,7 @@ mockIPC(async (cmd, args) => {
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
     case "channels_list":
+    case "channels_latest":
       return channelsView(a.id);
     case "channel_add": {
       const name = String((args as { name: string }).name ?? "").trim().replace(/^#+/, "").split(/\s+/).filter(Boolean).join(" ");
@@ -2600,8 +2610,8 @@ mockIPC(async (cmd, args) => {
       if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
-      const people = (args as { people?: string[] }).people;
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), joined: [] };
+      const { people, back } = args as { people?: string[]; back?: { joined?: string[] } };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), ...(back ? back : { joined: [] }) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }
@@ -2647,6 +2657,7 @@ mockIPC(async (cmd, args) => {
       const id = (args as { channel: string }).channel;
       const c = saved.channels.find((x) => x.id === id);
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
+      if ((rooms.get(a.id) as { held?: { channel?: string }[] } | undefined)?.held?.some((x) => x.channel === id)) throw { kind: "invalid", message: `A message sent in ${c.name} is waiting in your Inbox, so it stays for now.` };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
       return { ...channelsView(a.id), removed: c };
@@ -4341,13 +4352,13 @@ mockIPC(async (cmd, args) => {
       return JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]").map(({ scene: _, ...item }: { scene: string }) => item);
     case "sketch_history_keep": {
       const key = `yoke-mock-sketches-${a.id}`;
-      const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
+      const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string; channel?: string };
       const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
       // As the core does, an attached or a removed entry isn't written over: Undo still needs a removed one.
       const gone = JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]") as { id: string }[];
       const fixed = list.some((e) => e.id === keep.id && e.kind === "attached") || gone.some((e) => e.id === keep.id);
       const id = keep.id && !fixed ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
-      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
+      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now(), ...(keep.channel ? { channel: keep.channel } : {}) };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
     }
@@ -4476,6 +4487,10 @@ mockIPC(async (cmd, args) => {
       linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
       return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
     }
+    case "product_link_email":
+      linksOf(String(a.id)).push({ id: crypto.randomUUID().replace(/-/g, ""), used: null, name: String(a.email) });
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`mail to ${a.email} about ${a.name}`);
+      return null;
     case "product_link_remove":
       productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
       return null;

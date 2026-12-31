@@ -68,6 +68,19 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("puts the keyboard in the thread of a message asked for that way, once", async () => {
+    await start();
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+    box().focus();
+    app.render();
+    await flush();
+    expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
@@ -86,6 +99,46 @@ describe("the thread panel", () => {
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
     expect(marked()).toEqual([]);
     expect(title().hasAttribute("data-host-only")).toBe(false);
+  });
+
+  it("pins a thread's first message, listed below Threads until unpinned, deleted or its channel is unread", async () => {
+    const saved = new Map<string, string>();
+    const usual = globalThis.localStorage;
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    onTestFinished(() => void vi.stubGlobal("localStorage", usual));
+    let read = (_: unknown) => {};
+    call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? new Promise((done) => { read = done; }) : null)) as never);
+    saved.set("yoke.threads-pinned.p", '["b2"]');
+    const { chat, draw, to, openThread } = await start();
+    const bug = [sent("b2", 6, "Fix the footer"), { type: "posted", id: "f", at: 7, file: "f.md", text: "Ship **it**?" }];
+    chat.threads.set("p", [...events, ...bug] as never);
+    draw();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".pin-list .pin-row")];
+    const words = () => rows().map((r) => r.title);
+    expect(words(), "channels not read yet").toEqual([]);
+    read({ channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }], placed: { b2: "bugs" } });
+    await flush();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    await to("f");
+    const pin = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-pin")!;
+    expect([pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed")]).toEqual(["Pin message", "false"]);
+    pin().click();
+    expect(words()).toEqual(["Ship it?\n#General", "Fix the footer\n#Bugs"]);
+    expect([pin().getAttribute("aria-pressed"), rows()[0].getAttribute("aria-current")]).toEqual(["true", "true"]);
+    pin().click();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    rows()[0].click();
+    expect(openThread("p")).toMatchObject({ root: "b2" });
+    expect(document.querySelector(".thread-panel .side-panel-kicker")!.textContent).toBe("Bugs");
+    document.querySelector<HTMLElement>(".thread-panel .side-panel-close")!.click();
+    expect(document.activeElement, "with no reply, it has no line to go back to").toBe(rows()[0]);
+    const named = { ...answer("b2", 8, "Done.\n\n<!-- yoke:thread-name Footer links -->"), file: "b2.md" };
+    chat.threads.set("p", [...events, ...bug, named] as never);
+    draw();
+    expect(words(), "a thread's name, though its channel isn't the one on screen").toEqual(["Footer links\n#Bugs"]);
+    chat.threads.set("p", [...events, ...bug, { type: "cancelled", id: "b2", at: 8, deleted: true }] as never);
+    draw();
+    expect(document.querySelector(".pin-list")).toBeNull();
   });
 
   it("marks a row of the threads list that shows what only the host sees", async () => {
@@ -219,6 +272,13 @@ describe("the thread panel", () => {
     expect(sends()).toHaveLength(1);
     expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|f" });
     expect((sends()[0] as { cook?: string }).cook ?? null).toBeNull();
+  });
+
+  it("answers the newest answer that shows, not one that only marks its message as room conversation", async () => {
+    const { chat } = await start();
+    const { threadReply } = await import("./chatView");
+    chat.threads.set("p", [...events, sent("c", 7, "Lunch?", { cook: "birch", label: "birch", context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." }) }), answer("c", 8, "<!-- yoke:room-conversation -->")] as never);
+    expect(threadReply(p as never, "a")!.id).toBe("b");
   });
 
   it("never makes a post the target in a channel the Concierge isn't in", async () => {
@@ -590,6 +650,32 @@ describe("the thread panel", () => {
     draw();
     expect(inPanel()).toHaveLength(5);
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
+  });
+
+  it("keeps the keyboard on a pasted text's button in the copy it was pressed in, the thread's or the channel's", async () => {
+    const { chat, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    const thread = [sent("a", 1, "Sort these\n\n```pasted\nRow 1\nRow 2\n```"), answer("a", 2, "Sorted.")];
+    chat.threads.set("p", thread as never);
+    await to("a");
+    for (const [n, place] of [".thread-panel", ".thread"].entries()) {
+      const inPlace = (button: string) => document.querySelector<HTMLButtonElement>(`${place} [data-msg="a"] ${button}`);
+      // A reaction to the message has it made again.
+      const react = (on: boolean) => {
+        chat.threads.set("p", [...chat.threads.get("p")!, { type: "reaction", id: `r${n}${on}`, at: 10 + n, target: "message|a", emoji: "👍", on }] as never);
+        keepingFocus(() => app.render());
+      };
+      inPlace(".paste-open")!.click();
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+      const fold = inPlace(".paste-fold");
+      expect(document.activeElement, place).toBe(fold);
+      react(true);
+      expect(fold!.isConnected, place).toBe(false);
+      expect(document.activeElement, place).toBe(inPlace(".paste-fold"));
+      inPlace(".paste-fold")!.click();
+      react(false);
+      expect(document.activeElement, place).toBe(inPlace(".paste-open"));
+    }
   });
 
   it("holds its own words, apart from the channel's and another thread's", async () => {
@@ -1004,6 +1090,43 @@ describe("the thread panel", () => {
     }
   });
 
+  it.each(["host", "guest"])("quotes a researcher's findings, and names the Concierge who gets the reply, for the %s", async (role) => {
+    const s = app.state as Record<string, unknown>;
+    app.state.status.set("p", { kitchen_id: "k", agents: [["sous", "sous"], ["vale", "eng"], ["researcher-1", "researcher"]].map(([name, r]) => ({ name, role: r, state: "idle", active: null })) });
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
+    try {
+      s.role = role;
+      if (role === "guest") s.joined = [{ room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" } }];
+      const { chat, draw, to } = await start();
+      const now = Date.now();
+      const viewer = role === "guest" ? { id: "sam", name: "Sam", role: "guest" } : { name: "", role: "host" };
+      chat.threads.set("p", [
+        sent("a", 1, "Which logo?"), { ...answer("a", 2, "The blue one tested best."), file: "f1.md", is_final: false, from: "researcher-1" }, answer("a", 3, "Blue."),
+        // Another agent's question to the viewer is newer: the reply still doesn't go there.
+        sent("v", now - 2, "@vale build it", { cook: "vale", label: "vale", author: viewer }), answer("v", now - 1, "Which branch?"),
+      ] as never);
+      await to("a");
+      document.querySelector<HTMLButtonElement>(".thread-panel [data-msg='a#0'] .message-reply")!.click();
+      draw();
+      await flush();
+      expect(document.querySelector(".thread-panel .reply-quote")?.textContent).toContain("The blue one tested best.");
+      expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
+      write("How many people?");
+      expect(document.querySelector<HTMLElement>(".composer-to")!.textContent).toBe("Goes to AD");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      const went = await vi.waitFor(() => {
+        expect(sends()).toHaveLength(1);
+        return sends()[0] as { cook?: string; context?: string };
+      });
+      expect(went.cook).toBeUndefined();
+      expect(decodeReply(went.context)).toMatchObject({ id: "a", source: "reply|a|f1.md", from: "researcher-1" });
+    } finally {
+      s.role = "host";
+      delete s.joined;
+      app.state.status.clear();
+    }
+  });
+
   it("names nobody for an invited person's reply that would be refused: its agent has left, in a channel without the Concierge", async () => {
     const s = app.state as Record<string, unknown>;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] });
@@ -1345,6 +1468,38 @@ describe("the thread panel", () => {
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
+  it.each(["host", "guest"])("sets apart a thread with an unread mention of the %s, until they read it there or in its channel", async (role) => {
+    const me = { role, name: "Sam", ...(role === "guest" ? { id: "g1" } : {}) };
+    const bo = { author: { role: "guest", id: "m1", name: "Bo" } };
+    Object.assign(app.state, { role, joined: role === "host" ? [] : [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+    try {
+      const { chat } = await start();
+      const { threadsView } = await import("./chatView");
+      const { listThreads, markThreadRead, pickThreads, threadUnread } = await import("../threadOpen");
+      pickThreads({ all: true });
+      threadUnread("p", "a", 0);
+      const now = Date.now() + 60_000;
+      const thread = (id: string, text: string, by: object, reply = "Done.") => [sent(id, now, text, by), answer(id, now + 1, reply)];
+      const all = [...thread("person", "@all-people look", bo), ...thread("agent", "Is it up?", { author: me }, "@all it is."), ...thread("mine", "@all-people late", { author: me }),
+        ...thread("others", "@all-agents stop, @Boris", bo), ...thread("gone", "@all-people oops", { ...bo, group_id: "g" })];
+      chat.threads.set("p", [...all, { type: "cancelled", id: "gone", at: now + 2, deleted: true }] as never);
+      listThreads("p");
+      const tinted = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item.names-you")].map((r) => [r.dataset.thread, r.querySelector(".threads-new")!.textContent]);
+      expect(tinted().sort()).toEqual([["agent", "New mention"], ["person", "New mention"]]);
+      markThreadRead("p", "agent", now + 1);
+      expect(tinted()).toEqual([["person", "New mention"]]);
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: (key: string) => (key === "yoke.mentionsOpened" ? '{"p":["person"]}' : null) });
+      expect(tinted(), "read in its channel").toEqual([]);
+      expect(threadsView(p as never).querySelector('[data-thread="person"] .threads-new')!.textContent).toBe("New");
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: () => null });
+      chat.threads.set("p", [...chat.threads.get("p")!, { ...answer("agent", now + 9, "@all again."), file: "2.md" }] as never);
+      expect(tinted().map(([id]) => id).sort(), "a later mention").toEqual(["agent", "person"]);
+    } finally {
+      vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
       Object.assign(app.state, { role: "host", joined: [] });
     }
   });

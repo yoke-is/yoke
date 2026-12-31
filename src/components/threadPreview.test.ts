@@ -300,6 +300,23 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
   });
 
+  it("has no line for an answer that only marks its message as room conversation, and never shows one", async () => {
+    const room = (id: string, at: number) => answer(id, at, "<!-- yoke:room-conversation -->");
+    const t = await start([sent("r", 1, "See you at three"), room("r", later)]);
+    expect(bar("r")).toBeNull();
+    expect(document.querySelectorAll(".reply-body")).toHaveLength(0);
+    // The same answer beside a person's reply.
+    t.chat.threads.set("p", [...base.slice(0, 3), room("b", later)] as never);
+    t.markThreadRead("p", "a", 3);
+    t.draw();
+    expect(bar().textContent).toContain("2 replies");
+    expect(bar().classList.contains("unread")).toBe(false);
+    await rest();
+    expect(rows().map(([, text]) => text)).toEqual(["This one.\n\n[Image: Logo]", "Nice"]);
+    bar().click();
+    expect([...document.querySelectorAll(".thread-panel .msg.spoken .reply-body")].map((b) => b.textContent!.trim())).toEqual(["This one.Logo"]);
+  });
+
   it("shows progress only while there is no answer, and says so", async () => {
     await start([...base, answer("a", 1.5, "Checking.", { is_final: false })]);
     await rest();
