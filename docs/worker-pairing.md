@@ -52,7 +52,7 @@ Nothing leaves the person's Macs. The password stays between the window and the 
 ## Stop and global rules
 
 - Both steps refuse while everything is stopped (global Stop).
-- Both are host-only commands (`HOST_ONLY`), since a guest has no SSH bridge.
+- Both are Owner-only commands (`HOST_ONLY`), since a guest has no SSH bridge.
 - Neither starts or nudges an agent.
 
 ## Not in this change

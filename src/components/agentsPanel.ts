@@ -263,6 +263,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
+    // What an invited person is told in place of `not_running`.
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
     const restart = restartOf(st);
     return !restart || restart.state === "version" ? "unread" : restart.state;
@@ -282,7 +284,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }),
     ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
+  // An invited person can't start the owner's agents, so those being off isn't theirs to see to.
+  const needs = [isGuestIn(p.id) && own === "off" ? null : own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();

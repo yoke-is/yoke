@@ -45,6 +45,7 @@ const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("./platform", () => platform);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 import { oneKeyChoice, setOneKey } from "./oneKey";
+import { bindPushToTalk } from "./voice/pushToTalk";
 
 let dispose = () => {};
 let now = 0;
@@ -530,10 +531,8 @@ it("doesn't move the screen behind an open dialog or menu with ⌘←", () => {
   expect(nav.goBack).not.toHaveBeenCalled();
 });
 
-it("⌘F goes to Settings' search only while Settings is open and nothing is over it", () => {
+it("⌘F goes to Settings' search while Settings is open, from a text box too, and not under a dialog", () => {
   dispose = installShortcuts();
-  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
   app.state.mode = { kind: "settings" };
   const d = document.createElement("dialog");
   d.setAttribute("open", "");
@@ -543,8 +542,78 @@ it("⌘F goes to Settings' search only while Settings is open and nothing is ove
   d.remove();
   now += 1_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
-  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(press("KeyF", { metaKey: true }, put("<input>")).defaultPrevented).toBe(true);
   expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("⌘F opens Find outside Settings, with the one-key letters off too", () => {
+  dispose = installShortcuts();
+  setOneKey(false);
+  try {
+    for (const mode of ["view", "inbox", "add"]) {
+      app.state.mode = { kind: mode };
+      now += 1_000;
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      expect(press("KeyF", { metaKey: true }, put("<button>Build</button>")).defaultPrevented).toBe(true);
+    }
+  } finally {
+    setOneKey(true);
+  }
+  expect(palette.openCommandPalette).toHaveBeenCalledTimes(3);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+});
+
+it.each(["<input>", "<textarea></textarea>", '<div contenteditable="true"></div>', '<div class="xterm"></div>', '<section role="dialog" aria-modal="true"></section>'])("⌘F opens nothing outside Settings at %s", (html) => {
+  dispose = installShortcuts();
+  expect(press("KeyF", { metaKey: true }, put(html)).defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("⌘F is left to a sketch only while the keyboard is in it", () => {
+  dispose = installShortcuts();
+  const sketch = put('<div class="canvas-host"><button>Pencil</button></div>');
+  expect(press("KeyF", { metaKey: true }, sketch.querySelector("button")!).defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+  // An open search in the sketch hears every key on the window.
+  const itsSearch = vi.fn();
+  window.addEventListener("keydown", itsSearch, true);
+  expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(true);
+  // Nor in a text box, Find's own included, once or held.
+  const box = document.body.appendChild(document.createElement("input"));
+  expect(press("KeyF", { metaKey: true }, box).defaultPrevented).toBe(false);
+  press("KeyF", { metaKey: true, repeat: true }, box);
+  expect(itsSearch).not.toHaveBeenCalled();
+  press("KeyF", { metaKey: true }, sketch);
+  expect(itsSearch).toHaveBeenCalledOnce();
+  window.removeEventListener("keydown", itsSearch, true);
+  expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["⌘F in the chat", "KeyF", "<button>Build</button>"],
+  ["⌘K in the message box", "KeyK", "<textarea></textarea>"],
+  ["⌘K in Find, which closes it", "KeyK", '<section role="dialog" aria-modal="true"><input></section>'],
+  ["⌘F in the message box", "KeyF", "<textarea></textarea>"],
+  ["⌘F in the message box beside a sketch", "KeyF", '<textarea></textarea><div class="canvas-host"></div>'],
+])("%s, with ⌘ held to talk, sends nothing when ⌘ is let go", (_, code, html) => {
+  localStorage.setItem("yoke.voice.talkKey", "MetaLeft");
+  dispose = installShortcuts();
+  const talk = { onHoldStart: vi.fn(), onHoldEnd: vi.fn(), onAbandon: vi.fn() };
+  const unbind = bindPushToTalk(window, talk);
+  const at = put(html);
+  // Find and other dialogs hear ⌘K on the document and stop it there.
+  const dialog = (e: Event) => (e as KeyboardEvent).code === "KeyK" && e.stopImmediatePropagation();
+  document.addEventListener("keydown", dialog, true);
+  press("MetaLeft", { metaKey: true }, at);
+  expect(talk.onHoldStart).toHaveBeenCalledOnce();
+  press(code, { metaKey: true }, at);
+  at.dispatchEvent(new KeyboardEvent("keyup", { code: "MetaLeft", key: "Meta", bubbles: true }));
+  document.removeEventListener("keydown", dialog, true);
+  unbind();
+  localStorage.removeItem("yoke.voice.talkKey");
+  expect(talk.onAbandon).toHaveBeenCalledOnce();
+  expect(talk.onHoldEnd).not.toHaveBeenCalled();
 });
 
 const put = (html: string) => {

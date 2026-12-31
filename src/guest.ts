@@ -796,7 +796,7 @@ async function refreshGuest(room: string) {
   }
   const began = Date.now();
   const read = ++reads;
-  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
+  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus | UiError>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);

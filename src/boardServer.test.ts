@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { boardFilters, boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
 import type { TaskLease } from "./serverProjectLogic";
+import { ProjectApi, ServerProject } from "./web/project";
 afterEach(() => stopBoard());
 
 /** The Board of a project on the server, with its first task open. */
@@ -205,4 +206,31 @@ it("keeps server task lease controls working after adding from the filter row", 
   await vi.waitFor(() => expect(f.button()?.textContent).toBe("Stop"));
   f.button()!.click();
   await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith("server_stop_task", { id: room.id, bead: beads[0].id }));
+});
+
+// Over a stand-in server that, as the real one, refuses a change made from an older copy.
+it.each([["in_progress", "in_progress"], ["backlog", "open"], ["done", "closed"]])("the web app takes needs-you off a card moved from Blocked to %s, and Undo of Done puts it back", async (to, status) => {
+  const task = { ...beads[0], assignee: "Vera", labels: ["garden", "needs-you"], seq: 2 };
+  const fetch = async (_url: string, init: RequestInit) => {
+    const { if_seq = task.seq, id: _, ...change } = JSON.parse(String(init.body ?? "{}"));
+    if (if_seq !== task.seq) return Response.json({ error: "changed" }, { status: 409 });
+    if (init.method === "PATCH") Object.assign(task, change, { seq: task.seq + 1 });
+    return Response.json({ seq: task.seq, task, tasks: [{ ...task }], channels: [], members: [], requests: [], leases: [] });
+  };
+  const env = { token: async () => "t", fetch, socket: () => ({ close: () => {} }), now: () => 0, changed: () => {} } as never;
+  const p = new ServerProject(new ProjectApi(env, "https://yoke.is"), { id: "user_v", name: "Vera" }, { project: "p1", name: "Garden", role: "owner", admitted: true, host: "Vera" }, env);
+  await p.open();
+  // Someone else's label, whose event hasn't come yet.
+  Object.assign(task, { labels: [...task.labels, "roses"], seq: 3 });
+  const el = document.body.appendChild(boardView(room, (async (cmd: string, a: { bead: string; write: never }) => cmd === "bead_write" ? p.change(a.bead, a.write) : p.beads()) as never, true, async () => true, undefined, { mentions: () => [], show: () => {}, server: () => ({ write: true, people: [] }) } as never));
+  await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] .card')).not.toBeNull());
+  const ptr = (type: string, x: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x });
+  el.querySelector(".card")!.dispatchEvent(ptr("pointerdown", 0));
+  for (const type of ["pointermove", "pointerup"]) el.querySelector(`[data-column="${to}"]`)!.dispatchEvent(ptr(type, 40));
+  await vi.waitFor(() => expect(el.querySelector(`[data-column="${to}"] .card`)).not.toBeNull());
+  expect(task).toMatchObject({ status, labels: ["garden", "roses"] });
+  if (to === "done") el.querySelector<HTMLElement>(".board-toast button")!.click();
+  if (to === "done") await vi.waitFor(() => expect(task.labels).toEqual(["garden", "roses", "needs-you"]));
+  p.stop();
+  el.remove();
 });
