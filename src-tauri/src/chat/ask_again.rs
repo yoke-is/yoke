@@ -632,6 +632,8 @@ impl Threads {
                         .iter()
                         .map(|t| (t.clone(), words_went(events, message, at))),
                 );
+                // The words may have gone again since the reminder.
+                tickets.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
             }
             if self.at_work(bridge, thread, &project, events, message, &tickets, now) != Some(false)
             {
@@ -948,28 +950,35 @@ fn latest_reminder(
     Some((route.map_or(ticket, |route| route.ticket), at))
 }
 
-/// When `message`'s words went with the ticket they have now, written at `sent`: one saved while its
-/// swarm was down goes long after that.
+/// When `message`, written at `sent`, was handed over with the ticket its words have now, or, when
+/// its latest send is unconfirmed, may have been. One saved while its swarm was down goes long after
+/// it was written.
 fn words_went(events: &[Event], message: &str, sent: u64) -> u64 {
     let now_with = ticket_of(events, message);
-    // The first line that names it: a later try that failed names it again.
-    (events.iter())
-        .find_map(|e| match e {
-            Event::AskedAgain {
-                id,
-                at,
-                resent: true,
-                ticket,
-                ..
-            }
-            | Event::Delivery { id, at, ticket, .. }
-                if id == message && ticket.is_some() && ticket.as_deref() == now_with =>
-            {
-                Some(*at)
-            }
-            _ => None,
-        })
-        .unwrap_or(sent)
+    let handed = |e: &Event| match e {
+        Event::Sent { id, at, ticket, .. }
+        | Event::AskedAgain {
+            id,
+            at,
+            resent: true,
+            ticket,
+            ..
+        } if id == message && ticket.is_some() && ticket.as_deref() == now_with => Some(*at),
+        Event::Delivery {
+            id,
+            at,
+            state: Delivered::Queued | Delivered::Unconfirmed,
+            ticket,
+            ..
+        } if id == message && ticket.as_deref() == now_with => Some(*at),
+        _ => None,
+    };
+    // The first line that says so: a later try that failed names the ticket again. An `AskedAgain`
+    // has the time its pass began, and the delivery written beside it when it went.
+    let Some(first) = events.iter().position(|e| handed(e).is_some()) else {
+        return sent;
+    };
+    (events[first..].iter().take(2).filter_map(handed).max()).unwrap_or(sent)
 }
 
 /// When the agent last wrote on `message`, or 0.
@@ -2380,6 +2389,111 @@ mod tests {
         reply(&s, "m2", 101, true);
         assert_eq!(went(&s, [130]), vec![130]);
         assert!(at_work(&s, 130).is_empty());
+    }
+
+    fn written(s: &Swarm, id: &str, second: u64, ticket: Option<&str>) {
+        s.add(Event::Sent {
+            id: id.into(),
+            at: s.sent + second * 1000,
+            text: "And the logo".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: ticket.map(str::to_owned),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+
+    fn came(s: &Swarm, id: &str, second: u64, state: Delivered, ticket: Option<&str>) {
+        s.add(Event::Delivery {
+            id: id.into(),
+            at: s.sent + second * 1000,
+            attempt: 1,
+            state,
+            ticket: ticket.map(str::to_owned),
+            lead: None,
+        });
+    }
+
+    /// The words of `id` went again as `ticket`, in a pass that began at `second`.
+    fn again(s: &Swarm, id: &str, second: u64, ticket: &str) {
+        s.add(Event::AskedAgain {
+            id: id.into(),
+            at: s.sent + second * 1000,
+            resent: true,
+            ticket: Some(ticket.into()),
+            retry: None,
+            author: Author::default(),
+        });
+    }
+
+    /// The lead is busy, having taken up every ticket here.
+    fn busy_with_all(s: &Swarm) {
+        let taken = ["t0", "t1", "t2", "t9"].map(|t| (t, "sous", "completed"));
+        s.says(&[("sous", busy())], &taken);
+    }
+
+    #[test]
+    fn a_failed_resend_of_a_message_with_no_delivery_line_isnt_when_it_was_handed_over() {
+        // Its ticket is only on its own line, or on that of an earlier ask, as older threads have it.
+        for asked_before in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            if asked_before {
+                again(&s, "m1", 5, "t1");
+            }
+            written(&s, "m2", 10, Some("t9"));
+            reply(&s, "m2", 40, true);
+            came(&s, "m1", 45, Delivered::Sending, None);
+            let ticket = if asked_before { "t1" } else { "t0" };
+            came(&s, "m1", 50, Delivered::Queued, Some(ticket));
+            busy_with_all(&s);
+            assert_eq!(went(&s, [60]), vec![60], "{asked_before}");
+        }
+    }
+
+    #[test]
+    fn a_lead_on_words_that_went_again_after_a_reminder_is_at_work_on_them() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        let done = [("t0", "sous", "completed"), ("t1", "sous", "completed")];
+        s.says(&[("sous", idle())], &done);
+        // Done with the reminder's turn too by the second look.
+        assert_eq!(went(&s, [10, 40]), vec![10, 40]);
+        again(&s, "m1", 50, "t2");
+        came(&s, "m1", 50, Delivered::Queued, Some("t2"));
+        busy_with_all(&s);
+        assert_eq!(went(&s, [80]), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 80), ["m1"]);
+    }
+
+    #[test]
+    fn a_lead_that_answered_the_later_of_two_sent_again_in_one_pass_is_done_with_the_first() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        written(&s, "m2", 0, Some("t9"));
+        for (id, ticket, second) in [("m1", "t1", 101), ("m2", "t2", 102)] {
+            again(&s, id, 100, ticket);
+            came(&s, id, second, Delivered::Queued, Some(ticket));
+        }
+        reply(&s, "m2", 110, true);
+        busy_with_all(&s);
+        assert_eq!(went(&s, [130]), vec![130]);
+    }
+
+    #[test]
+    fn an_answer_to_a_message_whose_delivery_was_unconfirmed_counts_from_when_it_may_have_gone() {
+        let s = Swarm::on(LOCAL);
+        written(&s, "m2", 0, None);
+        written(&s, "m1", 10, Some("t0"));
+        came(&s, "m2", 20, Delivered::Sending, None);
+        came(&s, "m2", 21, Delivered::Unconfirmed, None);
+        reply(&s, "m2", 30, true);
+        busy_with_all(&s);
+        assert_eq!(went(&s, [60]), vec![60]);
     }
 
     #[test]

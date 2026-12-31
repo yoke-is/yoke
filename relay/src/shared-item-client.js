@@ -651,11 +651,20 @@ function showProject(project) {
   banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;

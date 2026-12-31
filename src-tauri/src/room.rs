@@ -13270,10 +13270,10 @@ pub(crate) mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": [turn],
             })
         };
-        let cache = serde_json::json!({"turn_ids": ["sent-s1", "sent-s2"], "moments": [
-            find("deleted", "sent-s1"),
-            find("standing", "sent-s2"),
-        ]});
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("s2");
+        let mut finds = vec![find("deleted", "sent-s1"), find("standing", "sent-s2")];
+        finds.extend(edit_turns.iter().map(|t| find(t, t)));
+        let cache = serde_json::json!({"turn_ids": [], "moments": finds});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
         let threads = crate::chat::Threads::new(dir.path());
@@ -13287,15 +13287,18 @@ pub(crate) mod tests {
                 "to": project, "label": "AD"}),
             );
         }
+        threads.add_from_server(&project, &edits).unwrap();
         let mut got = || {
             let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
                 panic!("an admitted Owner gets the host's Memory");
             };
             moments.into_iter().map(|m| m.id).collect::<Vec<_>>()
         };
-        assert_eq!(got(), ["deleted", "standing"]);
+        assert_eq!(got().len(), 12, "nothing is deleted yet");
         add(serde_json::json!({"type": "cancelled", "id": "s1", "at": 2, "deleted": true}));
-        assert_eq!(got(), ["standing"]);
+        threads.add_from_server(&project, &edit_deletes).unwrap();
+        let edits_left = ["reply-s2-b.md", "posted-b", "reply-s2-b2.md", "posted-b2"];
+        assert_eq!(got(), [&["standing"][..], &edits_left].concat());
 
         // Without knowing which messages were deleted, no finds go.
         let thread = dir.path().join("threads").join(format!("{project}.jsonl"));
@@ -17687,6 +17690,8 @@ pub(crate) mod tests {
         let (again, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(!made);
         assert_eq!(again.url, first.url);
+        // The window tells one handed out again from a new one by this.
+        assert_eq!(again.joined, None);
         let (owner, _) = h.link(RoomRole::Owner, &relay).unwrap();
         assert_ne!(owner.url, first.url);
         assert_eq!(*relay.made.borrow(), 2);
