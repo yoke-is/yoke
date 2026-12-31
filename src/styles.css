@@ -2018,6 +2018,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .person-page .ship-stats > p { margin: 0 0 6px; }
 .person-page .ship-stats > ul > li { border-top: 0; padding: 0; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
+.directory .dir-checked-in { font-size: 12px; font-weight: 400; color: var(--muted); }
+.directory .dir-checked-in.recent { color: var(--ink); }
 .directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .directory .dir-roles strong { color: var(--ink); font-weight: 600; }
 .directory .dir-agents { list-style: none; margin: 0; padding: 0; }

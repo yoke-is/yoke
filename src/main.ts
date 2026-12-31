@@ -56,6 +56,7 @@ import { channelSettingsPanel, dropChannelSettings } from "./components/channels
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
+import { startCheckIns } from "./checkIns";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
@@ -440,6 +441,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startCheckIns();
   startDmPolling();
   provideTicket(roomForTicket);
   provideSelectionTicket(roomForTicket);

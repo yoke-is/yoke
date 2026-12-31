@@ -19,10 +19,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod check_ins;
 mod hires;
 mod key_change;
 mod owner_asks;
 
+pub use check_ins::Ages as CheckInAges;
 pub use hires::{AddedHire, HireStart};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
@@ -1981,6 +1983,10 @@ pub struct HostRoom {
     /// The folder of the Memory the host's app answers an Owner's ask from: the signed-in
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
+    check_ins: check_ins::CheckIns,
+    /// Answers about check-ins that changed nothing the host's window shows: `pictures_read` sends
+    /// them, as what `on_frame` returns has the window read the room again.
+    quiet: Vec<Frame>,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// What each may still spend on joining and leaving channels.
@@ -2243,6 +2249,8 @@ impl HostRoom {
             library_unicast: false,
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
+            check_ins: check_ins::CheckIns::default(),
+            quiet: Vec::new(),
             library_budget: std::collections::HashMap::new(),
             channel_budget: std::collections::HashMap::new(),
             pictures: Vec::new(),
@@ -2367,6 +2375,7 @@ impl HostRoom {
     /// relay's member list is read again.
     pub(crate) fn lost_track(&mut self) {
         self.unlisted = None;
+        self.check_ins.forget_people();
         // A closed room's path may be another room's by now.
         if !self.closed {
             owners(|o| o.remove(&self.path));
@@ -4473,9 +4482,25 @@ impl HostRoom {
         let Some(message) = self.library_in.take(member, p, std::time::Instant::now()) else {
             return Vec::new();
         };
+        let mut quiet = false;
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
+            // Neither needs the Library, so they don't wait on whether it can be read.
+            match ask {
+                lr::Ask::CheckIn {} => {
+                    quiet = true;
+                    return self.check_in(member).map(Some);
+                }
+                lr::Ask::CheckIns {} => {
+                    // Checking the asker's role reads the relay's list, which can change who is in.
+                    let before = self.room.members.clone();
+                    let answer = self.check_ins_for(member, members);
+                    quiet = self.room.members == before;
+                    return answer.map(Some);
+                }
+                _ => {}
+            }
             let lr::Ask::Pictures { have } = ask else {
                 return self.library_answer(member, ask, payload, members).map(Some);
             };
@@ -4494,7 +4519,12 @@ impl HostRoom {
             Ok(Some(answer)) => answer,
             Err(error) => (Reply::Refused { error }, Vec::new()),
         };
-        self.seal_library(member, &req, addressed, answer)
+        let frames = self.seal_library(member, &req, addressed, answer);
+        if quiet {
+            self.quiet.extend(frames);
+            return Vec::new();
+        }
+        frames
     }
 
     /// The frames that carry `reply` and its bytes to `member` alone.
@@ -4568,11 +4598,11 @@ impl HostRoom {
     }
 
     /// The answers to Owners' asks for the agents' pictures that have been read by now. Whoever
-    /// stopped being an Owner meanwhile, or may have, gets none.
+    /// stopped being an Owner meanwhile, or may have, gets none. The `quiet` answers go with them.
     pub fn pictures_read(&mut self) -> Vec<Frame> {
         use crate::library_room::{Reply, OWNERS_PICTURES, PICTURES_UNREADY};
         use std::sync::mpsc::TryRecvError;
-        let mut frames = Vec::new();
+        let mut frames = std::mem::take(&mut self.quiet);
         for ask in std::mem::take(&mut self.pictures) {
             let read = match ask.read.try_recv() {
                 Ok(read) => read,
@@ -4606,6 +4636,45 @@ impl HostRoom {
             frames.extend(self.seal_library(member, &ask.req, ask.addressed, answer));
         }
         frames
+    }
+
+    /// The host has the project in front of them now.
+    pub fn host_checked_in(&mut self, now: u64) {
+        self.check_ins.host(now);
+    }
+
+    /// `member`, who is let in, has the project in front of them now.
+    fn check_in(&mut self, member: &str) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        self.spend_library(member, crate::library_room::LIST_COST)?;
+        self.check_ins.member(member, crate::chat::now_ms());
+        Ok((crate::library_room::Reply::CheckedIn {}, Vec::new()))
+    }
+
+    /// Who checked in, for `member` if they are still an Owner.
+    fn check_ins_for(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room as lr;
+        self.spend_library(member, lr::LIST_COST)?;
+        self.confirm_role(
+            member,
+            members,
+            |r| r == RoomRole::Owner,
+            lr::OWNERS_CHECK_INS,
+        )?;
+        let ages = self.check_in_ages(crate::chat::now_ms());
+        Ok((lr::Reply::CheckIns { ages }, Vec::new()))
+    }
+
+    /// How long ago the host and each person let in checked in.
+    pub fn check_in_ages(&mut self, now: u64) -> CheckInAges {
+        let here: BTreeSet<String> = (self.room.members.iter())
+            .filter(|m| self.let_in(&m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        self.check_ins.ages(now, |id| here.contains(id))
     }
 
     /// Charges `member` for what answering their ask costs the host.
@@ -4673,6 +4742,10 @@ impl HostRoom {
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } | Ask::Channel { .. } => 0,
             Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
+            // `on_library` answers these.
+            Ask::CheckIn {} | Ask::CheckIns {} => {
+                return Err(crate::library_room::OTHER_REPLY.into())
+            }
         };
         self.spend_library(member, cost)?;
         // After the charge, so a refused ask still costs what checking it does.
@@ -4701,6 +4774,7 @@ impl HostRoom {
         match ask {
             // `read_pictures` takes these, as reading them can be slow.
             Ask::Pictures { .. } => Err(crate::library_room::PICTURES_UNREADY.into()),
+            Ask::CheckIn {} | Ask::CheckIns {} => Err(crate::library_room::OTHER_REPLY.into()),
             Ask::Memory {} => {
                 self.confirm_role(
                     member,
@@ -5597,6 +5671,7 @@ impl HostRoom {
     /// The relay says someone the host removed redeemed an invite since: they show again, and
     /// wait for the host's own Admit, unless a reusable link let them in (see `on_frame`).
     fn came_back(&mut self, id: &str) {
+        self.check_ins.forget(id);
         self.room.revoked.retain(|r| r != id);
         // A removal whose answer was lost left them admitted here: they wait like the rest.
         if let Some(m) = self.room.members.iter_mut().find(|m| m.id == id) {
@@ -7188,6 +7263,8 @@ impl HostRoom {
     /// still lists as let in stays. When it can't be read they stay too, their messages waiting
     /// until a list is read (`unchecked_leaves`).
     fn left(&mut self, id: &str, members: &dyn Members) {
+        // Even if they are found to be in after all: they went, so it is from before.
+        self.check_ins.forget(id);
         if self.member(id).is_some_and(|m| m.admitted) {
             // Also when they are back by now.
             self.owe_nothing(id);
@@ -7237,6 +7314,7 @@ impl HostRoom {
 
     /// Take `id` out of the members, with what they sent while they waited.
     fn drop_member(&mut self, id: &str) {
+        self.check_ins.forget(id);
         self.withdraw_held(id, None);
         // A returnee who stops waiting is still removed on the relay, and here.
         if self.room.returned.iter().any(|r| r == id) {
@@ -7295,6 +7373,7 @@ impl HostRoom {
         let recorded = said?;
         let by = owner.map_or_else(|| self.host_label(), |o| self.name_of(o));
         self.withdraw_held(member, Some(&by));
+        self.check_ins.forget(member);
         self.changes += 1;
         self.room.revoked.push(member.into());
         self.room.recorded.retain(|r| r != member);
@@ -13152,6 +13231,168 @@ pub(crate) mod tests {
         }
         let (header, _) = got.unwrap().unwrap();
         Some(serde_json::from_slice(&header).unwrap())
+    }
+
+    /// The host's one answer to `from`'s `ask`, which went to them alone; None with no answer.
+    fn answered(
+        h: &mut HostRoom,
+        relay: &FakeMembers,
+        from: &str,
+        ask: crate::library_room::Ask,
+    ) -> Option<crate::library_room::Reply> {
+        use crate::library_room::{open, Assembler, REPLY_KIND};
+        let ask = library_ask(h, from, &ask);
+        let mut frames = h.on_frame(ask, &FakeSous::default(), relay);
+        frames.extend(h.pictures_read());
+        assert!(frames.len() < 2);
+        let f = frames.pop()?;
+        assert_eq!((f.kind.as_str(), f.to.as_deref()), (REPLY_KIND, Some(from)));
+        let part = open(&h.key, Sender::Host, "r1", f.body.as_deref().unwrap()).unwrap();
+        let whole = Assembler::default().take("host", part, std::time::Instant::now());
+        Some(serde_json::from_slice(&whole.unwrap().unwrap().0).unwrap())
+    }
+
+    /// A room with Sam (m1), an Owner, and Kim (m2), a Viewer, both let in.
+    fn sam_and_kim(dir: &Path) -> (HostRoom, FakeMembers) {
+        let mut relay = sam();
+        relay.0[0].role = RoomRole::Owner;
+        relay.0.push(Member {
+            id: "m2".into(),
+            name: "Kim".into(),
+            admitted: true,
+            role: RoomRole::Viewer,
+            ..Default::default()
+        });
+        let mut h = host_room(dir);
+        for id in ["m1", "m2"] {
+            h.admit(id, &FakeSous::default(), &relay).1.unwrap();
+        }
+        (h, relay)
+    }
+
+    /// Who the host's app says has checked in.
+    fn checked_in(h: &mut HostRoom) -> Vec<String> {
+        h.check_in_ages(crate::chat::now_ms())
+            .people
+            .into_keys()
+            .collect()
+    }
+
+    #[test]
+    fn an_owner_sees_which_people_checked_in_and_nobody_else_may_ask() {
+        use crate::library_room::{Ask, Reply, OWNERS_CHECK_INS};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, relay) = sam_and_kim(d.path());
+        // Being let in and connected isn't checking in.
+        assert_eq!(
+            answered(&mut h, &relay, "m1", Ask::CheckIns {}),
+            Some(Reply::CheckIns {
+                ages: Default::default()
+            })
+        );
+        let said = answered(&mut h, &relay, "m2", Ask::CheckIn {});
+        assert_eq!(said, Some(Reply::CheckedIn {}));
+        let Some(Reply::CheckIns { ages }) = answered(&mut h, &relay, "m1", Ask::CheckIns {})
+        else {
+            panic!("no ages");
+        };
+        assert_eq!(ages.host, None);
+        assert_eq!(ages.people.keys().collect::<Vec<_>>(), ["m2"]);
+        assert!(ages.people["m2"] < 60);
+        h.host_checked_in(crate::chat::now_ms());
+        answered(&mut h, &relay, "m1", Ask::CheckIn {});
+        let ages = h.check_in_ages(crate::chat::now_ms());
+        assert!(ages.host.is_some());
+        assert_eq!(ages.people.len(), 2);
+
+        let refused = Some(Reply::Refused {
+            error: OWNERS_CHECK_INS.into(),
+        });
+        for role in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            h.room.members[1].role = role;
+            let mut listed = FakeMembers(relay.0.clone());
+            listed.0[1].role = role;
+            let got = answered(&mut h, &listed, "m2", Ask::CheckIns {});
+            assert_eq!(got, refused, "{role:?}");
+        }
+        // The host's record says Owner, but the relay says they are a Viewer now.
+        h.room.members[1].role = RoomRole::Owner;
+        assert_eq!(answered(&mut h, &relay, "m2", Ask::CheckIns {}), refused);
+    }
+
+    #[test]
+    fn someone_not_let_in_or_removed_neither_checks_in_nor_sees_who_did() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, relay) = sam_and_kim(d.path());
+        h.room.members[0].admitted = false;
+        for ask in [Ask::CheckIn {}, Ask::CheckIns {}] {
+            assert_eq!(answered(&mut h, &relay, "m1", ask), None);
+        }
+        h.room.members[0].admitted = true;
+        h.room.revoked.push("m1".into());
+        for ask in [Ask::CheckIn {}, Ask::CheckIns {}] {
+            assert_eq!(answered(&mut h, &relay, "m1", ask), None);
+        }
+        h.room.revoked.clear();
+        assert!(checked_in(&mut h).is_empty());
+    }
+
+    #[test]
+    fn a_check_in_is_forgotten_when_that_person_goes_and_all_are_when_the_connection_is_lost() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        type Change = fn(&mut HostRoom, &FakeMembers);
+        let one: [(&str, Change); 6] = [
+            ("removed", |h, relay| h.revoke("m2", relay).unwrap()),
+            ("left", |h, _| {
+                h.left("m2", &FakeMembers(vec![sam().0.remove(0)]))
+            }),
+            ("left, unconfirmed", |h, _| {
+                h.left("m2", &FakeMembers(Vec::new()))
+            }),
+            ("left and already back", |h, relay| h.left("m2", relay)),
+            ("left, confirmed by a later list", |h, relay| {
+                leave_unchecked(h, "m2");
+                h.take_in(vec![relay.0[0].clone()], true, true);
+            }),
+            ("back, waiting for Admit", |h, _| h.came_back("m2")),
+        ];
+        for (how, change) in one {
+            let (mut h, relay) = sam_and_kim(d.path());
+            for id in ["m1", "m2"] {
+                answered(&mut h, &relay, id, Ask::CheckIn {});
+            }
+            assert_eq!(checked_in(&mut h), ["m1", "m2"], "{how}");
+            change(&mut h, &relay);
+            assert_eq!(checked_in(&mut h), ["m1"], "{how}");
+            // Let in again, they haven't checked in again.
+            h.unchecked_leaves.clear();
+            h.room.revoked.clear();
+            if h.member("m2").is_none() {
+                h.room.members.push(relay.0[1].clone());
+            }
+            h.room.members[1].admitted = true;
+            assert_eq!(checked_in(&mut h), ["m1"], "{how}");
+        }
+        let hello = Frame {
+            kind: "hello".into(),
+            library_unicast: Some(true),
+            ..Frame::default()
+        };
+        let (mut h, relay) = sam_and_kim(d.path());
+        answered(&mut h, &relay, "m1", Ask::CheckIn {});
+        h.lost_track();
+        assert!(checked_in(&mut h).is_empty(), "disconnected");
+        answered(&mut h, &relay, "m1", Ask::CheckIn {});
+        h.on_frame(hello, &FakeSous::default(), &relay);
+        assert!(checked_in(&mut h).is_empty(), "reconnected");
+        // Nothing of it is on disk for a restart to read back.
+        answered(&mut h, &relay, "m1", Ask::CheckIn {});
+        drop(h);
+        let mut again = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(again.room.members.len(), 2);
+        assert!(checked_in(&mut again).is_empty(), "restarted");
     }
 
     /// What `frames` answer m1's ask for the agents' pictures with, or None with no answer.

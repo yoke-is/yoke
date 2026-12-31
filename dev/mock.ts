@@ -196,6 +196,7 @@
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
+//   checkins=none       the host's app can't say who checked in, as an older Yoke can't
 //   pictures            two agents of the first project have a latest picture; app saves another before
 //                       each later read. With mode=guest, only access=owner is sent them
 //   posted              the local Concierge posts unasked, as from its outbox
@@ -3590,6 +3591,12 @@ mockIPC(async (cmd, args) => {
       if (at >= 0) guestHires.splice(at, 1);
       return null;
     }
+    case "check_in":
+      return null;
+    case "check_ins":
+      // `?checkins=none`: an older Yoke hosts it, or nobody has checked in.
+      if (params.get("checkins") === "none") throw { kind: "room", message: "not a Library ask: unknown variant `check_ins`." };
+      return { host: 20, people: { m0: 150, user_ana: 1500 } };
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
