@@ -2,10 +2,13 @@
 //! log as `log_copy` cleans it). The app writes no log file, so stderr is teed into an in-memory ring at
 //! startup (and written to the log file, see `applog`). The user sees the exact diagnostics text before sending, and the frontend sends back that text.
 
+use crate::redact::terminal_codes;
+use crate::secrets::{marked, past_codes};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
+use std::ops::Range;
+use std::sync::{LazyLock, Mutex};
 
 const RING_LINES: usize = 400;
 /// The yoke.is API takes at most 64 KiB of diagnostics; stay under it.
@@ -139,70 +142,86 @@ impl LineSplitter {
     }
 }
 
-fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pattern).expect("static pattern"))
-}
+const R: &str = "«redacted»";
 
-/// Remove secrets by shape, and the home folder's user name. Order matters: the specific patterns run
-/// before the catch-all for long opaque tokens.
+/// Remove secrets by shape, and the home folder's user name. A line with a terminal's codes is read
+/// past them too, as `secrets` reads it.
 pub fn redact(input: &str, home: Option<&str>) -> String {
-    static AUTH: OnceLock<Regex> = OnceLock::new();
-    static BEARER: OnceLock<Regex> = OnceLock::new();
-    static JWT: OnceLock<Regex> = OnceLock::new();
-    static URL_PASS: OnceLock<Regex> = OnceLock::new();
-    static PREFIXED: OnceLock<Regex> = OnceLock::new();
-    static KEY_VALUE: OnceLock<Regex> = OnceLock::new();
-    static OPAQUE: OnceLock<Regex> = OnceLock::new();
-    const R: &str = "«redacted»";
     let mut s = input.to_string();
     if let Some(home) = home.filter(|h| h.len() > 1) {
         s = s.replace(home, "~");
     }
-    s = re(
-        &AUTH,
-        r"(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+",
-    )
-    .replace_all(&s, format!("$1: {R}"))
-    .into();
-    s = re(
-        &BEARER,
-        r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}",
-    )
-    .replace_all(&s, format!("$1 {R}"))
-    .into();
-    s = re(
-        &JWT,
-        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+",
-    )
-    .replace_all(&s, R)
-    .into();
-    s = re(&URL_PASS, r"(://[^/\s:@]+:)[^@\s/]+@")
-        .replace_all(&s, format!("${{1}}{R}@"))
-        .into();
-    s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})")
-        .replace_all(&s, R)
-        .into();
-    // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
-    // end of the line when there is none (a line cut short by the ring's cap); the quotes stay.
-    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#)
-        .replace_all(&s, |c: &regex::Captures| {
-            let q = if c[2].starts_with(['"', '\'']) { &c[2][..1] } else { "" };
-            format!("{}{q}{R}{q}", &c[1])
-        })
-        .into();
-    // Long opaque runs with both letters and digits (keys, tokens); plain words, paths and ids pass.
-    re(&OPAQUE, r"[A-Za-z0-9+/_=-]{32,}")
-        .replace_all(&s, |c: &regex::Captures| {
-            let t = &c[0];
-            let mixed =
-                t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().any(|b| b.is_ascii_digit());
-            if mixed {
-                R.to_string()
-            } else {
-                t.to_string()
+    if terminal_codes(&s).is_none() {
+        return by_shape(&s).0;
+    }
+    marked(&s, past_codes(&s, |t| by_shape(t).1), R)
+}
+
+/// The shapes of a secret, in order: the specific ones before the catch-all for long opaque tokens. With
+/// each, what stands between its label and what replaces the secret.
+static SHAPES: LazyLock<[(Regex, &str); 7]> = LazyLock::new(|| {
+    [
+        (r"(?i)\b(?P<label>authorization|cookie|set-cookie)\s*[:=]\s*(?P<secret>[^\r\n]+)", ": "),
+        (r"(?i)\b(?P<label>bearer|basic|token)\s+(?P<secret>[A-Za-z0-9._~+/=-]{8,})", " "),
+        (r"\b(?P<secret>eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+)", ""),
+        (r"(?P<label>://[^/\s:@]+:)(?P<secret>[^@\s/]+)@", ""),
+        (r"\b(?P<secret>sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})", ""),
+        // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
+        // end of the line when there is none (a line cut short by the ring's cap); the quotes stay.
+        (r#"(?i)(?P<label>(?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?P<value>"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#, ""),
+        // Long opaque runs with both letters and digits (keys, tokens); plain words, paths and ids pass.
+        (r"(?P<opaque>[A-Za-z0-9+/_=-]{32,})", ""),
+    ]
+    .map(|(shape, between)| (Regex::new(shape).expect("static pattern"), between))
+});
+
+/// `input` without what looks like a secret, and the byte ranges of `input` that went.
+fn by_shape(input: &str) -> (String, Vec<Range<usize>>) {
+    let mut s = input.to_string();
+    // For each byte of `s`, the bytes of `input` it stands for.
+    let mut from: Vec<Range<usize>> = (0..s.len()).map(|b| b..b + 1).collect();
+    let mut went = Vec::new();
+    for (shape, between) in SHAPES.iter() {
+        if !shape.is_match(&s) {
+            continue;
+        }
+        let (mut text, mut map, mut at) = (String::new(), Vec::new(), 0);
+        for c in shape.captures_iter(&s) {
+            let opaque = c.name("opaque").map_or("", |m| m.as_str());
+            let has = |kind: fn(&u8) -> bool| opaque.as_bytes().iter().any(kind);
+            if !opaque.is_empty() && !(has(u8::is_ascii_alphabetic) && has(u8::is_ascii_digit)) {
+                continue;
             }
-        })
-        .into()
+            let all = c.get(0).expect("a match").range();
+            let value = c.name("value").map_or("", |m| m.as_str());
+            let quote = &value[..usize::from(value.starts_with(['"', '\'']))];
+            let secret = ["secret", "value", "opaque"]
+                .iter()
+                .find_map(|n| c.name(n))
+                .expect("in every shape")
+                .range();
+            let end = secret.end
+                - usize::from(value.len() > 1 && !quote.is_empty() && value.ends_with(quote));
+            let original = |r: Range<usize>| from[r.start].start..from[r.end - 1].end;
+            if secret.start + quote.len() < end {
+                went.push(original(secret.start + quote.len()..end));
+            }
+            let label = c.name("label").map_or("", |m| m.as_str());
+            let put = format!(
+                "{label}{between}{quote}{R}{quote}{}",
+                &s[secret.end..all.end]
+            );
+            text.push_str(&s[at..all.start]);
+            map.extend_from_slice(&from[at..all.start]);
+            map.extend(std::iter::repeat_n(original(all.clone()), put.len()));
+            text.push_str(&put);
+            at = all.end;
+        }
+        text.push_str(&s[at..]);
+        map.extend_from_slice(&from[at..]);
+        (s, from) = (text, map);
+    }
+    (s, went)
 }
 
 pub(crate) fn os_line() -> String {
@@ -442,6 +461,80 @@ mod tests {
             redact("a_very_long_identifier_with_no_digits_at_all_here", None),
             "a_very_long_identifier_with_no_digits_at_all_here"
         );
+    }
+
+    /// A made-up key in two parts, for a code to stand between.
+    const KEYS: [(&str, &str); 2] = [
+        ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+        ("AKIAABCD", "EFGHIJKLMNOP"),
+    ];
+
+    #[test]
+    fn a_key_beside_a_terminal_code_or_split_by_one_is_redacted() {
+        for code in crate::redact::tests::CODES {
+            for (a, b) in KEYS {
+                assert_eq!(
+                    redact(&format!("see {code}{a}{b}\u{1b}[0m done"), None),
+                    format!("see {code}«redacted»\u{1b}[0m done"),
+                    "{code:?}"
+                );
+                for text in [
+                    format!("see {a}{code}{b} done"),
+                    format!("so{code}{a}{b}{code}more"),
+                    format!("so{code}{a}\u{1b}[7m{b}{code}more"),
+                ] {
+                    let out = redact(&text, None);
+                    assert!(!out.contains(a) && !out.contains(b), "{text:?}: {out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_coloured_value_is_redacted_and_its_label_stays() {
+        for (input, want) in [
+            (
+                "API_KEY\u{1b}[0m=\u{1b}[32mpw-1\u{1b}[0m next",
+                "API_KEY\u{1b}[0m=\u{1b}[32m«redacted»\u{1b}[0m next",
+            ),
+            (
+                "\u{1b}[1mpassword\u{1b}[0m: \"two \u{1b}[32mwords\u{1b}[0m\" ok",
+                "\u{1b}[1mpassword\u{1b}[0m: \"«redacted»\u{1b}[0m\" ok",
+            ),
+            ("Cookie\u{1b}[0m: a=1; b=2", "Cookie\u{1b}[0m: «redacted»"),
+            (
+                "at ://pat:\u{1b}[4mhunter2\u{1b}[0m@example.com in /Users/pat/x",
+                "at ://pat:«redacted»@example.com in ~/x",
+            ),
+        ] {
+            assert_eq!(redact(input, Some("/Users/pat")), want);
+        }
+    }
+
+    #[test]
+    fn a_line_of_many_colours_loses_only_its_key() {
+        let line =
+            "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
+        assert_eq!(redact(&line, None), line);
+        let key = "so\u{1b}[31mghp_ABCDEF\u{1b}[1mGHIJKLMNOPQRSTUVWX\u{1b}[0m";
+        assert_eq!(
+            redact(&format!("{line}{key} ok"), None),
+            format!("{line}so\u{1b}[31m«redacted»\u{1b}[0m ok")
+        );
+    }
+
+    #[test]
+    fn coloured_lines_with_no_key_are_unchanged() {
+        for said in [
+            "\u{1b}[1m\u{1b}[32m    Finished\u{1b}[0m `dev` profile in 3.20s",
+            "test report::tests::x ... \u{1b}[32mok\u{1b}(B\u{1b}[m",
+            "\u{1b}[2K\u{1b}[1G\u{1b}[?25l12 passed",
+            r#"{"log":"\u001b[32mok\u001b[0m 12 passed"}"#,
+            "rate(http_requests_total[5m]) > 3, left[mid:hi] and a[m[K]",
+            "cut short \u{1b}[31",
+        ] {
+            assert_eq!(redact(said, None), said);
+        }
     }
 
     #[test]
