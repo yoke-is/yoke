@@ -1055,6 +1055,8 @@ class Board {
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    // Undo of Done: closing it took this off.
+    if (to === "blocked" && b.labels.includes(NEEDS_YOU)) await this.write(b.id, { kind: "label", label: NEEDS_YOU });
     used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
