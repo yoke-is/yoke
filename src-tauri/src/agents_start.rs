@@ -264,10 +264,20 @@ fn has(operations: &[String], command: &str) -> bool {
 }
 
 /// Start the lead of the suspended kitchen `id` on a new conversation, for a person who asked, and
-/// hand out the work that waited, as `bring_back` does. Call it outside Stop's kitchen turn.
-pub fn start_over(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: &str) -> Started {
+/// hand out the work that waited, as `bring_back` does. Once Kitchen has taken the start, `wait`
+/// goes on reading how it stands and never asks for another; `Busy` when the lead still isn't
+/// ready then. Call it outside Stop's kitchen turn.
+pub fn start_over(
+    b: &KitchenBridge,
+    stop: &Stop,
+    k: &KitchenRef,
+    id: &str,
+    wait: Duration,
+) -> Started {
     let _claim = IndependentStart::begin(b, k);
-    recover_within(b, stop, START_OVER, k, Some(id), START_TIMEOUT, &|| false)
+    // It is suspended, so an attempt whose answer was lost before that is over.
+    set_lost(&key(b, k), false);
+    recover_within(b, stop, START_OVER, k, Some(id), wait, &|| false)
 }
 
 /// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and
@@ -367,6 +377,7 @@ fn recover_within(
     };
     let id = found.borrow();
     if (matches!(started, Started::Up { .. })
+        || (command == START_OVER && matches!(started, Started::Busy { .. }))
         || matches!(&started, Started::Refused { code, .. } if code == "lead_not_ready"))
         && unstopped()
     {
@@ -674,6 +685,11 @@ fn run(
             Ok(Progress::Up { attempt }) => {
                 return ended(stop, k, &target.kitchen.id, key, Started::Up { attempt });
             }
+            // A second one could replace the lead the first started.
+            Ok(Progress::Starting | Progress::Ended) if command == START_OVER => {
+                set_lost(key, false);
+                return lead_stopped();
+            }
             Ok(Progress::Starting | Progress::Ended) => set_lost(key, false),
         }
     }
@@ -689,6 +705,12 @@ fn run(
         Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
         started => started,
     };
+    if command == START_OVER && matches!(started, Started::Busy { attempt: Some(_) }) && unstopped()
+    {
+        // Kitchen has taken this one: the next look only reads how it stands.
+        set_lost(key, true);
+        return started;
+    }
     let started = if let Started::Up { attempt } = started {
         let running = KitchenInfo {
             running: true,
@@ -699,14 +721,16 @@ fn run(
                 attempt: attempt.clone(),
             },
             Ok(Progress::Waiting { code }) => waiting(code),
+            Ok(Progress::Starting) if command == START_OVER && unstopped() => {
+                // The next look only reads how it stands.
+                set_lost(key, true);
+                return Started::Busy { attempt };
+            }
             Ok(Progress::Starting) => Started::Refused {
                 code: "lead_not_ready".into(),
                 text: "The Concierge has not confirmed it can take work. Its saved conversation is kept. Try again when it is ready.".into(),
             },
-            Ok(Progress::Ended) => Started::Refused {
-                code: "start_timed_out".into(),
-                text: "The lead stopped before it was ready.".into(),
-            },
+            Ok(Progress::Ended) => lead_stopped(),
             Err(e) => Started::Unknown {
                 problem: e.to_string(),
             },
@@ -737,6 +761,13 @@ fn ended(stop: &Stop, k: &KitchenRef, id: &str, key: &Key, started: Started) -> 
         Some(_) => Started::Failed {
             problem: "Everything was stopped while these agents started, and their Mac hasn't confirmed that they stopped.".into(),
         },
+    }
+}
+
+fn lead_stopped() -> Started {
+    Started::Refused {
+        code: "start_timed_out".into(),
+        text: "The lead stopped before it was ready.".into(),
     }
 }
 

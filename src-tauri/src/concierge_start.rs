@@ -112,12 +112,23 @@ pub fn offered(b: &KitchenBridge, project: &Project) -> Result<bool, BridgeError
     agents_start::can_start_over(b, &project.kitchen.host)
 }
 
-/// Starts `project`'s Concierge again. `Ok` too when it turns out to be up already.
+/// Starts `project`'s Concierge again. `Ok` too when it turns out to be up already, or is still
+/// starting after a while: its status says which.
 pub fn again(
     b: &KitchenBridge,
     t: &Threads,
     stop: &crate::stop::Stop,
     project: &Project,
+) -> Result<(), BridgeError> {
+    again_within(b, t, stop, project, agents_start::START_TIMEOUT)
+}
+
+fn again_within(
+    b: &KitchenBridge,
+    t: &Threads,
+    stop: &crate::stop::Stop,
+    project: &Project,
+    wait: std::time::Duration,
 ) -> Result<(), BridgeError> {
     let k = &project.kitchen;
     let stopped = || refused("Everything is stopped. Resume first, then try again.");
@@ -128,45 +139,56 @@ pub fn again(
         Ok(None) => return Ok(()),
         Err(Failed::Untouched(e)) => return Err(e),
         Err(Failed::Suspending(e)) => {
-            log(b, project, false);
+            log(b, project, Went::Failed);
             return Err(e);
         }
     };
     // Outside Stop's turn: it can take a minute, which a Stop pressed meanwhile must not wait for.
-    let started = agents_start::start_over(b, stop, k, &id);
-    let up = match &started {
-        Started::Up { .. } => true,
-        // It came up, and its status says what it waits on.
-        Started::Refused { code, .. } => {
-            matches!(
-                code.as_str(),
-                "lead_blocked" | "lead_paused" | "lead_not_ready"
-            )
+    let started = agents_start::start_over(b, stop, k, &id, wait);
+    let went = match &started {
+        Started::Up { .. } => Went::Up,
+        // It checked in, and its status says what it waits on.
+        Started::Refused { code, .. }
+            if matches!(code.as_str(), "lead_blocked" | "lead_paused") =>
+        {
+            Went::Up
         }
-        _ => false,
+        Started::Busy { .. } => Went::Asked,
+        _ => Went::Failed,
     };
-    log(b, project, up);
-    if up {
+    log(b, project, went);
+    if went == Went::Up {
         if let Err(e) = save(b, k, None, &turn) {
             eprintln!("yoke: {FILE} not written: {e}");
         }
+    }
+    if went != Went::Failed {
         return Ok(());
     }
     Err(match started {
         Started::Stopped => stopped(),
         Started::Unsupported => refused(CANT),
         Started::Refused { text, .. } => BridgeError::Failed(text),
-        Started::Busy { .. } => refused("It is still starting. Give it a minute."),
         Started::Mismatch { problem }
         | Started::Unreachable { problem }
         | Started::Unknown { problem }
         | Started::Failed { problem } => BridgeError::Failed(problem),
-        Started::Up { .. } => unreachable!("it is up"),
+        Started::Up { .. } | Started::Busy { .. } => unreachable!("it didn't fail"),
     })
 }
 
 /// Said where that Mac's Kitchen can't start a Concierge over; nothing was changed.
 const CANT: &str = "This version of Yoke can't start it again safely yet. File a ticket from Help to get it started.";
+
+/// How a start went, as far as Yoke has seen.
+#[derive(Clone, Copy, PartialEq)]
+enum Went {
+    /// Its status showed the Concierge checked in.
+    Up,
+    /// Kitchen took the start, and the Concierge hadn't said it was ready.
+    Asked,
+    Failed,
+}
 
 /// Why nothing is suspended for a start.
 enum Failed {
@@ -239,18 +261,18 @@ fn suspend(
     Ok(Some(st.kitchen_id))
 }
 
-/// The project's audit log says that its Concierge was started again, or that it couldn't be.
+/// The project's audit log says how starting its Concierge again went.
 /// There is nothing to undo: it had done nothing, and its waiting messages are kept.
-fn log(b: &KitchenBridge, project: &Project, started: bool) {
+fn log(b: &KitchenBridge, project: &Project, went: Went) {
     let dir = b.store().dir();
     let host = crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into());
     let mut fact = crate::audit::Fact::new(
         crate::chat::now_ms(),
         "start",
-        if started {
-            "Started the Concierge again, since it hadn't come up"
-        } else {
-            "Tried to start the Concierge again, since it hadn't come up, but it didn't start"
+        match went {
+            Went::Up => "Started the Concierge again, since it hadn't come up",
+            Went::Asked => "Asked the Concierge to start again, since it hadn't come up; it hadn't said it was ready yet",
+            Went::Failed => "Tried to start the Concierge again, since it hadn't come up, but it didn't start",
         }
         .into(),
         crate::audit::Actor {
@@ -284,7 +306,9 @@ mod tests {
     impl Fake {
         /// A project whose swarm has `agents`. It is down after a suspend until it is started over,
         /// after which its lead is up. Files beside it change how it answers: `start-fails` makes
-        /// starts fail, `old-kitchen` takes `start-over` away, `at-prompt` starts the lead at one.
+        /// starts fail, `old-kitchen` takes `start-over` away, `at-prompt` starts the lead at one,
+        /// `unready` holds the number of status reads before the lead is ready, `says-starting`
+        /// answers a start before it is up, and `block` keeps a start waiting until it goes.
         fn new(agents: &str) -> Fake {
             let rig = Rig::with_status(&format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#));
             rig.kitchen_cases(
@@ -297,12 +321,17 @@ mod tests {
     fi
     [ -e "$d/started" ] || exit 99
     held=null; [ -e "$d/at-prompt" ] && held='{"kind":"approval","reason":"Needs approval: Bash"}'
-    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":true,\"alive\":true,\"blocked\":$held}]}" ;;
+    ready=true; left=$(cat "$d/unready" 2>/dev/null || echo 0)
+    [ "$left" -gt 0 ] && { ready=false; echo $((left - 1)) > "$d/unready"; }
+    waits=null; [ -e "$d/released" ] || waits='"a1"'
+    echo "{\"kitchen_id\":\"i1\",\"delivery\":{\"awaiting_release\":$waits},\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":$ready,\"alive\":true,\"blocked\":$held}]}" ;;
   suspend) : > "$(dirname "$0")/down"; exit 0 ;;
   start-over) d=$(dirname "$0")
     [ -e "$d/start-fails" ] && { echo '{"code":"not_signed_in","text":"Claude is not logged in"}'; exit 0; }
-    rm -f "$d/down"; : > "$d/started"; echo '{"code":"started_over","attempt":"a1"}' ;;
-  start-delivery) echo '{"code":"released"}' ;;"#,
+    : > "$d/starting"; while [ -e "$d/block" ]; do sleep 0.05; done
+    code=started_over; [ -e "$d/says-starting" ] && code=starting
+    rm -f "$d/down"; : > "$d/started"; echo "{\"code\":\"$code\",\"attempt\":\"a1\"}" ;;
+  start-delivery) : > "$(dirname "$0")/released"; echo '{"code":"released"}' ;;"#,
             );
             let k = KitchenRef {
                 host: LOCAL.into(),
@@ -318,6 +347,20 @@ mod tests {
 
         fn again(&self) -> Result<(), String> {
             again(&self.rig.bridge, &self.t, &self.stop, &self.p).map_err(|e| e.to_string())
+        }
+
+        fn set(&self, file: &str, words: &str) {
+            std::fs::write(self.rig.dir.path().join(file), words).unwrap();
+        }
+
+        fn has(&self, file: &str) -> bool {
+            self.rig.dir.path().join(file).exists()
+        }
+
+        /// The newest line of the project's audit log.
+        fn logged(&self) -> String {
+            let log = crate::audit::read(self.rig.bridge.store().dir(), &self.p.id).unwrap();
+            log.entries[0].action.clone()
         }
 
         /// The calls that change the swarm.
@@ -394,6 +437,59 @@ mod tests {
         assert_eq!(f.again(), Ok(()));
         assert_eq!(f.changes(), ALL[..2]);
         assert!(!left_down(&f.rig.bridge, &f.p.kitchen));
+    }
+
+    #[test]
+    fn one_slow_to_be_ready_is_asked_to_start_once_and_then_gets_its_messages() {
+        for says_starting in [false, true] {
+            let f = Fake::new(STUCK);
+            f.set("unready", "2");
+            if says_starting {
+                f.set("says-starting", "");
+            }
+            assert_eq!(f.again(), Ok(()));
+            assert_eq!(f.changes(), ALL, "{says_starting}");
+            assert!(f.logged().starts_with("Started the Concierge"));
+        }
+    }
+
+    #[test]
+    fn one_never_seen_ready_isnt_said_to_have_started() {
+        let f = Fake::new(STUCK);
+        f.set("unready", "1000");
+        let wait = std::time::Duration::from_millis(100);
+        assert!(again_within(&f.rig.bridge, &f.t, &f.stop, &f.p, wait).is_ok());
+        assert_eq!(f.changes(), ALL[..2]);
+        assert!(f.logged().starts_with("Asked the Concierge to start again"));
+        assert!(left_down(&f.rig.bridge, &f.p.kitchen));
+    }
+
+    #[test]
+    fn a_stop_pressed_while_it_starts_doesnt_wait_and_ends_with_it_suspended() {
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let since = std::time::Instant::now();
+            while !done() {
+                assert!(since.elapsed().as_secs() < 60, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let f = Fake::new(STUCK);
+        let kitchens = std::sync::Arc::new(f.rig.another_yoke());
+        f.stop.set_kitchens(kitchens as _);
+        f.set("block", "");
+        std::thread::scope(|s| {
+            let press = s.spawn(|| f.again());
+            until("it starts", &|| f.has("starting"));
+            f.stop.stop("button");
+            // The start goes on until `block` goes, and Stop is over before that.
+            until("Stop settles", &|| f.stop.state().settled);
+            assert!(!press.is_finished());
+            std::fs::remove_file(f.rig.dir.path().join("block")).unwrap();
+            let refused = press.join().unwrap().unwrap_err();
+            assert!(refused.contains("Everything is stopped"), "{refused}");
+        });
+        assert!(f.has("down"));
+        assert!(!f.changes().iter().any(|c| c.starts_with("start-delivery")));
     }
 
     #[test]

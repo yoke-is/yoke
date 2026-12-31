@@ -158,6 +158,21 @@ describe("a new project's chat", () => {
     expect(buttons()).toEqual(["See its screen", "Hand it out"]);
   });
 
+  it("offers no Ask again on the message while its work waits to be handed out, and does after", async () => {
+    const asks = () => [...draw().querySelectorAll("button")].filter((b) => /^Ask again/.test(b.getAttribute("aria-label") ?? b.textContent!)).length;
+    const { chat } = await import("../chat");
+    chat.stillAsking.set("p", new Set());
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    for (const retry of [null, 5]) {
+      if (retry) events([sent, { type: "asked_again", id: "01A", at: START + 60_000, resent: false, ticket: "t", retry }]);
+      set({ ...lead({}), awaiting_release: true });
+      expect(asks()).toBe(0);
+      expect(draw().textContent).toContain("Hand it out");
+      set(lead({}));
+      expect(asks()).toBeGreaterThan(0);
+    }
+  });
+
   it("drops why a start failed once the swarm is up another way", async () => {
     set(FAILED);
     draw();

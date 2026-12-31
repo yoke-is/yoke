@@ -158,16 +158,21 @@ function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } 
   const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, canStart: w.canStart ?? undefined, restarting: w.restarting, taken: !!asked && (pickupConfirmed(events, asked.id) || pickupUnsure(events, asked.id)) });
   // Why the sign-in didn't open is over once Claude is signed in.
   if (w.error && !w.error.starting && note?.fix !== "sign_in") w.error = null;
-  // Its work waits for the person's Hand it out, so asking again would do nothing.
-  if (note?.fix === "ask" && status && status !== "loading" && "agents" in status && status.awaiting_release) return null;
+  if (note?.fix === "ask" && waitsForHandOut(p)) return null;
   return note && { note, asked, w };
 }
 
 /** Whether the project's Claude is this Mac's, whose sign-in Yoke can check and open. */
 const checksClaude = (p: Project) => !isGuestIn(p.id) && p.kitchen.host === "local";
 
-/** Whether the note above the chat already says why the first message has no answer. */
-export const saysWhy = (p: Project): boolean => noteNow(p)?.note.state === "stuck";
+/** Whether `p`'s work waits for the person's Hand it out, so that asking again would do nothing. */
+function waitsForHandOut(p: Project): boolean {
+  const status = state.status.get(p.id);
+  return !!status && status !== "loading" && "agents" in status && !!status.awaiting_release;
+}
+
+/** Whether what is above the chat already says why the first message has no answer. */
+export const saysWhy = (p: Project): boolean => waitsForHandOut(p) || noteNow(p)?.note.state === "stuck";
 
 /** Looks at the project again while its first answer is due, and at Claude in time for the note to
  *  say whether that is why. */
