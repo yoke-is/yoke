@@ -694,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_add_on_a_card_says_an_older_host_needs_an_update() {
+    fn an_older_hosts_refusal_names_the_card_or_follow_up_it_cant_read() {
         let refused = |card: Option<&str>, error: &str| {
             let new = crate::library::NewItem {
                 kind: Some(crate::library::Kind::Text),
