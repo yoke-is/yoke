@@ -7,22 +7,33 @@ use crate::kitchen_builds::{served, Saved, Served};
 use crate::yoked::done::State;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::time::Instant;
 
-/// Stand-in build `$v`. `up` in the home folder holds the build that runs swarm i1; every other
-/// build is refused, as the real one refuses a client of another format.
+/// Stand-in build `$v`. `up-ID` in the home folder holds the build that runs swarm ID; every other
+/// build is refused, as the real one refuses a client of another format. A swarm still shows as
+/// running for a moment after its suspend, as a real one does until its supervisor exits.
 const BUILD: &str = r#"#!/bin/sh
 v=@V@ home='@HOME@'
-up=$(cat "$home/up" 2>/dev/null)
+echo "$v $1" >> "$home/calls"
 case "$1" in
-  ls) r=true; [ -n "$up" ] || r=false
-    echo "{\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/w\",\"running\":$r}]}"; exit ;;
+  ls) all=
+    for f in "$home"/up-*; do
+      r=false; [ ! -s "$f" ] || r=true
+      all="$all,{\"id\":\"${f##*-}\",\"name\":\"chef\",\"cwd\":\"/w\",\"running\":$r}"
+    done
+    echo "{\"kitchens\":[${all#,}]}"; exit ;;
 esac
-[ "$up" = "$v" ] || { echo "ERR_KITCHEN UNSUPPORTED: another build runs this kitchen" >&2; exit 1; }
+up="$home/up-$3"
+[ "$(cat "$up")" = "$v" ] || { echo "ERR_KITCHEN UNSUPPORTED: another build runs this kitchen" >&2; exit 1; }
 case "$1" in
-  suspend) rm "$home/up" ;;
+  suspend) (sleep 0.5; : > "$up") >/dev/null 2>&1 & ;;
   *) echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}' ;;
 esac
 "#;
+/// Chosen by mistake: each exits 0 and stops nothing.
+const NOT_A_KITCHEN: &str = "#!/bin/sh\necho hello\n";
+const EMPTY_LIST: &str = "#!/bin/sh\necho '{\"kitchens\":[]}'\n";
+const HANGS: &str = "#!/bin/sh\nexec sleep 300\n";
 
 struct Mac {
     rig: Rig,
@@ -46,7 +57,10 @@ impl Mac {
 
     fn build(&self, v: &str, at: &Path) {
         fs::create_dir_all(at.parent().unwrap()).unwrap();
-        let body = BUILD.replace("@V@", v);
+        self.program(at, &BUILD.replace("@V@", v));
+    }
+
+    fn program(&self, at: &Path, body: &str) {
         fs::write(at, body.replace("@HOME@", self.home.to_str().unwrap())).unwrap();
         fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -65,7 +79,7 @@ impl Mac {
     /// Build `v` runs the swarm: 40, the chosen one, or 39, at `yokes`. `linked` as Kitchen links
     /// it in the swarm's folder.
     fn runs(&self, v: &str, yokes: &str, linked: bool) {
-        fs::write(self.home.join("up"), v).unwrap();
+        fs::write(self.home.join("up-i1"), v).unwrap();
         let link = self.home.join(".kitchen/kitchens/i1/bin/kitchen");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         let yokes = self.home.join(yokes);
@@ -75,7 +89,13 @@ impl Mac {
     }
 
     fn up(&self) -> bool {
-        self.home.join("up").exists()
+        fs::metadata(self.home.join("up-i1")).unwrap().len() > 0
+    }
+
+    /// How often `what` was asked of any build.
+    fn asked(&self, what: &str) -> usize {
+        let calls = fs::read_to_string(self.home.join("calls")).unwrap_or_default();
+        calls.lines().filter(|l| l.ends_with(what)).count()
     }
 
     /// The node, whose PATH finds Yoke's own build at `yokes`.
@@ -110,15 +130,73 @@ fn the_nodes_stop_reaches_the_swarm_whichever_build_runs_it() {
         mac.runs(v, yokes, linked);
         let read = mac.node(yokes).status("i1");
         let said = mac.stop(yokes);
-        assert_eq!(said, (State::Done, "Stopped 1 swarms.".into()), "{yokes}");
+        assert_eq!(said.0, State::Done, "{}", said.1);
+        // The chosen build was asked, and refused, only where nothing says which one runs it.
+        let refused = v == "39" && !linked;
+        assert_eq!(said.1.contains("another build runs"), refused, "{}", said.1);
+        assert!(said.1.starts_with("Stopped 1 swarms."), "{}", said.1);
         assert!(read.is_ok() && !mac.up(), "{yokes} {v} {linked}");
     }
-    // One that isn't a Kitchen at all.
+}
+
+#[test]
+fn a_chosen_program_that_says_yes_and_does_nothing_never_counts_as_a_stop() {
+    let lies = BUILD
+        .replace("up-$3", "up-none")
+        .replace("exit 1;", "exit 0;");
+    for (body, linked) in [
+        (NOT_A_KITCHEN, false),
+        (EMPTY_LIST, true),
+        (EMPTY_LIST, false),
+        (&lies, false),
+    ] {
+        let mac = Mac::new(YOKES);
+        mac.runs("39", YOKES, linked);
+        mac.program(&mac.chosen, body);
+        let (state, said) = mac.stop(YOKES);
+        assert!(state == State::Done && !mac.up(), "{body} {linked}: {said}");
+        assert!(said.starts_with("Stopped 1 swarms."), "{said}");
+        // Asked, it is named once; with a link it never was, and its empty list says nothing.
+        let named = said.matches("chosen in Settings").count();
+        assert_eq!(named, usize::from(!linked), "{said}");
+    }
+    // Nothing can stop it: said as a failure, by its name.
     let mac = Mac::new(YOKES);
-    mac.runs("39", YOKES, true);
-    mac.choose(Path::new("/bin/echo"));
-    assert_eq!(mac.stop(YOKES).0, State::Done);
-    assert!(!mac.up());
+    mac.runs("38", YOKES, false);
+    let (state, said) = mac.stop(YOKES);
+    assert!(
+        state == State::Failed && said.starts_with("chef: "),
+        "{said}"
+    );
+    assert!(!said.contains("used another one") && mac.up(), "{said}");
+}
+
+#[test]
+fn a_chosen_program_that_hangs_costs_a_stop_of_several_swarms_its_wait_once() {
+    // It hangs at once, or only when asked to suspend.
+    let late = BUILD
+        .replace("  suspend)", "  none)")
+        .replace("up=\"", "[ $1 = ls ] || exec sleep 300\nup=\"");
+    // one-shot: one row of this test each
+    std::thread::scope(|scope| {
+        for (body, within) in [(HANGS, 20), (&late, 32)] {
+            scope.spawn(move || {
+                let mac = Mac::new(YOKES);
+                mac.runs("39", YOKES, false);
+                for id in ["i2", "i3"] {
+                    fs::write(mac.home.join(format!("up-{id}")), "39").unwrap();
+                }
+                mac.program(&mac.chosen, body);
+                let started = Instant::now();
+                let (state, said) = mac.stop(YOKES);
+                let took = started.elapsed().as_secs();
+                assert!(took < within, "{took} s: {said}");
+                assert_eq!(state, State::Done, "{said}");
+                assert!(said.starts_with("Stopped 3 swarms. "), "{said}");
+                assert_eq!(said.matches("chosen in Settings").count(), 1, "{said}");
+            });
+        }
+    });
 }
 
 #[test]
@@ -142,21 +220,47 @@ fn a_choice_that_cant_be_used_leaves_the_nodes_stop_working_and_is_said() {
             said.ends_with("so Stop used another one."),
             "{what}: {said}"
         );
+        // Nothing runs now, so no other one was used.
+        let (_, said) = mac.stop(YOKES);
+        assert!(said.starts_with("Stopped 0 swarms. "), "{what}: {said}");
+        assert!(!said.contains("another one"), "{what}: {said}");
     }
 }
 
 #[test]
 fn a_yoke_on_another_mac_reaches_the_swarm_whichever_build_runs_it() {
     for yokes in [YOKES, FOUND] {
-        for (v, linked) in [("40", true), ("40", false), ("39", true)] {
+        for (v, linked) in [("40", true), ("40", false), ("39", true), ("39", false)] {
             let mac = Mac::new(yokes);
             mac.runs(v, yokes, linked);
             let b = &mac.rig.bridge;
             let what = format!("{yokes} {v} {linked}");
-            b.kitchen_call("box", "i1", &["status"]).expect(&what);
+            // Only a suspend is asked of a second build: the chosen one refuses the others.
+            let refused = v == "39" && !linked;
+            for once in ["status", "ticket", "resume-only"] {
+                let said = b.kitchen_call("box", "i1", &[once]);
+                assert_eq!(said.is_err(), refused, "{what} {once}");
+                assert_eq!(mac.asked(once), 1, "{what} {once}");
+            }
             b.suspend_kitchen("box", "i1").expect(&what);
             assert!(!mac.up(), "{what}");
         }
+    }
+}
+
+#[test]
+fn a_program_on_another_mac_that_says_yes_and_does_nothing_never_counts_as_a_stop() {
+    for body in [NOT_A_KITCHEN, EMPTY_LIST] {
+        let mac = Mac::new(YOKES);
+        mac.runs("39", YOKES, false);
+        mac.program(&mac.chosen, body);
+        mac.rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        assert!(!mac.up(), "{body}");
+        // Nor when no program there can stop it.
+        mac.runs("38", YOKES, false);
+        let said = mac.rig.bridge.suspend_kitchen("box", "i1").unwrap_err();
+        assert!(said.to_string().contains("another build runs"), "{said}");
+        assert!(mac.up(), "{body}");
     }
 }
 
@@ -166,10 +270,10 @@ fn a_yoke_on_another_mac_goes_on_without_a_choice_that_cant_be_used() {
         let mac = Mac::new(yokes);
         mac.runs("39", yokes, false);
         fs::remove_file(&mac.chosen).unwrap();
-        let args = ["kitchen", "suspend", "--kitchen-id", "i1"].map(String::from);
+        let args = ["kitchen", "status", "--kitchen", "i1"].map(String::from);
         let out = mac.rig.bridge.run("box", None, &args, CALL_TIMEOUT);
         let out = out.unwrap();
-        assert!(out.success() && !mac.up(), "{yokes}: {}", out.stderr);
+        assert!(out.success(), "{yokes}: {}", out.stderr);
         let chosen = mac.chosen.to_str().unwrap();
         assert!(out.stderr.contains(chosen), "{yokes}: {}", out.stderr);
     }

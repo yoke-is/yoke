@@ -1867,13 +1867,39 @@ impl KitchenBridge {
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
         // One suspended on purpose stays down even if its Mac then restarts.
         crate::kitchen_revive::forget(self.store().dir(), host, id);
-        self.kitchen_call_within(
-            host,
-            "",
-            &["suspend", "--kitchen-id", id],
-            crate::stop::SUSPEND_TIMEOUT,
-        )
-        .map(drop)
+        let by = |program: &str| {
+            let args = ["suspend", "--kitchen-id", id];
+            self.kitchen_call_by(host, program, "", &args, crate::stop::SUSPEND_TIMEOUT)
+                .map(drop)
+        };
+        let first = by("kitchen");
+        if host == LOCAL || matches!(first, Err(BridgeError::Unreachable(_))) {
+            return first;
+        }
+        // The program that Mac chose can refuse, or do nothing and say it did. The one that lists its
+        // swarms decides, and is asked next: unlike a start or a ticket, a second suspend does no harm.
+        let Err(running) = self.ended_there(host, id, first.is_ok()) else {
+            return Ok(());
+        };
+        let second = by(&self.tool(host, "kitchen")?);
+        let ended = self.ended_there(host, id, second.is_ok());
+        ended.map_err(|_| first.and(second).err().unwrap_or(running))
+    }
+
+    /// Whether swarm `id` no longer runs on `host`, by a fresh list. `wait` gives it a moment: its
+    /// supervisor answers a suspend before it exits.
+    fn ended_there(&self, host: &str, id: &str, wait: bool) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(if wait { 5 } else { 0 });
+        while (self.list_kitchens_within(host, STOP_LIST_TIMEOUT)?.iter())
+            .any(|k| k.id == id && k.running)
+        {
+            if Instant::now() >= until {
+                let why = format!("the agents on {host} are still running");
+                return Err(BridgeError::Failed(why));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
@@ -7334,7 +7360,7 @@ esac
         assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
         assert_eq!(
             fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
-            "suspend\nresume-only\nls\n"
+            "suspend\nls\nresume-only\nls\n"
         );
     }
 
@@ -7439,6 +7465,7 @@ esac
     fn the_stop_suspends_and_reopens_kitchens_by_id_and_never_closes_one() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
+            rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
             rig.bridge.suspend_kitchen(host, "i1").unwrap();
             let k = KitchenRef {
                 host: host.into(),
@@ -7446,8 +7473,11 @@ esac
             };
             rig.bridge.resume_transport(&k, Some("i1")).unwrap();
             rig.bridge.resume_transport(&k, None).unwrap();
+            let mut calls = rig.calls();
+            // Over SSH, a fresh list says whether it stopped.
+            calls.retain(|c| host == LOCAL || c[0] != "ls");
             assert_eq!(
-                rig.calls(),
+                calls,
                 [
                     vec!["suspend", "--kitchen-id", "i1"],
                     vec!["resume-only", "--kitchen-id", "i1"],
@@ -7726,7 +7756,7 @@ esac
         let original = fs::read_to_string(&kitchen).unwrap();
         let resumed = home.join("resumed");
         let check = format!(
-            "if [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            "[ \"$1\" != ls ] || {{ echo '{{\"kitchens\":[]}}'; exit; }}\nif [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
             sh_quote(resumed.to_str().unwrap())
         );
         fs::write(

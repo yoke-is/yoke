@@ -837,27 +837,7 @@ fn event_key(ev: &Value) -> String {
 /// Run a kitchen request [`Server::handle`] took, without the server held: how it ended.
 pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
     match method {
-        "stop" => match kitchen.list() {
-            Err(e) => (State::Failed, e),
-            Ok(all) => {
-                let mut failed = Vec::new();
-                let running: Vec<_> = all.into_iter().filter(|k| k.running).collect();
-                for k in &running {
-                    if let Err(e) = kitchen.suspend(&k.id) {
-                        failed.push(format!("{}: {e}", k.name));
-                    }
-                }
-                let (state, mut text) = if failed.is_empty() {
-                    (State::Done, format!("Stopped {} swarms.", running.len()))
-                } else {
-                    (State::Failed, failed.join("; "))
-                };
-                if let Some(why) = kitchen.passed_over() {
-                    text = format!("{text} {why}");
-                }
-                (state, text)
-            }
-        },
+        "stop" => kitchen.stop(),
         "resume" => (State::Done, "Requests are taken again.".into()),
         other => (State::Failed, format!("nothing runs {other:?}")),
     }
