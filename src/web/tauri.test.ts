@@ -217,13 +217,13 @@ it.each(['owner', 'lead', 'collaborator'])('renames a thread for a browser %s th
   const asked: unknown[] = [];
   let before: string | null = null;
   hostAnswers(f, (ask, answer) => { asked.push(ask); return { status: 'answered', reply: answer({ thread_named: { before } }) }; });
-  const rename = (name: string, was: string) => f.bridge.invoke('guest_thread_rename', { id: f.room, message: 'm1', name, was });
+  const rename = (name: string, was: string, undo = false) => f.bridge.invoke('guest_thread_rename', { id: f.room, message: 'm1', name, was, undo });
   try {
     await expect(rename('Launch', '')).resolves.toBeNull();
     before = 'Launch';
-    await expect(rename('', 'Launch')).resolves.toBe('Launch');
+    await expect(rename('', 'Launch', true)).resolves.toBe('Launch');
     // The fields `OwnerAsk::NameThread` in room.rs reads, which refuses any other.
-    expect(asked).toEqual([{ do: 'name_thread', message: 'm1', name: 'Launch', was: '' }, { do: 'name_thread', message: 'm1', name: '', was: 'Launch' }]);
+    expect(asked).toEqual([{ do: 'name_thread', message: 'm1', name: 'Launch', was: '', undo: false }, { do: 'name_thread', message: 'm1', name: '', was: 'Launch', undo: true }]);
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -305,6 +305,7 @@ it('reads inactive rooms from storage and distinguishes unavailable activity fro
   await store.write(sub, inactive);
   await store.write(sub, { ...base, room: 'empty', beads: { beads: [] }, agents: { agents: [] } });
   await store.write(sub, { ...base, room: 'unread' });
+  await store.write(sub, { ...base, room: 'closed', agents: { agents: [], closed: true, owner_agents: [{ name: 'fern' }] } });
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, relay, [relay]);
   try {
     await bridge.invoke('guest_open', { room: 'empty' });
@@ -313,6 +314,7 @@ it('reads inactive rooms from storage and distinguishes unavailable activity fro
     expect(await bridge.invoke('kitchen_status', { id: inactive.room })).toEqual(inactive.agents);
     expect(await bridge.invoke('beads_list', { id: 'empty' })).toEqual([]);
     expect(await bridge.invoke('kitchen_status', { id: 'empty' })).toEqual({ agents: [] });
+    await expect(bridge.invoke('kitchen_status', { id: 'closed' })).resolves.toEqual({ kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: [{ name: 'fern' }] });
     for (const command of ['beads_list', 'has_beads', 'kitchen_status']) {
       await expect(bridge.invoke(command, { id: 'unread' })).rejects.toMatchObject({ kind: 'not_ready' });
     }

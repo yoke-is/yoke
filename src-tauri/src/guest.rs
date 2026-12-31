@@ -56,6 +56,12 @@ pub(crate) const UNOPENED: &str = "guest-unopened";
 /// Where hosting puts a room in `FILE` that couldn't be opened (`Guest::choose_host`).
 pub(crate) const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// Sent on each `hello`: a frame of a type no relay knows, which it refuses and passes to no one.
+/// The room sends what it kept right behind its `hello`, so its refusal comes after all of it; a
+/// pong can come before, as the relay's socket answers a ping by itself.
+const REPLAYED: &str = r#"{"type":"replayed","body":""}"#;
+/// The longest a message for this person's agent waits for that refusal, from the `hello`.
+const REPLAY_MOST: Duration = Duration::from_secs(5 * 60);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
@@ -712,6 +718,10 @@ pub struct GuestRoom {
     dm_out: std::collections::VecDeque<Frame>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
+    /// When all the relay kept for this person has come on this connection, or is taken to have.
+    /// Until then a message for one of their agents may be over already, with the word of that
+    /// still to come.
+    caught_up: Option<Instant>,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -1170,6 +1180,7 @@ impl GuestRoom {
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
             dm_relay: false,
+            caught_up: None,
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
@@ -2015,6 +2026,7 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
+        self.caught_up = Some(Instant::now() + REPLAY_MOST);
         self.other_account = false;
         self.not_let_in = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
@@ -2073,6 +2085,7 @@ impl GuestRoom {
             self.persist();
         }
         self.dm_relay = false;
+        self.caught_up = None;
         self.j.asks.iter_mut().for_each(|a| a.untell());
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
@@ -2403,7 +2416,9 @@ impl GuestRoom {
         }
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if !self.is_host(f.from.as_deref()) {
-            if f.kind == "error" {
+            if f.kind == "error" && f.error.as_deref() == Some("bad_type") {
+                self.caught_up = Some(now);
+            } else if f.kind == "error" {
                 eprintln!(
                     "yoke: the relay refused a frame: {}",
                     f.error.as_deref().unwrap_or("?")
@@ -3507,6 +3522,9 @@ fn session(
                                 sent.clear();
                             }
                             lock().set_dm_relay(v["dm"].as_bool() == Some(true));
+                            if ws.send(Message::text(REPLAYED)).is_err() {
+                                return greeted;
+                            }
                             let here = lock().here();
                             if let Some(f) = here {
                                 let f = serde_json::to_string(&f).expect("serializable");
@@ -4475,18 +4493,20 @@ impl Guest {
 
     /// Name the thread under `message` (blank: as its answers name it), done by the host's app for
     /// this Owner or Collaborator while its name is still what it `was` here. The name a person had
-    /// given it before, for Undo.
+    /// given it before, which its `undo` sets back.
     pub fn name_thread(
         &self,
         room: &str,
         message: &str,
         name: &str,
         was: &str,
+        undo: bool,
     ) -> Result<Option<String>, String> {
         let ask = OwnerAsk::NameThread {
             message: message.into(),
             name: name.into(),
             was: was.into(),
+            undo,
         };
         let answer = self.ask_host(room, ask, ASK_WAIT)?;
         match answer {
@@ -8299,6 +8319,9 @@ pub(crate) mod tests {
                         loop {
                             let m = ws.read().unwrap();
                             let t = m.to_text().unwrap();
+                            if t == REPLAYED {
+                                continue;
+                            }
                             if t.contains("\"presence\"") {
                                 presence = true;
                             } else {
@@ -14381,8 +14404,9 @@ pub(crate) mod tests {
         let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
         crate::channels::place(&host_dir, "P", "M2", &plans).unwrap();
-        let name =
-            |m: &str, n: &str| crate::channels::name_thread(&host_dir, "P", m, n, "Dan").unwrap();
+        let name = |m: &str, n: &str| {
+            crate::channels::name_thread(&host_dir, "P", m, n, "Dan", false).unwrap()
+        };
         name("M1", "Checkout crash");
         name("M2", "Letting Kim go");
         let events = [said("M1", "It crashes"), said("M2", "About Kim")];
@@ -14430,7 +14454,7 @@ pub(crate) mod tests {
             ("post", "Nightly build"),
             ("unsaid", "Not in the thread"),
         ] {
-            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan", false).unwrap();
         }
         let mut events = vec![said("old", "We have an offer")];
         h.room.item_shares_only = true;
@@ -14461,7 +14485,7 @@ pub(crate) mod tests {
         // Sent by now, they are still the ones named when one of them changes, after a restart too.
         let saved = serde_json::to_string(&h.room).unwrap();
         h.room = serde_json::from_str(&saved).unwrap();
-        crate::channels::name_thread(&host_dir, "P", "new", "Launch day", "Dan").unwrap();
+        crate::channels::name_thread(&host_dir, "P", "new", "Launch day", "Dan", false).unwrap();
         let both = ["Launch day", "Nightly build"];
         assert_eq!(names_handed(&mut h, &mut g, &events), both);
     }
@@ -14510,7 +14534,8 @@ pub(crate) mod tests {
         let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
         for e in &events {
             let id = crate::channels::message_of(e).unwrap();
-            crate::channels::name_thread(&d.path().join("host"), "P", id, id, "Dan").unwrap();
+            crate::channels::name_thread(&d.path().join("host"), "P", id, id, "Dan", false)
+                .unwrap();
         }
         let handed = names_handed(&mut h, &mut g, &events);
         assert_eq!(handed, ["asked", "posted", "sent", "steered"]);
@@ -14529,7 +14554,7 @@ pub(crate) mod tests {
         };
         let begin = |root: &str, name: &str| {
             crate::channels::place(&host_dir, "P", root, &plans).unwrap();
-            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan", false).unwrap();
         };
         begin("s1", "Selling the company");
         assert!(names(&[said("s1", "We have an offer")]).is_empty());
@@ -14552,7 +14577,7 @@ pub(crate) mod tests {
         let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
         for (root, name) in [("old", "Selling the company"), ("new", "Launch plan")] {
-            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan", false).unwrap();
         }
         let mut events = vec![said("old", "We have an offer")];
         h.sent_by_an_older_yoke_for_test(events.len());
@@ -14577,6 +14602,7 @@ pub(crate) mod tests {
                 message: "M1".into(),
                 name: "Launch".into(),
                 was: String::new(),
+                undo: false,
             };
             let id = g.ask(ask).unwrap();
             let ack = h.ack(&id, &Ack::Refused { error });
@@ -14604,7 +14630,7 @@ pub(crate) mod tests {
         let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
         crate::channels::place(&host_dir, "P", "M2", &plans).unwrap();
-        crate::channels::name_thread(&host_dir, "P", "M2", "Letting Kim go", "Dan").unwrap();
+        crate::channels::name_thread(&host_dir, "P", "M2", "Letting Kim go", "Dan", false).unwrap();
         let sent = |id: &str, role: &str| -> Event {
             let author = serde_json::json!({ "role": role });
             let sent = serde_json::json!({ "type": "sent", "id": id, "to": "chef", "label": "chef", "at": 1, "text": "hi", "author": author });
@@ -14661,6 +14687,7 @@ pub(crate) mod tests {
                         message: at.into(),
                         name: name.into(),
                         was: was.into(),
+                        undo: false,
                     })
                     .unwrap();
                 let out = (g.outgoing(&HashSet::new()).into_iter())
@@ -14744,7 +14771,7 @@ pub(crate) mod tests {
         assert_eq!(kept["M2"], "Letting Kim go");
         assert_eq!(kept.len(), 5);
 
-        crate::channels::name_thread(&host_dir, "P", "M1", "The host's", "Dan").unwrap();
+        crate::channels::name_thread(&host_dir, "P", "M1", "The host's", "Dan", false).unwrap();
         // The host's newer name is in their window when the refusal comes, so they can look at it.
         let done = rename(&mut h, &mut g, Owner, "M1", "Mine", "Two");
         let newer = Err(crate::channels::THREAD_RENAMED.into());
@@ -14786,6 +14813,7 @@ pub(crate) mod tests {
             message: "M1".into(),
             name: "Mine".into(),
             was: String::new(),
+            undo: false,
         };
         let only = "Only an Admin or Collaborator can rename a thread.";
         assert_eq!(g.ask(ask), Err(only.into()));
@@ -14812,6 +14840,7 @@ pub(crate) mod tests {
             message: "M1".into(),
             name: "Checkout crash".into(),
             was: String::new(),
+            undo: false,
         };
         let id = g.ask(ask).unwrap();
         let out = (g.outgoing(&HashSet::new()).into_iter())
@@ -17076,7 +17105,8 @@ pub(crate) mod tests {
             let (mut h, mut g, plans) = private_channel(d.path(), &people);
             let host_dir = d.path().join("host");
             crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
-            crate::channels::name_thread(&host_dir, "P", "s1", "Secret plan", "Dan").unwrap();
+            crate::channels::name_thread(&host_dir, "P", "s1", "Secret plan", "Dan", false)
+                .unwrap();
             let mut seq = 0;
             round(
                 &host_dir,
@@ -17087,11 +17117,56 @@ pub(crate) mod tests {
             );
             crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
             for name in ["Secret plan", "Revised plan"] {
-                crate::channels::name_thread(&host_dir, "P", "s1", name, "Dan").unwrap();
+                crate::channels::name_thread(&host_dir, "P", "s1", name, "Dan", false).unwrap();
                 round(&host_dir, &mut h, &mut g, &mut seq, &[]);
                 let shared = &g.j.shared.as_ref().unwrap().threads;
                 assert_eq!(shared.get("s1").map(String::as_str), reads.then_some(name));
             }
+        }
+    }
+
+    #[test]
+    fn a_thread_name_keeps_its_readers_as_messages_do() {
+        const SLIPS: &str =
+            "The launch slips to March because the new checkout page still fails its tests";
+        for (people, reads) in [(["m2"], false), (["m1"], true)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            let host_dir = d.path().join("host");
+            let mut seq = 0;
+            // Named `to` while the channel is private or open, what Sam sees once it is open.
+            let mut named = |h: &mut HostRoom, private: bool, to: &str, undo: bool| {
+                let turn = |people: Option<Vec<String>>| {
+                    crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+                };
+                turn(private.then(|| people.map(String::from).to_vec()));
+                crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+                let done = crate::channels::name_thread(&host_dir, "P", "s1", to, "Dan", undo);
+                let hosts = done.unwrap().0.threads.remove("s1");
+                assert_eq!(hosts.unwrap_or_default(), to, "the host sees every name");
+                round(&host_dir, h, &mut g, &mut seq, &[]);
+                turn(None);
+                round(&host_dir, h, &mut g, &mut seq, &[]);
+                let shared = &g.j.shared.as_ref().unwrap().threads;
+                shared.get("s1").cloned().unwrap_or_default()
+            };
+            let theirs = |name, others| if reads { name } else { others };
+            named(&mut h, false, "Launch", false);
+            let threads = crate::chat::Threads::new(&host_dir);
+            threads.add_from_server("P", &[said("s1", "hi")]).unwrap();
+            assert_eq!(named(&mut h, false, "Launch", false), "Launch");
+            let slips = named(&mut h, true, SLIPS, false);
+            assert_eq!(slips, theirs(SLIPS, "Launch"));
+
+            h = HostRoom::load(&host_dir, "P").unwrap().unwrap();
+            let mut hello = host_hello_as("host-me");
+            hello.channels = Some(true);
+            h.on_frame(hello, &FakeSous::default(), &sam());
+            let again = named(&mut h, true, SLIPS, true);
+            assert_eq!(again, slips, "after a restart, handed out again");
+            assert_eq!(named(&mut h, false, "Launch day", false), "Launch day");
+            assert_eq!(named(&mut h, false, SLIPS, true), slips, "undone");
+            assert_eq!(named(&mut h, true, "", false), theirs("", "Launch"));
         }
     }
 

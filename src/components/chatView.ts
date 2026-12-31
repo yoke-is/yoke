@@ -123,6 +123,7 @@ import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
+import { followedIn } from "./threadFollow";
 import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
@@ -134,7 +135,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, joinedIn, mayNameThreads, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn, joinedIn, mayNameThreads, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -161,8 +162,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
- *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`).
+ *  `pastGuide`: the reader scrolled to the end of an empty chat, past the first-chat guide's heading. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; pastGuide?: boolean; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -564,7 +566,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = [start ? null : historyStart(p), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads)];
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -725,7 +727,13 @@ function pinnedMessages(p: Project): PinnedMessage[] {
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
   mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
 
-/** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
+/** Everything sent in the thread under `root`, in the channel on screen. */
+export function turnsUnder(p: Project, root: string): Turn[] {
+  const { groups, threads } = channelThreads(p);
+  return [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
+}
+
+/** The threads the viewer is in or follows as last worked out, kept while no message, channel, name or follow changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
 export function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
@@ -733,8 +741,9 @@ export function myThreads(p: Project): MyThread[] {
   const me = ownHandles(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id) };
+  const followed = followedIn(p);
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
   return inThreads.threads;
 }
 
@@ -788,7 +797,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   }));
 }
 
-/** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
+/** The threads the viewer is in or follows, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
     const el = h("section", { class: "threads-list", "aria-label": "Threads" });
@@ -816,7 +825,7 @@ export function threadsView(p: Project): HTMLElement {
       // The line is gone from All, and the keyboard's place with it.
       if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
     }, "link threads-owed")] : []),
-    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in, follow or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, due, asks)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
@@ -1791,8 +1800,10 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   // The reader moved, so the place kept for them is gone; a redraw reads a new one. Dropped here,
   // where the move is taken in: a redraw can read it before its scroll event, which then sees none.
   if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
-  s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
+  // Down to the end is the reader's; a thread that got shorter only ever moves up to it.
+  if (atEnd && top > (s.pinned ?? s.top) && (toGuide(s) ?? 0) <= -1) s.pastGuide = true;
+  s.top = top;
   // The end of a window that stops short of the thread's end isn't the newest message.
   if (atEnd && !s.win.last) s.win.atBottom = true;
   else leaveEnd(s);
@@ -1843,11 +1854,24 @@ function scroller(id: string): Scroller {
   return s;
 }
 
-/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
- *  see `holdAnchor`. */
+/** Room left above the first-chat guide's heading when the view starts there. */
+const GUIDE_GAP_PX = 12;
+
+/** How far the first-chat guide's heading is from the top of the view, or null when the view belongs at
+ *  the end: no guide, something under it that waits on the person, or they scrolled past the heading. */
+function toGuide({ el, col, pastGuide }: Scroller): number | null {
+  const start = col?.lastElementChild;
+  if (pastGuide || !start?.querySelector(".chat-guide")) return null;
+  return start.getBoundingClientRect().top - el.getBoundingClientRect().top - GUIDE_GAP_PX;
+}
+
+/** Go to the end, above any `room` made below it, or to the first-chat guide's heading when the end
+ *  would hide it. By the distance left, and not at all when there: see `holdAnchor`. */
 function pin(s: Scroller, room = 0) {
   const { el } = s;
-  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const end = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const guide = toGuide(s);
+  const short = guide === null ? end : Math.min(end, guide);
   if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
   if (room) dropRoom(s);
   s.pinned = el.scrollTop;
@@ -2581,6 +2605,14 @@ export function memoryChip(key: string, project: string): HTMLElement {
     setView("memory");
   }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
+}
+
+/** Where an invited person's chat begins. The relay hands a new device the last day at most, and what
+ *  was said before the project was shared never leaves the host's Mac (`Rooms::create`), so without
+ *  this an old project's chat reads as empty or broken. */
+function historyStart(p: Project): HTMLElement | null {
+  if (!isGuestIn(p.id) || onServer(p.id) || !joinedIn(p.id)?.admitted) return null;
+  return h("p", { class: "muted history-start" }, callOwner("Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.", p.id));
 }
 
 /** A new project's empty chat: what to ask, with examples until they are hidden, and the host's way to invite people. In someone else's

@@ -1055,6 +1055,8 @@ class Board {
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    // Undo of Done: closing it took this off.
+    if (to === "blocked" && b.labels.includes(NEEDS_YOU)) await this.write(b.id, { kind: "label", label: NEEDS_YOU });
     used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
@@ -1528,6 +1530,8 @@ class Board {
       title: bead.title,
       text: bead.description ?? "",
     })) : null;
+    // A redraw while the link is read replaces the button; another card's must not pass for it.
+    if (secretLink) focusKeyed(secretLink, `task-secret-link:${this.project.id}:${id}`);
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
     const chip = this.idChip(id, data, heading, canvasOpen);

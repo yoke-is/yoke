@@ -636,12 +636,12 @@ function removePart(project: string, channel: Channel): HTMLElement {
 /** The name a person gave the thread under message `root`, as far as this one may see it. */
 export const threadNamed = (project: string, root: string): string => known(project)?.threads?.[root] ?? "";
 
-/** Name the thread under `root` (blank: as its answers name it). The name it had been given before.
+/** Name the thread under `root` (blank: as its answers name it). The name it had been given before, which `undo` sets back.
  *  For an invited person the host's app does it, while the name is still what it `was` here. */
-export async function renameThread(project: string, root: string, name: string, was: string): Promise<string> {
+export async function renameThread(project: string, root: string, name: string, was: string, undo: boolean): Promise<string> {
   if (isGuestIn(project)) {
     try {
-      return (await call<string | null>("guest_thread_rename", { id: project, message: root, name, was })) ?? "";
+      return (await call<string | null>("guest_thread_rename", { id: project, message: root, name, was, undo })) ?? "";
     } finally {
       // The name it has now came ahead of the answer, or of a refusal because someone else changed
       // it: shown now rather than when the window next asks.
@@ -649,7 +649,7 @@ export async function renameThread(project: string, root: string, name: string, 
       if (v?.room === project) state.joined = state.joined.map((x) => (x.room === project ? v : x));
     }
   }
-  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
+  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name, undo });
   take(project, readChannels(r.view));
   return r.before ?? "";
 }

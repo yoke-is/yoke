@@ -469,10 +469,10 @@ export class GuestRoom {
   }
 
   /** Names the thread under `message` (blank: as its answers name it) while its name is still what it
-   *  `was` here (`name_thread` in room.rs). The name a person had given it before, for Undo; null for none. */
-  async renameThread(message: string, name: string, was: string): Promise<string | null> {
+   *  `was` here (`name_thread` in room.rs). The name a person had given it before, which `undo` sets back; null for none. */
+  async renameThread(message: string, name: string, was: string, undo: boolean): Promise<string | null> {
     if (!['owner', 'lead', 'collaborator'].includes(this.record.access ?? '')) throw new Error('Only an Admin or Collaborator can rename a thread.');
-    return this.askHost({ do: 'name_thread', message, name, was }, answer => {
+    return this.askHost({ do: 'name_thread', message, name, was, undo }, answer => {
       const named = answer?.thread_named, before = named?.before ?? null;
       return named && (before === null || typeof before === 'string') ? before as string | null : undefined;
     }, { tooOld: "The owner's Yoke needs an update before you can rename a thread.",

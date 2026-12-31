@@ -33,7 +33,8 @@
 //!
 //! The names people gave reply threads are kept here too (`name_thread`), since a thread belongs
 //! to its first message's channel: a member is handed only those of channels they can read, and only
-//! once the room was sent that message (`sent_threads` in `room.rs`). The name
+//! once the room was sent that message (`sent_threads` in `room.rs`). A name has the readers of a message
+//! written when it was given; anyone else keeps the last one they could read. The name
 //! an agent gives a thread is a mark in its reply (`threadName` in `src/threadLogic.ts`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,6 +130,11 @@ pub struct Channel {
     pub joined: Option<Vec<String>>,
 }
 
+/// A thread's first message → each name it was given, the newest last and blank when taken off, with
+/// which time its channel was private that was and under which of that time's lists of people
+/// (`private_list`): it has the readers of a message written then.
+type Names = BTreeMap<String, Vec<(String, Option<(usize, usize)>)>>;
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -150,6 +156,8 @@ struct Saved {
     /// A thread's first message → the name a person gave the thread.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     threads: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: Names,
     /// Channel id → what of it was written in private, for each one that is private or was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     private: BTreeMap<String, Private>,
@@ -228,6 +236,33 @@ impl Saved {
             .filter(|c| (self.private.get(&c.id)).is_some_and(|p| p.since.is_some()))
             .map(|c| c.id.clone())
             .collect()
+    }
+
+    /// The time `channel` is private now, and how many lists of people it had in it before this one.
+    fn list_now(&self, channel: &str) -> Option<(usize, usize)> {
+        (self.channels.iter()).find(|c| c.id == channel && c.people.is_some())?;
+        let now = |p: &Private| (p.ended.len(), p.earlier.before.len());
+        Some(self.private.get(channel).map_or((0, 0), now))
+    }
+
+    /// Fill in whose the names are that a Yoke that didn't keep it left: everyone's if the channel
+    /// was never private, else its people's the one time it was, else nobody's but the host's.
+    fn settle_names(&mut self) {
+        for (root, name) in &self.threads {
+            if !self.names.contains_key(root) {
+                let private = self.placed.get(root).and_then(|c| self.private.get(c));
+                let nth = private.map(|p| {
+                    let ended = p.ended.iter().filter(|e| !e.allowed_for()).count();
+                    match ended + usize::from(p.since.is_some()) {
+                        1 => (p.last(), p.earlier(p.last()).map_or(0, |e| e.before.len())),
+                        _ => (UNKNOWN, 0),
+                    }
+                });
+                let now = || self.list_now(self.placed.get(root)?);
+                let given = (name.clone(), nth.or_else(now));
+                self.names.insert(root.clone(), vec![given]);
+            }
+        }
     }
 }
 
@@ -344,15 +379,27 @@ impl Private {
     /// Everyone it was for from when `e`, line `at` of the thread, was written in the `nth` time it
     /// was private, until that time ended, or until now. Those added after `e` could read it then.
     fn meant(&self, nth: usize, at: usize, e: &crate::chat::Event) -> BTreeSet<&str> {
-        let earlier = match self.ended.get(nth) {
-            Some(ended) => &ended.earlier,
-            None if nth == UNKNOWN => return BTreeSet::new(),
-            None => &self.earlier,
+        let Some(earlier) = self.earlier(nth) else {
+            return BTreeSet::new();
         };
         let list = (says(e).and_then(|m| earlier.late.get(m)).copied())
             .unwrap_or_else(|| earlier.before.iter().filter(|(to, _)| *to <= at).count());
-        (earlier.before.iter().skip(list))
-            .flat_map(|(_, people)| people)
+        self.people_from(nth, list)
+    }
+
+    /// The lists of people it had the `nth` time it was private, before the last.
+    fn earlier(&self, nth: usize) -> Option<&Earlier> {
+        match self.ended.get(nth) {
+            Some(ended) => Some(&ended.earlier),
+            None => (nth != UNKNOWN).then_some(&self.earlier),
+        }
+    }
+
+    /// Everyone it was for the `nth` time it was private, from the list that `list` others came
+    /// before on.
+    fn people_from(&self, nth: usize, list: usize) -> BTreeSet<&str> {
+        let before = self.earlier(nth).into_iter().flat_map(|e| &e.before);
+        (before.skip(list).flat_map(|(_, people)| people))
             .chain(self.people(nth))
             .map(String::as_str)
             .collect()
@@ -461,6 +508,7 @@ fn check_project(project: &str) -> Result<()> {
 fn load(dir: &Path, project: &str) -> Result<Saved> {
     let mut saved: Saved = read_json(&file(dir, project)?)?.unwrap_or_default();
     saved.private.values_mut().for_each(Private::settle);
+    saved.settle_names();
     Ok(saved)
 }
 
@@ -589,9 +637,9 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
     Ok(view_of(dir, project, load(dir, project)?))
 }
 
-/// What of each of a project's channels was written in private.
+/// What of each of a project's channels was written in private, and the names its threads were given.
 #[derive(Default)]
-pub struct Written(BTreeMap<String, Private>);
+pub struct Written(BTreeMap<String, Private>, pub(crate) Names);
 
 /// One time a channel was private.
 pub struct Spell<'a> {
@@ -693,13 +741,13 @@ impl Written {
 pub fn written(dir: &Path, project: &str) -> Result<Written> {
     let saved = load(dir, project)?;
     if saved.opened().is_empty() {
-        return Ok(Written(saved.private));
+        return Ok(Written(saved.private, saved.names));
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let placed = saved.placed.clone();
     note_opened(dir, project, &mut saved, &placed);
-    Ok(Written(saved.private))
+    Ok(Written(saved.private, saved.names))
 }
 
 /// `written`, for code that must save nothing: where a channel was opened, when that isn't noted
@@ -711,7 +759,7 @@ pub fn written_unsaved(dir: &Path, project: &str) -> Result<Written> {
         let placed = saved.placed.clone();
         end(dir, project, &mut saved, &opened, &placed)?;
     }
-    Ok(Written(saved.private))
+    Ok(Written(saved.private, saved.names))
 }
 
 /// A name as it is kept: its words, single-spaced, without a leading `#`.
@@ -1551,17 +1599,18 @@ fn membership(
     Ok(view_of(dir, project, saved))
 }
 
-/// Name the thread under message `root` of `project`, as `by`; blank takes the given name off,
-/// so the one from its answers shows again. The channels after it, and the name it had been given
-/// before, which the Undo sets back.
+/// Name the thread under message `root` of `project`, as `by`; blank takes the given name off, so
+/// the one from its answers shows again. The channels after it, and the name it had been given
+/// before, which its `undo` sets back, with the readers it had.
 pub fn name_thread(
     dir: &Path,
     project: &str,
     root: &str,
     name: &str,
     by: &str,
+    undo: bool,
 ) -> Result<(View, Option<String>)> {
-    name_thread_from(dir, project, root, name, by, None)
+    name_thread_from(dir, project, root, name, by, undo, None)
 }
 
 /// A thread's name as it is kept: its words, single-spaced, without characters that don't show.
@@ -1570,17 +1619,19 @@ pub(crate) fn clean_thread(name: &str) -> String {
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `name_thread`, only while the thread's name is still what it `was` in the window that asks
-/// (blank for none): an invited person's ask takes a moment to come, and must not undo a newer
-/// name. One that already has it changes nothing and gives that name as the one before, so it can
-/// be asked again and leaves nothing to undo.
+/// `name_thread`, for an invited `asker`: their member id, and what the thread's name was in their
+/// window (blank for none). Their ask takes a moment to come, and must not undo a newer name, so it
+/// is done only while that is still the name they can read. One that already has it changes nothing,
+/// so it can be asked again and leaves nothing to undo. The name before is the one they could read:
+/// neither it nor a refusal tells of one they can't.
 pub fn name_thread_from(
     dir: &Path,
     project: &str,
     root: &str,
     name: &str,
     by: &str,
-    was: Option<&str>,
+    undo: bool,
+    asker: Option<(&str, &str)>,
 ) -> Result<(View, Option<String>)> {
     // Any id a reply can quote (`decodeReply` in src/replyLogic.ts), as a thread can hang from it.
     let known = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
@@ -1595,18 +1646,54 @@ pub fn name_thread_from(
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
-    if let Some(was) = was.map(clean_thread) {
-        let now = saved.threads.get(root).map_or("", String::as_str);
-        if now == name {
-            return Ok((
-                view_of(dir, project, saved),
-                Some(name).filter(|n| !n.is_empty()),
-            ));
+    let now = saved.placed.get(root).and_then(|c| saved.list_now(c));
+    let mut answer = None;
+    if let Some((member, was)) = asker {
+        let view = view_of(dir, project, saved.clone());
+        let private = saved.private.clone();
+        let read = |names: &Names| {
+            let written = Written(private.clone(), names.clone());
+            let channels = shared_with(&view, member, |_| true);
+            threads_shared(&view, &written, &channels, member)
+                .remove(root)
+                .unwrap_or_default()
+        };
+        let seen = read(&saved.names);
+        let before = Some(seen.clone()).filter(|n| !n.is_empty());
+        if seen == name {
+            return Ok((view, before));
         }
-        if now != was {
+        let mut left = saved.names.clone();
+        if undo {
+            // Only the name they gave: one under it that they can't read stays the host's.
+            let names = left.entry(root.into()).or_default();
+            if let Some(at) = names.iter().rposition(|(n, _)| *n == seen) {
+                names.remove(at);
+            }
+        }
+        if seen != clean_thread(was) || (undo && read(&left) != name) {
             return Err(BridgeError::Invalid(THREAD_RENAMED.into()));
         }
+        saved.names = left;
+        answer = Some(before);
     }
+    let names = saved.names.entry(root.into()).or_default();
+    if asker.is_none() && undo {
+        match names.iter().rposition(|(n, _)| *n == name) {
+            Some(at) => names.truncate(at + 1),
+            // Another Undo dropped it, and with it who could read it: the host's only.
+            None => {
+                names.pop();
+                names.push((
+                    name.clone(),
+                    Some((UNKNOWN, 0)).filter(|_| !name.is_empty()),
+                ));
+            }
+        }
+    } else if !undo {
+        names.push((name.clone(), now));
+    }
+    let name = names.last().map_or(String::new(), |(n, _)| n.clone());
     let before = if name.is_empty() {
         saved.threads.remove(root)
     } else {
@@ -1624,17 +1711,43 @@ pub fn name_thread_from(
         "undo": "set the thread's name back to before",
     });
     log_saved(dir, project, &line);
-    Ok((view_of(dir, project, saved), before))
+    Ok((view_of(dir, project, saved), answer.unwrap_or(before)))
 }
 
-/// Names in General and the channels visible now; the room also filters private history.
-pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, String> {
-    (view.threads.iter().rev())
-        .filter(|(root, _)| {
-            (view.placed.get(*root)).is_none_or(|at| channels.iter().any(|c| &c.id == at))
+/// The last name `member` may read of each thread in General and the channels visible now; the room
+/// also filters private history.
+pub fn threads_shared(
+    view: &View,
+    written: &Written,
+    channels: &[Channel],
+    member: &str,
+) -> BTreeMap<String, String> {
+    (written.1.iter().rev())
+        .filter_map(|(root, names)| {
+            let at = view.placed.get(root);
+            let channel = at.and_then(|at| channels.iter().find(|c| &c.id == at));
+            if at.is_some() && channel.is_none() {
+                return None;
+            }
+            let reads = |(nth, list): (usize, usize)| {
+                let private = channel.and_then(|c| Some((c, written.0.get(&c.id)?)));
+                private.is_some_and(|(channel, p)| {
+                    let (people, meant) = (p.people(nth), p.people_from(nth, list));
+                    let over = channel.people.is_none() || nth != p.ended.len();
+                    let spell = Spell {
+                        channel,
+                        nth,
+                        people,
+                        over,
+                        meant,
+                    };
+                    spell.readers().contains(member)
+                })
+            };
+            let (name, _) = names.iter().rfind(|(_, given)| given.is_none_or(reads))?;
+            (!name.is_empty()).then(|| (root.clone(), name.clone()))
         })
         .take(MAX_SHARED_THREADS)
-        .map(|(root, name)| (root.clone(), name.clone()))
         .collect()
 }
 
@@ -1896,9 +2009,7 @@ pub fn place_held_under(
 /// waits.
 pub fn private_list(dir: &Path, project: &str, channel: &str) -> Result<Option<(usize, usize)>> {
     let saved = load(dir, project)?;
-    let private = (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some());
-    let now = |p: &Private| (p.ended.len(), p.earlier.before.len());
-    Ok(private.then(|| saved.private.get(channel).map_or((0, 0), now)))
+    Ok(saved.list_now(channel))
 }
 
 /// How many lists of people came before the one `channel` is for now, for a message written the
@@ -2728,16 +2839,81 @@ mod tests {
         place(d.path(), "P", "M1", &c.id).unwrap();
         let before = load(d.path(), "P").unwrap().private;
         assert!(before.contains_key(&c.id));
-        name_thread(d.path(), "P", "M1", "Launch plan", "Ana").unwrap();
+        name_thread(d.path(), "P", "M1", "Launch plan", "Ana", false).unwrap();
         assert_eq!(load(d.path(), "P").unwrap().private, before);
         set_people(d.path(), "P", &c.id, None, "Ana").unwrap();
         assert_eq!(view(d.path(), "P").unwrap().threads["M1"], "Launch plan");
     }
 
     #[test]
+    fn a_name_kept_with_no_readers_goes_only_to_those_sure_to_have_read_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        name_thread(d.path(), "P", "M1", "Launch", "Ana", false).unwrap();
+        for (turned, older, readers) in [
+            (None, true, [true, true]),
+            (Some("m1"), false, [true, true]),
+            (Some("m1"), true, [true, false]),
+            (None, true, [true, false]),
+            (Some("m2"), true, [false, false]),
+        ] {
+            let people = turned.map(|p| vec![p.to_string()]);
+            set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+            if older {
+                let mut saved = load(d.path(), "P").unwrap();
+                saved.names.clear();
+                write_json(&file(d.path(), "P").unwrap(), &saved).unwrap();
+            }
+            let v = view(d.path(), "P").unwrap();
+            let w = written(d.path(), "P").unwrap();
+            let reads = |m| !threads_shared(&v, &w, &v.channels, m).is_empty();
+            assert_eq!(["m1", "m2"].map(reads), readers, "{turned:?} {older}");
+        }
+    }
+
+    #[test]
+    fn a_name_goes_to_all_its_channel_was_for_from_then_until_that_time_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let turn = |c: &str, to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            set_people(d.path(), "P", c, people, "Ana").unwrap();
+        };
+        let name = |to| name_thread(d.path(), "P", "M1", to, "Ana", false).unwrap();
+        let read = || {
+            let v = view(d.path(), "P").unwrap();
+            let w = written(d.path(), "P").unwrap();
+            ["m1", "m2", "m3"].map(|m| {
+                let channels = shared_with(&v, m, |_| true);
+                threads_shared(&v, &w, &channels, m).remove("M1")
+            })
+        };
+        let some = |n: &str| Some(n.to_string());
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        name("Open");
+        turn(&c.id, Some("m1"));
+        name("First");
+        turn(&c.id, Some("m2"));
+        assert_eq!(read(), [None, some("First"), None]);
+        turn(&c.id, None);
+        assert_eq!(read(), [some("First"), some("First"), some("Open")]);
+
+        turn(&c.id, Some("m1"));
+        turn(&c.id, Some("m3"));
+        name("Second");
+        assert_eq!(read(), [None, None, some("Second")]);
+        turn(&c.id, None);
+        assert_eq!(read(), [some("First"), some("First"), some("Second")]);
+        // Out of the project, and back.
+        forget_earlier(d.path(), "P", "m1").unwrap();
+        assert_eq!(read(), [some("Open"), some("First"), some("Second")]);
+    }
+
+    #[test]
     fn the_hosts_name_for_a_thread_is_kept_logged_and_taken_off_again() {
         let d = tempfile::tempdir().unwrap();
-        let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Dan").unwrap();
+        let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Dan", false).unwrap();
         let (v, before) = name("  Checkout   crash ");
         assert_eq!((v.threads["M1"].as_str(), before), ("Checkout crash", None));
         let (v, before) = name("Card payments");
@@ -2750,17 +2926,17 @@ mod tests {
             (0, Some("Card payments"))
         );
 
-        let long = name_thread(d.path(), "P", "M1", &"é".repeat(141), "Dan");
+        let long = name_thread(d.path(), "P", "M1", &"é".repeat(141), "Dan", false);
         let why = long.unwrap_err().to_string();
         assert!(why.contains("at most 140 characters"), "{why}");
         name(&"é".repeat(140));
 
-        let (v, _) =
-            name_thread(d.path(), "P", "plow-outbox-ask_ap.md", "Asked AP", "Dan").unwrap();
-        assert_eq!(v.threads["plow-outbox-ask_ap.md"], "Asked AP");
+        let post = "plow-outbox-ask_ap.md";
+        let (v, _) = name_thread(d.path(), "P", post, "Asked AP", "Dan", false).unwrap();
+        assert_eq!(v.threads[post], "Asked AP");
         for bad in ["", "a b", "a\n", &"a".repeat(129)] {
             assert!(
-                name_thread(d.path(), "P", bad, "x", "Dan").is_err(),
+                name_thread(d.path(), "P", bad, "x", "Dan", false).is_err(),
                 "{bad}"
             );
         }
@@ -2777,7 +2953,7 @@ mod tests {
     fn a_thread_is_renamed_only_over_the_name_the_asker_saw() {
         let d = tempfile::tempdir().unwrap();
         let from = |was: &str, to: &str| {
-            name_thread_from(d.path(), "P", "M1", to, "Sam", Some(was))
+            name_thread_from(d.path(), "P", "M1", to, "Sam", false, Some(("m1", was)))
                 .map(|(v, before)| (v.threads.get("M1").cloned(), before))
                 .map_err(|e| e.to_string())
         };
@@ -2797,7 +2973,7 @@ mod tests {
         );
         assert_eq!(lines(), logged);
         // An Undo that comes after someone else's rename leaves theirs.
-        name_thread(d.path(), "P", "M1", "The host's", "Dan").unwrap();
+        name_thread(d.path(), "P", "M1", "The host's", "Dan", false).unwrap();
         assert_eq!(from("Checkout crash", ""), renamed);
         assert_eq!(from("The host's", ""), Ok((None, some("The host's"))));
         // Characters that don't show, or turn the text around, are left out.
@@ -2805,6 +2981,71 @@ mod tests {
             from("", "Pay\u{202E}roll\u{200B}\nplan"),
             Ok((some("Pay roll plan"), None))
         );
+    }
+
+    #[test]
+    fn an_invited_persons_rename_and_its_undo_tell_and_open_no_private_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        let turn = |to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        };
+        let host = |to: &str, undo| {
+            name_thread(d.path(), "P", "M1", to, "Ana", undo).unwrap();
+        };
+        let ask = |who: &str, was: &str, to: &str, undo| {
+            name_thread_from(d.path(), "P", "M1", to, "Sam", undo, Some((who, was)))
+                .map(|(_, before)| before.unwrap_or_default())
+                .map_err(|e| e.to_string())
+        };
+        // What the host reads, then two members.
+        let read = || {
+            let v = view(d.path(), "P").unwrap();
+            let w = written(d.path(), "P").unwrap();
+            let member = |m| {
+                let channels = shared_with(&v, m, |_| true);
+                threads_shared(&v, &w, &channels, m).remove("M1")
+            };
+            [v.threads.get("M1").cloned(), member("m1"), member("m2")]
+                .map(Option::unwrap_or_default)
+        };
+        let done = |s: &str| Ok::<_, String>(s.to_string());
+        host("Launch", false);
+        turn(Some("m1"));
+        host("Layoffs", false);
+        turn(None);
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // Someone who can't read the newest name isn't told of it, and their Undo leaves it.
+        assert_eq!(ask("m2", "Launch", "Go", false), done("Launch"));
+        assert_eq!(read(), ["Go", "Go", "Go"]);
+        assert_eq!(ask("m2", "Go", "Launch", true), done("Go"));
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // Someone who can read it sets it back for those who could, and no one else.
+        assert_eq!(ask("m1", "Layoffs", "Go", false), done("Layoffs"));
+        assert_eq!(ask("m1", "Go", "Layoffs", true), done("Go"));
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // The host's Undo to it, after another Undo dropped it, is the host's only.
+        host("Go", false);
+        host("Launch", true);
+        host("Later", false);
+        host("Layoffs", true);
+        assert_eq!(read(), ["Layoffs", "Launch", "Launch"]);
+
+        // An invited person's Undo to a name that is no longer under theirs is refused.
+        assert_eq!(ask("m1", "Launch", "Go", false), done("Launch"));
+        let renamed = Err(THREAD_RENAMED.to_string());
+        assert_eq!(ask("m1", "Go", "Layoffs", true), renamed);
+        assert_eq!(read(), ["Go", "Go", "Go"]);
+        // As is one to no name, where theirs was the first.
+        host("", false);
+        assert_eq!(ask("m1", "", "First", false), done(""));
+        assert_eq!(ask("m1", "First", "", true), done("First"));
+        assert_eq!(read(), ["", "", ""]);
     }
 
     #[test]
