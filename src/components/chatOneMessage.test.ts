@@ -19,7 +19,8 @@ const pixel = "data:image/png;base64,iVBORw0KGgo=";
 
 type Loaded = [typeof import("../chat"), typeof import("./chatView"), typeof import("../chatImages")];
 let loaded: Loaded;
-beforeAll(async () => { loaded = await Promise.all([import("../chat"), import("./chatView"), import("../chatImages")]); }, 60_000);
+// One after another: they import each other in a circle, and Vitest can wait forever when such modules load at once.
+beforeAll(async () => { loaded = [await import("../chat"), await import("./chatView"), await import("../chatImages")]; }, 60_000);
 beforeEach(() => {
   observeStop(false);
   app.state.projects = [project];

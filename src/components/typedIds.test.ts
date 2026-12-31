@@ -56,6 +56,7 @@ it("draws a reference alone in backticks as its pill, in prose, bold, lists, quo
   expect(el.querySelector("code, .code-copy"), text).toBeNull();
  }
  expect((await reply("**Filed (`task-7o4cy.23`) now**")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
+ expect((await reply("~~Filed (`task-7o4cy.23`) now~~")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
  expect(pillsIn(await reply("Under `yoke-7o4cy`"))).toEqual(["epic-7o4cy P1 S"]);
  expect(pillsIn((await reply("## Filed (`task-7o4cy.23`)")).querySelector("h4.md-heading")!)).toEqual([want]);
  const el = await reply("Filed (`task-7o4cy.23`), see (`npm test`).");

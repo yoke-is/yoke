@@ -84,6 +84,7 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : taskAlone(x.text, decorate) ?? codeChip(literal(x.text))];
     case "strong":
     case "em":
+    case "del":
       return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)), isTaskPill))];
     case "link": {
       const [only] = x.children;
@@ -95,8 +96,6 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       const id = project ?? state.selected ?? "";
       return [docLink(x.path.startsWith("/") ? x.path : folder + x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), { call, project: id, guest: roleIn(id) !== "host" })];
     }
-    case "del":
-      return [h("del", {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
   }
 }
 
