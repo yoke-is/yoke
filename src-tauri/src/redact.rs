@@ -913,8 +913,9 @@ fn fold(text: &str) -> Folded {
                 }
                 continue;
             }
-            after_latin =
-                matches!(d, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
+            // A joiner doesn't part a letter from its accent.
+            after_latin = matches!(d, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}')
+                || after_latin && JOINERS.contains(&d);
             for l in d.to_lowercase().map(plain) {
                 out.text.push(l);
                 out.starts.resize(out.text.len(), at);
@@ -1044,7 +1045,8 @@ fn shown_names(people: &People) -> impl Iterator<Item = String> + '_ {
 /// The names that hold unseen characters, as a text without those spells them: with nothing in
 /// their place, as some join two parts of one word, and with one space for each run, as some
 /// stand between two words. The host's and the agents' own such spellings count as theirs.
-/// Joiners stay in `names` and `whole`, for `gapped`.
+/// Joiners stay in `names` and `whole`, for `gapped`, but for those at an edge, which would hide
+/// the `@` of a mention from `folded`.
 /// Known limit: a name with unseen characters of both uses isn't found with each written its way.
 fn respelled(people: &People) -> People {
     let unseen = |names: &[String]| -> Vec<String> {
@@ -1052,10 +1054,14 @@ fn respelled(people: &People) -> People {
         held.cloned().collect()
     };
     let other = |c| is_invisible(c) && !JOINERS.contains(&c);
-    let bare = |n: &String| n.replace(other, "");
+    let trim = |n: String| {
+        n.trim_matches(|c: char| c.is_whitespace() || JOINERS.contains(&c))
+            .to_string()
+    };
+    let bare = |n: &String| trim(n.replace(other, ""));
     let spaced = |n: &String| {
         let words = n.split(other).filter(|w| !w.is_empty());
-        words.collect::<Vec<_>>().join(" ")
+        trim(words.collect::<Vec<_>>().join(" "))
     };
     let both = |n: &String| [bare(n), spaced(n)];
     let mut more = People {
@@ -2653,6 +2659,10 @@ mod tests {
             ("so Testa Fake name said", "so <n16> said"),
             ("so tes-ta Fake\u{200D}name said", "so <n16> said"),
             ("so T\u{1}es ta Fake name said", "so <n20> said"),
+            // With no unseen character in the text, which is searched another way.
+            ("so tes-ta Fake name said", "so <n16> said"),
+            ("so Tes.ta Fake_name said", "so <n16> said"),
+            ("so Tes\nta Fake name said", "so <n16> said"),
         ] {
             assert_eq!(hides(&[name], &[], said), want, "{said:?}");
             assert_eq!(hides(&[], &[name], said), want, "{said:?}");
@@ -2666,6 +2676,32 @@ mod tests {
         let said = "code review, codereview";
         let want = "code review, <n12>";
         assert_eq!(hides(&["Code\u{200C}review"], &[], said), want);
+    }
+
+    #[test]
+    fn a_joiner_at_a_names_edge_or_before_an_accent_changes_nothing() {
+        let said = "Testa, tes ta, a tes table, tes-table";
+        let want = "<n8>, <n8>, a tes table, tes-table";
+        for name in ["Tes\u{200C}ta\u{200C}", "\u{200D}Tes\u{200C}ta"] {
+            assert_eq!(hides(&[name], &[], said), want, "{name:?}");
+            assert_eq!(hides(&[], &[name], said), want, "{name:?}");
+        }
+        // Nor one at a word's edge, which must not hide the start of a longer word.
+        let out = hides(&["Tes\u{200C} Fake"], &[], "tes, a tester, Tes Fake");
+        assert_eq!(out, "<n4>, a tester, <n8>");
+        // Nor does one before the `@` of a mention.
+        for name in ["\u{200C}@Testa Fake", "\u{200C} @Tes\u{200D}ta Fake"] {
+            let want = "so <n8> and <n12> said";
+            assert_eq!(hides(&[name], &[], "so Testa and @Testa Fake said"), want);
+        }
+        let name = "Rene\u{200C}\u{301} Fake";
+        for said in ["Ren\u{E9} Fake", "Rene Fake", "Rene\u{200D}\u{301} Fake"] {
+            let out = hides(&[name], &[], said);
+            assert!(
+                out.starts_with('<') && out.ends_with('>'),
+                "{said:?}: {out}"
+            );
+        }
     }
 
     #[test]
