@@ -4,6 +4,7 @@ import { icon } from "../components/icons";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import { holdWhileSelecting } from "../pressHold";
+import { dragCaptureOn } from "./capturePreference";
 import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
 
 const sources = new WeakMap<Element, () => string>();
@@ -168,7 +169,7 @@ export function installTextSelection(
     if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
     const source = target.closest("[data-text-selection]");
     const read = source ? sources.get(source) : undefined;
-    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY, e.altKey))) return;
+    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY, e.altKey && dragCaptureOn()))) return;
     press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
     // A redraw would take the text out from under the selection being dragged.
     if (!read) holdWhileSelecting();

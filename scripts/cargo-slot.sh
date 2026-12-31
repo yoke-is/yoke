@@ -5,6 +5,9 @@
 #   scripts/cargo-slot.sh test --features dev-tools,update-e2e
 #   scripts/cargo-slot.sh clippy --all-targets --features dev-tools,update-e2e -- -D warnings
 #   scripts/cargo-slot.sh --status     the cargo cap and the builds holding its slots
+#   scripts/cargo-slot.sh --hold       take a cargo slot, print "held", keep it until stdin closes. Builds
+#                                      run meanwhile with YOKE_CARGO_SLOT_HELD set to its PID share it
+#                                      (scripts/mutate-list.py)
 #
 # It holds one cargo slot (scripts/slot.sh, in a pool of its own) for the whole run. Each build
 # gets 4 jobs and 4 test threads unless the caller set CARGO_BUILD_JOBS or RUST_TEST_THREADS.
@@ -15,7 +18,8 @@
 # of builds since replaced (scripts/cargo-prune.py).
 #
 # `test` runs without the person's global git config, so the repos the tests make don't run their hooks;
-# set GIT_CONFIG_GLOBAL to give it one. `fmt` compiles nothing, so it runs at once, with no slot.
+# set GIT_CONFIG_GLOBAL to give it one. Its temp folder (TMPDIR) is its own, and is removed when the
+# run ends or is stopped. `fmt` compiles nothing, so it runs at once, with no slot.
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
@@ -52,6 +56,8 @@ cargo="${YOKE_CARGO:-cargo}"
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+# As for a build below, a general slot the caller holds doesn't stand in for a cargo one.
+if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool exec bash "$here/slot.sh" "$@"; fi
 
 # A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
 # now rather than after the slot wait.
@@ -146,7 +152,20 @@ if [ "${1:-}" = --holding-slot ]; then
   sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
   # The tests make throwaway git repos, and a global core.hooksPath would run this person's own
   # commit hooks in each one. A repo's own settings still apply.
-  case "$sub" in test|t) export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}" ;; esac
+  case "$sub" in test|t)
+    export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}"
+    # A test's node, a background pass or bd's usage sender can write once more after the test removed
+    # its folder, which brings the folder back. So the whole run gets one, removed when it ends.
+    export BD_DISABLE_METRICS=1
+    temp="${TMPDIR:-/tmp}"
+    if temp=$(mktemp -d "${temp%/}/yt.XXXXXX"); then # short: a socket's path fits 103 bytes
+      finish() { chmod -R u+rwX "$temp" 2>/dev/null; rm -rf "$temp"; }
+      trap finish EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      export TMPDIR="$temp"
+    fi ;;
+  esac
   "$cargo" "$@"
   status=$?
   [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"
@@ -163,6 +182,10 @@ check_floor "$@" || exit 28
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+
+if [ -n "${YOKE_CARGO_SLOT_HELD:-}" ] && kill -0 "$YOKE_CARGO_SLOT_HELD" 2>/dev/null; then
+  YOKE_SLOT_HELD="$YOKE_CARGO_SLOT_HELD" pool exec bash "$here/cargo-slot.sh" --holding-slot "$@"
+fi
 
 # The 1-minute load average, as a whole number.
 load() {

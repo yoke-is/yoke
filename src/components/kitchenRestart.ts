@@ -2,7 +2,7 @@ import { state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { isRemote, type Project } from "../logic";
-import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, restartOf, type Restart } from "../kitchenRestartLogic";
+import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, VERSION_MISMATCH, restartOf, versionSays, type Restart } from "../kitchenRestartLogic";
 import { browserGuest } from "../platform";
 import { connectionsRunning } from "../stopSignal";
 import { openReport } from "./reportProblem";
@@ -55,13 +55,24 @@ export function kitchenDetails(key: string, text: string): HTMLElement {
   return details;
 }
 
+const ticketButton = (p: Project, place: string, main: boolean) =>
+  withContext(focusKeyed(button("File a ticket", openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p));
+
 /** What the agents panel and the chat (`place`) say while Yoke starts a project's agents again, after
  *  it couldn't, or when they aren't running: plain words, with kitchen's own only under Details. `says`
  *  words it for agents that aren't the panel's own project's. Start agents is offered where that
  *  Mac's Kitchen can bring them back safely, and the last press says there why it didn't work. While
- *  everything is stopped, Resume is what brings them back, so nothing else is offered. */
-export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "off" ? NOT_RUNNING : RESTART_FAILED, place: "panel" | "chat" = "panel"): HTMLElement {
+ *  everything is stopped, Resume is what brings them back, so nothing else is offered. Agents from another
+ *  version than their Mac's Kitchen get what to do about it, and no start: Kitchen would refuse it. */
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "version" ? VERSION_MISMATCH : r.state === "off" ? NOT_RUNNING : RESTART_FAILED, place: "panel" | "chat" = "panel"): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
+  if (r.state === "version") return h("div", { class: "note restart-off restart-version" },
+    h("p", {}, says),
+    ...(connectionsRunning() ? [
+      h("p", { class: "restart-problem" }, versionSays(r.newer, isRemote(p.kitchen.host) ? p.kitchen.host : "this Mac")),
+      h("div", { class: "restart-acts" }, ticketButton(p, place, r.newer)),
+    ] : []),
+    kitchenDetails(`${place}:${p.id}`, r.details));
   const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
   const offer = stuck ? canStart(p) : false;
   const can = offer === true;
@@ -73,7 +84,7 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
     ...(start?.words ?? []),
     stuck ? h("div", { class: start ? "restart-acts with-start" : "restart-acts" },
       ...(start?.acts ?? []),
-      withContext(focusKeyed(button("File a ticket", openReport, start ? "btn" : "btn primary"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p)),
+      ticketButton(p, place, !start),
       // A browser has no diagnostics to give.
       browserGuest ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host), ...(can ? { tried: problem?.says ?? null } : {}) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
     kitchenDetails(`${place}:${p.id}`, problem?.details || r.details));

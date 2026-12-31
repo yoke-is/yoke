@@ -64,6 +64,8 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       const { page, errors } = await sketching(browser, 760, height, 'annotate');
       const slot = await page.locator('.sketch-slot').evaluate((el) => el.getBoundingClientRect().height);
       assert.ok(slot >= 60, `${label}: the sketch's slot keeps room to draw, got ${slot}px`);
+      const hint = await page.locator('.thread-panel .send-key-hint').evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, box: el.parentElement.querySelector('.vc-box').getBoundingClientRect().bottom }; });
+      assert.ok(hint.bottom > hint.top && hint.top >= hint.box - 0.5 && hint.bottom <= height, `${label}: the line naming the send key shows whole under the box: ${JSON.stringify(hint)}`);
       await page.locator('.sketch-slot').evaluate((el) => { el.scrollTop = 0; });
       assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Keep draft takes a click`);
       assert.ok(await page.locator('.thread-list').evaluate((el) => el.clientHeight >= 60), `${label}: the thread keeps a few lines`);

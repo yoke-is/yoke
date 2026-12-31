@@ -32,6 +32,8 @@ export interface LivePanel {
   problems(f: (message: string) => void): () => void;
   /** Hand this Mac's unsent edits to the room now. */
   flush(): Promise<void>;
+  /** How far this window's own edits go, for the host to wait until it has them. */
+  drew(): string | undefined;
   close(): void;
 }
 
@@ -61,8 +63,9 @@ export interface CanvasOptions {
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
   /** Whether the project has no agents to send it to, so there is no Send button. */
   noAgents?: () => boolean;
-  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
-  askHost?: () => Promise<void>;
+  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy once it
+   *  has what this window `drew`. */
+  askHost?: (drew?: string) => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
   onShare?: () => void;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
@@ -394,13 +397,13 @@ export class CanvasPanel {
 
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
-  private async ask(askHost: () => Promise<void>) {
+  private async ask(askHost: (drew?: string) => Promise<void>) {
     this.status.textContent = this.words("Asking the project owner to send it to agents…");
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
-      await askHost();
+      await askHost(this.live?.drew());
       this.status.textContent = this.words("Asked the project owner to send it to agents. Your message in the chat shows how it went.");
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${this.why(e)}`;
