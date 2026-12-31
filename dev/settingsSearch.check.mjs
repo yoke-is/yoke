@@ -131,14 +131,14 @@ try {
 
     // ⌘F is on the shortcut sheet.
     await page.keyboard.press('Meta+/');
-    await page.getByText('Search Settings, while it is open').waitFor();
+    await page.getByText('Find, or search Settings while it is open').waitFor();
     await page.keyboard.press('Meta+/');
 
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'view' }));
     await search.waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true,
-    }))), true, 'Settings leaves Cmd-F alone when closed');
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press('Meta+f');
+    await page.getByRole('combobox', { name: 'Search commands' }).waitFor();
   }
 
   assert.deepEqual(errors, []);

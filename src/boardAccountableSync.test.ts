@@ -16,7 +16,7 @@ async function setup(answer: (args: Record<string, unknown>) => unknown, picks: 
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task }];
     if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return "Marlow";
     if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return picks();
     if (cmd === "accountable_set") return answer(args!);
@@ -27,7 +27,7 @@ async function setup(answer: (args: Record<string, unknown>) => unknown, picks: 
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
   const acc = () => el.querySelector<HTMLElement>(".drawer .arci-row-a");
-  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Ana", "Sam"]));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["Marlow", "Ana", "Sam"]));
   return { el, call, acc };
 }
 const undo = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo");
@@ -66,7 +66,7 @@ it("the host's open task shows a change a guest made, at the next poll", async (
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let picks: Record<string, string> = {};
   const { acc } = await setup(() => ({ changed: true, before: "" }), () => picks);
-  expect(selectedPerson(acc())).toBe("DROdio (project owner)");
+  expect(selectedPerson(acc())).toBe("Marlow (project owner)");
   picks = { "demo-1": "Sam" };
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Sam"));

@@ -737,6 +737,7 @@ impl Record {
             }
             State::FindingsIn => {
                 a.lead_asked = None;
+                a.lead_ticket = None;
                 true
             }
             State::Withdrawn => true,
@@ -1260,9 +1261,9 @@ impl Record {
             self.lead_asked(Some(now));
             h.save(self)?;
             match h.ask_lead(self) {
-                Sent::Ticket(id) => {
+                Sent::Ticket(ticket) => {
                     if let Some(a) = self.handoff.as_mut() {
-                        a.lead_ticket = Some(id);
+                        a.lead_ticket = Some(ticket);
                     }
                     h.save(self)?;
                 }

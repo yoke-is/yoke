@@ -42,11 +42,14 @@ try {
   assert.equal(await bar.evaluate((el) => getComputedStyle(el).opacity), '1', 'toolbar shown on hover');
   await page.screenshot({ path: `${out}/1-hover-toolbar.png` });
 
-  await bar.getByRole('button', { name: 'Thumbs up' }).click();
+  // By keyboard: the button pressed keeps the focus once the chat has drawn the reaction.
+  await bar.getByRole('button', { name: 'Thumbs up' }).focus();
+  await page.keyboard.press('Enter');
   const fresh = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await fresh.locator('.image-reactions').waitFor({ timeout: 5000 });
   assert.equal(await fresh.locator('.image-reactions').getAttribute('aria-label'), '1 thumbs up');
   assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).evaluate((b) => b === document.activeElement), true, 'focus stays on the pressed button');
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });
@@ -101,8 +104,9 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const replies = await openReplies(page, 'Option A');
   const b = replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-  // It came in a progress update, which folds into one line once the answer is in.
-  await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+  // It came in a progress update, which stays in view once the answer is in, since it holds an option.
+  await b.waitFor();
+  assert.equal(await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).count(), 0, 'an option never folds away');
   await b.scrollIntoViewIfNeeded();
   const bBar = b.locator('[role="toolbar"]');
   console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));

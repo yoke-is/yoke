@@ -7,6 +7,7 @@
 //!
 //! - The session is bound to the message's project, channel and person, as their access is then,
 //!   and never serves another. It isn't a spare again, whatever becomes of it.
+//! - A message its session is slow with takes a second one ([`Pool::take_beside`]).
 //! - It ends after [`IDLE`], [`MESSAGES`] or [`TOKENS`], when a message to it fails, when its
 //!   account has no room left, or when who may read its channel changes.
 //! - With AI Enabled off, or everything stopped, all of them end and none starts.
@@ -114,7 +115,8 @@ struct Book {
     /// When the latest messages came.
     asked: VecDeque<Instant>,
     burst_until: Option<Instant>,
-    /// Accounts a session couldn't start on: until when, and how many times in a row.
+    /// Accounts a session couldn't start on or failed a message on: until when, and how many times
+    /// in a row.
     resting: BTreeMap<AccountId, (Instant, u32)>,
     paused_until: Option<Instant>,
     /// What the node said when it refused, for [`Book::paused_until`].
@@ -151,30 +153,34 @@ impl Book {
     }
 
     /// The session for a message of `scope`: the one its conversation has, if that is free, else
-    /// the spare whose account has the most room. It is `scope`'s from here on.
+    /// the spare whose account has the most room. It is `scope`'s from here on. One on the account
+    /// `than`, or on one that rests, only when there is no other.
     fn take(
         &mut self,
         scope: &Scope,
         rooms: Option<&[AccountId]>,
+        than: Option<&AccountId>,
         now: Instant,
     ) -> Option<&mut Held> {
-        let usable = |h: &Held| !h.busy && !h.spent(now) && has_room(rooms, h.session.account());
-        let own = |h: &mut Held| !h.spare() && usable(h) && h.session.serve(scope);
-        let at = match self.held.iter_mut().position(own) {
-            Some(i) => i,
-            None => {
-                let room = |h: &Held| {
-                    let r = rooms.unwrap_or_default();
-                    r.iter().position(|a| a == h.session.account())
-                };
-                let spares = self.held.iter().enumerate();
-                spares
-                    .filter(|(_, h)| h.spare() && usable(h))
-                    .min_by_key(|(_, h)| room(h))?
-                    .0
+        let mut best = None;
+        for (i, h) in self.held.iter_mut().enumerate() {
+            let account = h.session.account();
+            if h.busy || h.spent(now) || !has_room(rooms, account) {
+                continue;
             }
-        };
-        let h = &mut self.held[at];
+            let same = than == Some(account);
+            let rests = (self.resting.get(account)).is_some_and(|(until, _)| now < *until);
+            let room = (rooms.unwrap_or_default().iter()).position(|a| a == account);
+            let spare = h.spare();
+            if !spare && !h.session.serve(scope) {
+                continue;
+            }
+            let rank = (rests, same, spare, room.filter(|_| spare), i);
+            if best.is_none_or(|b| rank < b) {
+                best = Some(rank);
+            }
+        }
+        let h = &mut self.held[best?.4];
         if !h.session.serve(scope) {
             return None;
         }
@@ -292,6 +298,23 @@ impl Book {
         steps
     }
 
+    /// `account` is left alone for a while, longer each time in a row.
+    fn rest(&mut self, account: &AccountId, now: Instant) {
+        let (until, times) = self.resting.entry(account.clone()).or_insert((now, 0));
+        *until = now + REST.saturating_mul(1 << (*times).min(10)).min(REST_MOST);
+        *times += 1;
+    }
+
+    /// A message failed on `account`, as when it hit its limit. Its spares would fail the next one
+    /// too, so they are to end, unless no other account can take their place.
+    fn failed(&mut self, account: &AccountId, rooms: &[AccountId], now: Instant) -> Vec<String> {
+        self.rest(account, now);
+        if self.open(rooms, now).is_empty() {
+            return Vec::new();
+        }
+        self.end_where(|h| h.spare() && h.session.account() == account)
+    }
+
     /// One that was starting on `account` is ready, or why it isn't.
     fn started(&mut self, account: &AccountId, got: Result<Session, &Failed>, now: Instant) {
         if let Some(i) = self.starting.iter().position(|a| a == account) {
@@ -315,11 +338,7 @@ impl Book {
                 self.refused = why.clone();
                 self.paused_until = Some(now + PAUSE);
             }
-            Err(_) => {
-                let (until, times) = self.resting.entry(account.clone()).or_insert((now, 0));
-                *until = now + REST.saturating_mul(1 << (*times).min(10)).min(REST_MOST);
-                *times += 1;
-            }
+            Err(_) => self.rest(account, now),
         }
     }
 }
@@ -503,9 +522,30 @@ impl Pool {
     /// bound to the access its author and channel have now, whatever the message was saved under,
     /// so build what it is told after this returns.
     pub fn take(&self, scope: &Scope, within: Duration) -> Result<Taken, NoSession> {
+        self.take_one(scope, within, None)
+    }
+
+    /// Another session for a message that has had one on the account `than`: on a different one if
+    /// that is ready now. Each account here is a login of its own (`limit_move::with_room`), so
+    /// the two share no limit. It is no new message, so it doesn't count towards a burst.
+    pub fn take_beside(
+        &self,
+        scope: &Scope,
+        within: Duration,
+        than: &AccountId,
+    ) -> Result<Taken, NoSession> {
+        self.take_one(scope, within, Some(than))
+    }
+
+    fn take_one(
+        &self,
+        scope: &Scope,
+        within: Duration,
+        than: Option<&AccountId>,
+    ) -> Result<Taken, NoSession> {
         let inner = &self.0;
         let until = Instant::now() + within;
-        let mut noted = false;
+        let mut noted = than.is_some();
         loop {
             let switches = inner.desk.switches();
             // Before the lock and read again each time round: it may change while this waits.
@@ -535,7 +575,7 @@ impl Pool {
             if node.is_none() {
                 return Err(NoSession::Node(s.unreachable.clone()));
             }
-            if let Some(h) = book.take(&scope, rooms.as_deref(), now) {
+            if let Some(h) = book.take(&scope, rooms.as_deref(), than, now) {
                 let taken = Taken {
                     inner: inner.clone(),
                     session: h.session.clone(),
@@ -665,8 +705,13 @@ impl Taken {
                     h.tokens += tokens(text) + tokens(said);
                 }
             }
-            Err(_) => {
-                let ids = s.book.end_where(|h| h.session.session == *id);
+            Err(e) => {
+                let mut ids = s.book.end_where(|h| h.session.session == *id);
+                if e.reason == Reason::Failed {
+                    let State { book, rooms, .. } = &mut *s;
+                    let rooms = rooms.as_deref().unwrap_or_default();
+                    ids.extend(book.failed(self.session.account(), rooms, Instant::now()));
+                }
                 self.inner.end_each(&s, ids);
             }
         }
@@ -1004,4 +1049,4 @@ fn free_memory() -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

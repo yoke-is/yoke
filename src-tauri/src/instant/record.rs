@@ -115,6 +115,8 @@ impl State {
             (_, Ended) => true,
             // Words in a ticket that may have gone out can't be taken back.
             (Queued | Unconfirmed, Withdrawn) => !words,
+            // They can only be sent again.
+            (Unconfirmed, Queued) => words,
             (Saved | Held | Sending | Refused | Taken, Withdrawn) => true,
             (Saved, Held | Sending) | (Held, Saved) => true,
             (Sending, Queued | Unconfirmed | Refused | Saved) => true,
@@ -158,7 +160,7 @@ pub struct Handoff {
     /// When it was saved, in epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
-    /// When it was given to kitchen, or may have been.
+    /// When it was given to kitchen, or may have been, which can be long after it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
     /// The reply file its researcher writes findings in, apart from the lead's answer, which goes
@@ -188,7 +190,7 @@ pub struct Handoff {
     /// gone counts as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_asked: Option<u64>,
-    /// The ticket that asked it.
+    /// The ticket that asked it, when kitchen said which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_ticket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,7 +473,7 @@ mod tests {
             (
                 Unconfirmed,
                 vec![Taken, Withdrawn, Ended],
-                Some(vec![FindingsIn, Answered, Ended]),
+                Some(vec![Queued, FindingsIn, Answered, Ended]),
             ),
             (Refused, vec![Withdrawn, Ended], None),
             (Taken, vec![FindingsIn, Withdrawn, Answered, Ended], None),
