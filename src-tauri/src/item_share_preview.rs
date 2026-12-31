@@ -76,8 +76,9 @@ fn plain(marked: &str) -> String {
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `text` with a `MARK` for what the redactor finds, and no control, format or private-use
-/// character of its own, which a card could use to hide words.
+/// `text` with a `MARK` for what the redactor finds, each run of whitespace one space, so that
+/// `Ids` finds a number the card shows as `pull request 12` however it was spaced or wrapped, and
+/// no control, format or private-use character of its own, which a card could use to hide words.
 ///
 /// The redactor reads `text` both as written and without those characters, and what either reading
 /// finds is hidden. Dropping one can join a key to the word before it, so the second alone misses
@@ -104,7 +105,7 @@ fn marked(text: &str, level: Level, people: &People) -> String {
         from = from.max(hit.end);
     }
     shown.push_str(&seen[from..]);
-    shown
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `text` without its control, format and private-use characters, other than whitespace, and for
@@ -342,6 +343,16 @@ mod tests {
         // The owner hidden, and part of the repo's name.
         let preview = build("AP", "See dana/dana-site#1979", people(), &no_ids()).unwrap();
         assert_eq!(preview.text, "See [hidden] / [hidden] -site#•••");
+    }
+
+    #[test]
+    fn a_pull_request_number_is_masked_however_its_words_are_spaced() {
+        for space in [" ", "\n", "\t", "   ", " \r\n ", "\u{a0}"] {
+            let text = format!("Dana: pull{space}request #4, pull{space}requests{space}1979");
+            let preview = build("AP", &text, people(), &no_ids()).unwrap();
+            let shown = "[hidden] : pull request #•••, pull requests •••";
+            assert_eq!(preview.text, shown, "{space:?}");
+        }
     }
 
     #[test]
