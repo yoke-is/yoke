@@ -741,6 +741,40 @@ class ProjectTest(unittest.TestCase):
         self.prs.append({"headRefName": "two", "headRefOid": self.git("rev-parse", "HEAD", at=path), "mergedAt": "y", "baseRefName": "main"})
         self.assertEqual(self.reasons()["two"], "work is not a closed task")
 
+    def test_every_merged_pr_of_a_commit_must_allow_its_worktree(self):
+        path = self.worktree("two", "Start app-open", merged=False)
+        first = self.git("rev-parse", "HEAD", at=path)
+        self.git("update-ref", "refs/remotes/origin/stacked", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "Finish app-a1b", at=path)
+        # Main has the first commit already, so against main only the second one counts.
+        self.git("update-ref", "refs/remotes/origin/main", first)
+        head = self.git("rev-parse", "HEAD", at=path)
+        def reason(*prs):
+            self.prs = [{"headRefName": "two", "headRefOid": head, "mergedAt": "y", "baseRefName": "main", **pr} for pr in prs]
+            return self.reasons()["two"]
+        # A base that has every commit already gets nothing from it, so that PR names no task.
+        self.git("update-ref", "refs/remotes/origin/whole", head)
+        stacked, elsewhere = {"baseRefName": "stacked"}, {"headRefName": "else"}
+        # On its branch, then with none checked out.
+        for detached in (False, True):
+            if detached:
+                self.git("checkout", "-q", "--detach", at=path)
+            self.assertEqual(reason({}), "would-remove")
+            for other, why in ((stacked, "work is not a closed task"),
+                               ({"baseRefName": "whole"}, "its commits cite no task"),
+                               ({"baseRefName": "gone"}, "this checkout doesn't have the merged PR's base branch"),
+                               ({"baseRefName": None}, "the merged PR's base branch is unknown")):
+                for other in (other, {**other, **elsewhere}):
+                    with self.subTest(detached=detached, other=other):
+                        self.assertEqual(reason({}, other), why)
+                        self.assertEqual(reason(other, {}), why)
+            # One that isn't merged, or is of another commit, says nothing about this one.
+            for other in ({"mergedAt": None}, {"headRefOid": first}):
+                with self.subTest(detached=detached, other=other):
+                    self.assertEqual(reason({}, {**stacked, **other}), "would-remove")
+            # Another branch's PR alone doesn't finish the branch checked out here.
+            self.assertEqual(reason(elsewhere), "would-remove" if detached else "checkout does not match a merged PR")
+
     def test_a_base_branch_this_checkout_does_not_have_keeps_the_worktree(self):
         self.worktree("stacked", "app-a1b", base="gone")
         report = self.look()
@@ -1663,10 +1697,105 @@ class ProjectTest(unittest.TestCase):
             report = self.look()
             self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a swarm that isn't open has its folder in it: {place}"]))
         # And a Mac that doesn't list its swarms has nothing cleared.
-        for said in ("{}", '{"kitchens":[{"id":"k1"}]}', "[]", ""):
+        for said in ("{}", '{"kitchens":[{"id":"k1"}]}', '{"kitchens":[{"id":"k1","cwd":"/x","running":false}]}', "[]", ""):
             with patch.object(cleanup, "run", side_effect=lambda args, cwd: said if args == ["kitchen", "ls"] else self.fake_run(args, cwd)):
                 report = self.look()
             self.assertEqual((report["items"], len(report["failed"])), ([], 1), said)
+
+    def claims(self, swarm, text):
+        """What `~/.yoke/claims/SWARM` says, as bytes when it is no text."""
+        place = self.home / ".yoke" / "claims" / swarm
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(text if isinstance(text, bytes) else text.encode())
+        return place
+
+    def test_a_tracker_a_swarm_claims_from_counts_wherever_it_is(self):
+        self.worktree("both", "app-a1b and shared-x1")
+        self.worktree("only", "shared-x1")
+        self.worktree("own", "app-a1b")
+        tracker = self.home / "a tracker"
+        tracker.mkdir()
+        rows = self.trackers[str(tracker)] = [{"id": "shared-x1", "status": "open", "issue_type": "task"}]
+        # One that isn't open right now has its tasks too.
+        for running, text in ((True, f"imac-\n{tracker}\n"), (False, f"\n \t{tracker} "), (True, f"\n{tracker}\nmore\n")):
+            with self.subTest(text=text):
+                self.others = {"blue": (self.home / "elsewhere", running, {"agents": [], "tickets": []})}
+                self.claims("blue", text)
+                rows[0]["status"] = "open"
+                got = self.reasons()
+                self.assertEqual((got["both"], got["only"], got["own"]), ("work is not a closed task", "work is not a closed task", "would-remove"))
+                rows[0]["status"] = "closed"
+                got = self.reasons()
+                self.assertEqual((got["both"], got["only"]), ("would-remove", "would-remove"))
+        # A task it has open is open, whatever another tracker's copy says.
+        rows.append({"id": "app-a1b", "status": "open", "issue_type": "task"})
+        self.assertEqual(self.reasons()["own"], "work is not a closed task")
+
+    def test_a_removal_reads_the_tracker_a_swarm_claims_from_again(self):
+        path = self.worktree("done", "app-a1b and shared-x1")
+        tracker = self.home / "tracker"
+        tracker.mkdir()
+        self.others = {"blue": (self.home / "elsewhere", True, {"agents": [], "tickets": []})}
+        self.claims("blue", f"\n{tracker}\n")
+        for turn in (1, 2, 3):
+            with self.subTest(turn=turn):
+                asked = [0]
+                def reopened(args, cwd):
+                    if args[0] == "bd" and str(cwd) == str(tracker):
+                        asked[0] += 1
+                        return json.dumps([{"id": "shared-x1", "status": "open" if asked[0] == turn else "closed", "issue_type": "task"}])
+                    return self.fake_run(args, cwd)
+                with patch.object(cleanup, "run", side_effect=reopened):
+                    report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+                self.assertEqual([row["action"] for row in report["items"]], ["skip"])
+                self.assertGreaterEqual(asked[0], turn)
+                self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+
+    def test_a_claims_file_or_its_tracker_that_cannot_be_read_keeps_everything(self):
+        self.worktree("done", "app-a1b")
+        self.others = {"blue": (self.home / "elsewhere", True, {"agents": [], "tickets": []})}
+        gone = self.home / "gone"
+        for text, why in ((f"\n{gone}\n", f"the tracker swarm blue claims from can't be read: {gone}"),
+                          ("\nprojects\n", "the tracker swarm blue claims from can't be told: projects"),
+                          ("\n~/projects\n", "the tracker swarm blue claims from can't be told: ~/projects"),
+                          # A shell goes back by name here, and a program through the link.
+                          (f"\n{gone}/../lib\n", f"the tracker swarm blue claims from can't be told: {gone}/../lib")):
+            with self.subTest(text=text):
+                self.claims("blue", text)
+                report = self.look()
+                self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: {why}"]))
+        # A return at a line's end is part of the name to the shell too.
+        here = self.home / "here"
+        self.trackers[str(here)] = [{"id": "x-1", "status": "closed", "issue_type": "task"}]
+        for text in (b"\n/a\0b\n", b"\n/\xff\n", f"\n{here}\r\n".encode()):
+            with self.subTest(text=text):
+                self.claims("blue", text)
+                report = self.look()
+                self.assertEqual((report["items"], len(report["failed"])), ([], 1))
+        place = self.claims("blue", "\n")
+        for shut in (place, place.parent):
+            with self.subTest(shut=shut.name):
+                mode = shut.stat().st_mode
+                shut.chmod(0)
+                try:
+                    report = self.look()
+                finally:
+                    shut.chmod(mode)
+                self.assertEqual((report["items"], report["failed"]), ([], ["acme/app: what swarm blue claims from can't be read"]))
+
+    def test_a_claims_file_that_names_no_tracker_or_no_swarm_here_changes_nothing(self):
+        self.worktree("done", "app-a1b")
+        self.others = {"blue": (self.home / "elsewhere", True, {"agents": [], "tickets": []})}
+        (self.home / ".yoke" / "claims").mkdir(parents=True)
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        for swarm, text in (("blue", ""), ("blue", "imac-"), ("blue", "imac-\n"), ("blue", "imac-\n  \n"), ("red", "\n/gone\n"), (".DS_Store", "\n/gone\n")):
+            with self.subTest(swarm=swarm, text=text):
+                self.claims(swarm, text)
+                self.assertEqual(self.reasons()["done"], "would-remove")
+        # The claim command passes over one that is no file.
+        (self.home / ".yoke" / "claims" / "blue").unlink()
+        (self.home / ".yoke" / "claims" / "blue").mkdir()
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_link_from_a_project_with_no_open_swarm_counts(self):
         path = self.worktree("done", "app-a1b")

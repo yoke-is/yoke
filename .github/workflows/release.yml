@@ -200,7 +200,8 @@ jobs:
           xcrun --find clang >/dev/null && echo "ok: passthrough works"
 
       # The .p12 and its password stop here: the key goes into a temporary keychain, not
-      # exportable. While it exists only Tauri's bundler runs, and it is removed right after.
+      # exportable. While it exists only Tauri's bundler and this repository's own
+      # scripts/dmg_window.py run, and it is removed right after.
       # The .p12 password is on `security import`'s command line while it runs; no
       # dependency code has run in this job to see it.
       - name: Import the signing certificate into a temporary keychain
@@ -229,6 +230,19 @@ jobs:
             *) echo "::error::unexpected route $NOTARY_ROUTE"; exit 1 ;;
           esac
           npx tauri bundle --features voice --config src-tauri/tauri.bundle-tmux.json
+
+      # Tauri skips the Finder layout on CI, so its DMG opens to a plain window. This adds the one
+      # that shows Yoke beside Applications, then signs the DMG again, since that changes it.
+      - name: Give the DMG its window
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
+          [ ${#dmgs[@]} -eq 1 ] || { echo "::error::expected one DMG, found ${#dmgs[@]}"; exit 1; }
+          python3 -I scripts/dmg_window.py "${dmgs[0]}"
+          codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "${dmgs[0]}"
 
       - name: Remove the temporary keychain
         if: always()

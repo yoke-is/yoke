@@ -31,7 +31,8 @@ if ! grep -q '^include:' "$spec"; then
   } > "$spec.tmp"
   mv "$spec.tmp" "$spec"
 fi
-for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK; do
+# YOKE_EVENTS_URL is where anonymous usage goes; a build without it shares none.
+for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK YOKE_EVENTS_URL; do
   [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
 done > "$apple/sign-in.env"
 # A build made before the file existed doesn't watch it: a newer build.rs makes cargo read it.
