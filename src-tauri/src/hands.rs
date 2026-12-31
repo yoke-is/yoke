@@ -1326,7 +1326,12 @@ fn task_read_kind(error: &BridgeError) -> &'static str {
     }
 }
 /// Only ids and error kinds reach diagnostics; tool output can hold task text or credentials.
-fn task_read_log(bridge: &KitchenBridge, project: &str, source: &str, kind: Option<&'static str>) {
+fn task_read_line(
+    bridge: &KitchenBridge,
+    project: &str,
+    source: &str,
+    kind: Option<&'static str>,
+) -> Option<String> {
     use std::sync::{Mutex, OnceLock};
     type Key = (std::path::PathBuf, String, String);
     static FAILURES: OnceLock<Mutex<BTreeMap<Key, &'static str>>> = OnceLock::new();
@@ -1337,12 +1342,14 @@ fn task_read_log(bridge: &KitchenBridge, project: &str, source: &str, kind: Opti
     let key = (path(bridge), project.into(), source.into());
     let Some(kind) = kind else {
         failures.remove(&key);
-        return;
+        return None;
     };
-    if failures.insert(key, kind) != Some(kind) {
-        crate::applog::write(&format!(
-            "Task checklist read failed: project {project}, source {source}, {kind}"
-        ));
+    (failures.insert(key, kind) != Some(kind))
+        .then(|| format!("Task checklist read failed: project {project}, source {source}, {kind}"))
+}
+fn task_read_log(bridge: &KitchenBridge, project: &str, source: &str, kind: Option<&'static str>) {
+    if let Some(line) = task_read_line(bridge, project, source, kind) {
+        crate::applog::write(&line);
     }
 }
 fn sync_tasks_at(
@@ -1726,6 +1733,22 @@ mod task_intake_tests {
         sync::{Mutex, MutexGuard},
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn task_read_diagnostics_repeat_only_after_recovery_and_omit_tool_output() {
+        let rig = crate::bridge::tests::Rig::new();
+        let error = BridgeError::Failed("private-tool-output-marker".into());
+        let kind = Some(task_read_kind(&error));
+        let first = task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind).unwrap();
+        assert!(first.contains("project p, source task/p/yoke-human, command failed"));
+        assert!(!first.contains("private-tool-output-marker"));
+        assert!(task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind).is_none());
+        assert!(task_read_line(&rig.bridge, "p", "task/p/yoke-human", None).is_none());
+        assert_eq!(
+            task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind),
+            Some(first)
+        );
+    }
 
     fn need(step: &str) -> Need {
         Need {

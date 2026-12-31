@@ -173,7 +173,7 @@ export function handsSection(keep: (project: string, task: string | null) => boo
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !problem) return null;
   // The count is what the filter shows.
-  const n = tasks.length + active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? realPrompts(p.id).length : 0), 0);
+  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? realPrompts(p.id).length : 0), 0);
   return needsDisclosure("inbox", ONLY_YOU_TITLE, { class: "inbox-section hands" },
     h("h2", {}, ONLY_YOU_TITLE, n ? h("span", { class: "inbox-count" }, String(n)) : null),
     ...(problem ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, problem)] : []),

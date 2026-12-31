@@ -25,8 +25,9 @@ vi.mock("../chat", () => ({
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
-const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false, known: true }));
-vi.mock("./hands", () => ({ handsReadKnown: () => hands.known, handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false, known: true, section: null as null | typeof import("./hands").handsSection }));
+vi.mock("./hands", () => ({ handsReadKnown: () => hands.known, handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: (...args: Parameters<typeof import("./hands").handsSection>) => {
+  if (hands.section) return hands.section(...args);
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -70,7 +71,7 @@ beforeEach(async () => {
   handles.self = [];
   hands.count = 0;
   hands.tasks = [];
-  hands.hide = false; hands.known = true;
+  hands.hide = false; hands.known = true; hands.section = null;
   lights.clear();
   wholeLights.clear();
   needs.ids = [];
@@ -390,6 +391,26 @@ it("doesn't claim nothing needs you before the checklist was read", async () => 
   expect(el.querySelector(".inbox-empty")?.textContent).toBe("Your checklist hasn't been read yet.");
   hands.known = true;
   expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
+});
+
+it("counts a named checklist fallback once with the task it points to", async () => {
+  chat.threads = new Map([["p", []]]);
+  needs.ids = ["yoke-human"];
+  const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? fallback as never : usual());
+  try {
+    const actual = await vi.importActual<typeof import("./hands")>("./hands");
+    await actual.refreshHands(true); await Promise.resolve();
+    hands.section = actual.handsSection;
+    const { inboxView, inboxBadge } = await import("./inboxView");
+    await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+    const el = inboxView();
+    expect(el.textContent).toContain(fallback.problem);
+    expect(el.querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")).toHaveLength(1);
+    expect(inboxBadge()).toBe(1);
+    expect(el.querySelector(".inbox-sum")?.firstElementChild?.textContent).toBe("1 waiting:");
+  } finally { hands.section = null; app.call.mockImplementation(usual); }
 });
 
 it("hides every empty section and says once that nothing needs you", async () => {

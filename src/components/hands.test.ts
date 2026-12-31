@@ -344,6 +344,6 @@ it("keeps a named task action only in its project and the unfiltered Inbox", asy
   expect(hands.handsSection(project => project === "q")).toBeNull();
   document.body.replaceChildren(hands.handsSection(project => project === "p")!);
   expect(document.querySelector('[role="status"]')?.textContent).toBe(fallback.problem);
-  expect(document.querySelector('.inbox-count')?.textContent).toBe("1");
+  expect(document.querySelector('.inbox-count')).toBeNull();
   expect(hands.handsProblem("p")).toBe(fallback.problem);
 });
