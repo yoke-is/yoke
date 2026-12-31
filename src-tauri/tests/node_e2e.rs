@@ -6,7 +6,7 @@
 //! `kitchen` on its PATH.
 //!
 //! This is the real node, with no stand-in for the person's Touch ID or password: agents here
-//! start at Intern, which asks nobody, and a start that would ask is refused.
+//! start at any level without asking, and raising a running Concierge, which asks, is refused.
 #![cfg(all(unix, feature = "dev-tools"))]
 
 use serde_json::Value;
@@ -303,12 +303,23 @@ fn a_codex_agent_answers_its_turn_and_ends() {
 }
 
 #[test]
-fn a_start_that_would_ask_the_person_is_refused_and_opens_no_window() {
+fn a_yolo_start_asks_nobody_and_a_raise_is_refused_and_opens_no_window() {
     let n = Node::start();
     let r = n.answer(
         serde_json::json!({"request": "e2e-3", "method": "agent.start",
-        "name": "stub", "project": "e2e", "folder": n.work("asks"), "prompt": "work",
-        "autonomy": "teammate"}),
+        "name": "stub", "project": "e2e", "folder": n.work("yolo"), "prompt": "work",
+        "autonomy": "yolo"}),
+    );
+    assert_eq!(r["state"], "done", "{r}");
+    let r = n.answer(
+        serde_json::json!({"request": "e2e-5", "method": "agent.start",
+        "name": "lead", "project": "e2e", "folder": n.work("raise"), "prompt": "work",
+        "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(r["state"], "done", "{r}");
+    let r = n.answer(
+        serde_json::json!({"request": "e2e-6", "method": "agent.autonomy",
+        "agent": "e2e-5", "autonomy": "yolo"}),
     );
     assert_eq!(r["state"], "failed", "{r}");
     assert_eq!(r["error"], REFUSED, "{r}");
