@@ -272,10 +272,10 @@ function othersSign(name: string, agent: string, others: OtherAgents): boolean {
   return others.some((o) => (o.agents ?? [agent]).some((x) => x.toLowerCase() === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
 }
 
-/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed, the
- *  first in `claims` (`claimsOf`'s, so the one touched last) when it signed under several;
- *  `unsure` when its only claims are under names another agent may have signed too, its bare name
- *  among them. `others` includes the agents beside it on its own Mac. Of several, one not `blocked` first. */
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed. When it
+ *  signed under several, the first in `claims` (`claimsOf`'s, so the one touched last) that isn't
+ *  `blocked`, else the first. `unsure` when its only claims are under names another agent may have
+ *  signed too, its bare name among them. `others` includes the agents beside it on its own Mac. */
 export function macClaim(
   agent: string,
   mac: MacNames,

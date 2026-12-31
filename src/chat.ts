@@ -310,6 +310,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
+  // Its column can't tell: a task waiting on another is in Blocked before its own status says so.
+  const stuck = (list: readonly Bead[] = []) => list.filter((b) => b.assignee && b.status === "blocked").map((b) => b.id).sort().join();
   // A blank assignee is nobody, as on the Board.
   const owners = new Map(beads.flatMap((b) => (b.assignee?.trim() ? [[b.id, b.assignee.trim()] as const] : [])));
   const oldOwners = chat.beadOwners.get(projectId);
@@ -333,6 +335,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     claimOrder(oldClaims) === claimOrder(claims) &&
+    stuck(before) === stuck(beads) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
     oldWork?.size === work.size &&

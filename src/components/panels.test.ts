@@ -508,6 +508,16 @@ describe("agents panel", () => {
     expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
   });
 
+  it("counts a claimed bead's own status turning blocked as news, though it was in the Blocked column already", async () => {
+    const { noteBeads } = await import("../chat");
+    const b = (id: string, status: string, assignee: string | null, dependencies: object[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee, labels: [], parent: null, dependencies, created_at: null, updated_at: null, closed_at: null });
+    const list = (status: string) => [b("x-1", status, "app", [{ issue_id: "x-1", depends_on_id: "x-2", type: "blocks" }]), b("x-2", "open", null)] as never;
+    noteBeads("q2", list("in_progress"));
+    expect(noteBeads("q2", list("in_progress"))).toBe(false);
+    expect(noteBeads("q2", list("blocked"))).toBe(true);
+    expect(noteBeads("q2", list("blocked"))).toBe(false);
+  });
+
   it("colours each agent's mark by its state and its task bead, as the project square, live view included", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents.push({ name: "asker", role: "eng", state: "busy", active: "t3" }, { name: "stuck", role: "eng", state: "idle", active: null });
