@@ -11,6 +11,7 @@ use super::*;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
 use std::sync::LazyLock;
+use unicode_normalization::char::is_combining_mark;
 
 /// `MENTION` in src/thread.ts: an @handle at the start of a word.
 static MENTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -78,12 +79,92 @@ fn outside_spans(paragraph: &str) -> String {
     out
 }
 
+/// Where `name` ends in `rest`, what follows an @, when `rest` starts with all of it written with
+/// spaces on one line: the match of `spacedNameRuns` in src/peopleMentionLogic.ts, which draws it as
+/// that person. A one-word name is an ordinary handle.
+fn whole_name_end(rest: &str, name: &str) -> Option<usize> {
+    let said = |s: &str| {
+        let words: Vec<_> = s.split_whitespace().collect();
+        words.join(" ").to_lowercase().replace('’', "'")
+    };
+    let as_written = said(name);
+    if !as_written.contains(' ') || rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let plain = mention_key(&as_written);
+    // Longer than any name, with room for extra spaces.
+    let line: String = rest.lines().next()?.chars().take(160).collect();
+    let start = said(&line);
+    if !start.starts_with(&as_written) && !start.starts_with(&plain) {
+        return None;
+    }
+    line.char_indices()
+        .map(|(at, c)| (at + c.len_utf8(), c))
+        .filter(|&(end, last)| {
+            let next = line[end..].chars().next();
+            !last.is_whitespace()
+                && !next.is_some_and(|c| c.is_alphanumeric() || is_combining_mark(c) || c == '_')
+        })
+        .find(|&(end, _)| {
+            let written = said(&line[..end]);
+            written == as_written || written == plain
+        })
+        .map(|(end, _)| end)
+}
+
+/// Where the longest of the whole names `names` that `rest`, what follows an @, starts with ends.
+pub(super) fn names_whole(rest: &str, names: &[String]) -> Option<usize> {
+    names.iter().filter_map(|n| whole_name_end(rest, n)).max()
+}
+
+/// `text`, already [`outside_code`], with each @-mention of a person by one of the whole names
+/// `names` blanked out, as `agentWords` in src/peopleMentionLogic.ts does, or its first word would
+/// name an agent.
+fn without_whole_names(text: &str, names: &[String]) -> String {
+    // Markdown's _ can touch either end of a name.
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let source: String = (text.char_indices())
+        .map(|(at, c)| {
+            let inside =
+                || word(text[..at].chars().next_back()) && word(text[at + 1..].chars().next());
+            if c == '_' && !inside() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut kept = 0;
+    for (at, _) in source.match_indices('@') {
+        let joined = source[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || is_combining_mark(c) || "_@/.-".contains(c));
+        if at < kept || joined {
+            continue;
+        }
+        if let Some(end) = names_whole(&source[at + 1..], names) {
+            out.push_str(&text[kept..at]);
+            out.push('\0');
+            kept = at + 1 + end;
+        }
+    }
+    out.push_str(&text[kept..]);
+    out
+}
+
 /// The handles `text` @-mentions outside code and quoted lines, as `mention_key`s.
 fn mentioned(text: &str) -> Vec<String> {
     if !text.contains('@') {
         return Vec::new();
     }
-    (MENTION.captures_iter(&outside_code(text)))
+    handles_in(&outside_code(text))
+}
+
+/// The handles written in `text`, already [`outside_code`].
+fn handles_in(text: &str) -> Vec<String> {
+    (MENTION.captures_iter(text))
         .map(|c| mention_key(&c[1]))
         .collect()
 }
@@ -228,11 +309,24 @@ pub(super) fn only_people(
     context: Option<&str>,
     author: &Author,
 ) -> bool {
-    let shown = || {
-        let mac = bridge.host_author().name;
-        crate::room::shared_host(crate::auth::last_known_person(), &mac).name
-    };
-    only_people_by(bridge, project, text, context, author, shown)
+    only_people_by(bridge, project, text, context, author, || {
+        owner_shown(bridge)
+    })
+}
+
+/// The name everyone in a project sees its owner, this Mac's user, under.
+fn owner_shown(bridge: &KitchenBridge) -> String {
+    let mac = bridge.host_author().name;
+    crate::room::shared_host(crate::auth::last_known_person(), &mac).name
+}
+
+/// The names of `project`'s people: everyone let in, and its owner.
+pub(super) fn names(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>> {
+    let room = crate::room::HostRoom::load(bridge.store().dir(), &project.id)?;
+    let members = room.map(|h| h.room.members).unwrap_or_default();
+    Ok((members.into_iter().filter(|m| m.admitted).map(|m| m.name))
+        .chain([owner_shown(bridge)])
+        .collect())
 }
 
 /// [`only_people`], where everyone in the project sees its owner under the name `shown` gives.
@@ -244,8 +338,7 @@ fn only_people_by(
     author: &Author,
     shown: impl FnOnce() -> String,
 ) -> bool {
-    let named = mentioned(text);
-    if named.is_empty()
+    if mentioned(text).is_empty()
         || !matches!(author.role, Role::Host | Role::Guest)
         || !free_of_agents(context)
     {
@@ -259,8 +352,25 @@ fn only_people_by(
             return false;
         }
     };
-    let names = (members.into_iter()).filter(|m| m.admitted).map(|m| m.name);
-    let mut people = reachable(names.chain([shown()]), &bridge.host_author().name);
+    let names: Vec<String> = (members.into_iter().filter(|m| m.admitted).map(|m| m.name))
+        .chain([shown()])
+        .collect();
+    let Some((agents, spoken_to)) = agents_names(bridge, project) else {
+        return false;
+    };
+    let mut people = reachable(names.iter().cloned(), &bridge.host_author().name);
+    // A given name can have spaces, as a whole name does.
+    let given: HashSet<String> =
+        (spoken_to.iter().flat_map(|n| handles(n).into_iter().next())).collect();
+    let whole: Vec<String> = (names.into_iter())
+        .filter(|n| {
+            handles(n)
+                .first()
+                .is_some_and(|h| !agents.contains(h) && !given.contains(h))
+        })
+        .collect();
+    let text = without_whole_names(&outside_code(text), &whole);
+    let named = handles_in(&text);
     if !named.iter().all(|n| people.contains(n)) {
         match made_groups(bridge, project, author, &owned) {
             Ok(groups) => people.extend(groups),
@@ -271,14 +381,21 @@ fn only_people_by(
         }
     }
     // A name an agent answers to stays the agent's, as in `personMentions`.
+    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(&text, n))
+}
+
+/// The handles of `project`'s agents and lead, and their names as a message can say them. None when
+/// they can't be read.
+fn agents_names(
+    bridge: &KitchenBridge,
+    project: &Project,
+) -> Option<(HashSet<String>, Vec<String>)> {
     let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
     let mut agents: HashSet<String> = lead
         .into_iter()
         .flat_map(|n| handles(n).into_iter().next())
         .collect();
-    let Some(mut spoken_to) = bridge.agent_names(project) else {
-        return false;
-    };
+    let mut spoken_to = bridge.agent_names(project)?;
     // And the names they are shown under in this project.
     match crate::agents::load_aliases(bridge.store()) {
         Ok(mut all) => {
@@ -291,12 +408,12 @@ fn only_people_by(
         }
         Err(e) => {
             eprintln!("yoke: agents' names, for a message to people: {e}");
-            return false;
+            return None;
         }
     }
     spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     agents.extend(spoken_to.iter().map(|n| mention_key(n)));
-    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
+    Some((agents, spoken_to))
 }
 
 #[cfg(test)]
@@ -616,6 +733,57 @@ mod tests {
         for c in cases {
             assert_eq!(mentioned(&c.text), c.mentions, "{}", c.text);
         }
+    }
+
+    #[test]
+    fn a_whole_name_names_no_agent_as_the_window_reads_it() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            text: String,
+            mentions: Vec<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            people: Vec<String>,
+            agents: Vec<String>,
+            cases: Vec<Case>,
+        }
+        let all: Cases = serde_json::from_str(include_str!(
+            "../../../test-fixtures/whole-name-mentions.json"
+        ))
+        .unwrap();
+        let mut people = all.people;
+        people.retain(|n| !all.agents.contains(&handles(n)[0]));
+        for c in all.cases {
+            let words = without_whole_names(&outside_code(&c.text), &people);
+            assert_eq!(handles_in(&words), c.mentions, "{}", c.text);
+        }
+    }
+
+    #[test]
+    fn a_message_to_a_person_by_their_whole_name_is_to_people_whoever_has_its_words() {
+        let s = shared();
+        agents(&s, &["lee", "wong"]);
+        for (text, people) in [
+            ("Could @Lee Wong look?", true),
+            ("@lee wong, look", true),
+            ("@Lee Wong and @Dana Test, look", true),
+            ("@Lee Wong and @lee, look", false),
+            ("@Lee Wong, ask wong", false),
+            ("@Lee, ask @Lee Wong", false),
+        ] {
+            for author in [guest(), Author::default()] {
+                assert_eq!(to_people(&send(&s, &author, text, None)), people, "{text}");
+            }
+        }
+        // An agent with exactly the same name keeps it, its own or one it was given.
+        agents(&s, &["lee", "lee-wong"]);
+        assert!(!to_people(&send(&s, &guest(), "so @Lee Wong?", None)));
+        agents(&s, &["lee"]);
+        let store = s.rig.bridge.store();
+        crate::agents::set_alias(store, &s.project.id, "lee", "Lee Wong").unwrap();
+        assert!(!to_people(&send(&s, &guest(), "and @Lee Wong?", None)));
+        assert!(to_people(&send(&s, &guest(), "and @Lee-Wong?", None)));
     }
 
     #[test]

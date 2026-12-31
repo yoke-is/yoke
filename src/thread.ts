@@ -627,27 +627,30 @@ function mentionsIn(text: string, knows?: (key: string) => boolean): { at: numbe
   }).filter((m) => m.handle);
 }
 
+const opensWithMention = (words: string) => words.trimStart().startsWith("@");
+
 export function leadingMention(text: string): RegExpMatchArray | null {
   return LEADING_MENTION.exec(text);
 }
 
 /**
  * A leading mention of a chief of staff wins; then a leading @bot; otherwise
- * the first @-mention of a chief of staff anywhere, else the thread's own.
+ * the first @-mention of a chief of staff anywhere, else the thread's own. `words` is `text` as
+ * its @names are read: with the people named in it blanked out (`agentWords`).
  */
-export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
+export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = [], words = text): Target {
   const known = mentionables(projects, here);
-  const leadMatch = leadingMention(text);
+  const leadMatch = leadingMention(words);
   const lead = leadMatch?.[1].toLowerCase();
   if (!lead || !known.some((k) => mentionKey(k.handle) === mentionKey(lead))) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
     const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
     if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length - leadMatch![2].length).trim() };
-    const bot = routeBot(text, bots);
+    const bot = opensWithMention(words) ? routeBot(text, bots) : null;
     if (bot) return bot;
   }
   const keys = new Set(known.map((k) => mentionKey(k.handle)));
-  for (const handle of authoredMentions(text, (k) => keys.has(k))) {
+  for (const handle of authoredMentions(words, (k) => keys.has(k))) {
     const hit = known.find((k) => mentionKey(k.handle) === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
@@ -701,21 +704,21 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
  *  agents by plain name (`addressedCook`), a researcher aside, or answers `answering`
- *  (`answeredCook`), goes to that agent. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
+ *  (`answeredCook`), goes to that agent. `words`: as `route` takes it. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string, words = text): Routes {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
-  const lead = mentionKey(leadingMention(text)?.[1] ?? "");
+  const lead = mentionKey(leadingMention(words)?.[1] ?? "");
   const first = known.get(lead);
   if (!first || (first.cook && first.project !== here.id)) {
     // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
-    const bot = routeBot(text, bots);
+    const bot = opensWithMention(words) ? routeBot(text, bots) : null;
     if (bot && (!first || bot.kind === "bot")) return [bot];
   }
   const targets: SwarmTarget[] = [];
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
-  for (const handle of authoredMentions(text, (k) => known.has(k) || allAgents.includes(k))) {
+  for (const handle of authoredMentions(words, (k) => known.has(k) || allAgents.includes(k))) {
     const recipient = known.get(handle);
     const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
     for (const { project, cook, label } of reached) {

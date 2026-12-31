@@ -1,0 +1,22 @@
+{
+  "people": ["Dragon Lee", "Zoë Ray", "Mark O'Neil", "Otter Kim"],
+  "agents": ["dragon", "zoe", "mark", "otter", "otter-kim"],
+  "cases": [
+    {"text": "Could @Dragon Lee look?", "mentions": []},
+    {"text": "@dragon lee, look", "mentions": []},
+    {"text": "ask @DRAGON  LEE.", "mentions": []},
+    {"text": "thanks @Dragon Lee", "mentions": []},
+    {"text": "_ask @Dragon Lee_", "mentions": []},
+    {"text": "is it @Dragon Lee's?", "mentions": []},
+    {"text": "@Zoe Ray and @Zoë Ray", "mentions": []},
+    {"text": "@Mark O’Neil, ready?", "mentions": []},
+    {"text": "@Dragon Lee and @Dragon, look", "mentions": ["dragon"]},
+    {"text": "@Dragon, ask @Dragon Lee", "mentions": ["dragon"]},
+    {"text": "> @Dragon Lee said so\n@Dragon why?", "mentions": ["dragon"]},
+    {"text": "@Dragon Leeds is a place", "mentions": ["dragon"]},
+    {"text": "@Dragon Lee_x", "mentions": ["dragon"]},
+    {"text": "@Dragon\nLee is out", "mentions": ["dragon"]},
+    {"text": "`@Dragon Lee` is code", "mentions": []},
+    {"text": "@Otter Kim, an agent's name too", "mentions": ["otter"]}
+  ]
+}

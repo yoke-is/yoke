@@ -426,15 +426,26 @@ export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[])
   ownerAgents = f;
 }
 
+let readWords: (p: Project, text: string) => string = (_, text) => text;
+/** How to blank out the people a message in a project names (`agentWords`): the chat, which draws
+ *  them, says when it loads. */
+export function agentWordsFrom(f: (p: Project, text: string) => string) {
+  readWords = f;
+}
+
+/** `text` as it chooses agents in `p`: a person's whole name in it names none, whoever has its first word. */
+export const agentWordsIn = (p: Project, text: string): string => (text.includes("@") ? readWords(p, text) : text);
+
 /** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
  *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
 function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
   const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
   if (!owned.size) return undefined;
-  const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));
+  const words = agentWordsIn(p, recipientText);
+  const lead = owned.get(mentionKey(leadingMention(words)?.[1] ?? ""));
   if (lead || isGuestIn(p.id)) return lead;
   const others = new Set([...recipientMentions(p, ownProjects(), projectCooks).map((m) => m.handle), ...agentGroups(p), ...Object.keys(chat.bots.aliases), "help"].map(mentionKey));
-  const named = authoredMentions(recipientText, (k) => owned.has(k) || others.has(k));
+  const named = authoredMentions(words, (k) => owned.has(k) || others.has(k));
   if (named.some((k) => others.has(k))) return undefined;
   const hits = new Set(named.flatMap((k) => owned.get(k) ?? []));
   return hits.size === 1 ? [...hits][0] : undefined;
@@ -477,18 +488,19 @@ async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string,
 /** Who `text` goes to from `p`'s thread. In a project this Mac joined that is one of its agents or
  *  its Concierge: this Mac's other projects and Plow chats aren't in it. */
 const routeIn = (p: Project, text: string) =>
-  isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
+  isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p), agentWordsIn(p, text)) : route(text, p, ownProjects(), chat.bots, projectCooks(p), agentWordsIn(p, text));
 
 /** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
  *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
  *  no one. */
 function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[], inChannel: SaidIn): boolean {
-  if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
+  const words = agentWordsIn(p, recipientText);
+  if (leadingMention(words)?.[1].toLowerCase() === "help") return true;
   // Help is the Concierge's, whom a channel of chosen agents doesn't hold.
   if (limitedChannel(p.id, saidIn(p, inChannel))) return false;
   if (continueHelp(text, threadTurns(p.id)) === text) return false;
   const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
-  return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
+  return !authoredMentions(words, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
 
 /** The chosen Reply in `context` as it bears on who gets the message: none for one to an agent's own
@@ -509,7 +521,7 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   // Where the Concierge isn't, a researcher is spoken to like any other agent.
   const cooks = only ? (q: Project) => projectCooks(q).map(({ name, label }) => ({ name, label })) : projectCooks;
-  const targets = routes(recipientText, p, ownProjects(), chat.bots, cooks, groups, answering);
+  const targets = routes(recipientText, p, ownProjects(), chat.bots, cooks, groups, answering, agentWordsIn(p, recipientText));
   if (!isBotRoute(targets)) return targets;
   // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
   // that message decides between the bot and the swarm.
@@ -520,12 +532,13 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
  *  on with Help): the agent it starts by naming, else the Concierge. Said in a channel that holds
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
 function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn, inThread: boolean, fresh = false): { target: Target; text: string } {
-  const only = leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
+  const words = agentWordsIn(p, recipientText);
+  const only = leadingMention(words)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
   if (help && !only) text = continueHelp(text, threadTurns(p.id));
   const target = routeIn(p, text);
   if (!only || target.kind !== "kitchen") return { target, text };
   const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
-  if (authoredMentions(recipientText, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
+  if (authoredMentions(words, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
   const reply = decodeReply(context);
   const answered = fresh ? undefined : answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
   const cooks = projectCooks(p);

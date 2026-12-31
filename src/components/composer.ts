@@ -14,7 +14,7 @@ import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, peopleOnly, type Project } from "../logic";
 import { listedOwnerAgents } from "./ownerAgents";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
@@ -36,8 +36,8 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
-import { answersAgent, answersFindings } from "../chat";
-import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { agentWordsIn, answersAgent, answersFindings } from "../chat";
+import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply, writtenMentions } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
@@ -567,7 +567,7 @@ function assemble(p: Project, text: string) {
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
   // A leading agent's name still says who it's for, so the references go after it.
-  const lead = references.length ? leadingMention(text) : null;
+  const lead = references.length ? leadingMention(agentWordsIn(p, text)) : null;
   const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
   const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)), g?.sent);
@@ -1005,7 +1005,7 @@ function build(): Built {
       const p = shown;
       if (!p) return draftMarks(draft, []);
       const world = mentionWorld(p);
-      return draftMarks(draft, splitMentions(draft, [...world.known]), (written) => {
+      return draftMarks(draft, writtenMentions(p, draft, [...world.known]), (written) => {
         const agent = mentionedAgent(p, written, world);
         return agent ? agent.kind ?? "" : undefined;
       });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import wholeNames from "../test-fixtures/whole-name-mentions.json";
+import { agentWords, mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import { authoredMentions, cookMentionables } from "./thread";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -157,5 +159,23 @@ describe("whose side panel a person's mention opens", () => {
     expect(mentionAuthor({ name: "Sam" }, false)).toBeNull();
     expect(mentionAuthor({ name: "Ana Lee", self: true }, true)).toBeNull();
     expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, true)).toBeNull();
+  });
+});
+
+describe("agentWords", () => {
+  const people = (...names: string[]) => personMentions("p", names.map((name) => ({ name })), []).filter((m) => m.handle.includes("-") || !m.label.includes(" "));
+  const agents = (...names: string[]) => () => cookMentionables("p", names.map((name) => ({ name, label: name })));
+
+  it.each(wholeNames.cases)("reads the agents of $text as Rust does", ({ text, mentions }) => {
+    const words = agentWords(text, people(...wholeNames.people), agents(...wholeNames.agents));
+    expect(words).toHaveLength(text.length);
+    expect(authoredMentions(words)).toEqual(mentions);
+  });
+
+  it("blanks out a whole name in one word or with a hyphen, and none that an agent has or that is longer", () => {
+    const named = (text: string) => authoredMentions(agentWords(text, people("Dragon 李", "Grokowski", "李"), agents("dragon", "wren", "李-Lei")), (k) => ["dragon", "李-lei"].includes(k));
+    expect(named("@Dragon-李 and @dragon 李 and @Grokowski")).toEqual([]);
+    expect(named("@Dragon and @李-Lei, not @李")).toEqual(["dragon", "李-lei"]);
+    expect(authoredMentions(agentWords("@Wren hi", people("Wren"), agents("wren")))).toEqual(["wren"]);
   });
 });

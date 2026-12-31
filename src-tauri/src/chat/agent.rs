@@ -235,6 +235,17 @@ fn after_at(text: &str) -> Result<&str> {
         .ok_or_else(|| invalid("agent message must start with @agent"))
 }
 
+/// [`after_at`], refusing a message that starts by naming a person.
+fn agent_after_at<'a>(bridge: &KitchenBridge, source: &Project, text: &'a str) -> Result<&'a str> {
+    let rest = after_at(text)?;
+    if names_person(bridge, source, rest)? {
+        return Err(invalid(
+            "the @name it starts with is a person's whole name, not an agent's; use @agent alone",
+        ));
+    }
+    Ok(rest)
+}
+
 /// Refuses a request whose @names are followed by no words.
 fn says_something(body: &str) -> Result<()> {
     if body
@@ -350,6 +361,42 @@ fn given_route<'a>(
     Ok(None)
 }
 
+/// Whether `rest`, what follows an @, starts with the whole name of one of `source`'s people, as the
+/// window draws it: it names no agent then, though one may have its first word. A name that is also
+/// an agent's, a session's or a Concierge's stays theirs, as does a longer one an agent was given.
+fn names_person(bridge: &KitchenBridge, source: &Project, rest: &str) -> Result<bool> {
+    let mut people = match people::names(bridge, source) {
+        Ok(names) => names,
+        Err(e) => {
+            eprintln!("yoke: people's names, for an agent's message: {e}");
+            return Ok(false);
+        }
+    };
+    if people::names_whole(rest, &people).is_none() {
+        return Ok(false);
+    }
+    let handle = |name: &str| crate::mention::handles(name).into_iter().next();
+    let agents = bridge.status(source)?.agents;
+    let mut given = crate::agents::load_aliases(bridge.store())?
+        .projects
+        .remove(&source.id)
+        .unwrap_or_default();
+    given.retain(|cook, _| agents.iter().any(|a| &a.name == cook));
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let taken: BTreeSet<String> = (agents.into_iter().map(|a| a.name))
+        .chain(given.values().cloned())
+        .chain(crate::session_members::names(bridge.store(), &source.id))
+        .chain((projects.iter()).flat_map(|p| [chief(p).to_string(), p.name.clone()]))
+        .filter_map(|name| handle(&name))
+        .collect();
+    people.retain(|name| handle(name).is_some_and(|h| !taken.contains(&h)));
+    let longest_given = given
+        .values()
+        .filter_map(|n| name_end(rest, &name_key(n)))
+        .max();
+    Ok(people::names_whole(rest, &people) > longest_given)
+}
+
 /// Where the @name that `rest` starts with sends a message from `from`, and the words after it.
 /// None when no name follows the @.
 fn next_route<'a>(
@@ -371,7 +418,7 @@ fn next_route<'a>(
 
 fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
     let from = sender(bridge, source, &request.from)?;
-    let rest = after_at(&request.text)?;
+    let rest = agent_after_at(bridge, source, &request.text)?;
     let (route, body) = next_route(bridge, source, &from, rest)?
         .ok_or_else(|| invalid("say something after @agent"))?;
     says_something(body)?;
@@ -396,7 +443,7 @@ fn mention_routes(
     from: AgentPeer,
     text: &str,
 ) -> Result<Vec<Route>> {
-    let text = after_at(text)?;
+    let text = agent_after_at(bridge, source, text)?;
     let (first, mut rest) = next_route(bridge, source, &from, text)?
         .ok_or_else(|| invalid("say something after @agent"))?;
     let mut routes = vec![first];
@@ -404,6 +451,10 @@ fn mention_routes(
         .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
         .strip_prefix('@')
     {
+        // The words start with a person's name.
+        if names_person(bridge, source, next)? {
+            break;
+        }
         let Some((route, body)) = next_route(bridge, source, &from, next)? else {
             break;
         };
@@ -2533,6 +2584,64 @@ mod tests {
         );
         assert!(all("@Fern @Night Owl what first?").is_err());
         assert!(all("@Fern @Fern Helper").is_err());
+    }
+
+    #[test]
+    fn a_persons_whole_name_reaches_no_agent_that_has_its_first_word() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Dragon","role":"eng"},{"name":"wren","role":"eng"},{"name":"cx-1","role":"eng"}]}"#,
+        );
+        let source = pair(&rig);
+        let store = rig.bridge.store();
+        let mut room = crate::room::new_room(&source.id, "https://relay.test", "r1", "org", 0);
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Dragon Lee", "admitted": true},
+            {"id": "m2", "name": "Wren Ito", "admitted": false},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(store.dir(), room).unwrap();
+        let ask = |text: &str, thread: bool| Request {
+            from: "AD".into(),
+            text: text.into(),
+            thread,
+            channel: None,
+            answers: None,
+        };
+        let one = |text: &str| route(&rig.bridge, &source, &ask(text, false)).map(|r| r.cook);
+        let all = |text: &str| -> Result<Vec<String>> {
+            let routes = thread_routes(&rig.bridge, &source, &ask(text, true))?;
+            Ok(routes.into_iter().map(|r| r.cook).collect())
+        };
+        for text in ["@Dragon Lee can you look?", "@dragon LEE, look"] {
+            for refused in [one(text).unwrap_err(), all(text).unwrap_err()] {
+                assert!(
+                    refused.to_string().contains("a person's whole name"),
+                    "{refused}"
+                );
+            }
+        }
+        for text in [
+            "@Dragon ask @Dragon Lee",
+            "@Dragon Leeds?",
+            "@Dragon, Lee is out",
+        ] {
+            assert_eq!(one(text).unwrap(), "Dragon", "{text}");
+        }
+        // Someone not let in yet is nobody's name here.
+        assert_eq!(
+            all("@wren @Dragon what first?").unwrap(),
+            ["wren", "Dragon"]
+        );
+        assert_eq!(
+            all("@wren @Dragon Lee asked what is first").unwrap(),
+            ["wren"]
+        );
+        // An agent given exactly that name keeps it, and a longer one is read whole.
+        crate::agents::set_alias(store, &source.id, "cx-1", "Dragon Lee Two").unwrap();
+        assert_eq!(one("@Dragon Lee Two look").unwrap(), "cx-1");
+        assert!(one("@Dragon Lee look").is_err());
+        crate::agents::set_alias(store, &source.id, "cx-1", "Dragon Lee").unwrap();
+        assert_eq!(one("@Dragon Lee look").unwrap(), "cx-1");
     }
 
     #[test]
