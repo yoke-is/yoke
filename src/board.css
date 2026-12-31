@@ -431,6 +431,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .arci-row-value { display: flex; min-width: 0; min-height: 30px; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .drawer .task-people-add { flex: none; width: 22px; height: 22px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 0; background: var(--white); color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
 .drawer .task-people-add:hover { color: var(--ink); }
+.drawer .task-session { display: grid; justify-items: start; gap: 4px; margin: 8px 0 0; }
+.drawer .task-session button { text-align: start; }
 /* People attached to a task, with suggestions anchored to the editable tags. */
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }

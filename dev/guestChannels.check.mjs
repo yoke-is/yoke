@@ -10,7 +10,8 @@ try {
   const open = async (query) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&demochannels&${query}`);
     await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-    await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
+    // A Viewer has no box to write in.
+    if (!query.includes("access=viewer")) await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
   };
   const panel = page.getByRole("navigation", { name: "Channels" });
   const names = () => panel.locator(".channel-name").allTextContents();
@@ -81,10 +82,13 @@ try {
   await page.evaluate(() => localStorage.clear());
 
   // A public channel he hasn't joined has Join by its name; Leave, once he opens it, undoes it.
-  for (const [colorScheme, ink, paper] of [["light", "rgb(21, 20, 15)", "rgb(255, 255, 255)"], ["dark", "rgb(239, 236, 228)", "rgb(24, 23, 21)"]]) {
+  // A Viewer has both too.
+  const [light, dark] = [["light", "rgb(21, 20, 15)", "rgb(255, 255, 255)"], ["dark", "rgb(239, 236, 228)", "rgb(24, 23, 21)"]];
+  for (const [access, [colorScheme, ink, paper]] of [["collaborator", light], ["collaborator", dark], ["viewer", light]]) {
+    const as = access === "viewer" ? "viewer" : "guest";
     await page.emulateMedia({ colorScheme });
     await page.evaluate(() => localStorage.clear());
-    await open("mode=guest&joinchannel");
+    await open(`mode=guest&joinchannel&access=${access}`);
     const join = panel.getByRole("button", { name: "Join engineering", exact: true });
     await join.waitFor();
     assert.equal(await panel.locator(".channel-join").count(), 1, "only the one he isn't in");
@@ -92,13 +96,13 @@ try {
     assert.ok(at.x >= name.x + 40 && Math.abs(at.y + at.height / 2 - name.y - name.height / 2) < 4, `Join isn't right of the name: ${JSON.stringify([name, at])}`);
     const look = await join.evaluate((b) => { const s = getComputedStyle(b); return [s.borderColor, s.color, s.backgroundColor]; });
     assert.deepEqual(look, ["rgb(255, 178, 0)", ink, paper], "amber stroke, the text's colour on the page's");
-    await shot(page, `guest-join-${colorScheme}`);
+    await shot(page, `${as}-join-${colorScheme}`);
     await join.click();
     await join.waitFor({ state: "detached" });
     await panel.locator('[data-channel="c-engineering"]').click();
     const leave = panel.getByRole("button", { name: "Leave engineering", exact: true });
     await leave.waitFor();
-    await shot(page, `guest-joined-${colorScheme}`);
+    await shot(page, `${as}-joined-${colorScheme}`);
     await leave.click();
     await join.waitFor();
   }
@@ -119,7 +123,7 @@ try {
   const [note, whole] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
   assert.ok(note.y + note.height <= whole.y + 1 && note.height < 120 && whole.height > 200, `the note takes the thread's room: ${JSON.stringify([note, whole])}`);
   await shot(page, "guest-no-channels-narrow");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, and a panel that says why it lists none with an older host.");
+  console.log("Guest channels: a Viewer joins and leaves one too, General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, and a panel that says why it lists none with an older host.");
 } finally {
   await browser.close();
 }

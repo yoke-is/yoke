@@ -26,6 +26,11 @@ describe("discussionOf", () => {
     ]);
   });
 
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const thread = turns([sent("01A", 1, "so epic-ep1 is the one I mean"), reply("01A", 2, "<!-- yoke:room-conversation -->")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => l.key)).toEqual(["01A"]);
+  });
+
   it("takes in agents' lines to each other that name the epic, by time between whole turns", () => {
     const thread = turns([sent("01A", 1, "re: yoke-ep1 first"), reply("01A", 5, "late answer"), sent("01B", 6, "re: yoke-ep1 second")]);
     const agent = (id: string, at: number, text: string): AgentChat => ({ type: "agent_chat", id, at, from: { name: "otter", project: "P" }, to: { name: "ash", project: "P" }, text });
@@ -62,6 +67,11 @@ describe("discussionOf", () => {
   it("drops a task's own \"re: task-…\" the way it drops an epic's", () => {
     const posts = turns([sent("01A", 1, "re: task-7k2 is this done?"), sent("01B", 2, "@otter re: task-7k2 check it")]);
     expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
+  });
+
+  it("shows an agent's reply without the STATUS: DONE line it ends with", () => {
+    const thread = turns([sent("01A", 1, "re: yoke-ep1 fix the total"), reply("01A", 2, "The total shows.\n\nSTATUS: DONE")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => l.text)).toEqual(["fix the total", "The total shows."]);
   });
 
   it("changes its signature when a line is added or reworded", () => {

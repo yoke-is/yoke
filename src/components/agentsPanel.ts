@@ -16,7 +16,9 @@ import { conciergeOff, exitedConcierge } from "../kitchenRestartLogic";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { startSetup } from "../setup";
+import { noAgentsForGuest, noAgentsYet } from "./noAgents";
+import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -34,7 +36,7 @@ import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
-import { ownerAgentsGroup } from "./ownerAgents";
+import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -53,6 +55,8 @@ import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
 import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
+import { needsRestart, restartSays } from "../agentLogic";
+import { isRestarting, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -144,6 +148,8 @@ function swarmAgents(p: Project): HTMLElement {
   else if ("kind" in st) body = isUnreachable(st) || !st.details
     ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
     : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
+  else if (withoutAgents(p)) body = noAgentsYet(p);
+  else if (peopleOnly(p, st) && !listedOwnerAgents(p).length) body = noAgentsForGuest(canAddAgents(p) ? () => addAgents(p) : null);
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
@@ -160,7 +166,7 @@ function swarmAgents(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's Macs keep their places.
   if (!listed && macs.length) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => addAgents(p), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
   // A channel's panel lists only its own agents; the pictures are every agent's.
   // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
@@ -171,6 +177,12 @@ function swarmAgents(p: Project): HTMLElement {
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
   return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : heldNote(p, "panel"), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+}
+
+/** Add agents to `p`: to one without any, this Mac is set up to run them first. */
+function addAgents(p: Project) {
+  if (withoutAgents(p)) void startSetup();
+  else openDialog("bots", p.id);
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
@@ -251,8 +263,11 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
+    // What an invited person is told in place of `not_running`.
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
-    return restartOf(st)?.state ?? "unread";
+    const restart = restartOf(st);
+    return !restart || restart.state === "version" ? "unread" : restart.state;
   };
   const own = why(p);
   const others = macs.slice(1).map(why);
@@ -269,7 +284,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }),
     ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
+  // An invited person can't start the owner's agents, so those being off isn't theirs to see to.
+  const needs = [isGuestIn(p.id) && own === "off" ? null : own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -323,8 +339,10 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
+  // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
+  const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
@@ -400,7 +418,8 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
+ *  when the panel doesn't list `r` (its agents open in the side panel all the same).
  *  A project that shares `r`'s swarm lists `a` itself again. */
 function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
@@ -409,7 +428,7 @@ function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
@@ -506,6 +525,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const drawnAt = Date.now();
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, drawnAt) : null;
   const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(drawnAt - oldest) }, elapsed(oldest)));
+  const restart = guest || !needsRestart(a) ? null
+    : isRestarting(p.id, a.name) ? menuNote("Restarting…")
+    : withContext(menuItem("Restart", () => void restartHeld(p, a.name, shown), "It keeps its conversation. If its last turn is still running, that turn ends."), controlContext(`Restart ${shown}`, p));
+  // The Concierge has a menu only while it needs a restart: nothing else brings it back.
+  const heldLead = sous && restart ? rowMenu(`${p.id}:${a.name}`, shown, [watch, restart, details ? detailsNote(details) : null], p) : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -538,6 +562,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         shown,
         [
           watch,
+          restart,
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
@@ -567,11 +592,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
     h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
-    h("span", { class: "acts" }, more?.button),
+    h("span", { class: "acts" }, (more ?? heldLead)?.button),
     waited,
     opened ? pill : null,
     gap ? h("span", { class: "now task-gap" }, gap) : null,
-    more?.menu,
+    (more ?? heldLead)?.menu,
     owner,
     peek,
     paused,
@@ -655,6 +680,12 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
   if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+async function restartHeld(p: Project, cook: string, shown: string) {
+  const end = await restartAgent(p.id, cook);
+  const says = "state" in end ? restartSays(shown, end) : `Couldn't restart ${shown}: ${end.message}`;
+  if (says) showNotice(says);
 }
 
 // The rename box survives re-renders (status refreshes) while it's open.
