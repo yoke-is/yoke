@@ -679,6 +679,28 @@ describe("the thread panel", () => {
     }
   });
 
+  it.each([
+    ["a reply in the thread", ".thread-panel", {}],
+    ["a message in the channel to several agents", ".thread", { group_id: "m" }],
+  ])("keeps the keyboard on a pasted text's button as %s goes from sending to sent", async (_, place, over) => {
+    const { chat, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    const text = "Sort these\n\n```pasted\nRow 1\nRow 2\n```";
+    const context = place === ".thread" ? undefined : encodeReply({ id: "a", source: "message|a", from: "You", text: "Which logo?" });
+    chat.sending.set("p", [{ id: "m", at: 9, text, context, channel: "general" }] as never);
+    await to("a");
+    const button = (name: string) => document.querySelector<HTMLButtonElement>(`${place} ${name}`);
+    button(".pending .paste-open")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+    expect(document.activeElement).toBe(button(".pending .paste-fold"));
+    chat.sending.clear();
+    chat.threads.set("p", [...events, sent("group_id" in over ? "m1" : "m", 9, text, { context, ...over })] as never);
+    keepingFocus(() => app.render());
+    expect(button(".pending")).toBeNull();
+    expect(button(".paste-fold")).not.toBeNull();
+    expect(document.activeElement).toBe(button(".paste-fold"));
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

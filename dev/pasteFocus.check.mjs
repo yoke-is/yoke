@@ -1,6 +1,6 @@
 // Headless check: after Show as regular text on a pasted text, a redraw leaves keyboard focus on that
 // text's button in the copy it was pressed in: the chat, an open thread or the agent log. The same
-// after Show as a pill. In Chromium and WebKit.
+// after Show as a pill, and after leaving the text's dialog over a redraw. In Chromium and WebKit.
 //   python3 scripts/check-ui.py -- node dev/pasteFocus.check.mjs
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -38,6 +38,27 @@ async function both(page, place, redraw, lost) {
   }
 }
 
+/** A redraw under the open dialog: Escape, Close and Show as regular text act on the new copy. */
+async function under(page, place, redraw, lost) {
+  const slot = page.locator(`${place} .paste-sent`).first();
+  const dialog = page.getByRole('dialog');
+  for (const [name, press, button] of [
+    ['Escape', () => page.keyboard.press('Escape'), '.paste-open'],
+    ['Close', () => dialog.getByRole('button', { name: 'Close' }).press('Enter'), '.paste-open'],
+    ['Show as regular text', () => dialog.getByRole('button', { name: 'Show as regular text' }).press('Enter'), '.paste-fold'],
+  ]) {
+    const was = await slot.locator('.paste-open').elementHandle();
+    await was.press('Enter');
+    await redraw();
+    await page.waitForFunction((el) => !el.isConnected, was);
+    await press();
+    await dialog.waitFor({ state: 'detached' });
+    if (!await page.evaluate(([place, button]) => document.activeElement === document.querySelector(`${place} .paste-sent ${button}`), [place, button])) lost.push(`${place} ${name} over a redraw`);
+  }
+  await redraw();
+  await slot.locator('.paste-fold').click();
+}
+
 async function run(type) {
   const browser = await type.launch({ headless: true });
   const lost = [];
@@ -50,6 +71,7 @@ async function run(type) {
       await call('chat_record', { id, event: { type: 'reaction', id: `r${at}`, at, target: 'posted|p', emoji: '👍', on } });
     }, [ID, n++ % 2 === 0, Date.now()]);
     await both(page, '.thread', react, lost);
+    await under(page, '.thread', react, lost);
     await page.evaluate(async (id) => {
       const [app, { openThreadOf }] = await Promise.all([import('/src/app.ts'), import('/src/components/chatView.ts')]);
       openThreadOf(app.selectedProject(), 'p');
@@ -59,6 +81,7 @@ async function run(type) {
     assert.equal(await page.locator('.thread .paste-sent').count(), 1, 'the pasted text is in the chat too');
     await both(page, '.thread-panel', react, lost);
     await both(page, '.thread', react, lost);
+    await under(page, '.thread-panel', react, lost);
 
     const asked = await open(browser, [{ type: 'agent_chat', id: 'a', at: now, from: { name: 'app', project: ID }, to: { name: 'AP', project: ID }, text: `<!-- yoke:needs-answer -->\nWhich rows?\n\n${paste}`, activity: 'report' }]);
     await asked.evaluate(async (id) => {

@@ -138,9 +138,14 @@ function keyed(key: string | undefined): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
 }
 
-/** Whether `el` is on the page, or a redraw put another element with its key there (see focusKeyed). */
+/** `el` when it is on the page, else the element a redraw put there with its key (see focusKeyed). */
+export function nowShown(el: HTMLElement): HTMLElement | null {
+  return el.isConnected ? el : keyed(el.dataset.focusKey);
+}
+
+/** Whether `el` is on the page, or a redraw put another element with its key there. */
 export function stillShown(el: HTMLElement): boolean {
-  return el.isConnected || keyed(el.dataset.focusKey) !== null;
+  return nowShown(el) !== null;
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {
