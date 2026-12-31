@@ -11674,6 +11674,11 @@ pub fn run() {
                 std::thread::spawn(move || shares.retire_shares(&|| stop.is_stopped()));
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
+            let tokens = Arc::clone(&accounts_bridge);
+            // one-shot: kitchen's accounts from an older Yoke don't say whose token they hold
+            std::thread::spawn(move || {
+                accounts::identify_tokens(tokens.store(), &account_launch::kitchen_root())
+            });
             if !stop.is_stopped() {
                 // one-shot: saved accounts trust the projects added since Yoke last looked
                 std::thread::spawn(move || {
