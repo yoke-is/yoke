@@ -47,15 +47,17 @@ export const PALETTE_SETTINGS = [
   ["Autonomy", "approval ask before merging risk autonomous"], ["Guidelines", "instructions preferences"],
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],
   ["Agents", "default instructions backend claude codex"], ["Memory", "sparkle api key chat projects"],
-  ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
+  ["Keyboard shortcuts", "keys one-key letters hotkeys"], ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
   ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["Credits", "ai enabled balance"], ["Stop everything", "emergency resume"],
   ["Drag to capture", "screenshot picture selection"], ["Sending messages", "send key return enter"],
   ["Appearance", "theme dark light mode"], ["Integrations", "builder index"], ["What leaves the Mac", "privacy data sent"],
-  ["Usage limits", "switch account rate limit"], ["Shared projects", "rooms stop sharing"], ["Your Macs", "fleet machines"],
+  ["Usage limits", "switch account rate limit"], ["Shared projects", "rooms stop sharing"],
   ["Automatic staffing", "autoscale add retire agents"], ["Knightwatch reviews", "pull request pr"], ["Blogs", "post publish draft"],
-  ["Previews from removed projects", "deploy site take down"], ["Paired Macs", "node pair"], ["Macs", "remote ssh forget"],
+  ["Previews from removed projects", "deploy site take down"], ["Macs", "your fleet machines paired node pair other remote ssh forget"],
+  ["Disk space", "build cleanup worktrees node_modules clear"], ["Pull requests", "match commits agent sessions"],
+  ["Accounts on your other Macs", "remote claude sign in login"], ["Anonymous usage", "privacy share analytics posthog"],
   ["Keep improving", "improver lessons"], ["Concierge", "model opus fable codex"], ["Read aloud", "voice speech speed listen"],
   ["Your voice", "voiceprint speaker record sample"], ["Push to talk", "voice key fn hold"], ["Try a bot", "plow send test message"],
 ] as const;
@@ -86,15 +88,21 @@ function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Inde
   return out;
 }
 
-/** Messages in `threads` holding every word of `query`, newest first, at most `limit`. */
-export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT): MessageHit[] {
+/** Which messages a filter keeps, of every project searched. */
+export type MessageFilter = (all: readonly { project: string; events: ChatEvent[]; messages: readonly MessageHit[] }[]) => (m: MessageHit) => boolean;
+
+/** Messages in `threads` holding every word of `query`, newest first, at most `limit`. A `filter`
+ *  narrows them, and lists what it keeps when there are no words. */
+export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT, filter?: MessageFilter): MessageHit[] {
   const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
-  if (!words.length || words.join(" ").length < 2) return [];
-  const hits: Indexed[] = [];
-  for (const p of projects) {
+  if (!filter && words.join(" ").length < 2) return [];
+  const all = projects.flatMap((p) => {
     const events = threads.get(p.id);
-    if (events) for (const m of messagesOf(p, events)) if (words.every((w) => m.norm.includes(w))) hits.push(m);
-  }
+    return events ? [{ project: p.id, events, messages: messagesOf(p, events) }] : [];
+  });
+  const keep = filter?.(all);
+  const hits: Indexed[] = [];
+  for (const { messages } of all) for (const m of messages) if (words.every((w) => m.norm.includes(w)) && (!keep || keep(m))) hits.push(m);
   return hits.sort((a, b) => b.at - a.at).slice(0, limit).map(({ norm: _, ...m }) => m);
 }
 export const MESSAGE_LIMIT = 50;

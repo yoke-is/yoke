@@ -6,6 +6,7 @@
 
 import { spelled } from "./spelledName";
 import { arciName, resolveArci, type ArciEntry } from "./arciPeople";
+import { WEB_MESSAGE_ID } from "./messageIdLogic";
 
 export interface Member {
   id?: string;
@@ -123,9 +124,11 @@ export type MessageAuthor = (id: string) => { name: string; host: boolean; id?: 
 
 type AccountablePerson = { name: string; from: AccountableFrom; id?: string };
 
+const CITED = new RegExp(`\\bmsg-(${WEB_MESSAGE_ID}|(?:s-)?[0-9A-Za-z]+)`, "g");
+
 /** The chat messages a task cites (msg-<id> in its description), in order. */
 function sourceMessages(t: Task): string[] {
-  return [...(t.description ?? "").matchAll(/\bmsg-([0-9A-Za-z]+)/g)].map((m) => m[1]);
+  return [...(t.description ?? "").matchAll(CITED)].map((m) => m[1]);
 }
 
 /** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id: a member by

@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installControlKeys } from "./controlKeys";
+
+// The arrow keys are the app's shared handling of every menu.
+installControlKeys();
 
 const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
 vi.mock("../app", () => app);
@@ -28,6 +32,8 @@ vi.mock("./versionLabel", () => ({
   updateReady: () => updates.ready,
 }));
 
+const usage = vi.hoisted(() => ({ view: null as null | { available: boolean }, openUsage: vi.fn() }));
+vi.mock("../usage", () => ({ usageView: () => usage.view, openUsage: usage.openUsage }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 
@@ -88,6 +94,25 @@ describe("account menu", () => {
     press(draw(), "Settings");
     expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
     expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
+  it("a guest, who has no Settings, gets Anonymous usage in a copy of Yoke that shares it", () => {
+    app.state.role = "guest";
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      usage.view = { available: false };
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
+      usage.view = { available: true };
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture", "Anonymous usage"]);
+      press(draw(), "Anonymous usage");
+      expect(usage.openUsage).toHaveBeenCalledOnce();
+      expect(draw().querySelector(".account-menu")).toBeNull();
+      app.state.role = "host";
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      expect(labels(draw())).toEqual(["Settings"]);
+    } finally {
+      usage.view = null;
+    }
   });
 
   it("Edit profile closes the menu and opens the dialog, for a guest too; the photo takes the letter's place in the row and the menu", () => {

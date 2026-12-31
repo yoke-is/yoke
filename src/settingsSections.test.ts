@@ -9,21 +9,25 @@ vi.mock("./platform", async (real) => ({ ...(await real<object>()), get browserG
 import { call, state } from "./app";
 import { closeCommandPalette, openCommandPalette } from "./commandPalette";
 import { closeSettings, settingsView } from "./settings";
+import { resetUsage, startUsage } from "./usage";
 
-const SOMETIMES = ["Concierge", "Keep improving", "Push to talk", "Read aloud", "Try a bot", "Your voice"];
+const SOMETIMES = ["Accounts on your other Macs", "Anonymous usage", "Concierge", "Keep improving", "Push to talk", "Read aloud", "Try a bot", "Your voice"];
 let has: { ai: boolean; voice: boolean; bots: boolean };
-beforeEach(() => {
+beforeEach(async () => {
   has = { ai: true, voice: true, bots: true };
-  Object.assign(state, { role: "host", selected: "own", joined: [{ room: "theirs", access: "viewer" }], projects: ["own", "theirs"].map((id) => ({ id, name: id, folder: "", kitchen: { host: "local", name: id } })) });
+  Object.assign(state, { role: "host", selected: "own", joined: [{ room: "theirs", access: "viewer" }], projects: ["own", "theirs", "away"].map((id) => ({ id, name: id, folder: "", kitchen: { host: id === "own" ? "local" : "mini", name: id } })) });
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd.startsWith("voice_") && !has.voice) throw { kind: "unknown", message: "no voice" };
     if (cmd === "get_settings") return { bots: { aliases: has.bots ? { grok: "x" } : {} }, tools: {}, guidelines: "", instructions: "" };
     if (cmd === "ai_status") return { enabled: has.ai, active: has.ai, balance_units: 1, units_per_credit: 1, problem: null };
     if (cmd === "tts_natural_preference") return false;
+    if (cmd === "usage_view") return { available: true, on: false, ask: false, sent: false };
+    if (cmd === "remote_logins") return state.projects.some((p) => p.id === "away") ? [{ host: "mini", logins: 1, added: [] }] : [];
     return ["accounts_list", "tts_voices", "beads_list"].includes(cmd) ? [] : null;
   });
+  await startUsage();
 });
-afterEach(() => { closeCommandPalette(false); closeSettings(); platform.browserGuest = false; document.body.replaceChildren(); });
+afterEach(() => { closeCommandPalette(false); closeSettings(); resetUsage(); platform.browserGuest = false; document.body.replaceChildren(); });
 
 const settled = () => new Promise((r) => setTimeout(r, 50));
 async function offered() {
@@ -46,6 +50,8 @@ it.each([
   ["AI is off", () => { has.ai = false; }, ["Read aloud"]],
   ["the build has no voice", () => { has.voice = false; }, ["Push to talk", "Your voice"]],
   ["no bot is set up", () => { has.bots = false; }, ["Try a bot"]],
+  ["no project of theirs runs on another Mac", () => { state.projects = state.projects.filter((p) => p.id !== "away"); }, ["Accounts on your other Macs"]],
+  ["the build never shares usage", () => { resetUsage(); }, ["Anonymous usage"]],
   ["someone else's project is open", () => { state.selected = "theirs"; }, ["Concierge", "Keep improving"]],
 ] as const)("offers only what Settings shows when %s", async (_when, change, gone) => {
   change();

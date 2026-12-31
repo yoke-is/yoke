@@ -21,17 +21,17 @@ try {
     };
     const viewer = page.getByRole('dialog', { name: 'Selection' });
     const note = page.getByRole('region', { name: 'About drag to capture' });
-    /** Where the sidebar's logo is, which is empty space in every view. */
-    const logo = async () => {
-      // A redraw can take the logo away as it is measured.
+    /** The top of the sidebar, whose corner is empty space in every view. */
+    const sideTop = async () => {
+      // A redraw can take it away as it is measured.
       let at = null;
-      for (let n = 0; !at && n < 50; n++) at = await page.getByRole('img', { name: 'Yoke', exact: true }).boundingBox() ?? await page.waitForTimeout(50) ?? null;
-      assert.ok(at, 'the logo is on screen');
+      for (let n = 0; !at && n < 50; n++) at = await page.locator('.side-top').boundingBox() ?? await page.waitForTimeout(50) ?? null;
+      assert.ok(at, 'the sidebar is on screen');
       return at;
     };
-    /** Drag across the logo. */
+    /** Drag across the top of the sidebar. */
     const drag = async () => {
-      const at = await logo();
+      const at = await sideTop();
       await page.mouse.move(at.x + 1, at.y + 1);
       await page.mouse.down();
       await page.mouse.move(at.x + at.width + 60, at.y + at.height + 30, { steps: 5 });
@@ -126,7 +126,7 @@ try {
         if (view === 'settings') app.setMode({ kind: 'settings' }); else { app.setMode({ kind: 'view' }); app.setView(view); }
       }, show);
       await page.waitForTimeout(300);
-      const at = await logo();
+      const at = await sideTop();
       await page.mouse.move(at.x + 1, at.y + 1);
       await page.mouse.down();
       const chosen = () => page.evaluate(() => getSelection().toString());
@@ -136,7 +136,7 @@ try {
       }
       await page.mouse.up();
       assert.equal(await chosen(), '', `${show}, after`);
-      // The same in one move, as a busy window may see it, from above the logo.
+      // The same in one move, as a busy window may see it, from the window's top edge.
       await page.mouse.move(at.x + 20, 5);
       await page.mouse.down();
       await page.mouse.move(width * 0.8, height * 0.8);

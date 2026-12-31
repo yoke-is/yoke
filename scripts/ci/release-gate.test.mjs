@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { canWrite, checkChangelogPage, compiledRelay, docsRelease, evaluate, evaluateNotes, inSite, missingRelayRoutes, neededWith, parseWaivers, readChangelog, readChangeTypes, readDeployed, readHandled, readNotes, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -120,6 +122,79 @@ describe("evaluate", () => {
     expect(evaluate({ since: "v0.1.6", commits: [chore], waivers: parseWaivers(["docs=typo"]) }).report).toMatch(/unused waiver docs/);
     // A release of chores doesn't read the docs page, so its version line isn't checked.
     expect(evaluate({ since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.3", commits: [chore] }).blocked).toBe(false);
+  });
+});
+
+describe("new features in the release notes", () => {
+  const zoom = "- **Zoom in on a picture.** Pinch on a trackpad.";
+  const underFixes = `# Yoke v0.1.7\n\n## What's new\n\n### Fixes\n\n${zoom}\n- **Dragging works.** It didn't.\n`;
+  const pictured = `# Yoke v0.1.7\n\n## What's new\n\n### Pictures\n\n${zoom} <!-- demo:zoom -->\n\n### Fixes\n\n- **Dragging works.** It didn't.\n`;
+  // The page's own markup: a type button without an id, then each entry with both.
+  const entry = (sha, type) => `<button class="cl-type" data-type="feature"></button><li class="cl-entry" id="${sha.slice(0, 7)}-a-title" data-type="${type}" data-cats="chat">`;
+  const changelogHtml = entry(feat.sha, "feature") + entry(fix.sha, "bug_fix");
+  const facts = { ...base, changelogHtml, changeTypes: readChangeTypes(changelogHtml) };
+
+  it("blocks a release whose only new feature is listed under Fixes, naming the change", () => {
+    const r = evaluate({ ...facts, notes: underFixes });
+    expect(keys(r, "blocking")).toEqual(["feature-notes"]);
+    expect(r.report).toContain("Labelled Feature on yoke.is/changelog (1); features the release notes picture: 0\n  aaaaaaa Board: drag cards (#42)\n");
+    expect(r.report).toMatch(/BLOCKING feature-notes: the notes for v0\.1\.7 picture fewer features than the changelog labels Feature \(listed above\)\. A new feature goes under its own heading with a picture, never under Fixes, also in a same-day release\./);
+  });
+
+  it("passes once the feature has its own heading and picture, and not with the heading alone", () => {
+    const passed = evaluate({ ...facts, notes: pictured });
+    expect(passed.gaps).toEqual([]);
+    expect(passed.report).toContain("features the release notes picture: 1 (zoom)\n");
+    expect(keys(evaluate({ ...facts, notes: pictured.replace(" <!-- demo:zoom -->", "") }), "blocking")).toEqual(["feature-notes"]);
+  });
+
+  it("asks for a picture for each feature, not one for them all", () => {
+    const both = readChangeTypes(entry(feat.sha, "feature") + entry(fix.sha, "feature"));
+    expect(keys(evaluate({ ...facts, changeTypes: both, notes: pictured }), "blocking")).toEqual(["feature-notes"]);
+  });
+
+  it("lets a release of fixes and improvements go without pictures", () => {
+    const none = readChangeTypes(entry(feat.sha, "enhancement") + entry(fix.sha, "bug_fix"));
+    expect(evaluate({ ...facts, changeTypes: none, notes: underFixes }).gaps).toEqual([]);
+  });
+
+  it("counts only this release's changes", () => {
+    const older = readChangeTypes(changelogHtml + entry("9".repeat(40), "feature"));
+    expect(evaluate({ ...facts, changeTypes: older, notes: pictured }).gaps).toEqual([]);
+  });
+
+  it("is waived with a reason, and blocks also when there are no notes or changelog-sync failed", () => {
+    const waived = evaluate({ ...facts, notes: underFixes, waivers: parseWaivers(["feature-notes=aaaaaaa can't be reached in this release"]) });
+    expect([waived.blocked, keys(waived, "waived")]).toEqual([false, ["feature-notes"]]);
+    expect(waived.report).toMatch(/WAIVED {3}feature-notes: .*Reason: aaaaaaa can't be reached in this release/);
+    const r = evaluate({ ...facts, notes: null, changelogStrict: false });
+    expect(keys(r, "blocking")).toEqual(["feature-notes"]);
+    expect(r.report).toMatch(/v0\.1\.7 has no release notes, and has changes labelled Feature/);
+  });
+
+  it("checks the notes alone, and says how many changes have no label yet", () => {
+    const early = { since: "v0.1.6", release: "0.1.7", commits: [feat, fix, chore], changeTypes: readChangeTypes(entry(feat.sha, "feature")) };
+    const r = evaluateNotes({ ...early, notes: underFixes });
+    expect([r.blocked, keys(r)]).toEqual([true, ["feature-notes"]]);
+    expect(r.report).toContain("User-visible commits with no changelog entry, so no label: 1\n");
+    expect(evaluateNotes({ ...early, notes: pictured }).blocked).toBe(false);
+    expect(evaluateNotes({ ...early, notes: underFixes, waivers: parseWaivers(["feature-notes=not new"]) }).blocked).toBe(false);
+  });
+
+  it("reads the release's own notes, the file it is given instead, or null when the release has none", () => {
+    expect(readNotes("", "0.1.40")).toMatch(/^# Yoke v0\.1\.40\n/);
+    expect(readNotes("", "0.0.0")).toBe(null);
+    const dir = mkdtempSync(join(tmpdir(), "yoke-gate-notes-"));
+    try {
+      writeFileSync(join(dir, "notes.md"), underFixes);
+      expect(readNotes(join(dir, "notes.md"), "0.1.40")).toBe(underFixes);
+      expect(() => readNotes(join(dir, "missing.md"), "0.1.40")).toThrow(/ENOENT/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("refuses a changelog page that names no kinds, instead of reading it as no features", () => {
+    expect(() => readChangeTypes(page(feat.sha))).toThrow(/no entry says what kind of change it is/);
+    expect(() => readChangeTypes('<button class="cl-type" data-type="feature">')).toThrow(/no entry says/);
   });
 });
 
@@ -346,5 +421,90 @@ describe("readSiteCommits", () => {
       "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Fdocs&per_page=100",
       "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Ffeatures.html&per_page=100",
     ]);
+  });
+});
+
+describe("pull requests a release needs", () => {
+  const line = "Release needs this with yoke-is/yoke#3096";
+  const app = "yoke-is/yoke", site = "yoke-is/yoke-website", key = "needs:yoke-is/yoke#3221";
+  // As GitHub gave them on 2026-12-29, with the line added to the two that wait.
+  const usage = { repo: app, number: 3096, open: false, mergedAt: "2026-12-29T08:20:25Z", sha: "8666b00631ce137cf454e1855a0e9aa60a2c3804", author: "drodio", text: "" };
+  const off = { repo: app, number: 3221, open: true, mergedAt: null, sha: "e".repeat(40), author: "drodio", text: `Turning it off can fail to save.\r\n\r\n${line}\r\n` };
+  const privacy = { ...off, repo: site, number: 85, sha: "f".repeat(40) };
+  const merged = { open: false, mergedAt: "2026-12-30T00:00:00Z" };
+  const needs = (pulls, { head = "2026-12-29T08:22:00Z", inside = [usage.sha], live = [] } = {}) => releaseNeeds({
+    pulls, head, released: (sha) => inside.includes(sha), live: async (sha) => live.includes(sha), writes: (repo, who) => who === "drodio" });
+  const gate = async (...args) => evaluate({ ...base, needs: await needs(...args) });
+
+  it("blocks v0.1.53 on #3221 and yoke-website#85, a release of chores too, until each is waived", async () => {
+    const r = await gate([usage, off, privacy]);
+    expect(keys(r, "blocking")).toEqual([key, "needs:yoke-is/yoke-website#85"]);
+    expect(r.report).toContain(`BLOCKING ${key}: yoke-is/yoke#3096 is in the release and must ship with yoke-is/yoke#3221; it is still open. Ship yoke-is/yoke#3221 first`);
+    const chores = { since: "v0.1.6", commits: [chore], needs: await needs([usage, off]) };
+    expect(evaluate(chores).blocked).toBe(true);
+    expect(evaluate({ ...chores, waivers: parseWaivers([`${key}=the build has no address to send to`]) }).blocked).toBe(false);
+  });
+
+  it("passes while the named one isn't in the release, and blocks on after it shipped, by date when its commit was rewritten", async () => {
+    // The merge queue makes a commit before it merges it.
+    expect(await needs([usage, off], { head: "2026-12-29T08:00:00Z" })).toHaveLength(1);
+    expect(await needs([{ ...usage, open: true, mergedAt: null }, off])).toEqual([]);
+    expect(await needs([usage, off], { head: "2026-12-29T08:00:00Z", inside: [] })).toEqual([]);
+    expect(await needs([usage, off], { head: "2027-02-01T00:00:00Z", inside: [] })).toHaveLength(1);
+  });
+
+  it("passes once the waiting one is in the commit being released, or live on yoke.is, and not merely merged", async () => {
+    const pulls = [usage, { ...off, ...merged }, { ...privacy, ...merged }];
+    const r = await gate(pulls);
+    expect(keys(r, "blocking")).toHaveLength(2);
+    expect(r.report).toMatch(/merged, but not in the commit being released\.[^]*merged, but not live on yoke\.is\./);
+    expect(await needs(pulls, { inside: [usage.sha, off.sha], live: [privacy.sha] })).toEqual([]);
+  });
+
+  it("reports one closed without merging, and one whose author can't write to the repository, without blocking", async () => {
+    const closed = await gate([usage, { ...off, open: false }]);
+    expect([closed.blocked, keys(closed, "warning")]).toEqual([false, [key]]);
+    expect(closed.report).toContain("closed without merging");
+    const stranger = await gate([usage, { ...off, author: "someone" }]);
+    expect([stranger.blocked, keys(stranger, "warning")]).toEqual([false, [key]]);
+    expect(await needs([usage, { ...off, author: "someone", open: false }])).toEqual([]);
+  });
+
+  it("blocks on a line naming itself, an unknown number or another repository, without repeating its text", async () => {
+    for (const bad of ["yoke-is/yoke#3221", "yoke-is/yoke#999999", "yoke-is/yoke-website#3096", "\u001b[2J$(id)"]) {
+      const r = await gate([usage, { ...off, text: `Release needs this with ${bad}` }]);
+      expect(keys(r, "blocking")).toEqual([key]);
+      expect(r.report).toContain("names no other pull request of yoke-is/yoke; it is still open");
+      expect(r.report).not.toContain("$(id)");
+    }
+    // The same number in the other repository is another pull request, and one good line isn't hidden by a bad one.
+    expect((await needs([usage, { ...privacy, number: 3096 }]))[0].what).not.toContain("names no other");
+    expect((await needs([usage, { ...off, text: `${line}\n${line}9999` }]))[0].what).toMatch(/#3096 is in the release.*names no other/);
+  });
+
+  it("reads each line of its own, and none in a quote, a code block or a comment", () => {
+    expect(neededWith(`${line}\ntext\n  release needs this with yoke-is/yoke#12  \n- Release needs this with #7`)).toEqual([3096, 12, null]);
+    for (const text of [`> ${line}`, `    ${line}`, `\`${line}\``, `Say: ${line}`, `\`\`\`sh\n~~~\n${line}\n\`\`\``, `~~~\n${line}\n~~~`, `\`\`\`\n\`\`\`js\n${line}\n\`\`\``, `<!-- ${line} -->`, `<!--\n\n${line}\n-->`, `a <!-- b\n${line}\n-->`]) expect(neededWith(text), text).toEqual([]);
+    // What only looks like a code block or a comment doesn't hide the line below it.
+    for (const text of ["```\nx\n```", "- ```sh\n  x\n  ```", "```a``` b", "Hides `<!--` marks", "a <!-- b\n", "<!-- a -->"]) expect(neededWith(`${text}\n${line}`), text).toEqual([3096]);
+    // Anyone can write a text that is slow to read or, as a pattern, too long.
+    expect(neededWith(`${"~".repeat(32000)}\n${"~".repeat(32000)}\n${"`".repeat(65000)}x\`\n${line}`)).toEqual([3096]);
+  });
+
+  it("reads every page of each repository, and refuses a list it can't read or an empty one", () => {
+    let asked;
+    const row = { number: 85, open: true, mergedAt: null, sha: "f", author: "drodio", text: "a\nb" };
+    expect(readPulls((args) => { asked = args; return `${JSON.stringify(row)}\n${JSON.stringify({ ...row, number: 84 })}\n`; }, site).map((p) => `${p.repo}#${p.number}`)).toEqual([`${site}#85`, `${site}#84`]);
+    expect(asked.slice(0, 3)).toEqual(["api", "--paginate", "repos/yoke-is/yoke-website/pulls?state=all&per_page=100"]);
+    expect(() => readPulls(() => { throw new Error("HTTP 502"); }, app)).toThrow("HTTP 502");
+    expect(() => readPulls(() => "", app)).toThrow("yoke-is/yoke: GitHub listed no pull requests");
+  });
+
+  it("asks GitHub who can write, and whether yoke.is has a commit", () => {
+    const fails = (stderr) => () => { throw Object.assign(new Error("failed"), { stderr }); };
+    expect(["admin\n", "write\n", "read\n", "none\n"].map((said) => canWrite(() => said, app, "x"))).toEqual([true, true, false, false]);
+    expect([canWrite(fails("HTTP 404"), app, "gone"), canWrite(fails("unused"), app, null)]).toEqual([false, false]);
+    expect(() => canWrite(fails("HTTP 403"), app, "x")).toThrow("could not check who can write to yoke-is/yoke: HTTP 403");
+    expect(["ahead\n", "identical\n", "behind\n", "diverged\n"].map((said) => inSite(() => said, "a", "b"))).toEqual([true, true, false, false]);
   });
 });
