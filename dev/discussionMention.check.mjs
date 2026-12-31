@@ -46,7 +46,7 @@ const check = async (name, engine) => {
     assert.equal(await box.locator(".vc-mark.agent-mention").textContent(), `@${AGENT}`);
     await shot("2-pill-in-box");
 
-    await page.evaluate(() => { window.__yokeTickets.length = 0; });
+    await page.evaluate(() => { window.__yokeTickets.length = 0; window.__yokeHoldAnswers = true; });
     await page.keyboard.press("Enter");
     const sent = drawer.locator(".discussion-line.mine", { hasText: "check this?" });
     await sent.locator(".text .agent-pill").waitFor();
@@ -56,6 +56,7 @@ const check = async (name, engine) => {
     await shot("3-sent");
     await sent.locator(".discussion-status", { hasText: `Picked up by ${AGENT}` }).waitFor({ timeout: 15_000 });
     await shot("4-picked-up");
+    await page.evaluate(() => { window.__yokeHoldAnswers = false; });
     await sent.locator(".discussion-status", { hasText: `Answered by ${AGENT}` }).waitFor({ timeout: 15_000 });
     assert.equal(await sent.locator(".working").count(), 0);
     const answer = sent.locator("xpath=following-sibling::li[1]");
