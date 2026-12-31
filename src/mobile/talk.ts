@@ -65,6 +65,8 @@ export interface TalkDeps {
   /** Words that were heard but not sent: they go in the text box, for the person to decide. */
   keep(place: string, text: string): void;
   changed(): void;
+  /** The mic opened because the person asked, not again by itself as Speak goes on. */
+  used(): void;
   now?: () => number;
 }
 
@@ -96,6 +98,8 @@ export function createTalk(d: TalkDeps): Talk {
   let sending: string | null = null;
   /** The mic was asked for, so it has to be closed. */
   let asked = false;
+  /** The person pressed for the mic, and it hasn't opened since. */
+  let pressed = false;
 
   const set = (over: Partial<TalkView>) => {
     v = { ...v, ...over };
@@ -145,6 +149,8 @@ export function createTalk(d: TalkDeps): Talk {
       return false;
     }
     if (mine !== turn) return false;
+    if (pressed) d.used();
+    pressed = false;
     set({ phase: "listening" });
     return true;
   }
@@ -227,6 +233,7 @@ export function createTalk(d: TalkDeps): Talk {
       drop();
       queue = [];
       heldAt = now();
+      pressed = true;
       v = { ...v, speak: false };
       void open((h) => {
         if (h.kind === "words") return set({ words: h.text });
@@ -258,6 +265,7 @@ export function createTalk(d: TalkDeps): Talk {
       heldAt = null;
       queue = [];
       quickEnds = 0;
+      pressed = !v.speak;
       set({ speak: !v.speak, phase: "idle", words: "", problem: null });
       void next();
     },

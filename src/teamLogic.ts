@@ -1,5 +1,5 @@
 // Words for moving a project to its own kitchen ("its own team"), and for undoing it.
-import type { KitchenRef, Project } from "./logic";
+import { withoutAgents, type KitchenRef, type Project } from "./logic";
 
 /** What Yoke did to a project on the person's behalf (the Rust `ProjectAction`). */
 export interface ProjectAction {
@@ -20,6 +20,7 @@ export interface ProjectAction {
 export function undoHint(a: ProjectAction, projects: Project[]): string {
   if (a.kind === "added") return "Undo removes it from Yoke. Its folder, swarm and beads stay.";
   if (a.kind === "claude_pointer") return "Undo deletes that CLAUDE.md while it still holds just that line.";
+  if (a.before && withoutAgents({ kitchen: a.before })) return "Undo leaves the project without agents. The ones that started keep running.";
   const was = projects.find((x) => x.id !== a.project && a.before && x.kitchen.host === a.before.host && x.kitchen.name === a.before.name);
   return `Undo moves it back to ${was?.name ?? a.before?.name ?? "the shared"}'s Concierge. The new one keeps running.`;
 }
