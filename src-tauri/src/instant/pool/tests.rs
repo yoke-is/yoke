@@ -408,6 +408,12 @@ impl Fake {
         said.iter().map(|(id, _, _)| self.account(id)).collect()
     }
 
+    /// What each message gave its session.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(_, _, text)| text.clone()).collect()
+    }
+
     pub(crate) fn runs(&self, session: &str) -> bool {
         self.runs.lock().unwrap().contains(session)
     }

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::chat::{HostMessage, InstantReplies};
-use crate::front_facts::Facts;
+use crate::front_facts::{Asked, Facts};
 use crate::instant::pool::tests::{open_on, wait_for, Fake, Play};
 use std::sync::Arc;
 
@@ -286,4 +286,87 @@ fn every_hosted_project_has_it_but_one_with_no_agents_or_on_the_server() {
     fs::write(&file, "{}").unwrap();
     assert!(!d.bridge.front_line(&d.project));
     assert!(d.leaves(WORDS));
+}
+
+#[test]
+fn words_of_invited_people_and_words_for_people_alone_never_go_with_a_later_message() {
+    let d = Desk::new(Play::Says(&["ANSWER\n", "Friday."]));
+    let (p, host) = (d.project.id.clone(), d.bridge.host_author());
+    let sam = Author::guest("m7", "Sam");
+    let sent = |text: &str, author: &Author, unwatched: bool| Event::Sent {
+        id: crate::store::new_id(),
+        at: now_ms(),
+        text: text.into(),
+        to: p.clone(),
+        label: "Dragon".into(),
+        cook: None,
+        context: None,
+        author: author.clone(),
+        ticket: None,
+        group_id: None,
+        unwatched,
+    };
+    let theirs = sent("The zqxvguest page is broken", &sam, false);
+    let people = sent("@Sam the zqxvpeople lunch is at noon", &host, true);
+    let steer = Event::Steered {
+        id: crate::store::new_id(),
+        at: now_ms(),
+        text: "Try the zqxvsteer one".into(),
+        to: p.clone(),
+        label: "Dragon".into(),
+        cook: "eng1".into(),
+        entered: true,
+        author: sam,
+    };
+    let eligible = sent("The zqxvhost release is on Friday", &host, false);
+    let quoting = |e: &Event| {
+        let id = crate::channels::message_of(e).unwrap();
+        format!("[Quoted Yoke message]\n{{\"source\":\"message|{id}\",\"text\":\"zqxvquote\"}}")
+    };
+    let apart = [&theirs, &people, &steer].map(quoting);
+    let quotes_own = quoting(&eligible);
+    d.threads
+        .append(&p, &[theirs, people, steer, eligible])
+        .unwrap();
+    d.ready();
+    let known = || {
+        let host = d.bridge.host_author();
+        let asked = Asked {
+            project: &p,
+            channel: crate::channels::GENERAL,
+            author: &host,
+            message: WORDS,
+        };
+        (d.facts.snapshot(&asked)).is_ok_and(|s| s.changing.contains("zqxvhost"))
+    };
+    wait_for("the chat", known);
+
+    let (id, usual) = d.sends(WORDS, None, None);
+    assert!(!usual);
+    wait_for("the answer", || {
+        d.record(&id).is_some_and(|r| r.is_settled())
+    });
+    let given = d.node.words();
+    assert_eq!(given.len(), 1);
+    assert!(given[0].contains("zqxvhost"), "{}", given[0]);
+    for word in ["zqxvguest", "zqxvpeople", "zqxvsteer", "Sam"] {
+        assert!(!given[0].contains(word), "{word} in {}", given[0]);
+    }
+
+    // Written in such a message's thread, or as a reply to it, it brings the words with it.
+    for context in &apart {
+        let context = Some(context.as_str());
+        let m = HostMessage {
+            context,
+            ..d.message(NEXT)
+        };
+        assert!(d.sends_as(m).1);
+    }
+    assert_eq!(d.node.words().len(), 1);
+    let context = Some(quotes_own.as_str());
+    let m = HostMessage {
+        context,
+        ..d.message(NEXT)
+    };
+    assert!(!d.sends_as(m).1);
 }

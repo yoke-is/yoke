@@ -107,6 +107,25 @@ pub(crate) fn to_people(e: &Event) -> bool {
     }
 }
 
+/// Whether the front line's model may not be given `e` with the host's message: someone they
+/// invited wrote it, or it is for people alone.
+pub(crate) fn not_for_model(e: &Event) -> bool {
+    match e {
+        Event::Sent { author, .. } | Event::Steered { author, .. } | Event::Bot { author, .. } => {
+            author.role == Role::Guest || to_people(e)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `context` quotes one of those in `events`, or an answer to one, by its id. A thread
+/// quotes its first message in each one written there.
+pub(super) fn quotes_not_for_model(events: &[Event], context: Option<&str>) -> bool {
+    let kept = events.iter().filter(|e| not_for_model(e));
+    let mut ids = kept.filter_map(crate::channels::message_of);
+    context.is_some_and(|c| ids.any(|id| c.contains(id)))
+}
+
 /// Whether `context` leaves a message free to be for people: there is none, it quotes what a person
 /// wrote, or it is the quote a thread gives every message written in it, which nobody chose. A reply
 /// to an agent's words is for that agent, and a selection is asked about.

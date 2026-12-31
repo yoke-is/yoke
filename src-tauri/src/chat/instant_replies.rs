@@ -139,7 +139,12 @@ impl InstantReplies {
             || m.thread != to.id
             || m.several
             || m.sketched
-            || quotes_private(&self.threads.load(&to.id)?, m.text, m.context)
+        {
+            return Ok(false);
+        }
+        let events = self.threads.load(&to.id)?;
+        if quotes_private(&events, m.text, m.context)
+            || people::quotes_not_for_model(&events, m.context)
         {
             return Ok(false);
         }

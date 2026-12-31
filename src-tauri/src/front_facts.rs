@@ -334,6 +334,8 @@ struct Said {
     /// Who a person's message went to.
     to: Option<String>,
     text: String,
+    /// It goes with no message of the host's (`crate::chat::not_for_model`).
+    apart: bool,
 }
 
 /// What names event `e` among those the room carries; none for one a snapshot never shows.
@@ -469,6 +471,7 @@ impl Chat {
             author,
             to,
             text: line(&crate::secrets::redact(&text), MESSAGE_MAX),
+            apart: crate::chat::not_for_model(&e),
         };
         let channel = channel_of(view, &e);
         if waits {
@@ -812,7 +815,7 @@ fn build(
     let said: Vec<&Said> = (kept.chat.iter())
         .filter_map(|c| c.what.by_channel.get(&channel.id))
         .flatten()
-        .filter(|s| readable(s))
+        .filter(|s| readable(s) && !(s.apart && asked.author.role == Role::Host))
         .collect();
     // The newest that fit, shown oldest first.
     let mut lines = Vec::new();
