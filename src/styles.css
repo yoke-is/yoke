@@ -595,6 +595,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads-when { flex: none; }
 .threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.threads-item .threads-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .threads-last { color: var(--muted); font-size: 13px; }
 .threads-last b { font-weight: 500; }
 :is(.threads-item, .catch-up-item).unread .threads-about { font-weight: 700; }

@@ -55,7 +55,7 @@ const MAX_AGENTS: usize = 50;
 /// How many people a channel can hold by member id.
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
-const MAX_THREAD_NAME: usize = 60;
+const MAX_THREAD_NAME: usize = 140;
 /// How many threads' names a room member is handed, the newest threads first: they go in one frame.
 const MAX_SHARED_THREADS: usize = 200;
 
@@ -2293,10 +2293,10 @@ mod tests {
             (0, Some("Card payments"))
         );
 
-        let long = name_thread(d.path(), "P", "M1", &"é".repeat(61), "Dan");
+        let long = name_thread(d.path(), "P", "M1", &"é".repeat(141), "Dan");
         let why = long.unwrap_err().to_string();
-        assert!(why.contains("at most 60 characters"), "{why}");
-        name(&"é".repeat(60));
+        assert!(why.contains("at most 140 characters"), "{why}");
+        name(&"é".repeat(140));
 
         let (v, _) =
             name_thread(d.path(), "P", "plow-outbox-ask_ap.md", "Asked AP", "Dan").unwrap();
