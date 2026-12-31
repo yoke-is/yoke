@@ -1699,7 +1699,14 @@ pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String
     let named = name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()));
     Ok((events.iter().enumerate())
         .filter(|(at, e)| private_at(&view, &written, *at, e).is_some())
-        .filter_map(|(_, e)| Some(format!("{}@{}", message_of(e)?, e.at())))
+        .filter_map(|(_, e)| {
+            // A post by its own id, as the window draws it, though it may be about a message.
+            let id = match e {
+                crate::chat::Event::Posted { id, .. } => id,
+                _ => message_of(e)?,
+            };
+            Some(format!("{id}@{}", e.at()))
+        })
         .chain(named.then(|| root.to_string()))
         .collect())
 }
@@ -2861,6 +2868,58 @@ mod tests {
         std::fs::remove_file(&thread).unwrap();
         std::fs::create_dir(&thread).unwrap();
         assert!(private_lines(d.path(), "P", "M1").is_err(), "unread");
+    }
+
+    #[test]
+    fn the_lines_listed_as_private_are_those_someone_never_in_the_channel_may_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let say = |id: &str, at: u64, file: &str| {
+            let e =
+                format!(r#"{{"type":"posted","id":"{id}","at":{at},"file":"{file}","text":""}}"#);
+            let said = [serde_json::from_str(&e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
+        };
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        };
+        let post = |id: &str, at: u64| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            say(id, at, "f");
+        };
+        post("M0", 1);
+        turn(Some("m1"));
+        post("M1", 2);
+        name_thread(d.path(), "P", "M0", "Launch slips", "Ana", false).unwrap();
+        turn(Some("m2"));
+        post("M2", 3);
+        turn(None);
+        post("M3", 4);
+        // Written in private and sent once it is open, and Yoke's note about a private message.
+        let held = place_held(d.path(), "P", Some(&c.id), true, Some(0)).unwrap();
+        let held = held.unwrap();
+        say(&held, 5, "f");
+        say("N", 6, "send-refused-M1.md");
+
+        let lines = private_lines(d.path(), "P", "M0").unwrap();
+        let held = format!("{held}@5");
+        assert_eq!(lines, ["M1@2", "M2@3", &held, "N@6", "M0"]);
+        let v = view(d.path(), "P").unwrap();
+        let events = crate::chat::Threads::new(d.path()).load("P").unwrap();
+        let w = written(d.path(), "P").unwrap().through(&v, &events);
+        for (member, unread) in [("m2", 1), ("m9", 4)] {
+            let kept = |(at, e): &(usize, &crate::chat::Event)| {
+                private_at(&v, &w, *at, e).is_some_and(|s| !s.readers().contains(member))
+            };
+            assert_eq!(
+                events.iter().enumerate().filter(kept).count(),
+                unread,
+                "{member}"
+            );
+        }
+        let channels = shared_with(&v, "m9", |_| true);
+        assert!(threads_shared(&v, &w, &channels, "m9").is_empty());
     }
 
     #[test]
