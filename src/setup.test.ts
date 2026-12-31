@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [], joined: [], selected: null } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
@@ -74,5 +74,102 @@ describe("host setup", () => {
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
+  });
+
+  const press = (name: string) => [...setupView().querySelectorAll("button")].find((b) => b.textContent === name)!.click();
+
+  it("says a project needs no agents, and makes one without installing or signing in to anything", async () => {
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    const text = setupView().textContent;
+    expect(text).toContain("You don't need agents to make a project.");
+    for (const kind of ["Claude leads", "Codex joins after that", "Grok can't be added yet"]) expect(text).toContain(kind);
+    press("Make a project without agents");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "add", withoutAgents: true });
+    expect(app.state.setup).toBe(false);
+    expect(stored.has("yoke.setupPending")).toBe(false);
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["setup_status"]);
+  });
+
+  const ready = () => steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true });
+  const garden = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "no-swarm:g" } };
+  const shed = { id: "s", name: "Shed", folder: "/shed", kitchen: { host: "local", name: "no-swarm:s" } };
+
+  it("offers a project without agents on a Mac that already has every tool", async () => {
+    app.call.mockReset().mockResolvedValue(ready());
+    await startSetup();
+    press("Make a project without agents");
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add", withoutAgents: true });
+  });
+
+  it("starts agents only in the project asked for, and none on Skip", async () => {
+    Object.assign(app.state, { projects: [garden, shed] });
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain("Start agents in");
+    app.call.mockResolvedValue(ready());
+    await startSetup();
+    app.loadProjects.mockClear();
+    app.call.mockClear();
+    press("Skip");
+    expect(app.call).not.toHaveBeenCalled();
+    expect(app.loadProjects).not.toHaveBeenCalled();
+    await startSetup();
+    app.call.mockClear();
+    press("Start agents in Shed");
+    await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledOnce());
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "give_own_team")).toEqual([["give_own_team", { id: "s" }]]);
+    expect(app.state.setup).toBe(false);
+    Object.assign(app.state, { projects: [] });
+  });
+
+  it("says that starting agents trusts the folder, only where they can be started", async () => {
+    const trusts = "Starting a project's agents tells Claude to trust its folder";
+    Object.assign(app.state, { projects: [garden] });
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain(trusts);
+    app.call.mockResolvedValue(ready());
+    await startSetup();
+    expect(setupView().textContent).toContain(trusts);
+    expect(setupView().textContent).toContain("Start agents in Garden");
+    Object.assign(app.state, { projects: [{ ...garden, kitchen: { host: "local", name: "garden" } }] });
+    expect(setupView().textContent).not.toContain(trusts);
+    Object.assign(app.state, { projects: [], setup: false });
+  });
+
+  it("shows the start with its Undo at once in a chat already on screen", async () => {
+    Object.assign(app.state, { projects: [garden], role: "host" });
+    let log: object = { id: "A1", at: 1, project: "g", kind: "added", summary: "Added Garden", before: garden.kitchen, after: garden.kitchen, undone: false };
+    app.call.mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "give_own_team") log = { ...log, id: "A2", kind: "own_team", summary: "Prepared Garden's own swarm.", after: { host: "local", name: "garden" } };
+      return cmd === "setup_status" ? ready() : cmd === "last_project_action" ? log : null;
+    });
+    const { teamLine } = await import("./components/team");
+    teamLine(garden as never);
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "g" }));
+    await startSetup();
+    expect(teamLine(garden as never)).toBeNull();
+    press("Start agents in Garden");
+    await vi.waitFor(() => expect(teamLine(garden as never)?.textContent).toContain("Prepared Garden's own swarm."));
+    expect([...teamLine(garden as never)!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Undo");
+    Object.assign(app.state, { projects: [], setup: false });
+  });
+
+  it("says why agents didn't start, on the screen they were asked from or after Skip closed it", async () => {
+    Object.assign(app.state, { projects: [garden], notice: null });
+    for (const skipped of [false, true]) {
+      app.call.mockReset().mockResolvedValue(ready());
+      await startSetup();
+      let fail: (e: unknown) => void = () => {};
+      app.call.mockImplementationOnce(() => new Promise((_, no) => (fail = no)));
+      press("Start agents in Garden");
+      if (skipped) press("Skip");
+      fail({ kind: "failed", message: "no room" });
+      const said = "Starting agents in Garden: no room";
+      await vi.waitFor(() => expect(skipped ? (app.state as { notice?: string | null }).notice : setupView().textContent).toContain(said));
+      expect(app.state.setup).toBe(!skipped);
+    }
+    Object.assign(app.state, { projects: [], notice: null, setup: false });
   });
 });

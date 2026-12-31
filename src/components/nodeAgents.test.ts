@@ -3,12 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const listed = vi.hoisted(() => ({ agents: [] as { id: string; name: string; life: string; at: number }[] }));
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (cmd: string) => (cmd === "node_agents" ? structuredClone(listed.agents) : null)),
+  state: { joined: null as { access: string } | null },
+  call: vi.fn(async (cmd: string) => (cmd === "node_agents" || cmd === "guest_own_agents" ? structuredClone(listed.agents) : null)),
   render: vi.fn(),
   showNotice: vi.fn(),
 }));
 vi.mock("../app", () => app);
-vi.mock("../role", () => ({ isGuestIn: () => false }));
+vi.mock("../role", () => ({ isGuestIn: () => !!app.state.joined, onServer: () => undefined }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
 const reads = () => app.call.mock.calls.filter((c) => c[0] === "node_agents").length;
@@ -20,6 +21,7 @@ beforeEach(() => {
   app.call.mockClear();
   app.render.mockClear();
   listed.agents = [];
+  app.state.joined = null;
   document.body.replaceChildren();
 });
 afterEach(() => vi.useRealTimers());
@@ -46,6 +48,19 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   document.body.replaceChildren();
   await vi.advanceTimersByTimeAsync(15_000);
   expect(reads()).toBe(3);
+});
+
+it("says an agent a Stop left didn't stop, not in green, with its Stop, until it ends", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const a = { id: "a1", name: "Atlas", at: 1 };
+  const agents = [{ ...a, life: "running", unstopped: true }, { ...a, life: "running" }, { ...a, life: "exited", unstopped: true }];
+  listed.agents = agents;
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  document.body.replaceChildren(nodeAgents(p)!);
+  const rows = [...document.querySelectorAll(".node-agent")].map((r) =>
+    [r.querySelector(".node-agent-state")!.textContent, r.querySelector(".node-life.green") !== null, r.querySelector("button") !== null]);
+  expect(rows).toEqual([["Didn't stop: press Stop again", false, true], ["Running", true, true], ["Ended", false, false]]);
 });
 
 it("draws nothing for a read that leaves the section empty, or that was refused before the node was asked", async () => {
@@ -140,4 +155,16 @@ it("leaves its next read alone once the page is gone, as after a test file's env
     vi.unstubAllGlobals();
   }
   expect(reads()).toBe(1);
+});
+
+it.each(["owner", "collaborator", "viewer"])("lists and stops the agents a person started for a project they joined, while they are its %s", async (access) => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const joined = { ...(p as object), kitchen: { host: "the owner's Mac", name: "kitchen" } } as never;
+  app.state.joined = { access };
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  nodeAgents(joined);
+  await settle();
+  expect(app.call.mock.calls).toEqual([["guest_own_agents", { id: "p" }]]);
+  nodeAgents(joined)!.querySelector<HTMLButtonElement>(".node-agent-row-stop")!.click();
+  expect(app.call).toHaveBeenLastCalledWith("guest_own_agent_stop", { id: "p", agent: "a1" });
 });

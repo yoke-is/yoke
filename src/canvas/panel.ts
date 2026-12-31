@@ -59,6 +59,8 @@ export interface CanvasOptions {
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
    *  Concierge, answering whether it was told. Without it there is no Send button. */
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
+  /** Whether the project has no agents to send it to, so there is no Send button. */
+  noAgents?: () => boolean;
   /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
   askHost?: () => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
@@ -344,12 +346,14 @@ export class CanvasPanel {
 
   /** Send to agents is offered on an added canvas this Mac keeps, once there's someone to tell. */
   private sends(): boolean {
+    if (this.opts.noAgents?.()) return false;
     const guest = !!this.live && !this.live.saves;
     return this.attached && (guest ? !!this.opts.askHost : !!this.opts.onSent);
   }
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
   private sendToAgents(): Promise<void> {
+    this.send.hidden = !this.sends();
     if (this.sending || this.closing || !this.sends()) return this.sending ?? Promise.resolve();
     this.sending = this.sendNow().finally(() => {
       this.sending = null;

@@ -17,6 +17,8 @@ pub enum Charge {
     },
     AiOff,
     NoCredits,
+    /// The account has no verified email address, so it has no credits yet.
+    VerifyEmail,
     Unavailable,
     /// The reply is longer than one charge may cover.
     TooLong,
@@ -89,7 +91,14 @@ fn post(base: &str, token: &Token, operation: &str, chars: u64) -> (Charge, bool
             }
         }
         Err(ureq::Error::Status(402, _)) => (Charge::NoCredits, false),
-        Err(ureq::Error::Status(code, _)) => (Charge::Unavailable, code >= 500),
+        Err(ureq::Error::Status(code, _)) if code >= 500 => (Charge::Unavailable, true),
+        Err(e @ ureq::Error::Status(..)) => {
+            if crate::ai::refused_for_email(e) {
+                (Charge::VerifyEmail, false)
+            } else {
+                (Charge::Unavailable, false)
+            }
+        }
         Err(ureq::Error::Transport(_)) => (Charge::Unavailable, true),
         Ok(_) => (Charge::Unavailable, false),
     }
@@ -198,6 +207,22 @@ pub(crate) mod tests {
             r#"{"error":"insufficient_credits"}"#,
         )]);
         assert_eq!(pay_at(true, 10, &base, &token()), Charge::NoCredits);
+    }
+
+    #[test]
+    fn an_account_with_no_verified_email_address_says_so_without_a_retry() {
+        let (base, seen) = relay(vec![
+            ("409 Conflict", r#"{"error":"verified_email_required"}"#),
+            PAID,
+        ]);
+        let charge = pay_at(true, 10, &base, &token());
+        assert_eq!(charge, Charge::VerifyEmail);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // The name src/speech/macSpeaker.ts reads.
+        assert_eq!(
+            serde_json::to_value(charge).unwrap(),
+            serde_json::json!({"status": "verify_email"})
+        );
     }
 
     #[test]

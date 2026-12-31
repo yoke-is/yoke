@@ -90,6 +90,12 @@ impl Mac {
         body(&self.c.ask(id, "agent.message", level))
     }
 
+    /// [`Mac::message`] to an agent that ended.
+    fn message_ended(&mut self, id: &str, agent: &str, text: &str) -> Value {
+        let level = json!({"agent": agent, "text": text, "autonomy": "teammate"});
+        body(&wake(&mut self.c, id, &level))
+    }
+
     /// Wait until run `id` said its turn ended and nothing of it runs.
     fn ended(&self, id: &str) {
         wait_for(&format!("{id} to end"), &|| {
@@ -112,6 +118,11 @@ impl Mac {
     }
 }
 
+/// Send message `id`, `said`, to an agent that ended.
+fn wake(c: &mut Client, id: &str, said: &Value) -> Message {
+    c.ask_once_ended(id, "agent.message", said, &|r| r["busy"] == true)
+}
+
 #[test]
 fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     let mut m = Mac::new();
@@ -120,7 +131,7 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
 
     // At the level its person has it at now, not the one it ran at.
     let said = json!({"agent": "a1", "text": "second words", "autonomy": "intern"});
-    let r = body(&m.c.ask("m1", "agent.message", said.clone()));
+    let r = body(&wake(&mut m.c, "m1", &said));
     assert_eq!(
         (&r["ok"], &r["result"]),
         (&json!(true), &json!("m1")),
@@ -157,7 +168,7 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     assert_eq!(m.lines("args.txt").len(), 2);
 
     // Its first id still finds it, and only its first and latest runs keep files.
-    assert_eq!(m.message("m2", "a1", "third words")["result"], "m2");
+    assert_eq!(m.message_ended("m2", "a1", "third words")["result"], "m2");
     m.ended("m2");
     assert!(m.lines("args.txt")[2].contains("--resume s1"));
     let kept = |id: &str| m.n.dir.join("agents").join(id).exists();
@@ -169,7 +180,7 @@ fn a_message_resumes_a_codex_agents_thread() {
     let mut m = Mac::new();
     m.start("a1", json!({"runtime": "codex"}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "second words")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "second words")["ok"], true);
     m.ended("m1");
     let sent = m.lines("in.txt");
     let threads: Vec<_> = (sent.iter())
@@ -191,7 +202,7 @@ fn a_message_to_an_agent_at_work_does_nothing_and_can_be_sent_again() {
     assert_eq!(m.lines("args.txt").len(), 1);
     let r = m.c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
-    let r = m.message("m1", "a1", "hello");
+    let r = m.message_ended("m1", "a1", "hello");
     assert_eq!(r["ok"], true, "{r}");
     m.ended("m1");
 }
@@ -201,7 +212,7 @@ fn stop_with_an_earlier_id_ends_the_run_a_message_started() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "hold")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "hold")["ok"], true);
     let pid = pid_in(&m.work.join("holding.pid"));
     let r = m.c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
@@ -212,10 +223,11 @@ fn stop_with_an_earlier_id_ends_the_run_a_message_started() {
 /// A Stop of the agent, or of everything, while its sign-in is still being checked.
 #[test]
 fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
-    for (method, params) in [
-        ("agent.stop", json!({"agent": "a1"})),
-        ("agent.stop", json!({"agent": "m1"})),
-        ("stop", json!({"agents_only": true})),
+    use super::super::{ALL_STOPPED, CANCELLED};
+    for (method, params, why) in [
+        ("agent.stop", json!({"agent": "a1"}), CANCELLED),
+        ("agent.stop", json!({"agent": "m1"}), CANCELLED),
+        ("stop", json!({"agents_only": true}), ALL_STOPPED),
     ] {
         let mut m = Mac::new();
         m.start("a1", json!({}));
@@ -224,18 +236,14 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
         let mut other = Client::connected(&m.n);
         let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
         // one-shot: a test's message, joined below.
-        let woken = std::thread::spawn(move || other.ask("m1", "agent.message", said));
+        let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
         file_when_written(&m.bin.join("checking"));
         // Another message finds it already being woken.
         assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
         m.c.ask("s1", method, params.clone());
         fs::remove_file(m.bin.join("held")).unwrap();
         let r = body(&woken.join().unwrap());
-        assert_eq!(
-            r["error"],
-            super::super::CANCELLED,
-            "{method} {params}: {r}"
-        );
+        assert_eq!(r["error"], why, "{method} {params}: {r}");
         assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
         assert_eq!(m.list()[0]["id"], "a1");
     }
@@ -254,7 +262,7 @@ fn a_message_after_a_stop_waits_for_the_run_that_stop_caught_starting() {
     let mut other = Client::connected(&m.n);
     let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
     // one-shot: a test's message, joined below.
-    let woken = std::thread::spawn(move || other.ask("m1", "agent.message", said));
+    let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
     wait_for("m1 to be starting", &|| {
         m.n.shared.lock().agents.get("m1").is_some()
     });
@@ -265,7 +273,7 @@ fn a_message_after_a_stop_waits_for_the_run_that_stop_caught_starting() {
     drop(fs::read(held.join("settings.json")).unwrap());
     let r = body(&woken.join().unwrap());
     assert_eq!(r["error"], super::super::CANCELLED, "{r}");
-    let r = m.message("m2", "a1", "me too");
+    let r = m.message_ended("m2", "a1", "me too");
     assert_eq!(r["ok"], true, "{r}");
     m.ended("m2");
 }
@@ -349,7 +357,7 @@ fn a_message_is_refused_with_why_when_it_can_wake_nothing() {
         (old.id, old.session, old.pid) = ("old".into(), None, None);
         s.agents.restore(vec![old]).unwrap();
     }
-    refused(m.message("m5", "old", "hi"), "Start it again");
+    refused(m.message_ended("m5", "old", "hi"), "Start it again");
     // Nor may a message take the id of an agent whose own request the node has forgotten.
     refused(m.message("old", "a1", "hi"), "under another");
     m.c.ask("s1", "stop", json!({"agents_only": true}));
@@ -384,13 +392,139 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
     m.ended("a1");
-    assert_eq!(m.message("m1", "a1", "second words")["ok"], true);
+    assert_eq!(m.message_ended("m1", "a1", "second words")["ok"], true);
     m.ended("m1");
-    let answer =
-        |m: &mut Mac, run: &str| body(&m.c.ask("q", "agent.answer", json!({"agent": run})));
+    let answer = |m: &mut Mac, run: &str| {
+        let of = json!({"agent": run});
+        let working = |r: &Value| r["state"] == "working";
+        body(&m.c.ask_once_ended("q", "agent.answer", &of, &working))
+    };
     let (first, second) = (answer(&mut m, "a1"), answer(&mut m, "m1"));
     assert_eq!(first["state"], "done", "{first}");
     assert_eq!(second["outcome"], "completed", "{second}");
     assert!(second["text"].as_str().is_some_and(|t| !t.is_empty()));
     assert_eq!(answer(&mut m, "none")["state"], "ended");
+}
+
+/// An agent `a1` that ran at Intern, which asks nobody, and ended.
+fn ended_intern() -> Mac {
+    let mut m = Mac::new();
+    m.start("a1", json!({"autonomy": "intern"}));
+    m.ended("a1");
+    assert_eq!(m.n.confirm.asked(), 0);
+    m
+}
+
+#[test]
+fn a_message_above_the_level_the_person_confirmed_asks_them_first() {
+    let mut m = ended_intern();
+    // Each message's level, and how often the person has been asked once it is answered.
+    for (id, level, asked) in [
+        ("m1", "intern", 0),
+        ("m2", "teammate", 1),
+        ("m3", "teammate", 1),
+        ("m4", "apprentice", 1),
+        ("m5", "senior", 2),
+    ] {
+        let said = json!({"agent": "a1", "text": "more", "autonomy": level});
+        let r = body(&m.c.ask(id, "agent.message", said));
+        assert_eq!(r["result"], id, "{r}");
+        assert_eq!(m.n.confirm.asked(), asked, "{id}");
+        m.ended(id);
+    }
+    // A yes to a message covers a start in the same project and folder, as a start's covers it.
+    m.start("b1", json!({"autonomy": "senior"}));
+    assert_eq!(m.n.confirm.asked(), 2);
+}
+
+#[test]
+fn a_message_the_person_doesnt_confirm_wakes_nothing_and_is_asked_again() {
+    let mut m = ended_intern();
+    m.n.confirm.answer(false);
+    let r = m.message("m1", "a1", "more");
+    assert_eq!(r["error"], super::super::confirm::NOT_CONFIRMED, "{r}");
+    assert_eq!(m.n.confirm.asked(), 1);
+    assert_eq!(m.lines("args.txt").len(), 1, "it was woken");
+    assert_eq!(m.list()[0]["id"], "a1");
+
+    m.n.confirm.answer(true);
+    let r = m.message("m2", "a1", "more");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(m.n.confirm.asked(), 2);
+}
+
+#[test]
+fn a_stop_while_the_person_is_asked_about_a_message_wakes_nothing() {
+    use super::super::{ALL_STOPPED, CANCELLED};
+    for (method, params, why) in [
+        ("agent.stop", json!({"agent": "a1"}), CANCELLED),
+        ("agent.stop", json!({"agent": "m1"}), CANCELLED),
+        ("stop", json!({"agents_only": true}), ALL_STOPPED),
+    ] {
+        let mut m = ended_intern();
+        m.n.confirm.leave_open(true);
+        let mut other = Client::connected(&m.n);
+        let said = json!({"agent": "a1", "text": "more", "autonomy": "teammate"});
+        other.send(&Message::request("m1", "agent.message", said.clone()));
+        wait_for("the prompt", &|| m.n.confirm.asked() == 1);
+        // Another message meanwhile asks nobody.
+        assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
+        // The same one sent again waits for the one answer.
+        let mut again = Client::connected(&m.n);
+        again.send(&Message::request("m1", "agent.message", said));
+
+        let r = body(&m.c.ask("s1", method, params.clone()));
+        assert_eq!(r["ok"], true, "{method} {params}: {r}");
+        // The prompt is still unanswered: the Stop alone ends the message.
+        for c in [&mut other, &mut again] {
+            let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
+            assert_eq!(body(&r)["error"], why, "{method} {params}: {r:?}");
+        }
+        assert_eq!(m.n.confirm.asked(), 1, "{method} {params}");
+        assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
+        assert_eq!(m.list()[0]["id"], "a1");
+
+        // Nothing was confirmed, so the next message asks.
+        m.n.confirm.leave_open(false);
+        m.c.ask("s2", "resume", json!({}));
+        let r = m.message("m3", "a1", "more");
+        assert_eq!(r["ok"], true, "{method} {params}: {r}");
+        assert_eq!(m.n.confirm.asked(), 2, "{method} {params}");
+    }
+}
+
+#[test]
+fn a_folder_swapped_while_the_person_is_asked_about_a_message_wakes_nothing_there() {
+    let mut m = ended_intern();
+    let elsewhere = m.work.with_file_name("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let (from, away, to) = (
+        m.work.clone(),
+        m.work.with_file_name("moved"),
+        elsewhere.clone(),
+    );
+    *m.n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&from, &away).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+    }));
+    let r = m.message("m1", "a1", "more");
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert_eq!(m.n.confirm.asked(), 1);
+    assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
+    assert_eq!(m.list()[0]["id"], "a1");
+}
+
+#[test]
+fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
+    let mut m = ended_intern();
+    let elsewhere = m.work.with_file_name("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(&m.work, m.work.with_file_name("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &m.work).unwrap();
+    // At Intern, which asks nobody, so no prompt would name the other folder.
+    let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
+    let r = body(&m.c.ask("m1", "agent.message", said));
+    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
+    assert_eq!(m.list()[0]["id"], "a1");
+    assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
 }
