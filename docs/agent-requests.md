@@ -1,6 +1,6 @@
 # Managing agent requests
 
-Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The host can cancel an open request. Agent-to-agent conversations and request controls are available only on the host's Mac.
+Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The Owner can cancel an open request. Agent-to-agent conversations and request controls are available only on the Owner's Mac.
 
 **Cancel request** records the cancellation and sends one notice asking the recipient's Concierge to drop that request. **Cancellation requested** means the notice was accepted; it does not mean the agent has stopped. The original request stays in the log. Cancellation ends local reply polling for that request. A request to a [connected session](#connected-sessions) is taken back, or the session itself is told.
 
@@ -29,21 +29,23 @@ A thread post adds `"thread":true`:
 {"from":"AD","text":"@AP @app what should go first?","thread":true}
 ```
 
+The name after `@` can be an agent's own name or the one you gave it in Yoke, spaces included, such as `@Fern Helper`. If two agents have the same given name, the message goes to neither, and the chat says why.
+
 An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
 
-You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
+You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the Owner has the box. People invited to the project don't see what agents say to each other.
 
 If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. Typing in an agent's live view doesn't: that goes to its terminal, and the live view says so while the thread is paused. The Concierge's row in the Agents panel says the thread is paused too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
 
 ### Asking for a secret link
 
-When you ask an agent for a secret link to a message, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
+When you ask an agent for a secret link to a message, answer, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
 
 ```json
 {"from":"AD","asked":"msg-<your message that asks for it>","message":"msg-<id>"}
 ```
 
-`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it; share an answer from its own Secret link button. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
+`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it. For an answer, such as an agent's report, `"answer":"<message id>.md"` takes the place of `"message"`: the name of its reply file, or `<message id>.<n>.md` for a progress note. Yoke makes the same link the answer's own Secret link button shows. It makes none to an answer that was deleted, that only you see or that is in a private channel, nor to one under a message with an answer a reviewer edited. It also makes none when the answer's place in the chat has a link from when another answer stood there. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
 
 ### Finding the project ID
 

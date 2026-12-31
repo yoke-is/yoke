@@ -1,7 +1,8 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import answerPlaces from "../test-fixtures/answer-places.json";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, retriesRanOut, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -399,6 +400,11 @@ describe("turns", () => {
     // One that only said it was under way answered nothing.
     const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
     expect(under[0].answered).toBe(false);
+  });
+
+  it("numbers each answer in test-fixtures/answer-places.json as the Mac does", () => {
+    const shown = turns(answerPlaces.events as ChatEvent[]).flatMap((t) => t.replies.map((r, n) => [r.key.split("|")[2], `${t.id}#${n}`]));
+    expect(Object.fromEntries(shown)).toEqual(answerPlaces.places);
   });
 
   it("drops a reviewer's edit of an answer with the answer", () => {
@@ -845,6 +851,42 @@ describe("messages that wait on the person's answer", () => {
     expect(by.get("app")!.map((e) => e.id)).toEqual(["c"]);
   });
 
+  describe("once the message that answered is deleted", () => {
+    const question: ChatEvent = { type: "posted", id: "Q", at: 1, file: "q.md", text: ask };
+    const line: ChatEvent = { type: "agent_chat", id: "L", at: 1, from: { name: "eng1", project: "p" }, to: { name: "you", project: "p" }, text: ask, file: "l.md", is_final: true };
+    const answer = (id: string, cook?: string): ChatEvent => ({ type: "sent", id, group_id: "g", at: 2, text: "The usual one.", to: "p", label: cook ?? "Concierge", ...(cook ? { cook } : {}) });
+    const dropped = (id: string): ChatEvent => ({ type: "cancelled", id, at: 3, deleted: true });
+    const ids = (events: ChatEvent[], viewer: Author = HOST) => waitingAsks(events, viewer, new Set(["eng1"])).map((e) => e.id);
+
+    it("asks again, and stays settled by an answer that stays", () => {
+      expect(ids([question, answer("a")])).toEqual([]);
+      expect(ids([question, answer("a"), dropped("a")])).toEqual(["Q"]);
+      expect(ids([question, answer("a"), { ...answer("b"), group_id: "h", at: 2.5 } as ChatEvent, dropped("a")])).toEqual([]);
+      // Stopping the work on it isn't taking it back.
+      expect(ids([question, answer("a"), { type: "cancelled", id: "a", at: 3 }])).toEqual([]);
+    });
+
+    it("asks again after a message to several agents only once every send of it is deleted", () => {
+      const both = [question, line, answer("a"), answer("b", "eng1")];
+      expect(ids(both)).toEqual([]);
+      expect(ids([...both, dropped("a")])).toEqual([]);
+      expect(ids([...both, dropped("a"), dropped("b")])).toEqual(["L", "Q"]);
+    });
+
+    it("asks an invited person again by their own message, not the owner's", () => {
+      const sam: Author = { role: "guest", id: "u_sam", name: "Sam" };
+      const theirs = { ...answer("s"), group_id: "s", author: sam } as ChatEvent;
+      expect(ids([question, theirs, answer("a"), dropped("a")], sam)).toEqual([]);
+      expect(ids([question, theirs, answer("a"), dropped("s")], sam)).toEqual(["Q"]);
+    });
+
+    it("doesn't ask about a pause again: the agents went on at the host's word", () => {
+      const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+      const events = [paused, answer("a"), dropped("a")];
+      expect([ids(events), agentsPaused(events)]).toEqual([[], false]);
+    });
+  });
+
   it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {
     const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
@@ -862,7 +904,8 @@ describe("messages that wait on the person's answer", () => {
     const box: ChatEvent = { type: "agent_chat", id: "h1", at: 4, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
     const steer: ChatEvent = { type: "steered", id: "s1", at: 4, text: "go on", to: "p", label: "app", cook: "app", entered: true };
     const toBot: ChatEvent = { type: "bot", id: "b1", at: 4, alias: "grok", role: "me", from: "", text: "go on" };
-    for (const e of [sent("n", 4), box, steer, toBot]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
+    const toPerson = { ...sent("d", 4), text: "@Dana look at this", unwatched: true } as ChatEvent;
+    for (const e of [sent("n", 4), box, steer, toBot, toPerson]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
     // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
     const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
@@ -1135,6 +1178,30 @@ describe("oldestWaiting", () => {
     // Asked for again by a person since, it waits once more, as long as it has.
     const again = { type: "asked_again", id: "old", at: 24.5 * 3600_000, resent: false, ticket: "t1" } as ChatEvent;
     expect(oldestWaiting(turns([sent("old", 0), again]), "Y", 25 * 3600_000)).toBe(25 * 3600_000);
+  });
+});
+
+describe("retriesRanOut", () => {
+  const MIN = 60_000;
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 0, text: "Ship it", to: "p", label: "AD" };
+  const retry = (n: number, at: number): ChatEvent => ({ type: "asked_again", id: "m1", at, resent: false, retry: n, author: { role: "notice", name: "Yoke" } as Author });
+  const turn = (...events: ChatEvent[]) => turns([sent, ...events])[0];
+
+  it("is there only once all 13 tries went and 10 minutes passed after the last with no answer", () => {
+    expect(retriesRanOut(turn(retry(13, 100 * MIN)), 110 * MIN - 1)).toBeNull();
+    expect(retriesRanOut(turn(retry(13, 100 * MIN)), 110 * MIN)).toMatchObject({ tries: 13 });
+    expect(retriesRanOut(turn(retry(12, 100 * MIN)), 200 * MIN)).toBeNull();
+  });
+
+  it("is there a day after the message, however few of the tries it tells of went", () => {
+    expect(retriesRanOut(turn(retry(5, 5 * MIN)), 24 * 60 * MIN - 1)).toBeNull();
+    expect(retriesRanOut(turn(retry(5, 5 * MIN)), 24 * 60 * MIN)).toMatchObject({ tries: 5 });
+  });
+
+  it("goes once the message is answered or cancelled, or a person asks again", () => {
+    const answer: ChatEvent = { type: "reply", id: "m1", at: 120 * MIN, file: "r.md", seq: null, is_final: true, text: "Done" };
+    const ends: ChatEvent[] = [answer, { type: "cancelled", id: "m1", at: 120 * MIN }, { type: "asked_again", id: "m1", at: 120 * MIN, resent: false }];
+    for (const end of ends) expect(retriesRanOut(turn(retry(13, 100 * MIN), end), 200 * MIN)).toBeNull();
   });
 });
 

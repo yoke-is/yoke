@@ -8,8 +8,10 @@ import contextlib
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
+import shlex
 import subprocess
 import sys
 import time
@@ -17,22 +19,37 @@ import tempfile
 import threading
 
 
+def wait_for(child, timeout):
+    """child.wait(timeout), but a TimeoutExpired only counts once the time is really up.
+
+    Python 3.15.0 to 3.15.3 on macOS can raise it just as the child exits, once more than half the
+    timeout has passed: they take the time already waited off the deadline (python/cpython#162438)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+
+
 def stop(child):
     # An unreaped live child pins its PID/group identity. Never find a process by port or name.
+    # macOS answers killpg with PermissionError when that child has exited since the poll.
     if child is None or child.poll() is not None:
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
-        child.wait(timeout=3)
+        wait_for(child, 3)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
-        child.wait(timeout=3)
+        wait_for(child, 3)
 
 
 class NotStarted(RuntimeError):
@@ -181,6 +198,23 @@ def node_too_old(repo):
     return None
 
 
+def zero_explained(repo, command, base, timeout=120, startup_timeout=30, **_options):
+    """Whether the command shows what its exit status 0 on `base` means; says so when it may mean nothing."""
+    if "SHOT_TAG=after" in command:
+        return True  # Its own tag wins, so nothing was skipped.
+    scripts = [arg for arg in command if Path(arg).suffix in (".mjs", ".js", ".cjs", ".ts", ".mts", ".py", ".sh") and (repo / arg).is_file()]
+    for script in scripts:
+        text = (repo / script).read_text(errors="replace")
+        if "SHOT_TAG" in text and re.search(r"""(?:[!=]==?|startsWith\(|includes\()\s*["'`]-?(?:before|after)["'`]""", text):
+            limits = "".join(f" {flag} {value:g}" for flag, value, default in (
+                ("--timeout", timeout, 120), ("--startup-timeout", startup_timeout, 30)) if value != default)
+            print(f"That 0 on {base} may mean nothing: {script} does something else when SHOT_TAG=before, so it may have skipped its asserts there. "
+                  f"To run them on {base}: python3 scripts/check-ui.py{limits} --base {base} -- env SHOT_TAG=after {shlex.join(command)} "
+                  "(give it another output folder: both sides save under the after names)", flush=True)
+            return True
+    return bool(scripts)
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
@@ -229,7 +263,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         if kept:
             shown = threading.Thread(target=follow, args=(kept, done, sys.stdout), daemon=True)
             shown.start()
-        result = checker.wait(timeout=timeout)
+        result = wait_for(checker, timeout)
         if result != 0:
             server_log(log)
         return (result if result >= 0 else 128 - result), True
@@ -254,11 +288,19 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
             log.close()
         if kept:
             kept.close()
-            print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
+            # The reader may be gone, as when a terminal closes; that mustn't make a stopped run a failed one.
+            with contextlib.suppress(OSError, ValueError):
+                print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
 
 
 def compare(repo, command, base, **options):
-    """Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
+    return compare_both(repo, command, base, **options)[0]
+
+
+def compare_both(repo, command, base, **options):
+    """compare(), and whether either run failed: (exit status, failed).
+
+    Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
 
     The check script still runs from this checkout; only the page Vite serves comes from `base`,
     exported to a temporary folder that shares this checkout's node_modules. The after run's
@@ -267,7 +309,7 @@ def compare(repo, command, base, **options):
                            capture_output=True, text=True)
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
-        return 1
+        return 1, True
     if "SHOT_TAG" in os.environ:
         print(f"SHOT_TAG={os.environ['SHOT_TAG']} from your shell is ignored: --base names the runs after and before.",
               file=sys.stderr, flush=True)
@@ -287,7 +329,7 @@ def compare(repo, command, base, **options):
         archive.stdout.close()
         if archive.wait() != 0 or untar.returncode != 0:
             print(f"--base {base}: couldn't export its files", file=sys.stderr)
-            return 1
+            return 1, True
         if (repo / "node_modules").exists():
             os.symlink(repo / "node_modules", Path(folder) / "node_modules")
         print(f"Before ({base}):", flush=True)
@@ -297,13 +339,13 @@ def compare(repo, command, base, **options):
     missing = [side for side, started in (("this checkout", after_started), (base, before_started)) if not started]
     if missing:
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
-        return after or 1
+        return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
-    if before == 0:
+    if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
               "so read its before shots rather than that status.", flush=True)
-    return after
+    return after, after != 0 or before != 0
 
 
 def main():
@@ -314,7 +356,8 @@ def main():
     parser.add_argument("--base", metavar="REF",
                         help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("--log-dir", type=Path, metavar="DIR",
-                        help="keep each run's full output here (default: a new folder under the temp dir); "
+                        help="keep each run's full output here (default: a new folder under the temp dir, "
+                             "removed unless the check fails); "
                              "the check's stdout and stderr go to one file, in order, and show on stdout")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
@@ -333,19 +376,38 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
-    log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
-    log_dir.mkdir(parents=True, exist_ok=True)
-    hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
-    if hint:
-        print(hint, file=sys.stderr, flush=True)
+    own_logs = failed = None
     try:
+        log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
+        own_logs = None if args.log_dir else log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
+        if hint:
+            print(hint, file=sys.stderr, flush=True)
         # Taken before any deadline starts, so waiting for a slot can't time a check out.
         with slot(f"check-ui {args.repo.resolve()}"):
             if args.base:
-                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                               startup_timeout=args.startup_timeout, log_dir=log_dir)
-            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+                result, failed = compare_both(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                                              startup_timeout=args.startup_timeout, log_dir=log_dir)
+            else:
+                result = check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+                failed = result != 0
+        return result
+    except Exception:
+        failed = True
+        raise
     finally:
+        # The logs are there to read a failure after it scrolled by, so only a failed run's stay. With
+        # --base, one that fails on the base counts too: which assert went red there is the point.
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
+        wrote = own_logs is not None and own_logs.is_dir() and any(own_logs.iterdir())
+        if own_logs and not (failed and wrote):
+            shutil.rmtree(own_logs, ignore_errors=True)
+            if wrote:
+                why = "it was stopped" if failed is None else "the check passed"
+                with contextlib.suppress(OSError, ValueError):
+                    print(f"Removed this run's logs, as {why}; --log-dir DIR keeps them.", flush=True)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
