@@ -1089,13 +1089,24 @@ fn respelled(people: &People) -> People {
 /// there, with nothing, or with some of each. Neither part alone is a form, so a short one hides no
 /// ordinary word. One that could then read as the host's or an agent's name has nothing there.
 fn gapped(forms: Vec<String>, more: &People) -> Vec<String> {
+    static RUN: LazyLock<Regex> = LazyLock::new(|| re(r"[\x01\u{200C}\u{200D}]+"));
     let run = |f: &str| f.replace(|c| joins(c) || c == JOINT || JOINERS.contains(&c), "");
     let own = more.host.iter().chain(&more.agents);
     let own: HashSet<String> = own.map(|n| run(&folded(n))).collect();
     let gap = |f: String| {
         let theirs = own.contains(&run(&f));
         let gap = if theirs { String::new() } else { GAP.into() };
-        f.trim_matches(JOINERS).replace(JOINERS, &gap)
+        // At an edge, or after nothing but signs, one parts no word, and a gap there would match
+        // from each sign of a long run.
+        let put = |c: &Captures| {
+            let m = c.get_match();
+            match m.as_str().contains(JOINT) {
+                _ if run(&f[..m.start()]).is_empty() || m.end() == f.len() => String::new(),
+                true => JOINT.into(),
+                false => gap.clone(),
+            }
+        };
+        RUN.replace_all(&f, put).into_owned()
     };
     distinct(forms.into_iter().map(gap).collect(), more)
 }
@@ -2687,8 +2698,12 @@ mod tests {
             assert_eq!(hides(&[], &[name], said), want, "{name:?}");
         }
         // Nor one at a word's edge, which must not hide the start of a longer word.
-        let out = hides(&["Tes\u{200C} Fake"], &[], "tes, a tester, Tes Fake");
-        assert_eq!(out, "<n4>, a tester, <n8>");
+        let out = hides(
+            &["Tes\u{200C} Fake"],
+            &[],
+            "tes, a tester, Tes Fake, tesfake",
+        );
+        assert_eq!(out, "<n4>, a tester, <n8>, tesfake");
         // Nor does one before the `@` of a mention.
         for name in ["\u{200C}@Testa Fake", "\u{200C} @Tes\u{200D}ta Fake"] {
             let want = "so <n8> and <n12> said";
@@ -2851,6 +2866,28 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(hides(&["\u{1}x y"], &["\u{1}x", "\u{1}.x.y"], &text).ends_with("-<n4>"));
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_sign_and_a_joiner_in_a_name_dont_match_from_each_of_a_run_of_signs() {
+        for sign in ["-", ".", "_"] {
+            let text = sign.repeat(2_000) + "x";
+            for name in ["-~x", "-~ x", "/~ x", "-~-~x", "~-~x y", "-~"] {
+                let name = name.replace('-', sign).replace('~', "\u{200C}");
+                let people = People {
+                    names: vec![name.clone()],
+                    whole: vec![name.clone()],
+                    ..People::default()
+                };
+                for split in [false, true] {
+                    let Names::Patterns(patterns) = names(&people, NAMES_LIMIT, split) else {
+                        panic!("{name:?} can't be matched");
+                    };
+                    let read: usize = patterns.find(&text).iter().map(Range::len).sum();
+                    assert!(read <= 2 * text.len(), "{name:?} read {read}");
+                }
+            }
+        }
     }
 
     #[test]
