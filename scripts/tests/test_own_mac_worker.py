@@ -14,9 +14,8 @@ SCRIPT = os.path.join(os.path.dirname(__file__), "..", "ci", "own-mac-worker.py"
 @unittest.skipUnless(sys.platform == "darwin", "macOS only")
 class OwnMacWorker(unittest.TestCase):
     def setUp(self):
-        # Under the home folder: a job may not write there, and the sandbox names real paths.
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix=".own-mac-worker-test-", dir=os.path.expanduser("~")))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="own-mac-worker-test-"))  # The sandbox names real paths.
+        self.addCleanup(self.remove)
         shutil.copy(SCRIPT, self.root)
         self.shared = [f"{self.root}/tmp0", f"{self.root}/tmp1"]
         for d in self.shared:
@@ -46,6 +45,12 @@ class OwnMacWorker(unittest.TestCase):
         os.chmod(worker, 0o755)
         r = subprocess.run(["/usr/bin/python3", "-B", f"{self.root}/run.py", *args], capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
+
+    def remove(self):
+        """A test that fails can leave files a job locked, which a plain delete can't remove."""
+        undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
+        subprocess.run(["/usr/bin/find", self.root, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.root)
 
     def left(self):
         return sorted(os.listdir(self.root))
@@ -103,6 +108,25 @@ class OwnMacWorker(unittest.TestCase):
         self.assertNotIn("parameters", outside)
         self.assertIn("parameters passed to a function were not valid", self.job(look)[1])
 
+    def test_the_macs_own_keychains_cant_be_read(self):
+        for folder in ("/Library/Keychains", "/System/Volumes/Data/Library/Keychains"):
+            keychain = f"{folder}/System.keychain"
+            self.assertTrue(os.access(keychain, os.R_OK), keychain)
+            self.assertEqual(self.job(f'head -c 4 "{keychain}" >/dev/null 2>&1 && echo read || echo refused')[1], "refused\n", keychain)
+
+    def test_only_the_runners_worker_reaches_what_its_connection_to_github_needs(self):
+        connect = f"{self.root}/connect"
+        source = os.path.join(os.path.dirname(__file__), "own-mac-connect.c")
+        subprocess.run(["/usr/bin/cc", "-o", connect, source, "-framework", "Security"], check=True)
+        run = lambda *args: subprocess.run(args, capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(self.job(f"{connect}; cp {connect} \"$HOME/Runner.Worker\"; \"$HOME/Runner.Worker\"")[1], "refused\nrefused\n")
+        shutil.copy(connect, f"{self.root}/runner/bin/Runner.Worker")
+        worker = ["/usr/bin/python3", "-B", f"{self.root}/run.py"]
+        self.assertEqual(run(*worker), "reached\n")
+        if run(connect, "github.com") != "connected\n":
+            self.skipTest("GitHub can't be reached from here")
+        self.assertEqual(run(*worker, "github.com"), "connected\n")
+
     def test_ps_works_in_a_job(self):
         self.assertIn("launchd", self.job("ps -p 1 -o comm=")[1])
 
@@ -117,6 +141,11 @@ class OwnMacWorker(unittest.TestCase):
     def test_files_made_hard_to_delete_go_too(self):
         self.job('mkdir "$HOME/d"; touch "$HOME/d/f"; chmod +a "everyone deny delete" "$HOME/d/f"; chflags uchg "$HOME/d/f" "$HOME/d"; chmod 000 "$HOME/.cargo"')
         self.assertNotIn("job", self.left())
+
+    def test_files_locked_inside_locked_folders_go_too(self):
+        code, out = self.job('mkdir -p "$HOME/a/b/c"; touch "$HOME/a/b/f"; chflags uchg "$HOME/a/b/f"; chmod +a "everyone deny delete" "$HOME/a/b/c"; chmod 000 "$HOME/a/b" "$HOME/a"')
+        self.assertEqual((code, out), (0, ""))
+        self.assertEqual(self.left(), self.kept)
 
     def test_a_process_cut_loose_from_the_job_ends_with_it(self):
         code, out = self.job("perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; $SIG{TERM}=$SIG{HUP}=\"IGNORE\"; open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; open F, \">$ENV{HOME}/pid\"; print F $$; close F; sleep 60'; while ! [ -s \"$HOME/pid\" ]; do sleep 0.1; done; cat \"$HOME/pid\"")

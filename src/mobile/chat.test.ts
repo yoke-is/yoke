@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
 import type { CommandState } from "./stopLogic";
 import type { Heard } from "./talk";
@@ -21,7 +21,7 @@ function fakeVoice() {
 }
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice() };
+  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), voiceUsed: vi.fn() };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -105,6 +105,70 @@ describe("the phone's chat", () => {
     type("   ");
     tap("Send");
     expect(deps.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("a tapped message link's message", () => {
+  const events = ["m1", "m2", "m3"].map((id, i) => ({ type: "sent", id, at: i + 1, text: `Say ${id}`, to: "p1", label: "yoke" }));
+  const linked = (el: HTMLElement) => [...el.querySelectorAll(".linked .bubble")].map((b) => b.textContent);
+  const note = (el: HTMLElement) => el.querySelector<HTMLElement>(".chat-note")!;
+
+  it("is marked when the chat has it, one at a time", () => {
+    const { chat } = mount();
+    chat.update(base({ events }));
+    chat.reveal("m2");
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    expect(note(chat.el).hidden).toBe(true);
+    chat.reveal("m1");
+    expect(linked(chat.el)).toEqual(["Say m1"]);
+  });
+
+  it("is looked for, then said not to be here, and shows when the Mac sends it", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { chat } = mount();
+    chat.update(base({ events: events.slice(0, 1) }));
+    chat.reveal("m3");
+    expect(note(chat.el).hidden).toBe(false);
+    expect(note(chat.el).textContent).toBe("Looking for that message…");
+    // A Mac that isn't there yet can still have it.
+    chat.update(base({ events: events.slice(0, 1), link: { kind: "offline", mac: "imac" } }));
+    vi.advanceTimersByTime(60_000);
+    expect(note(chat.el).textContent).toBe("Looking for that message…");
+    chat.update(base({ events: events.slice(0, 1) }));
+    vi.advanceTimersByTime(5000);
+    expect(note(chat.el).textContent).toContain("open the link on your Mac");
+    chat.update(base({ events }));
+    expect(note(chat.el).hidden).toBe(true);
+    expect(linked(chat.el)).toEqual(["Say m3"]);
+  });
+
+  it("gives way to its answer when that comes after it", () => {
+    const { chat } = mount();
+    chat.update(base({ events }));
+    chat.reveal("m2");
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    const answer = { type: "reply", id: "m2", at: 9, file: "m2.1.md", seq: 1, is_final: true, text: "Done." };
+    chat.update(base({ events: [...events, answer] }));
+    expect(linked(chat.el)).toEqual(["Done."]);
+    // Found: a later one is news, not the message they tapped.
+    chat.update(base({ events: [...events, answer, { ...answer, at: 10, file: "m2.2.md", seq: 2, text: "And tidied." }] }));
+    expect(linked(chat.el)).toEqual(["Done."]);
+  });
+
+  it("no longer moves the chat once the person writes, goes back, or opens another project", () => {
+    for (const leave of ["write", "back", "switch"]) {
+      const { chat, tap, type } = mount();
+      chat.reveal("m3");
+      if (leave === "write") {
+        type("hi");
+        tap("Send");
+      } else if (leave === "back") chat.left();
+      else chat.update(base({ project: { id: "p2", name: "other" } }));
+      expect(note(chat.el).hidden).toBe(true);
+      chat.update(base({ events }));
+      expect(linked(chat.el)).toEqual([]);
+    }
   });
 });
 
@@ -211,13 +275,32 @@ describe("talking in the phone's chat", () => {
     expect(sendButton.disabled).toBe(false);
   });
 
-  it("leaving the chat turns it off", async () => {
+  it("leaving the chat or the app turns it off, and only leaving the chat lets go of a tapped link", async () => {
+    for (const leave of ["left", "quiet"] as const) {
+      const { chat, deps, tap } = mount();
+      chat.update(base({ events: [{ type: "sent", id: "m1", at: 1, text: "Hi", to: "p1", label: "yoke" }] }));
+      chat.reveal("m1");
+      tap("Speak");
+      await flush();
+      chat[leave]();
+      expect(deps.voice.cancel).toHaveBeenCalled();
+      expect(chat.el.querySelector('[aria-pressed="true"]')).toBeNull();
+      expect(chat.el.querySelectorAll(".linked")).toHaveLength(leave === "quiet" ? 1 : 0);
+    }
+  });
+
+  it("sending by voice lets go of a tapped link, as Send does", async () => {
     const { chat, deps, tap } = mount();
+    chat.reveal("m3");
     tap("Speak");
     await flush();
-    chat.left();
-    expect(deps.voice.cancel).toHaveBeenCalled();
-    expect(chat.el.querySelector('[aria-pressed="true"]')).toBeNull();
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    deps.voice.stop.mockResolvedValueOnce({ text: "ship it", interrupted: false });
+    deps.voice.start.mock.lastCall![0]({ kind: "words", text: "ship it" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(deps.send).toHaveBeenCalledWith("p1", "ship it");
+    expect(chat.el.querySelector<HTMLElement>(".chat-note")!.hidden).toBe(true);
   });
 });
 

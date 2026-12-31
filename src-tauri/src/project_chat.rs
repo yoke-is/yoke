@@ -211,7 +211,8 @@ struct Outgoing<'a> {
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
     /// Those of `posts` that go as a request to one of the host's agents here. One to several
-    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    /// agents doesn't, since a request names one, nor Yoke's setup message or a message to people,
+    /// which wait on no agent.
     requests: HashSet<&'a str>,
     /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
     /// starts where the thread stood at the move, so those from before it aren't looked at.
@@ -1313,6 +1314,18 @@ fn corrected_post(text: &str) -> Option<&str> {
         .strip_suffix('.')?
         .rsplit_once("\n\nReply check for msg-")?;
     Some(of)
+}
+
+/// For a reviewer's edit, how a delete's line names it, and how one names what it corrects.
+pub(crate) fn edit_lines(e: &Event) -> Option<(String, String)> {
+    match e {
+        Event::Reply { id, file, text, .. } => {
+            let of = corrected_reply(text)?;
+            Some((answer_line(id, file), answer_line(id, of)))
+        }
+        Event::Posted { id, text, .. } => Some((id.clone(), corrected_post(text)?.to_string())),
+        _ => None,
+    }
 }
 
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
