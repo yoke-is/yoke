@@ -601,7 +601,8 @@ async function removeChannel(project: string, channel: Channel) {
   } catch (e) {
     // Its Undo shows once a read finds the channel gone.
     if (maybeMade(e)) {
-      keepRemoved(project, last);
+      // As read while it was being removed, if it was.
+      keepRemoved(project, views.get(project)?.channels.find((c) => c.id === last.id) ?? last);
       maybeThere.add(last.id);
     }
     const why = (e as UiError | null)?.message ?? "Couldn't remove it.";

@@ -2087,6 +2087,33 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["bee"], people: ["m2"], back: {} }]);
   });
 
+  it("adds a channel back as read while its removal went on, when that answer was lost", async () => {
+    await start();
+    const read = async (channels: unknown[]) => {
+      saved = { ...saved, channels: channels as typeof saved.channels };
+      told({ payload: "p" });
+      await flush();
+    };
+    let lose = () => {};
+    const done = answering("channel_remove", async () => {
+      await new Promise<void>((go) => { lose = go; });
+      throw lost;
+    });
+    try {
+      remove()!.click();
+      await flush();
+      await read([general, launch, { ...ideas, people: ["m2"] }]);
+      lose();
+      await flush();
+    } finally {
+      done();
+    }
+    await read([general, launch]);
+    drawBoth();
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
+  });
+
   it("offers no Undo of making a channel private on the server when that answer was lost: it would stay private", async () => {
     await start();
     saved = Object.assign({ ...saved }, { moved: true });
