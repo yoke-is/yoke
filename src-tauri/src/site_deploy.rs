@@ -1834,6 +1834,14 @@ pub fn named(store: &Store, project: &str) -> io::Result<Vec<Listed>> {
         .collect())
 }
 
+/// Whether preview `id` was taken down at `at` or later, even if it was deployed again since.
+pub(crate) fn taken_down_since(store: &Store, id: &str, at: u64) -> io::Result<bool> {
+    Ok(read_log(store)?
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .any(|e| e.project == id && e.ok && e.action == "take_down" && e.at >= at as i64))
+}
+
 /// The preview's address while it is up: its newest successful deploy, unless a takedown came
 /// after it.
 pub fn live(store: &Store, project: &str) -> Option<String> {

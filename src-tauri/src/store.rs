@@ -866,6 +866,11 @@ impl Store {
         if let Err(e) = crate::worker_keys::forget_project(id) {
             eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
         }
+        if let Err(e) = crate::key_asks::forget_project(self, id) {
+            eprintln!(
+                "yoke: couldn't delete what a forgotten project's agents asked keys for: {e}"
+            );
+        }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());
         Ok(())
