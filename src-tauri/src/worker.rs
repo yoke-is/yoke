@@ -466,7 +466,8 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     if own_kitchen.is_none() {
         return Ok(after);
     }
-    if after.phase == "missing" && after.detail == KITCHEN_CANT_LIST {
+    // It may say after that where the Yoke app goes.
+    if after.phase == "missing" && after.detail.starts_with(KITCHEN_CANT_LIST) {
         after.phase = "blocked";
         after.detail = "Yoke installed its own swarm engine (kitchen) here, but it can't list its swarms either. Check again in a moment.".into();
     }
@@ -2949,6 +2950,26 @@ mod tests {
             "{}",
             check.detail
         );
+        // Nor is it hidden by the Yoke app not having got there either.
+        let lacking = || {
+            let mut out = failed();
+            out.stdout = out.stdout.replace("app=1", "app=0");
+            out
+        };
+        let f = fake(vec![
+            lacking(),
+            out("kitchen_path=/Users/w/.local/share/yoke-worker/shim/kitchen\n".into()),
+            out("Tools installed\n".into()),
+            Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            lacking(),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "blocked", "{}", check.detail);
+        assert!(check.detail.contains("Yoke installed its own"));
         // Not found at all afterwards (a lookup that failed) isn't blamed on Yoke's copy.
         let f = fake(vec![
             failed(),
@@ -3528,6 +3549,7 @@ IFS= read -r code
             check
                 .tools
                 .iter()
+                .filter(|t| t.id != APP)
                 .all(|t| t.ready == (t.id != "Swarm engine")),
             "{:?}",
             check.tools
