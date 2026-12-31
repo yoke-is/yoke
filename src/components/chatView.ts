@@ -1848,8 +1848,9 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
 }
 
 /** The handles to split a drawn message at. A one-word given name is left to `agentRuns`, which knows
- *  the longer names it can start, those of agents that have left too. */
-const splitAt = (known: Mentionable[]) => known.filter((m) => !m.given || /\s/.test(m.handle));
+ *  the longer names it can start, those of agents that have left too; but one that is also a person's
+ *  whole name, in `whole`, shows the person. */
+const splitAt = (known: Mentionable[], whole: readonly PersonMention[]): Mentionable[] => [...known.filter((m) => !m.given || /\s/.test(m.handle)), ...whole];
 
 /** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
 export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>, owner?: object): HTMLElement[] {
@@ -1865,7 +1866,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   const marked = (source ? spacedNameRuns(source, people()) : [body]).map((run) => {
     const text = body.slice(at, (at += (typeof run === "string" ? run : run.text).length));
     if (typeof run !== "string") return mark(text, run.mention);
-    return splitMentions(text, splitAt(roster)).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
+    return splitMentions(text, splitAt(roster, people())).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
   }).join("");
   const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
   const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)].text);
@@ -2498,7 +2499,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
     const people = shownPeople(whole(), known());
     return spacedNameRuns(run, whole()).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, splitAt(known())).map(({ text, mention }) => {
+      return splitMentions(spaced, splitAt(known(), whole())).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
