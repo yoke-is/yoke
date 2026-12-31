@@ -44,8 +44,15 @@ const windows = [
     await enter(INBOX_ITEM)(p);
   }, '.inbox-card', INBOX_ITEM],
   ['edit-profile', BASE, accountItem('Edit profile'), '.edit-profile', '.side .account-row'],
+  // Only a window that just joined projects has it, in place of Settings.
+  ['anonymous-usage', 'mode=guest&usage=on&silent=1&update=none', async (p) => {
+    await enter('.account button.account-row, .account .account-more')(p);
+    await p.getByRole('menuitem', { name: 'Anonymous usage' }).focus();
+    await p.keyboard.press('Enter');
+  }, '.usage-dialog', '.account button.account-row, .account .account-more'],
   ['delete-account', BASE, accountItem('Delete account', true), '.account-confirm', '.side .account-row'],
   ['record-a-short', BASE, palette('Record a short'), '.short-clip', MESSAGE],
+  ['link-project', `projectlinks&${BASE}`, async (p) => { await enter('.plus-button')(p); await p.keyboard.press('Enter'); }, '.link-dialog', '.plus-button'],
   ['whats-new', 'updated=1&signedin=1&silent=1', async () => {}, '.release-notes', null],
 ];
 // [name, query, how its button is reached, the button, the menu]

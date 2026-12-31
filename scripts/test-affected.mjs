@@ -13,7 +13,8 @@
 // uses the modules it names and the files it embeds. Tests that read whole folders are always
 // picked. So are Rust's `every_` tests, some of which read the whole source, whenever any Rust test
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
-// to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
+// to CI. The browser checks (in dev/, scripts/check-* and the release scenes), few of which CI runs, are
+// named with their commands, not run: first every one that still names a label or class src/ no longer has.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,7 @@ import { parseArgs, stripVTControlCharacters } from "node:util";
 
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
-/** A name more browser checks than COMMON share doesn't tell which one a change is about. SHOWN are listed. */
+/** A name more browser checks than COMMON share doesn't tell which one a change is about. SHOWN are listed, and any that CI runs. */
 const COMMON = 8, SHOWN = 6;
 const RUST = "src-tauri/src/";
 /** The features CI's Rust tests are built with, except in the voice build. */
@@ -33,7 +34,7 @@ const PARTS = { ui: "UI", rust: "Rust", scripts: "script" };
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
 const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
-const isCheck = (f) => /^dev\/[^/]+\.check\.mjs$/.test(f);
+const isCheck = (f) => /^(dev\/[^/]+\.check|scripts\/check-(?!web-build\.)[^/.]+|scripts\/screenshots\/(capture|release-[^/.]+))\.mjs$/.test(f);
 const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
 const isRelay = (f) => f.startsWith("relay/");
 const inPhone = (f) => f.startsWith("src-tauri-ios/");
@@ -87,6 +88,7 @@ function usesIn(files, read) {
   return { users, modules };
 }
 
+const STRINGS = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g;
 const withoutComments = (text) => text.replace(/(^[-+]?\s*(\/\/|\*|\/\*)|\s\/\/).*$/gm, "");
 /** The paths a check's code names, each read from the root and from dev/. A bare file name can be a label. */
 const pathsIn = (text) => new Set([...withoutComments(text).matchAll(/["'`}]([\w@./-]*\/[\w.-]+)/g)].flatMap(([, p]) => [path.join("/", p).slice(1), path.join("dev", p)]));
@@ -94,24 +96,64 @@ const pathsIn = (text) => new Set([...withoutComments(text).matchAll(/["'`}]([\w
 function controlsIn(text) {
   const code = withoutComments(text).replace(/\$\{[^}]*\}/g, " ");
   const found = new Set([...code.matchAll(/class(?:Name)?\s*[:=]\s*["'`]([^"'`]*)/g)].flatMap((m) => m[1].split(/\s+/)).filter((w) => /^[a-z][\w-]*$/.test(w)).map((w) => `.${w}`));
-  for (const [, a, b, c] of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) {
-    const said = a ?? b ?? c;
+  for (const [, a, b, c] of code.matchAll(STRINGS)) {
+    const said = (a ?? b ?? c).replace(/\\(["'`])/g, "$1");
     for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
-    for (const m of said.matchAll(/aria-label[*^]?=\\?["']?([^"'\]\\]+)/g)) found.add(m[1]);
+    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^$]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)(?:(["'])(.*?)\1|([^"'\])>]+))/g)) if ((m[2] ?? m[3]).trim()) found.add((m[2] ?? m[3]).trim());
     if (/^(?!aria-|data-)[a-z]+(-[a-z]+)+$/.test(said)) found.add(`.${said}`);
     if (/^[A-Z][^.<>]{2,}$/.test(said)) found.add(said);
   }
   return found;
 }
 
+/** The patterns a check finds controls by, each with whether it matches a label. */
+const patternsIn = (text) => [...withoutComments(text).matchAll(/(?:(?:name|hasText):\s*|getBy\w+\()\/((?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+)\/([a-z]*)/g)].flatMap(([, source, flags]) => {
+  let pattern;
+  try { pattern = new RegExp(source, flags.replace(/[gy]/g, "")); } catch { return []; }
+  return [{ said: `/${source}/${flags}`, finds: (label) => !label.startsWith(".") && pattern.test(label) }];
+});
+
+/** The changed lines of a diff, those that start with one of `signs`, file by file. */
+const linesOf = (diff, signs) => diff.split(/^diff --git /m).map((part) => ({ css: /^\S+\.css /.test(part), lines: part.split("\n").filter((l) => signs.includes(l[0]) && !/^(---|\+\+\+) /.test(l)).join("\n") }));
+/** `text` whole, for strings that run over lines, and line by line, as one odd quote shifts every string after it. */
+const bothWays = (text) => [text, ...text.split("\n")];
+const classesIn = (style) => style.match(/\.[a-z][\w-]*/g) ?? [];
+const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, lines }) => (css ? classesIn(lines) : bothWays(lines).flatMap((l) => [...controlsIn(l)]))));
+
+/** The browser checks that still name a class or label the change took out of src/, with those names.
+ *  Playwright finds a control by part of its label or by a pattern too, so a check's words count when a
+ *  removed label holds them and no label left does. A check the branch changed is also held to
+ *  `sinceFork`, which has what main removed since the branch began: the branch may have written it for the old name. */
+function checksLeftBehind(files, read, changed, diff, sinceFork) {
+  if (!namesOn(diff + sinceFork, "-").size) return [];
+  const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).flatMap((f) => bothWays(read(f)));
+  // A class is still there when a string in the code can set it. A style left behind for it can't, nor can a sentence.
+  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap((f) => bothWays(read(f))).flatMap((text) => [...withoutComments(text).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
+  const words = new Set(strings.filter((said) => !/^[A-Z].*\s/.test(said)).flatMap((said) => said.match(/[a-z][\w-]*/g) ?? [])), left = [...new Set(src.flatMap((text) => [...controlsIn(text)]))].filter((n) => !n.startsWith("."));
+  // The start of a class the code finishes with a value: `count-${color}`.
+  const starts = [...new Set(strings.flatMap((said) => [...said.matchAll(/([a-z][\w-]*-)\$\{/g)].map((m) => m[1])))];
+  const labelsLeft = new Set(left), styled = new Set(files.filter((f) => /^src\/.*\.css$/.test(f)).flatMap((f) => classesIn(read(f))));
+  // An edited style takes its class off no element: one found only there is gone when no style has it and no code builds it.
+  const goneIn = (d) => [...new Set(linesOf(d, "-").flatMap(({ css, lines }) => (css
+    ? classesIn(lines).filter((n) => !styled.has(n) && !starts.some((start) => n.startsWith(`.${start}`)))
+    : bothWays(lines).flatMap((l) => [...controlsIn(l)]))))].filter((n) => (n.startsWith(".") ? !words.has(n.slice(1)) : !labelsLeft.has(n)));
+  const gone = goneIn(diff), goneToChanged = [...new Set([...gone, ...goneIn(sinceFork)])];
+  return files.filter(isCheck).map((check) => {
+    const from = changed.includes(check) ? goneToChanged : gone, labels = from.filter((n) => !n.startsWith("."));
+    const only = (hit) => labels.some(hit) && !left.some(hit);
+    const why = [
+      ...[...controlsIn(read(check))].filter((n) => from.includes(n) || (!n.startsWith(".") && only((label) => label.toLowerCase().includes(n.toLowerCase())))),
+      ...patternsIn(read(check)).filter(({ finds }) => only(finds)).map(({ said }) => said),
+    ];
+    return { check, why: [...new Set(why)] };
+  }).filter(({ why }) => why.length);
+}
+
 /** The browser checks a change may break, less those it changed. `why` is the changed files each one
  *  uses and the controls it names that the changed lines in `diff` name too. The rarest come first. */
 function checksFor(files, read, changed, diff) {
-  const touched = new Set(diff.split(/^diff --git /m).flatMap((part) => {
-    const lines = part.split("\n").filter((l) => /^[-+](?!(--|\+\+) )/.test(l)).join("\n");
-    return /^\S+\.css /.test(part) ? lines.match(/\.[a-z][\w-]*/g) ?? [] : [...controlsIn(lines)];
-  }));
-  const shares = files.filter(isCheck).map((check) => ({ check, why: [...[...pathsIn(read(check))].filter((f) => changed.includes(f)), ...[...controlsIn(read(check))].filter((name) => touched.has(name))] }));
+  const touched = namesOn(diff, "-+");
+  const shares = files.filter(isCheck).map((check) => ({ check, why: [...[...pathsIn(read(check))].filter((f) => changed.includes(f)), ...[...controlsIn(read(check))].filter((name) => touched.has(name)), ...new Set(patternsIn(read(check)).filter(({ finds }) => [...touched].some(finds)).map(({ said }) => said))] }));
   const count = new Map();
   for (const { why } of shares) for (const w of why) count.set(w, (count.get(w) ?? 0) + 1);
   const weigh = (why) => why.reduce((sum, w) => sum + 1 / count.get(w), 0);
@@ -120,15 +162,19 @@ function checksFor(files, read, changed, diff) {
     .filter(({ why }) => why.length).sort((a, b) => weigh(b.why) - weigh(a.why));
 }
 
-/** The command that runs a browser check, or where to read it when check-ui.py alone isn't enough. */
-export function checkCommand(check, text) {
+/** The command that runs a browser check, or where to read it when check-ui.py alone isn't enough. It
+ *  allows the longer of the times the check's own text and `ci`, CI's workflow, give it. */
+export function checkCommand(check, text, ci = "") {
+  if (/\/release-[^/]+$/.test(check)) return 'python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"';
   if (!/YOKE_MOCK_URL|check-ui\.py/.test(text) || /build:web|_FIXTURE=|env\.VOICE_SHOTS;/.test(text)) return `see the top of ${check} for how to run it`;
-  const timeout = text.match(/check-ui\.py.* --timeout (\d+)/)?.[1];
-  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? ' "$(mktemp -d)"' : ""}`;
+  const inCi = ci.split("\n").filter((l) => l.includes(check)).join("\n");
+  const timeout = Math.max(0, ...[text, inCi].map((t) => Number(t.match(/check-ui\.py.* --timeout (\d+)/)?.[1] ?? 0)));
+  const folder = /path:\s*process\.argv\[2\]/.test(text) ? ' "$(mktemp -d)/shot.png"' : ' "$(mktemp -d)"';
+  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? folder : ""}`;
 }
 
 /** The tests that use the files in `changed` or, for browser checks, share names with `diff`, and the changed files no test was found for. */
-export function pick(files, read, changed, diff = "") {
+export function pick(files, read, changed, diff = "", sinceFork = diff) {
   const { users, modules } = usesIn(files, read);
   const reach = (from) => {
     const reached = new Set(from.flatMap((f) => [f, ...(modules.get(f) ?? [])]));
@@ -162,6 +208,7 @@ export function pick(files, read, changed, diff = "") {
     selfhost: changed.some((f) => f.startsWith("relay/selfhost/") || /^relay\/(?:wrangler\.toml|src\/.+\.js|scripts\/(?:package-selfhost|selfhost-local)\.mjs)$/.test(f)),
     phone: changed.some(isPhone),
     checks: checksFor(files, read, changed, diff),
+    leftBehind: checksLeftBehind(files, read, changed, diff, sinceFork),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
   };
 }
@@ -207,6 +254,18 @@ export function onlyWorkerTimedOut(output) {
   return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
 }
 
+/** What to say about the tests in changed files that passed here but may take longer than CI allows (`slowTests`
+ *  in scripts/vitest-slot.mjs lists them), or null. A hint, since this Mac's load alone can slow a test. */
+export function slowAdvice(slow, changed) {
+  const seen = slow.filter((t) => changed.includes(t.file));
+  if (!seen.length) return null;
+  const lines = [...new Set(seen.map((t) => t.file))].flatMap((file) => [
+    ...seen.filter((t) => t.file === file).map((t) => `  ${file}: ${t.name} (${(t.ms / 1000).toFixed(1)} s)`),
+    `    npx vitest run ${file} --testTimeout=5000`,
+  ]);
+  return `\nThese passed here but took over 5 s, setup and teardown included, and CI stops a test at 5 s. This Mac's load may be all that slowed them; the command under each file runs it with CI's limit:\n${lines.join("\n")}`;
+}
+
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
@@ -231,8 +290,13 @@ function changedSince(root, base) {
   const own = [...new Set([...differ(start), ...conflicts])], counted = new Set(own);
   const leftOut = start === from ? 0 : differ(from).filter((f) => !counted.has(f)).length;
   const changed = [...own, ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", start, "--", "src", ":!*.test.ts");
-  return { from, changed, leftOut, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+  // src/assets holds data and pictures, such as each release's notes, which the next release replaces whole.
+  const srcSince = (since) => git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", since, "--", "src", ":!*.test.ts", ":!src/assets");
+  // Merging main moves `from` up to it. The branch's own first commit still follows where it began.
+  const first = git("rev-list", "--first-parent", "HEAD", "--not", base).trim().split("\n").at(-1);
+  let began = from;
+  if (first) try { began = git("rev-parse", "-q", "--verify", `${first}^`).trim(); } catch { /* It has no parent. */ }
+  return { from, changed, leftOut, diff: srcSince(start), sinceFork: srcSince(began), files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
 }
 
 /** The tree git gets by merging two commits, and the files they conflict in. */
@@ -298,7 +362,7 @@ function main() {
     console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
     return 2;
   }
-  const { from, changed, leftOut, diff, files } = since;
+  const { from, changed, leftOut, diff, sinceFork, files } = since;
   if (leftOut) console.log(`Left out ${leftOut} ${leftOut === 1 ? "file" : "files"} that only changed by merging main in since this branch left ${values.base}.`);
   if (!changed.length) {
     console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
@@ -309,7 +373,7 @@ function main() {
     if (!texts.has(f)) texts.set(f, existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
     return texts.get(f);
   };
-  const picked = pick(files, read, changed, diff);
+  const picked = pick(files, read, changed, diff, sinceFork);
   if (!runs("ui")) picked.ui = [];
   if (!runs("rust")) Object.assign(picked, { integration: [], rust: [], voice: [], voiceLeftToCi: [], binaries: false, phone: false });
   if (!runs("scripts")) picked.shell = [];
@@ -335,11 +399,20 @@ function main() {
   if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
   console.log("The rest is left to CI.");
-  const checks = picked.checks.filter((c) => existsSync(join(root, c.check)));
+  // CI runs the scenes through the script that captures them.
+  const ci = read(".github/workflows/ci.yml"), inCi = (check) => ci.includes(check.replace("release-scenes", "release-features"));
+  const line = ({ check, why }) => `  ${why.slice(0, 3).join(", ")}: ${checkCommand(check, read(check), ci)}${inCi(check) ? "  (CI runs it)" : ""}`;
+  const leftBehind = picked.leftBehind.filter((c) => existsSync(join(root, c.check)));
+  if (leftBehind.length) {
+    console.log("\nBrowser checks that still name something src/ no longer has, so they may fail now. Look at each, fix the name if it's yours, and run it:");
+    for (const c of leftBehind) console.log(line(c).replace(/^  /, `  ${c.check} names `));
+  }
+  const checks = picked.checks.filter((c) => existsSync(join(root, c.check)) && !leftBehind.some((l) => l.check === c.check));
   if (checks.length) {
-    console.log("\nBrowser checks you didn't change that use or name what you did, likeliest first. They aren't run here, and CI runs almost none of them:");
-    for (const { check, why } of checks.slice(0, SHOWN)) console.log(`  ${why.slice(0, 3).join(", ")}: ${checkCommand(check, read(check))}`);
-    if (checks.length > SHOWN) console.log(`  (${checks.length - SHOWN} more share less with it)`);
+    console.log("\nBrowser checks you didn't change that use or name what you did, likeliest first. They aren't run here, and CI runs only the ones marked:");
+    const shown = checks.filter((c, i) => i < SHOWN || inCi(c.check)), rest = checks.filter((c) => !shown.includes(c));
+    for (const c of shown) console.log(line(c));
+    if (rest.length) console.log(`  (${rest.length} more share less with it: ${rest.map((c) => path.basename(c.check).replace(/(\.check)?\.mjs$/, "")).join(" ")})`);
     console.log("One can already fail on main: --base origin/main before the -- runs it there too.");
   }
   if (values.list) return 0;
@@ -374,8 +447,10 @@ function main() {
     const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
     const command = ["npm", "--silent", "test", ...args];
     console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
-    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1", ...process.env } : process.env });
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: { ...(process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1" } : {}), ...process.env, YOKE_SLOW_TESTS: join(kept, "slow") } });
     const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    const slow = r.status === 0 && existsSync(join(kept, "slow")) && slowAdvice(JSON.parse(readFileSync(join(kept, "slow"), "utf8")), changed);
+    if (slow) advice.push(slow);
     rmSync(kept, { recursive: true, force: true });
     if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
     failed.push("UI tests (every test passed, but Vitest's worker timed out)");

@@ -12,6 +12,7 @@ const LEFT_OUT: Record<string, string> = {
   ".viewer": "keeps Tab itself; attachmentViewer.test.ts",
   ".demo-zoom": "keeps Tab itself; releaseNotes.test.ts",
   ".export-menu": "opening it needs a canvas; src/boardCanvas.test.ts has its focus and Escape",
+  ".plus-menu": "has one item, so no arrows to check; dev/projectLinks.check.mjs has its focus and Escape",
   "src/components/inlineSketch.ts": "keeps focus itself, as its drawing surface uses Tab; dev/sketchExpand.check.mjs",
   "src/components/modal.ts": "what windows appended to <body> share, with its own Tab and Escape; modal.test.ts",
   "src/components/pagePreview.ts": "a native dialog, which the browser keeps focus in; dev/livePageFocus.check.mjs",

@@ -50,27 +50,25 @@ pub enum Kind {
 /// deep in `projects/` (its subagents' transcripts sit deeper, inside their session's folder);
 /// Codex keeps its sessions by date under `sessions/`.
 pub fn transcripts(kind: Kind, home: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    match kind {
-        Kind::Claude => {
-            for (dir, _) in entries(&home.join("projects")).filter(|(_, dir)| *dir) {
-                found.extend(
-                    entries(&dir)
-                        .filter(|(p, dir)| !dir && is_jsonl(p))
-                        .map(|e| e.0),
-                );
-            }
-        }
-        Kind::Codex => {
-            let mut dirs = vec![home.join("sessions")];
-            while let Some(dir) = dirs.pop() {
-                for (p, dir) in entries(&dir) {
-                    if dir {
-                        dirs.push(p);
-                    } else if is_jsonl(&p) {
-                        found.push(p);
-                    }
-                }
+    walk(kind, home, &mut vec![])
+}
+
+/// [`transcripts`], noting in `unread` each folder that couldn't be listed.
+pub fn walk(kind: Kind, home: &Path, unread: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut found = vec![];
+    let mut dirs = match kind {
+        Kind::Claude => entries(&home.join("projects"), unread)
+            .into_iter()
+            .filter_map(|(p, dir)| dir.then_some(p))
+            .collect(),
+        Kind::Codex => vec![home.join("sessions")],
+    };
+    while let Some(dir) = dirs.pop() {
+        for (p, dir) in entries(&dir, unread) {
+            if dir && kind == Kind::Codex {
+                dirs.push(p);
+            } else if !dir && p.extension().is_some_and(|e| e == "jsonl") {
+                found.push(p);
             }
         }
     }
@@ -78,21 +76,27 @@ pub fn transcripts(kind: Kind, home: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// A folder's files and folders, each with whether it is a folder. A link is neither, so a link
-/// back up the tree can't make the walk go round for ever.
-fn entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let kind = e.file_type().ok()?;
-            (!kind.is_symlink()).then(|| (e.path(), kind.is_dir()))
-        })
-}
-
-fn is_jsonl(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "jsonl")
+/// A folder's files and folders, each with whether it is a folder; none when it isn't there. A
+/// link is neither, so a link back up the tree can't make the walk go round for ever.
+fn entries(dir: &Path, unread: &mut Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
+    let all = match std::fs::read_dir(dir) {
+        Ok(all) => all,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                unread.push(dir.to_path_buf());
+            }
+            return vec![];
+        }
+    };
+    let mut found = vec![];
+    for entry in all {
+        match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+            Ok((_, kind)) if kind.is_symlink() => {}
+            Ok((path, kind)) => found.push((path, kind.is_dir())),
+            Err(_) => unread.push(dir.to_path_buf()),
+        }
+    }
+    found
 }
 
 /// The fields of a line Yoke reads; serde skips the rest, so what was said is never kept.

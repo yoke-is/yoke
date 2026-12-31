@@ -11,6 +11,7 @@ use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, R
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
 use crate::preamble::{self, Scope, GUEST};
+use crate::reserved::{Reserved, MESSAGE_WAITS};
 use crate::store::{read_json, write_json, Project};
 
 pub(crate) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
@@ -149,11 +150,24 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
 /// hand-off names to let Yoke choose one of them.
 pub(crate) const RESEARCHER: &str = "researcher";
 
-/// Whether `project` has a researcher its lead can hand a message to; a roster that can't be read
-/// has none.
+/// Whether `project` has a researcher its lead can hand a message to, not one reserved for one
+/// person; one whose agents can't be read, or not soon enough who is reserved, has none.
 pub(super) fn has_researcher(b: &KitchenBridge, project: &Project) -> bool {
-    b.status(project)
-        .is_ok_and(|roster| roster.agents.iter().any(|a| a.role == RESEARCHER))
+    let Ok(mut roster) = b.status(project) else {
+        return false;
+    };
+    roster.agents.retain(|a| a.role == RESEARCHER);
+    if roster.agents.is_empty() {
+        return false;
+    }
+    let host = &project.kitchen.host;
+    match Reserved::read_within(b, host, MESSAGE_WAITS) {
+        Ok(kept) => (roster.agents.iter()).any(|a| !kept.has(&roster.kitchen_id, &a.name)),
+        Err(e) => {
+            crate::applog::write(&format!("The lead gets no researcher to hand to: {e}"));
+            false
+        }
+    }
 }
 
 /// A researcher that isn't held or paused.
@@ -473,6 +487,21 @@ pub(super) fn given_on(
     )
 }
 
+/// The agent that has message `id`'s work now, if it was handed on in `project`: the helper, or
+/// whoever a usage limit has moved its ticket to since.
+pub(super) fn helper_now(b: &KitchenBridge, project: &str, id: &str) -> Result<Option<String>> {
+    let Ok(path) = record_path(b, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(read_json::<Dispatch>(&path)?.and_then(|dispatch| {
+        let Outcome::Queued { ticket } = &dispatch.outcome else {
+            return None;
+        };
+        let moved = crate::limit_move::ticket_route(b.store(), project, ticket);
+        Some(moved.map_or(dispatch.helper, |route| route.cook))
+    }))
+}
+
 pub(super) fn desk_prompt(
     b: &KitchenBridge,
     thread: &str,
@@ -632,7 +661,15 @@ impl Threads {
         let Ok(request) = serde_json::from_str::<Request>(requested.trim()) else {
             return Ok(invalid());
         };
-        let roster = b.status(project)?;
+        let mut roster = b.status(project)?;
+        // One kept for one person takes no one else's message; nor does any while that can't be read.
+        match Reserved::read_within(b, &project.kitchen.host, MESSAGE_WAITS) {
+            Ok(kept) => (roster.agents).retain(|a| !kept.has(&roster.kitchen_id, &a.name)),
+            Err(e) => {
+                crate::applog::write(&format!("Handing off msg-{id}: {e}"));
+                roster.agents.clear();
+            }
+        }
         let helper = if lead {
             // The lead names a researcher, or lets Yoke choose one.
             let chosen = if request.helper == RESEARCHER {
@@ -1585,7 +1622,7 @@ mod tests {
         owed
     }
 
-    const NAME_LINE: &str = "<!-- yoke:thread-name Checkout page crash -->";
+    const NAME_LINE: &str = "<!-- yoke:thread-name The checkout page crashes when someone pays with an expired card -->";
 
     /// The one ticket in `lead` asks it to act on the findings in `file` and answer the person.
     fn asked_to_follow_up(lead: &[String], id: &str, file: &str, answer: &str) {
@@ -1935,6 +1972,50 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_names_the_agent_a_usage_limit_moved_the_researchers_work_to() {
+        for moved in [false, true] {
+            let r = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                {"name":"sous","role":"sous","state":"idle","queued":0},
+                {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+            ]}"#,
+            );
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            let Event::Sent { id, .. } = t
+                .send(&r.bridge, &p.id, &p, "Why did the build fail?")
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask");
+            };
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            let record = record_path(&r.bridge, &id, "handoff").unwrap();
+            let given = read_json::<Dispatch>(&record).unwrap().unwrap();
+            let Outcome::Queued { ticket } = given.outcome else {
+                panic!("the researcher has it");
+            };
+            if moved {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: "after-the-move".into(),
+                    cook: "fern".into(),
+                    at: now_ms(),
+                };
+                crate::limit_move::record_ticket_move(r.bridge.store(), &p.id, &ticket, route)
+                    .unwrap();
+            }
+            t.cancel(&r.bridge, &p.id, &id).unwrap();
+            let calls = r.calls();
+            let notice = &calls.iter().rfind(|c| c[0] == "ticket").unwrap().join(" ");
+            let has_it = if moved { "fern" } else { "researcher-1" };
+            assert!(
+                notice.contains(&format!("Tell {has_it} to drop it")),
+                "{notice}"
+            );
+        }
+    }
+
+    #[test]
     fn a_lead_handoff_with_no_researcher_free_is_given_back_to_the_lead() {
         let r = Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[
@@ -2009,6 +2090,73 @@ mod tests {
             [format!("{RECEIPT}No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.")]
         );
         assert!(tickets_to(&r, "researcher-1").is_empty());
+    }
+
+    #[test]
+    fn a_researcher_reserved_for_one_person_is_handed_no_one_elses_question() {
+        for (unreadable, said, given) in [
+            (false, "Dragon passed this to @researcher-2.", 1),
+            (
+                true,
+                "No researcher could take this, so the project lead will answer it.",
+                0,
+            ),
+        ] {
+            let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+            let p = r.project("box", "chef", "/work/chef");
+            r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
+            let t = Threads::new(r.bridge.store().dir());
+            let Event::Sent { id, .. } = t
+                .send(&r.bridge, &p.id, &p, "Why did the build fail?")
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask");
+            };
+            // researcher-1 is the idle one, so it would be chosen.
+            let dir = r.dir.path().join(".yoke/reserved");
+            if unreadable {
+                fs::create_dir_all(dir.parent().unwrap()).unwrap();
+                fs::write(&dir, "").unwrap();
+                assert!(!has_researcher(&r.bridge, &p));
+            } else {
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("i1.researcher-1"), "m1").unwrap();
+                assert!(has_researcher(&r.bridge, &p));
+                fs::write(dir.join("i1.researcher-2"), "m1").unwrap();
+                assert!(!has_researcher(&r.bridge, &p));
+                fs::remove_file(dir.join("i1.researcher-2")).unwrap();
+            }
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            assert_eq!(
+                reply_text(&t, &p.id, &id, false),
+                [format!("{RECEIPT}{said}")]
+            );
+            assert!(tickets_to(&r, "researcher-1").is_empty());
+            assert_eq!(tickets_to(&r, "researcher-2").len(), given);
+        }
+    }
+
+    #[test]
+    fn a_message_waits_only_briefly_to_learn_who_is_reserved_for_one_person() {
+        let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+        let p = r.project("box", "chef", "/work/chef");
+        assert!(has_researcher(&r.bridge, &p));
+        // The Mac answers everything else at once.
+        let ssh = r.dir.path().join("ssh");
+        let script = fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        // A script comes on stdin: read, then given back.
+        let slow = format!(
+            "{host}said=$(cat); case \"$said\" in *yoke/reserved*) exec sleep 60 ;; esac\nprintf '%s\\n' \"$said\" >\"$0.in\"; exec <\"$0.in\"\n"
+        );
+        fs::write(&ssh, script.replacen(host, &slow, 1)).unwrap();
+        let asked = Instant::now();
+        assert!(!has_researcher(&r.bridge, &p));
+        let took = asked.elapsed();
+        assert!(took >= Duration::from_secs(5), "it was asked: {took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
     }
 
     #[test]

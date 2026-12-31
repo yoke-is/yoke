@@ -94,6 +94,38 @@ try {
   await panel.locator('.support-dm-line .dm-text', { hasText: 'a question about the Board' }).waitFor();
   assert.equal(await panel.locator('.support-dm-line').count(), 1, "nothing of the founder's conversation is in it");
   assert.equal(await page.evaluate(async () => (await import('/src/supportTicket.ts')).openTicket()), null);
+
+  // yoke.is deleted the conversation (an admin did, or the yearly purge): the next message starts a
+  // new one in the same panel, and what was typed meanwhile stays in the box.
+  // Opened by its id, as from the Inbox, the window finds who to write to in the conversation.
+  await page.evaluate(async () => {
+    const dm = await import('/src/supportDm.ts');
+    dm.openSupportConversation(dm.openConversation().id);
+    const site = window.__TAURI_INTERNALS__;
+    const mock = site.invoke.bind(site);
+    let made = null;
+    let ada = null;
+    site.invoke = async (cmd, args) => {
+      if (cmd === 'support_dm_send') {
+        if (!args.to) throw { kind: 'account', message: "That person can't be reached here any more." };
+        await new Promise((r) => setTimeout(r, 400));
+        ada = args.to;
+        made = { id: 50, from: 'me', body: args.message, created_at: new Date().toISOString() };
+        return { ok: true, conversation: 9, message: 50 };
+      }
+      if (cmd === 'support_dm_list' && made) return { ok: true, member: null, conversations: [{ id: 9, as: 'user', with: { handle: ada, name: 'Ada Park' }, messages: [made] }], last: 50, next: null };
+      return mock(cmd, args);
+    };
+  });
+  await box.fill('Is this still the right place?');
+  await panel.locator('button.support-dm-send').click();
+  await box.fill('Is this still the right place? One more thing');
+  await panel.locator('.support-dm-line .dm-text', { hasText: 'Is this still the right place?' }).waitFor({ timeout: 5000 });
+  assert.equal(await panel.locator('.support-dm-line').count(), 1, 'only the new conversation shows');
+  assert.equal(await panel.locator('.support-dm-error').isVisible(), false);
+  assert.equal(await box.inputValue(), 'Is this still the right place? One more thing');
+  assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Ada Park');
+  await panel.screenshot({ path: `${out}/support-dm-6-started-again${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
