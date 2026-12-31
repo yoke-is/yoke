@@ -1211,9 +1211,13 @@ pub fn answer_prompt(
     // No key has gone yet, so no failure here may read as one that might have, as a timeout does.
     let unread = |e| match e {
         BridgeError::Unreachable(_) | BridgeError::Invalid(_) => e,
-        _ => BridgeError::Invalid(format!(
-            "Couldn't read {cook}'s screen, so nothing was pressed. Try again."
-        )),
+        _ => {
+            let why = crate::secrets::redact(&e.to_string());
+            crate::report::record(&format!("yoke: couldn't read {cook}'s prompt: {why}"));
+            BridgeError::Invalid(format!(
+                "Couldn't read {cook}'s screen, so nothing was pressed. Try again."
+            ))
+        }
     };
     let screen = peek(b, project, cook, false).map_err(unread)?;
     let is_it = |p: &asks::Prompt| asks::prompt_ask(&project.id, cook, p).id == ask;
@@ -1243,7 +1247,7 @@ pub fn answer_prompt(
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
     let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
-    let k = b.kitchen_of(project)?;
+    let k = b.kitchen_of(project).map_err(unread)?;
     let press = |expect: &str, key: &str| {
         let expect = format!("--expect={expect}");
         b.kitchen_call(&k.host, &k.name, &["press", &expect, "--", cook, key])
