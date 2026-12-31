@@ -582,6 +582,16 @@ describe("reads racing answers", () => {
     expect(prompts.open.has("p")).toBe(false);
   });
 
+  it("keeps the card, and says why, when everything was stopped before the answer went", async () => {
+    const { prompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    app.call.mockResolvedValue("stopped");
+    await answerPrompt(p as never, ask, 1);
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(prompts.answered.size).toBe(0);
+    expect(prompts.note.get("p")).toMatch(/^Everything was stopped before .+ got that answer\.$/);
+  });
+
   it("starts no second read for a project while one is out, and clears an old note when the prompts change", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     prompts.note.set("p", "That question was already answered or changed, so nothing was pressed.");

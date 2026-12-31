@@ -13,15 +13,12 @@ use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 const FILE: &str = "agents.json";
 /// Longest summary shown for a ticket or report.
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
-/// Longest `--expect` text taken from a prompt's screen.
-const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 pub(crate) const MAX_LINE: usize = 500;
 
@@ -1183,10 +1180,6 @@ fn redact_screen(lines: &[String]) -> Vec<String> {
     crate::secrets::redact_lines_glued(&lines, whole)
 }
 
-/// How long a menu may take to show what a key did, and how often its screen is read meanwhile.
-const LEAVES_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
-const LOOK_AGAIN: Duration = Duration::from_millis(200);
-
 /// What answering a prompt did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1203,24 +1196,10 @@ pub enum Answered {
 /// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
 /// `option` (1-based). The screen is read again first and must still show that
 /// same prompt; kitchen then presses only while its most specific line (the
-/// command or file it asks about) is on screen. A pressed key can't be taken
+/// command or file it asks about) is on screen, and only while `running`, asked
+/// last, since the reads before it can be slow. A pressed key can't be taken
 /// back: the person's click on that option is the confirmation.
-///
-/// Codex's hooks menu ends with "enter confirm": some of its options act on their number, and others
-/// only move the highlight there. Return is pressed only once the screen shows that option
-/// highlighted, so it never lands on whatever follows an option that acted by itself.
 pub fn answer_prompt(
-    b: &KitchenBridge,
-    project: &Project,
-    cook: &str,
-    ask: &str,
-    option: usize,
-) -> Result<Answered> {
-    answer_prompt_while(b, project, cook, ask, option, &|| true)
-}
-
-/// `answer_prompt`, pressing only while `running`: asked last, since the reads before it can be slow.
-pub(crate) fn answer_prompt_while(
     b: &KitchenBridge,
     project: &Project,
     cook: &str,
@@ -1230,12 +1209,11 @@ pub(crate) fn answer_prompt_while(
 ) -> Result<Answered> {
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
-    let same = |lines: &[String]| {
-        asks::prompt(lines)
-            .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
-            .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
-    };
-    let Some(p) = same(&screen.lines) else {
+    let is_it = |p: &asks::Prompt| asks::prompt_ask(&project.id, cook, p).id == ask;
+    let Some(p) = asks::prompt(&screen.lines)
+        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
+        .filter(is_it)
+    else {
         return Ok(Answered::Gone);
     };
     if p.multi_select {
@@ -1246,59 +1224,26 @@ pub(crate) fn answer_prompt_while(
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
-    let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
+    let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
     let k = b.kitchen_of(project)?;
     let press = |expect: &str, key: &str| {
         let expect = format!("--expect={expect}");
         b.kitchen_call(&k.host, &k.name, &["press", &expect, "--", cook, key])
+            .map(drop)
     };
-    if !running() {
-        return Ok(Answered::Stopped);
-    }
-    match asks::to_confirm(&screen.lines) {
-        None => drop(press(&expect, &option.to_string())?),
-        Some((at, _)) => {
-            // Reads the screen until `done` with it, or the prompt is gone (None).
-            let until = |done: &dyn Fn(&[String]) -> Option<String>| {
-                let end = Instant::now() + LEAVES_WITHIN;
-                loop {
-                    let lines = peek(b, project, cook, false)?.lines;
-                    if same(&lines).is_none() {
-                        return Ok(None);
-                    }
-                    if let Some(row) = done(&lines) {
-                        return Ok(Some(row));
-                    }
-                    if Instant::now() >= end {
-                        return Err(BridgeError::Failed(format!(
-                            "the question is still on {cook}'s screen; try again, or answer it in the agent's terminal"
-                        )));
-                    }
-                    std::thread::sleep(LOOK_AGAIN);
-                }
-            };
-            let highlighted = |lines: &[String]| {
-                asks::to_confirm(lines)
-                    .filter(|(n, _)| *n == option)
-                    .map(|(_, row)| row.chars().take(PROMPT_EXPECT_CHARS).collect())
-            };
-            // Already highlighted, its number would leave nothing to see: Return alone picks it.
-            if at != option {
-                press(&expect, &option.to_string())?;
-            }
-            if let Some(row) = until(&highlighted)? {
-                if !running() {
-                    return Ok(Answered::Stopped);
-                }
-                // It may have acted on its number just after it was read: gone is answered.
-                if let Err(e) = press(&row, "Enter") {
-                    if same(&peek(b, project, cook, false)?.lines).is_some() {
-                        return Err(e);
-                    }
-                }
-                until(&|_| None)?;
-            }
-        }
+    let read = || peek(b, project, cook, false).map(|s| s.lines);
+    match asks::pick(
+        &screen.lines,
+        option,
+        &expect,
+        &is_it,
+        &read,
+        &press,
+        running,
+    )? {
+        asks::Picked::Done => {}
+        asks::Picked::Stopped => return Ok(Answered::Stopped),
+        asks::Picked::Still => return Err(BridgeError::Failed(asks::STILL_UP.into())),
     }
     crate::report::record(&format!(
         "yoke: answered {cook}'s prompt in {}: {option}. {label}",
@@ -1890,12 +1835,12 @@ mod tests {
             let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
             assert_eq!(found[0].question, "Do you want to proceed?");
             assert_eq!(!found[0].options.is_empty(), offered, "{backend}");
-            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1);
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1, &|| true);
             assert_eq!(answer.is_ok(), offered, "{backend}");
             // An id from before the prompt was cut off doesn't get through either.
             let whole = asks::prompt(&cut.map(String::from)).unwrap();
             let id = asks::prompt_ask(&p.id, "eng1", &whole).id;
-            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1).unwrap();
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1, &|| true).unwrap();
             assert_eq!(answer == Answered::Pressed, offered, "{backend}");
             let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
             assert_eq!(presses > 0, offered, "{backend}");
@@ -1919,7 +1864,7 @@ mod tests {
         let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
             .id
             .clone();
-        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap_err();
         assert!(
             matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
             "{err:?}"
@@ -1936,7 +1881,7 @@ mod tests {
             .id
             .clone();
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 2).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 2, &|| true).unwrap(),
             Answered::Pressed
         );
         let calls = rig.calls();
@@ -1960,18 +1905,18 @@ mod tests {
         show(&rig, &other.iter().map(String::as_str).collect::<Vec<_>>());
         let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap(),
             Answered::Gone
         );
         show(&rig, &["done"]);
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap(),
             Answered::Gone
         );
         show(&rig, PROMPT);
         for bad in [0, 4] {
             assert!(matches!(
-                answer_prompt(&rig.bridge, &p, "sous", &ask, bad),
+                answer_prompt(&rig.bridge, &p, "sous", &ask, bad, &|| true),
                 Err(BridgeError::Invalid(_))
             ));
         }
@@ -2051,10 +1996,14 @@ mod tests {
         ] {
             let (rig, p, ask) = at_hooks_menu(CODEX);
             assert_eq!(
-                answer_prompt(&rig.bridge, &p, "eng1", &ask, option).unwrap(),
+                answer_prompt(&rig.bridge, &p, "eng1", &ask, option, &|| true).unwrap(),
                 Answered::Pressed
             );
             assert_eq!(pressed(&rig), keys, "option {option}");
+            // A status that can't be read mustn't make the menu look gone, so none is.
+            let calls = rig.calls();
+            let first = calls.iter().position(|c| c[0] == "press").unwrap();
+            assert!(!calls[first..].iter().any(|c| c[0] == "status"));
         }
     }
 
@@ -2063,11 +2012,11 @@ mod tests {
         let (rig, p, ask) =
             at_hooks_menu("2) cp two.json peek.json ;; Enter) cp gone.json peek.json; exit 1 ;;");
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "eng1", &ask, 2).unwrap(),
+            answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap(),
             Answered::Pressed
         );
         let (rig, p, ask) = at_hooks_menu("2) cp two.json peek.json ;; Enter) exit 1 ;;");
-        assert!(answer_prompt(&rig.bridge, &p, "eng1", &ask, 2).is_err());
+        assert!(answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).is_err());
     }
 
     #[test]
@@ -2075,22 +2024,23 @@ mod tests {
         // The highlight never moves; or it does, and Return changes nothing.
         for (codex, keys) in [("*) ;;", 1), ("2) cp two.json peek.json ;;", 2)] {
             let (rig, p, ask) = at_hooks_menu(codex);
-            let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2).unwrap_err();
-            assert!(err.to_string().contains("still on eng1's screen"), "{err}");
+            let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+            assert!(
+                err.to_string().contains("still on the agent's screen"),
+                "{err}"
+            );
             assert_eq!(pressed(&rig).len(), keys, "{codex}");
         }
     }
 
     #[test]
     fn stopped_while_the_option_is_only_highlighted_presses_no_return() {
-        let (rig, p, ask) = at_hooks_menu(CODEX);
-        let asked = std::cell::Cell::new(0);
-        let running = || {
-            asked.set(asked.get() + 1);
-            asked.get() == 1
-        };
+        let (rig, p, ask) = at_hooks_menu(
+            "2) cp two.json peek.json; touch stopped ;; Enter) cp gone.json peek.json ;;",
+        );
+        let running = || !rig.dir.path().join("stopped").exists();
         assert_eq!(
-            answer_prompt_while(&rig.bridge, &p, "eng1", &ask, 2, &running).unwrap(),
+            answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &running).unwrap(),
             Answered::Stopped
         );
         assert_eq!(pressed(&rig).len(), 1);

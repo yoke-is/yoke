@@ -7,7 +7,7 @@
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
 use crate::agents::PromptRead;
-use crate::asks::{self, Ask, Kind};
+use crate::asks::{self, Ask, Kind, Picked};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
@@ -32,8 +32,6 @@ const TICK: Duration = Duration::from_secs(4);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// The longest `--expect` text handed to `kitchen press`.
-const EXPECT_MAX: usize = 200;
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
 const ANSWERED_LOOKS: u8 = 5;
 /// Looks (about 4 s each) an answer waits for its ask's project to be read.
@@ -87,6 +85,8 @@ pub trait Host {
     fn held_prompts(&self, project: &str, agents: &[String]) -> Result<PromptRead, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
+    /// Whether everything is stopped.
+    fn stopped(&self) -> bool;
     /// The global stop, as the phone asked for it, and where it got within
     /// `STOP_REPORT_WAIT`. It halts this control room too.
     fn stop_all(&self) -> crate::stop::StopState;
@@ -879,30 +879,31 @@ impl Control {
                         };
                         let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
-                        let now = host
-                            .screen(&a.project, &agent)
-                            .ok()
-                            .and_then(|s| asks::prompt(&s))
-                            .map(|p| {
-                                p.answerable(|| {
-                                    let agents = host.agents(&a.project).ok()?;
-                                    agents.into_iter().find(|x| x.name == agent)?.backend
-                                })
-                            });
-                        let Some(p) =
-                            now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
-                        else {
+                        let screen = host.screen(&a.project, &agent).unwrap_or_default();
+                        let is_it =
+                            |p: &asks::Prompt| asks::prompt_ask(&a.project, &agent, p).id == a.id;
+                        let now = asks::prompt(&screen).map(|p| {
+                            p.answerable(|| {
+                                let agents = host.agents(&a.project).ok()?;
+                                agents.into_iter().find(|x| x.name == agent)?.backend
+                            })
+                        });
+                        let Some(p) = now.filter(is_it) else {
                             self.asks.retain(|x| x.id != a.id);
                             let gone = self.resolved(&a.id);
                             return (Ack::AlreadyHandled, vec![gone]);
                         };
-                        let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
+                        let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
                         self.note = Some(serde_json::json!({
                             "project": a.project, "agent": agent, "question": p.question,
                             "pressed": p.options[n - 1],
                         }));
-                        match host.press(&a.project, &agent, &expect, &n.to_string()) {
-                            Ok(()) => {
+                        let read = || host.screen(&a.project, &agent);
+                        let press =
+                            |expect: &str, key: &str| host.press(&a.project, &agent, expect, key);
+                        let running = || !host.stopped();
+                        match asks::pick(&screen, n, &expect, &is_it, &read, &press, &running) {
+                            Ok(Picked::Done) => {
                                 self.asks.retain(|x| x.id != a.id);
                                 self.answered.push((
                                     a.id.clone(),
@@ -911,6 +912,14 @@ impl Control {
                                 ));
                                 let gone = self.resolved(&a.id);
                                 (Ack::Done, vec![gone])
+                            }
+                            Ok(Picked::Stopped) => {
+                                let error = "Everything was stopped before the answer went.".into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            Ok(Picked::Still) => {
+                                let error = asks::STILL_UP.into();
+                                (Ack::Failed { error }, Vec::new())
                             }
                             Err(error) => (Ack::Failed { error }, Vec::new()),
                         }
@@ -1539,6 +1548,9 @@ impl Host for AppHost {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+    fn stopped(&self) -> bool {
+        self.stop.is_stopped()
     }
 }
 
@@ -2448,6 +2460,11 @@ mod tests {
         /// Where eng1's prompt is, when its project has a lead.
         route: RefCell<Option<crate::prompt_route::Route>>,
         fail_press: RefCell<bool>,
+        /// The screen each key leaves, for a menu that changes as it is pressed.
+        after: Vec<(&'static str, String)>,
+        stopped: RefCell<bool>,
+        /// The key someone stops everything just after.
+        stops_on: Option<String>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
@@ -2562,7 +2579,14 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("press {p} {agent} {key} expect={expect}"));
+            if let Some((_, next)) = self.after.iter().find(|(k, _)| *k == key) {
+                *self.screen.borrow_mut() = next.clone();
+            }
+            *self.stopped.borrow_mut() |= self.stops_on == Some(key.to_string());
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            *self.stopped.borrow()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             self.calls.borrow_mut().push("stop".into());
@@ -2807,6 +2831,9 @@ mod tests {
         }
         fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            self.stop.is_stopped()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             let st = self.stop.stop_and_wait("phone", self.wait);
@@ -3497,6 +3524,53 @@ mod tests {
             .map(|f| open(&c, f))
             .unwrap();
         assert_eq!(closed, serde_json::json!({"id": id, "open": false}));
+    }
+
+    #[test]
+    fn a_tap_on_a_menu_that_says_enter_confirm_is_done_once_the_menu_has_left() {
+        let menu = |at: usize| {
+            let row = |n: usize, label: &str| {
+                format!("{} {n}. {label}\n", if n == at { "›" } else { " " })
+            };
+            format!(
+                "  Hooks need review\n  4 hooks are new or changed.\n\n{}{}{}\n  enter confirm · esc skip",
+                row(1, "Review hooks"),
+                row(2, "Trust all and continue"),
+                row(3, "Continue without trusting (hooks won't run)")
+            )
+        };
+        let tap = |after: Vec<(&'static str, String)>, stops_on: Option<&str>| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut c, mut h) = (control(d.path()), Fake::new());
+            (h.after, h.stops_on) = (after, stops_on.map(String::from));
+            *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy",
+                "backend": "codex", "blocked": {"reason": "permission prompt"}}]);
+            *h.screen.borrow_mut() = menu(1);
+            let out = c.tick(&h);
+            let ask = out.iter().find(|f| f.kind == "ask").unwrap();
+            let id = open(&c, ask)["ask"]["id"].clone();
+            let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
+            let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
+            let keys: Vec<String> = h
+                .calls()
+                .iter()
+                .map(|c| c.split(' ').nth(3).unwrap().to_string())
+                .collect();
+            let closed = out.iter().any(|f| f.kind == "ask");
+            (acks(&c, &out)[0]["status"].clone(), keys, closed)
+        };
+        let gone = || ("Enter", "› Ask Codex".to_string());
+        let (two, enter) = (|| ("2", menu(2)), || vec!["2".to_string(), "Enter".into()]);
+        assert_eq!(
+            tap(vec![two(), gone()], None),
+            ("done".into(), enter(), true)
+        );
+        // Return did nothing: the question stays open on the phone.
+        assert_eq!(tap(vec![two()], None), ("failed".into(), enter(), false));
+        assert_eq!(
+            tap(vec![two(), gone()], Some("2")),
+            ("failed".into(), vec!["2".into()], false)
+        );
     }
 
     #[test]

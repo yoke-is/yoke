@@ -190,9 +190,13 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   prompts.note.delete(p.id);
   render();
   try {
-    const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
+    const r = await call<"pressed" | "gone" | "stopped">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
     if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
+    if (r === "stopped") {
+      prompts.note.set(p.id, `Everything was stopped before ${shownName(p, ask.agent)} got that answer.`);
+      return;
+    }
     if (r === "gone") prompts.note.set(p.id, pressedTooLate(shownName(p, ask.agent)));
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
