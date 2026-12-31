@@ -387,7 +387,7 @@ fn put_kitchen_account(root: &Path, id: &str, want: Value) -> io::Result<()> {
 }
 
 /// Write `v` to `path` as JSON readable by its owner only, from the first byte.
-fn write_private(path: &Path, v: &Value) -> io::Result<()> {
+pub(crate) fn write_private<T: serde::Serialize>(path: &Path, v: &T) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
