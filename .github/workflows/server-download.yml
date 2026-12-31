@@ -134,10 +134,12 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
-          sha256sum -c "yoke-server-$VERSION.tar.gz.sha256"
+          tarball="yoke-server-$VERSION.tar.gz"
+          # Compared whole, not with sha256sum -c, which checks whichever files the checksum file names.
+          matches() { sha256sum "$tarball" | cmp - "$tarball.sha256"; }
+          matches || { echo "::error::the built $tarball doesn't match its checksum"; exit 1; }
           draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)"
           [ "$draft" = false ] || { echo "::error::$TAG is still a draft; this attaches only to a published release"; exit 1; }
-          tarball="yoke-server-$VERSION.tar.gz"
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
           has() { grep -qxF "$1" <<< "$assets"; }
           if has "$tarball"; then
@@ -146,7 +148,7 @@ jobs:
             # release's own pair (this run's build can differ from it byte for byte).
             mkdir on-release
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir on-release --pattern "$tarball" --pattern "$tarball.sha256"
-            (cd on-release && sha256sum -c "$tarball.sha256") || { echo "::error::$TAG's $tarball doesn't match its checksum; delete both from the release, then run this again"; exit 1; }
+            (cd on-release && matches) || { echo "::error::$TAG's $tarball doesn't match its checksum; delete both from the release, then run this again"; exit 1; }
             echo "::notice::$TAG already has $tarball and its checksum"
             exit 0
           fi
