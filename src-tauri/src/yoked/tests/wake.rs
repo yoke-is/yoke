@@ -396,6 +396,7 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     m.ended("a1");
     assert_eq!(m.message_ended("m1", "a1", "second words")["ok"], true);
     m.ended("m1");
+    m.message_ended("m2", "a1", "hold");
     let answer = |m: &mut Mac, run: &str| {
         let of = json!({"agent": run});
         let working = |r: &Value| r["state"] == "working";
@@ -643,8 +644,7 @@ fn what_comes_while_a_lowered_agent_starts_again_holds() {
         });
         assert_eq!(says_now["result"], *says, "{method}");
         assert_eq!(other["busy"] == true, method == "agent.message", "{other}");
-        let works = other["state"] == "working";
-        assert_eq!(works, method == "agent.answer", "{other}");
+        assert_eq!(other["state"] == "working", method == "agent.answer");
         let up = *says == con("Apprentice");
         assert_eq!(other["error"] == "con isn't running.", up, "{other}");
         let ran = m.lines("args.txt").len() - usize::from(old != "con");
