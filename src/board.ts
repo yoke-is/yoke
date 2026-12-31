@@ -1247,7 +1247,7 @@ class Board {
     return true;
   }
 
-  /** Open one of the card's canvases over the board's right side: `canvas`, one
+  /** Open one of the card's sketches over the whole window: `canvas`, one
    *  already added to it, or with none a new, blank one (never on a guest's Mac,
    *  which can't add one). */
   private async openCanvas(id: string, canvas?: string) {
@@ -1274,6 +1274,7 @@ class Board {
             void this.attachedCanvas(id, name)
               .then(() => this.goLive(id, name))
               .catch(() => {}),
+          onClose: () => void this.returnFromCanvas(),
           onDiscard: () => void this.closeCanvas(true),
           noAgents: () => !!this.links.noAgents?.(),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
@@ -1284,7 +1285,7 @@ class Board {
           live,
         });
         this.canvas = panel;
-        closesOnEscape(panel.el, () => void this.close());
+        closesOnEscape(panel.el, () => void this.returnFromCanvas());
         this.el.append(panel.el);
         const transferFocus = active instanceof HTMLElement && this.content.contains(active) && document.activeElement === active;
         this.render();
@@ -1294,7 +1295,7 @@ class Board {
       .catch((e) => {
         if (this.opening !== opening) return;
         this.opening = null;
-        this.toast(`Couldn't open the canvas: ${plainWords(this.call, e, { from: "Yoke", failed: "it didn't load." })}`);
+        this.toast(`Couldn't open the sketch: ${plainWords(this.call, e, { from: "Yoke", failed: "it didn't load." })}`);
       });
   }
 
@@ -1377,15 +1378,21 @@ class Board {
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, callOwner("Asking the project owner for this task's canvases…"));
-    if (ids === null) return h("p", { class: "muted" }, callOwner("The project owner didn't say which canvases this task has. Open it again to ask again."));
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, callOwner("Asking the project owner for this task's sketches…"));
+    if (ids === null) return h("p", { class: "muted" }, callOwner("The project owner didn't say which sketches this task has. Open it again to ask again."));
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
-      const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
+      const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Sketch ${i + 1}`);
       b.addEventListener("click", () => void this.openCanvas(bead, canvas));
       return b;
     });
-    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...buttons));
+    return h("section", { class: "canvases" }, h("h3", {}, `Sketches (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...buttons));
+  }
+
+  private async returnFromCanvas() {
+    if (!(await this.closeCanvas())) return;
+    (this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")
+      ?? this.content.querySelector<HTMLButtonElement>(".drawer button.close"))?.focus({ preventScroll: true });
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open
@@ -1444,7 +1451,7 @@ class Board {
   private canvasesSection(bead: string, comments: readonly { text: string }[]): HTMLElement | null {
     const ids = attachedCanvases(bead, comments);
     if (!ids.length) return null;
-    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), this.canvasThumbs(bead, ids));
+    return h("section", { class: "canvases" }, h("h3", {}, `Sketches (${ids.length})`), this.canvasThumbs(bead, ids));
   }
 
   /** `bead`'s canvases `ids` as pictures, each opening that canvas of `bead` for editing. */
@@ -1453,7 +1460,7 @@ class Board {
       const key = `${bead}/${canvas}`;
       const url = this.previews.get(key);
       if (url === undefined) void this.loadPreview(bead, canvas);
-      const label = `Open canvas ${i + 1}`;
+      const label = `Open sketch ${i + 1}`;
       const face = url ? h("img", { src: url, alt: "" }) : h("span", { class: "muted" }, url === "" ? "No picture" : "Loading…");
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas, "aria-label": label, title: label }, face);
       b.addEventListener("click", () => void this.openCanvas(bead, canvas));
@@ -1477,7 +1484,7 @@ class Board {
     return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
       h("h3", {}, "From its epic"),
       h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
-      ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
+      ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its sketches (${ids.length})`) : null,
       ids.length ? this.canvasThumbs(epic.id, ids) : null,
       files.length ? h("p", { class: "muted from-epic-files" }, `Its files (${files.length})`) : null,
       files.length ? h("div", { class: "card-files-tiles" }, ...files) : null);
@@ -1557,10 +1564,10 @@ class Board {
       : title ? h("h2", { class: "task-title", title: bead?.title ?? title }, title)
       : h("span", { class: "task-title" });
     const canvas = canvasOpen || (!this.room && bead && hasCanvas(bead.issue_type))
-      ? h("button", { type: "button", class: "task-canvas-toggle", "aria-label": "Canvas", "aria-pressed": String(canvasOpen), title: "Canvas" }, icon(CanvasIcon, 14), h("span", { class: "task-canvas-label" }, "Canvas")) : null;
+      ? h("button", { type: "button", class: "task-canvas-toggle", "aria-label": "Sketch", "aria-pressed": String(canvasOpen), title: "Sketch" }, icon(CanvasIcon, 14), h("span", { class: "task-canvas-label" }, "Sketch")) : null;
     canvas?.addEventListener("click", async () => {
       if (!canvasOpen) return void this.openCanvas(id);
-      if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
+      await this.returnFromCanvas();
     });
     const refer = !canvasOpen && this.links.refer;
     const talk = refer ? h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15)) : null;
@@ -1574,7 +1581,7 @@ class Board {
     // A redraw while the link is read replaces the button; another card's must not pass for it.
     if (secretLink) focusKeyed(secretLink, `task-secret-link:${this.project.id}:${id}`);
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => void this.close());
+    close.addEventListener("click", () => void (canvasOpen ? this.returnFromCanvas() : this.close()));
     const chip = this.idChip(id, data, heading, canvasOpen);
     focusKeyed(chip.querySelector<HTMLElement>(".pill-open")!, "task-id");
     return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
