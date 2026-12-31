@@ -261,13 +261,15 @@ fn an_old_build_that_cant_bring_agents_back_leaves_the_newer_ones_answer() {
 }
 
 #[test]
-fn no_other_build_is_asked_while_the_first_may_have_left_something() {
+fn no_other_build_is_asked_unless_the_refusal_is_the_newer_ones_own_and_left_nothing() {
     for host in HOSTS {
         for refusal in [
             "still_exiting",
             "survivor_unknown",
             "stopped",
             "binding_mismatch",
+            "binding_unknown",
+            "not_signed_in",
         ] {
             let f = Fake::on(host);
             f.set("refuse-40", refusal);
