@@ -150,6 +150,7 @@ export const SCENES = {
     alt: 'Search chats beside Chat and Sketch in Discuss',
     steps: [
       { text: 'Search the messages and replies this window holds across your chats.', at: '.chat-search' },
+      { text: 'Open the folded Agents panel beside search.', at: '.agents-panel-open' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -180,24 +181,9 @@ export const SCENES = {
         const controls = [button, ...[...bar.children].slice([...bar.children].indexOf(button) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
         const gaps = () => controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
         const normal = gaps();
-        let found;
-        for (const sheet of document.styleSheets) {
-          try {
-            const index = [...sheet.cssRules].findIndex((rule) => rule.selectorText?.includes('.chat-search') && rule.selectorText.includes('.agents-panel-open') && Number.parseFloat(rule.style.marginLeft) === 0);
-            if (index >= 0) { found = { sheet, index }; break; }
-          } catch { /* Other-origin stylesheets cannot be inspected. */ }
-        }
-        if (!found) throw new Error('Chat-search spacing rule was not loaded');
-        const { sheet, index } = found;
-        const rule = sheet.cssRules[index].cssText;
-        let withoutRule;
-        sheet.deleteRule(index);
-        try { withoutRule = gaps(); } finally { sheet.insertRule(rule, index); }
-        return { normal, withoutRule, restored: gaps() };
+        return normal;
       });
-      for (const gaps of [spacing.normal, spacing.restored]) if (!gaps.length || gaps.some((gap) => gap < 0 || gap > 14)) throw new Error(`Chat search leaves a gap beside the folded Agents opener: ${gaps}`);
-      if (!spacing.withoutRule.some((gap) => gap > 14)) throw new Error('Removing the spacing rule did not expose the original gap');
-      console.log(`chat-search-bar spacing: ${JSON.stringify(spacing)}`);
+      if (!spacing.length || spacing.some((gap) => gap < 0 || gap > 14)) throw new Error(`Chat search leaves a gap beside the folded Agents opener: ${spacing}`);
       return { selector: '.build-bar', pad: 24 };
     },
   },

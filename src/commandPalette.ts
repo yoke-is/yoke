@@ -1,4 +1,5 @@
 import { catchUpShown, openCatchUp } from "./components/catchUpView";
+import { browserGuest } from "./platform";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
@@ -388,4 +389,12 @@ export function chatSearchButton() {
   b.setAttribute("aria-haspopup", "dialog");
   b.title = "Search messages across all chats";
   return focusKeyed(b, "chat-search", "side-search", "guest-projects");
+}
+
+/** Join the Chat bar's final controls, keeping the same entry while its main is reused. */
+export function withChatSearch(main: HTMLElement): HTMLElement {
+  if (browserGuest || !main.classList.contains("chat")) return main;
+  const bar = main.querySelector<HTMLElement>(":scope > .build-bar");
+  if (bar && !bar.querySelector(".chat-search")) bar.querySelector(".discuss-views")?.after(chatSearchButton());
+  return main;
 }

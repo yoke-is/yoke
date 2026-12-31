@@ -27,7 +27,6 @@ import { memoryViewSwitch } from "./memoryView";
 import { searchInbox } from "./inboxView";
 import { spelled } from "../spelledName";
 import { ownName } from "../people";
-import { chatSearchButton } from "../commandPalette";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
  *  them on Ship and Use, and after them the people in the project, with a plus to invite another,
@@ -226,11 +225,7 @@ function openSketch(p: Project): Promise<unknown> {
 
 /** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
-  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) {
-    const bar = buildBar(p);
-    if (main.classList.contains("chat") && !browserGuest) bar.querySelector(".discuss-views")!.after(chatSearchButton());
-    main.prepend(bar);
-  }
+  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;
 }
 
