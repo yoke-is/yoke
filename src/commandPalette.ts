@@ -118,9 +118,10 @@ export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = fa
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
   if (document.querySelector('[aria-modal="true"]')) return;
-  const input = h("input", { role: "combobox", "aria-label": messagesOnly ? "Search chats" : "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: messagesOnly ? "Search all chats…" : "Search projects, people, agents, chats, tasks and messages…" });
+  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and messages…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
+  if (messagesOnly) { input.setAttribute("aria-label", "Search chats"); input.placeholder = "Search all chats…"; }
   const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
   const filters = filterBar(() => current);
   const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": messagesOnly ? "Search chats" : "Command palette" },
