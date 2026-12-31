@@ -1434,7 +1434,7 @@ mod tests {
 
     #[test]
     fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
-        // As the bridge does: whether it was posted there is read from what the person wrote.
+        // As the chat does (`chat/deliver.rs`): whether it was posted there is read from what the person wrote.
         let brief = |text: &str| {
             let mut project = scope("01JPROJ");
             project.card_discussion = in_card_discussion(text);
