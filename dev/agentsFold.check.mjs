@@ -16,7 +16,7 @@ try {
   const prompt = page.locator('.update-prompt');
   if (await prompt.count()) await prompt.locator('button').first().click();
   const panel = page.locator('aside.panel');
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   await page.waitForTimeout(800);
   await panel.screenshot({ path: `${out}/agents-fold-open-${tag}.png` });
 
@@ -67,7 +67,7 @@ try {
   await panel.locator('.owner-head .fold-caret').first().waitFor({ timeout: 15000 });
   assert.equal(await caret('.owner-head').getAttribute('aria-expanded'), 'false', 'the fold is kept');
   await caret('.owner-head').click();
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   assert.deepEqual(errors, []);
   console.log('agentsFold: ok');
 } finally {

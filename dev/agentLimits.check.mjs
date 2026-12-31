@@ -21,10 +21,10 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     const row = (who, runs) => rows.find((r) => r[0].startsWith(who) && r[1].startsWith(runs));
     assert.match(row("app", "Claude Code")?.[2] ?? "", /5-hour: 62% used, resets in 2h.* 7-day: 81% used, resets in 4d/);
     assert.match(row("mock", "Codex")?.[2] ?? "", /^7-day: 12% used, resets in 4d/);
-    assert.match(row("ph-2", "Claude Code")?.[2] ?? "", /^5-hour: 47% used, resets in 2h 7-day: 73% used, resets in 4d \d+h As of its last reply$/);
-    assert.match(row("ph-4", "Claude Code")?.[2] ?? "", /^No limits reported from Sunroom iMac yet$/);
-    assert.match(row("ph-1", "Codex")?.[2] ?? "", /^7-day: 58% used, resets in 3d/);
-    assert.match(row("ph-3", "Codex")?.[2] ?? "", /^No limits reported from Sunroom iMac yet$/);
+    assert.match(row("sun-2", "Claude Code")?.[2] ?? "", /^5-hour: 47% used, resets in 2h 7-day: 73% used, resets in 4d \d+h As of its last reply$/);
+    assert.match(row("sun-4", "Claude Code")?.[2] ?? "", /^No limits reported from Sunroom iMac yet$/);
+    assert.match(row("sun-1", "Codex")?.[2] ?? "", /^7-day: 58% used, resets in 3d/);
+    assert.match(row("sun-3", "Codex")?.[2] ?? "", /^No limits reported from Sunroom iMac yet$/);
     for (const width of [1400, 760]) {
       await page.setViewportSize({ width, height: 1600 });
       await list.scrollIntoViewIfNeeded();

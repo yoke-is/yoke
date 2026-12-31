@@ -3,7 +3,7 @@
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { call, render } from "../app";
+import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
@@ -70,6 +70,15 @@ async function checkForUpdate() {
   }
   updates.state = afterCheck(updates.state, true, outcome);
   render();
+}
+
+/** Checks for an update as the account menu does, and says what it found; a ready one has its own prompt. */
+export async function checkAndSay() {
+  updates.dismissed = null;
+  await checkForUpdate();
+  const s = updates.state;
+  if (s.phase !== "done" || s.outcome.kind === "ready") return;
+  showNotice(s.outcome.kind === "error" ? `Yoke couldn't check for an update: ${s.outcome.message}` : "Yoke is up to date.");
 }
 
 async function restartToUpdate() {

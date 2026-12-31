@@ -67,7 +67,7 @@ export interface OpenTicket {
   link: string | null;
   /** Picked from the list, and its conversation not read yet. */
   unread: boolean;
-  /** What is typed and not sent, kept while another ticket is open. */
+  /** What the box holds, the words it starts with included, kept while another ticket is open. */
   draft: string;
   /** What the box starts with before the first Send. */
   prefill: string;
@@ -238,7 +238,7 @@ export function showTicket(t: ListedTicket) {
 }
 
 const fresh = (project: string, prefill: string): OpenTicket =>
-  ({ project, prefill, link: null, unread: false, draft: "", ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1, selection: null, from: null });
+  ({ project, prefill, link: null, unread: false, draft: prefill, ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1, selection: null, from: null });
 
 /** The words typed for `o`, if it never became a ticket: another one asked for in project `p` keeps them. */
 const unsent = (o: OpenTicket, p: string) => (o.project === p && !o.ticket && o.draft !== o.prefill ? o.draft : "");
@@ -271,7 +271,7 @@ export function startTicket(p: Project, prefill: string) {
   stopPolling();
   const from = open;
   open = fresh(p.id, prefill);
-  if (from) open.draft = unsent(from, p.id);
+  if (from) open.draft = unsent(from, p.id) || prefill;
   render();
 }
 
@@ -366,9 +366,8 @@ export async function refreshTicket() {
 }
 
 const STOPPED = "Everything is stopped. Resume to send.";
-const NOT_SENT = "This wasn't sent. Press Create ticket to send it.";
-/** As above, for a selection's ticket: its panel starts it with "Not sent." and has Try again. */
-const NOT_SENT_SELECTION = "Press Try again to send it.";
+/** For a selection's ticket, the panel starts it with "Not sent." and has Try again. */
+const notSent = (o: OpenTicket) => (o.selection ? "Press Try again to send it." : "This wasn't sent. Press Create ticket to send it.");
 const CREATE = "Create a ticket";
 const STOPPED_FIRST = "Everything was stopped before this was sent. Try again.";
 
@@ -387,8 +386,6 @@ function stopped(o: OpenTicket): boolean {
   return true;
 }
 
-/** What a new ticket's box holds. */
-const boxed = (o: OpenTicket) => o.draft || o.prefill;
 /** A press of Send: what its sign-in is for, and the Stops and the box's words when it was made. */
 interface Press {
   what: string;
@@ -397,19 +394,19 @@ interface Press {
 }
 function press(o: OpenTicket, what: string): Press {
   waiting = null;
-  return { what, stops, box: boxed(o) };
+  return { what, stops, box: o.draft };
 }
 
 /** Runs one send for `o` as pressed at `at`: `sending` while it is out, and says in its panel why it failed.
  *  A new ticket whose saved sign-in turns out to have ended asks for it `again`, once. */
 async function sendWith(o: OpenTicket, at: Press, send: () => Promise<void>, again = false): Promise<boolean> {
   // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
-  // two), and a panel closed or a Stop pressed meanwhile sends nothing.
+  // two), and a panel closed, a Stop pressed or words edited meanwhile sends nothing.
   if (open !== o || o.sending || o.selection?.made || stopped(o)) return false;
-  if (stops !== at.stops) {
+  if (stops !== at.stops || o.draft !== at.box) {
     // Unless a later press has made the ticket meanwhile.
     if (!o.ticket) {
-      o.error = STOPPED_FIRST;
+      o.error = stops !== at.stops ? STOPPED_FIRST : notSent(o);
       render();
     }
     return false;
@@ -432,9 +429,9 @@ async function sendWith(o: OpenTicket, at: Press, send: () => Promise<void>, aga
         const resume = () => {
           if (waiting !== mine) return false;
           waiting = null;
-          if (boxed(o) === at.box && sameAccount() === who) return sendWith(o, at, send, true);
+          if (sameAccount() === who) return sendWith(o, at, send, true);
           if (stopped(o)) return false;
-          o.error = o.selection ? NOT_SENT_SELECTION : NOT_SENT;
+          o.error = notSent(o);
           render();
           return false;
         };

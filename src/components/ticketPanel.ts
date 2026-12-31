@@ -120,7 +120,7 @@ function toBox(box: HTMLTextAreaElement) {
 
 function make(p: Project, o: OpenTicket): Drawn {
   const box = h("textarea", { class: "ticket-box", rows: "4", "aria-label": "Message to Yoke's support" }) as HTMLTextAreaElement;
-  box.value = o.ticket ? o.draft : o.draft || o.prefill;
+  box.value = o.draft;
   box.addEventListener("input", () => void (o.draft = box.value));
   const error = h("p", { class: "ticket-error", role: "alert" });
   error.hidden = true;
@@ -159,11 +159,7 @@ function askedAgain(d: Drawn, o: OpenTicket, project: string) {
   d.asked = o.asked;
   d.over = chatTaskRequest(project);
   const untouched = !o.ticket && !o.sending && (d.box.value === d.prefill || !d.box.value.trim());
-  if (untouched) {
-    d.box.value = o.prefill;
-    o.draft = "";
-    d.prefill = o.prefill;
-  }
+  if (untouched) d.box.value = o.draft = d.prefill = o.prefill;
   d.note.hidden = untouched || o.sending;
   toBox(d.box);
 }
