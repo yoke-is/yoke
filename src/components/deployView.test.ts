@@ -8,6 +8,7 @@ vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.f
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
 import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView, swarmPreparing } from "../app";
+import { onUsed } from "../called";
 import { sendMessage, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
@@ -101,6 +102,21 @@ it("allows another documentation request after a refresh still finds no deployme
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("Ask Concierge to document deployment"));
  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
  expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+it("counts the documentation request as a message once it went", async () => {
+ const count = vi.fn();
+ onUsed(count);
+ const ask = () => discoveryView(project, state, () => {}).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ const state = { loading:false, sending:false, sent:false, value:{ repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true } };
+ vi.mocked(sendMessage).mockResolvedValueOnce(false);
+ ask();
+ await vi.waitFor(()=>expect(state.sending).toBe(false));
+ expect(count).not.toHaveBeenCalled();
+ vi.mocked(sendMessage).mockResolvedValueOnce(true);
+ ask();
+ await vi.waitFor(()=>expect(state.sent).toBe(true));
+ expect(count.mock.calls).toEqual([["message_sent"]]);
+ onUsed(null);
 });
 it("does not overlap a documentation request with an inspection", async () => {
  const p = {...project,id:"serial-documentation"};

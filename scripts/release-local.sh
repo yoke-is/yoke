@@ -21,14 +21,16 @@
 #
 # Steps: build and sign (Tauri), check the signature, notarize and staple the app, then
 # remake the DMG around the stapled app (Tauri's DMG holds the app as it was before
-# stapling, which a Mac offline at first launch can't check), sign, notarize and staple the
-# DMG, check Gatekeeper accepts both and the app inside the DMG carries its ticket, then make
-# the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
+# stapling, which a Mac offline at first launch can't check), give it the window that shows
+# Yoke beside Applications (scripts/dmg_window.py), sign, notarize and staple the DMG, check
+# Gatekeeper accepts both and the app inside the DMG carries its ticket, then make the
+# auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -158,7 +160,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
@@ -166,7 +168,7 @@ echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
 # script does with the notary credentials chosen above. CI=true makes Tauri's DMG script skip the
-# Finder layout step, which needs Automation permission for Finder.
+# Finder layout step, which needs Automation permission for Finder; scripts/dmg_window.py does it below.
 env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -224,6 +226,7 @@ rm -f "$dmg"
   --app-drop-link 480 170 --window-size 660 400 --hide-extension "$app_name" --volicon ../dmg/icon.icns \
   --skip-jenkins "$dmg_name" "$app_name")
 mv "$(dirname "$app")/$dmg_name" "$dmg"
+python3 -I scripts/dmg_window.py "$dmg"
 codesign --force --sign "$identity" --timestamp "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 
