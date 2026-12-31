@@ -1,7 +1,7 @@
 //! Best-effort outbound screen: prefer hiding a suspicious word (including
 //! hashes/paths) to leaking a key. This cannot recognize every secret. Keep the
-//! policy in sync with secretRedaction.ts and the shared fixtures; only this side
-//! looks past a terminal's codes so far.
+//! policy in sync with secretRedaction.ts and the shared fixtures, how it looks
+//! past a terminal's codes included.
 
 use crate::redact::{terminal_codes, CODE_READ_AS};
 use regex::Regex;
@@ -240,7 +240,7 @@ fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range
 
 /// `text` with each of `hide`, byte ranges of it in any order, as one [`MARKER`]. A part of what
 /// another one hid adds no second marker.
-fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
+pub(crate) fn marked(text: &str, mut hide: Vec<Range<usize>>) -> String {
     hide.sort_by_key(|r| r.start);
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
@@ -348,6 +348,8 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)https?://[^\s<>()/]+/join/[^\s<>()]+|yoke://join/[^\s<>()]+",
         r"(?i)[a-z][a-z0-9+.-]*://[^\s<>()#]+#(?:[^\s<>()]*&)?(?:(?:k|i|w|key|token)=[^\s<>()]+|[a-z_]+=[a-z0-9_-]{16,}[^\s<>()]*)",
         r"(?i)[?&](?:key|(?:x-(?:amz|goog)-)?(?:sig|signature)|auth|code)=(?P<v>[^\s&#<>()]{8,})",
+        // The rest of a password another screen hid the start of, its label maybe too.
+        r##"\[REDACTED_SECRET\][.:!?@#$%~][^\s"'`,;\\]*[A-Za-z0-9][^\s"'`,;\\]*"##,
         r"(?i)https://(?:hooks\.slack\.com/(?:services|workflows|triggers)|(?:\w+\.)?discord(?:app)?\.com/api/webhooks)/[^\s<>()]+",
     ]
     .iter()
@@ -407,6 +409,18 @@ fn random_key(word: &str) -> bool {
 /// tokens and invite links are hidden, and ordinary ids, hashes, links and file paths stay, which
 /// [`redact`] would hide.
 pub fn redact_for_memory(text: &str) -> String {
+    marked(text, memory_hides(text))
+}
+
+/// Byte ranges of `text` that [`redact_for_memory`] hides, not sorted; one can be part of another.
+pub(crate) fn memory_hides(text: &str) -> Vec<Range<usize>> {
+    // Another screen may have been here first. The space in its marker would end a password it is
+    // part of, so it is read without one, at the same length.
+    let text = text.replace(MARKER, &MARKER.replace(' ', "_"));
+    past_codes(&text, memory_spans)
+}
+
+fn memory_spans(text: &str) -> Vec<Range<usize>> {
     let mut hide: Vec<Range<usize>> = PEM.find_iter(text).map(|m| m.range()).collect();
     for shape in LABELLED.iter() {
         for c in shape.captures_iter(text) {
@@ -474,7 +488,7 @@ pub fn redact_for_memory(text: &str) -> String {
         }
         at += len;
     }
-    marked(text, hide)
+    hide
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
@@ -762,8 +776,8 @@ mod tests {
         assert!(redact_lines(&[]).is_empty());
     }
 
-    /// The ways a text is screened here past a terminal's codes: whole, and its lines glued trimmed or whole.
-    fn screens(text: &str) -> [(&'static str, String); 3] {
+    /// Every way a text is screened here: whole, its lines glued trimmed or whole, and for Memory.
+    fn screens(text: &str) -> [(&'static str, String); 4] {
         let lines: Vec<&str> = text.split('\n').collect();
         fn whole(line: &str) -> &str {
             line
@@ -772,6 +786,7 @@ mod tests {
             ("redact", redact(text)),
             ("redact_lines", redact_lines(&lines).join("\n")),
             ("whole lines", redact_lines_glued(&lines, whole).join("\n")),
+            ("for Memory", redact_for_memory(text)),
         ]
     }
 
@@ -807,14 +822,35 @@ mod tests {
     }
 
     #[test]
+    fn a_key_with_codes_in_a_row_before_and_inside_it_is_hidden_on_every_screen() {
+        for codes in [
+            "\u{1b}[0m\u{1b}[1m\u{1b}[31m",
+            r"\u001b[0m\u001b[1m",
+            "[0m[1m[31m[4m",
+        ] {
+            for text in [
+                format!("so {codes}ghp_ABCDEF{codes}GHIJKLMNOPQRSTUVWX{codes} done"),
+                format!("so{codes}ghp_ABCDEF{codes}GHIJKLMNOPQRSTUVWX{codes}more"),
+            ] {
+                for (screen, out) in screens(&text) {
+                    assert!(
+                        !out.contains("ABCD") && !out.contains("GHIJ") && !out.contains("UVWX"),
+                        "{screen}: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_coloured_key_wrapped_onto_the_next_line_is_hidden_on_both() {
         for code in crate::redact::tests::CODES {
             for text in [
                 format!("see {code}AKIAABCD\nEFGHIJKLMNOP{code} done"),
                 format!("see AKIAABCD{code}\n{code}EFGHIJKLMNOP done"),
             ] {
-                // Only these two glue lines.
-                for (screen, out) in &screens(&text)[1..] {
+                // Only these two glue lines; Memory's caller does it itself (transcripts.rs).
+                for (screen, out) in &screens(&text)[1..3] {
                     assert!(
                         !out.contains("ABCD") && !out.contains("EFGH"),
                         "{screen} {text:?}: {out:?}"
@@ -841,6 +877,69 @@ mod tests {
             for (screen, out) in screens(&format!("{cut}AKIAABCDEFGHIJKLMNOP done")) {
                 assert_eq!(out, format!("{cut}{MARKER} done"), "{screen}");
             }
+        }
+    }
+
+    #[test]
+    fn a_long_hash_between_two_codes_is_hidden_though_a_word_follows_the_second() {
+        let hash = "82bc9c3e2301086344716d98e2ae750fb59402b6";
+        // Memory keeps hashes.
+        for (screen, out) in &screens(&format!("see \u{1b}[31m{hash}\u{1b}[0mzz"))[..3] {
+            assert_eq!(
+                out,
+                &format!("see \u{1b}[31m{MARKER}\u{1b}[0mzz"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_read_past_codes_grows_only_with_the_text() {
+        let read = std::cell::Cell::new(0);
+        let text = "a\u{1b}[1m".repeat(2_000);
+        past_codes(&text, |t| {
+            read.set(read.get() + t.len());
+            Vec::new()
+        });
+        assert!(read.get() < 20 * text.len(), "{}", read.get());
+    }
+
+    #[test]
+    fn memory_hides_a_coloured_key_after_an_underscore() {
+        let out = redact_for_memory("DB_\u{1b}[31mglpat-xYzAbC\u{1b}[1mdEfGhIjKlMnOpQ");
+        assert_eq!(out, format!("DB_\u{1b}[31m{MARKER}"));
+    }
+
+    #[test]
+    fn memory_hides_a_coloured_password_as_it_does_a_plain_one() {
+        for text in [
+            "password: \u{1b}[31mhunter22zqx\u{1b}[0m done",
+            "\u{1b}[1mpassword\u{1b}[0m: hunter22zqx done",
+            "so\u{1b}[1mpassword is hunter22zqx",
+            "é\u{1b}[1mpwd=hunter22zqx",
+            "so\u{1b}[1mpassword\u{1b}[0m is hunter22zqx",
+            "DB_\u{1b}[1mPASSWORD\u{1b}[0m=\u{1b}[31mhunter\u{1b}[7m22zqx\u{1b}[0m",
+        ] {
+            let out = redact_for_memory(text);
+            assert!(!out.contains("hunter") && !out.contains("22zqx"), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_password_another_screen_hid_part_of_is_hidden_whole_for_memory() {
+        for code in ["", r"\x1b[31m", "\u{1b}[31m"] {
+            let text = format!("export DB_PASSWORD={code}AKIAABCDEFGHIJKLMNOP.hunter2zqx && run");
+            for (screen, once) in screens(&text) {
+                let out = redact_for_memory(&once);
+                assert!(
+                    !out.contains("AKIA") && !out.contains("hunter"),
+                    "{screen} {code:?}: {out}"
+                );
+                assert!(out.starts_with("export ") && out.ends_with(" && run"));
+            }
+        }
+        for text in ["It was [REDACTED SECRET].", "[REDACTED SECRET]: use that"] {
+            assert_eq!(redact_for_memory(text), text);
         }
     }
 

@@ -10,9 +10,11 @@
 //! Unticking the project deletes the file (`sparkle::forget`).
 
 use crate::chat::{AgentPeer, Event};
+use crate::redact::{terminal_codes, CODE_READ_AS};
 use crate::store::{read_json, write_json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -234,55 +236,96 @@ fn newly_broken(file: &Path, broken: bool) -> bool {
 /// it only from this long.
 const MIN_REST: usize = 8;
 
+/// The word two lines may share, in their text `joined` at `cut`, however a terminal's codes are
+/// in it, beside it or cut themselves.
+struct Shared {
+    word: Range<usize>,
+    /// Where the first line ends without the codes after its last character.
+    end: usize,
+    /// How many characters the second line's part has without its codes.
+    rest: usize,
+}
+
+fn shared(joined: &str, cut: usize) -> Shared {
+    let code = |c: char| c == CODE_READ_AS;
+    // A sign-in token has dots.
+    let word = |c: char| in_word(c) || c == '.' || code(c);
+    let coded = terminal_codes(joined);
+    let (text, map) = coded.as_ref().map_or((joined, None), |(t, m)| (t, Some(m)));
+    let at = |i: usize| map.map_or(i, |m| m.get(i).map_or(joined.len(), |r| r.start));
+    // A code that is cut itself goes with the second line.
+    let (before, after) = text.split_at(map.map_or(cut, |m| m.partition_point(|r| r.end <= cut)));
+    let rest = after.len() - after.trim_start_matches(word).len();
+    Shared {
+        word: at(before.trim_end_matches(word).len())..at(before.len() + rest),
+        end: at(before.trim_end_matches(code).len()),
+        rest: after[..rest].chars().filter(|c| !code(*c)).count(),
+    }
+}
+
+fn in_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_+/=-".contains(c)
+}
+
 /// Each line redacted, and a key the terminal wrapped onto the next line too: where a line ends
 /// in a word that, with the next line's first word, looks like a secret, both parts go. Which
 /// lines the terminal wrapped can't be told once indents are trimmed, so every pair is tried.
+/// What to hide is collected as byte ranges of the lines as they came, and each line is marked
+/// once at the end: one already marked can't tell which part of a word is still in view.
 fn redacted(lines: Vec<String>) -> Vec<String> {
-    let word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
-    let mut out: Vec<String> = lines
-        .iter()
-        .map(|l| crate::secrets::redact_for_memory(l))
-        .collect();
+    use crate::secrets::{marked, memory_hides, MARKER};
+    let mut hide: Vec<_> = lines.iter().map(|l| memory_hides(l)).collect();
     for i in 1..lines.len() {
         let (a, b) = (&lines[i - 1], &lines[i]);
-        // A hidden link or password that reaches the end of its line: the rest of it, from the
-        // next line's start to its first space.
-        let rest = b.split(char::is_whitespace).next().unwrap_or_default();
-        if out[i - 1].ends_with(crate::secrets::MARKER)
-            && rest.len() >= MIN_REST
-            && (rest.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-        {
-            if out[i].starts_with(rest) {
-                out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][rest.len()..]);
+        let (joined, cut) = (format!("{a}{b}"), a.len());
+        let Shared { word, end, rest } = shared(&joined, cut);
+        if a.ends_with(MARKER) || hide[i - 1].iter().any(|r| r.end >= end) {
+            // A hidden link or password that reaches the end of its line: the rest of it, from the
+            // next line's start to its first space.
+            let next = b.split(char::is_whitespace).next().unwrap_or_default();
+            if next.len() >= MIN_REST
+                && (next.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+            {
+                hide[i].push(0..next.len());
             }
-            continue;
+            // One in quotes goes on to the closing one, whatever it is made of.
+            let quoted = |r: &Range<usize>| {
+                let close = joined[r.end..].trim_start_matches('\\').chars().next();
+                r.start < cut
+                    && r.end > cut
+                    && close.is_some_and(|q| "\"'`".contains(q) && joined[..r.start].ends_with(q))
+            };
+            let value = memory_hides(&joined).into_iter().find(quoted);
+            hide[i].extend(value.map(|r| 0..r.end - cut));
         }
-        let tail = &a[a.trim_end_matches(word).len()..];
-        let head = &b[..b.len() - b.trim_start_matches(word).len()];
-        if tail.is_empty() || head.is_empty() {
-            continue;
-        }
-        let alone = |w: &str| crate::secrets::redact_for_memory(w) != w;
-        let joined = format!("{tail}{head}");
-        if crate::secrets::redact_for_memory(&joined) == joined {
-            continue;
-        }
+        let tail = &a[a.trim_end_matches(in_word).len()..];
+        let head = &b[..b.len() - b.trim_start_matches(in_word).len()];
         // After a key that was one on its own, a short word is the next word, not the key's rest.
-        if alone(tail) && head.len() < MIN_REST {
-            continue;
+        let next = |tail: &str, len: usize| len < MIN_REST && !memory_hides(tail).is_empty();
+        if !tail.is_empty()
+            && !head.is_empty()
+            && !memory_hides(&format!("{tail}{head}")).is_empty()
+            && !next(tail, head.len())
+        {
+            hide[i - 1].push(cut - tail.len()..cut);
+            hide[i].push(0..head.len());
         }
-        // A part that was a secret on its own is already the marker; one an earlier pair
-        // rewrote no longer ends or starts with it.
-        if !alone(tail) && out[i - 1].ends_with(tail) {
-            let keep = out[i - 1].len() - tail.len();
-            out[i - 1].truncate(keep);
-            out[i - 1].push_str(crate::secrets::MARKER);
-        }
-        if !alone(head) && out[i].starts_with(head) {
-            out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][head.len()..]);
+        // The same past a terminal's codes.
+        if !next(&joined[word.start..cut], rest) {
+            for r in memory_hides(&joined[word.clone()]) {
+                let r = word.start + r.start..word.start + r.end;
+                if r.start < cut && r.end > cut {
+                    hide[i - 1].push(r.start..cut);
+                }
+                if r.end > cut {
+                    hide[i].push(r.start.max(cut) - cut..r.end - cut);
+                }
+            }
         }
     }
-    out
+    (lines.iter().zip(hide))
+        .map(|(l, hide)| marked(l, hide))
+        .collect()
 }
 
 /// Take what is new on each agent's screen (`screens`: agent name and raw screen lines, read
@@ -625,6 +668,124 @@ mod tests {
         assert_eq!(out, [format!("join at {m}"), format!("{m} then say hi")]);
         // Ordinary words split across lines are left alone.
         assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
+    }
+
+    #[test]
+    fn a_wrapped_secret_is_hidden_on_both_lines_beside_a_code_or_another_secret() {
+        let link = "https://yoke.is/join/acme/0123456789abcdef#i=ab";
+        let jwt = "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIi";
+        // `*` is what is hidden.
+        for (first, second, hidden) in [
+            (
+                "see AKIAABCD",
+                r"EFGHIJKLMNOP=https://yoke.is/j\u001b[1moin/abc then",
+                ["see *", "* then"],
+            ),
+            (
+                "-----BEGIN K[1mEY-----x-----END KEY-----AKIAABCD",
+                "EFGHIJKLMNOP ok",
+                ["*", "* ok"],
+            ),
+            (
+                "see AKIAABCD",
+                "EFGHIJKLMNOP-----BEGIN K[1mEY----- x",
+                ["see *", "*"],
+            ),
+            (
+                link,
+                r"Zx81kQ9aa7B\u001b[1mc3D4e5F6g7H8\u001b[0m&w=Qp93kLm2 then",
+                ["*", "* then"],
+            ),
+            (
+                jwt,
+                r"OiIx7fN5pQ8\u001b[1msT1vW4yZ7cF0iL.abcdefghij_1Q then",
+                ["tok *", "* then"],
+            ),
+            (
+                r#"{"password":"correcthorse"#,
+                r#"battery","token":"hunterzqx"} done"#,
+                [r#"{"password":"*"#, r#"*","token":"*"} done"#],
+            ),
+            (
+                "see AKIAABCD",
+                "EFGHIJKLMNOP/password=hunter22zqx done",
+                ["see *", "* done"],
+            ),
+            // Codes in the first part, at the break and after the second.
+            (
+                r"see \u001b[31mAKIA\u001b[1mABCD\u001b[0m",
+                r"\u001b[31mEFGHIJKLMNOP\u001b[0m done",
+                [r"see \u001b[31m*", r"*\u001b[0m done"],
+            ),
+            // Codes in a row, before and inside it.
+            (
+                r"so\u001b[0m\u001b[1mAKIA\u001b[0m\u001b[1mABCD\u001b[0m",
+                r"\u001b[1mEFGHIJKLMNOP done",
+                [r"so\u001b[0m\u001b[1m*", "* done"],
+            ),
+            // A code that is cut itself.
+            (
+                r"see AKIAABCD\u001",
+                r"b[1mEFGHIJKLMNOP done",
+                ["see *", "* done"],
+            ),
+            (
+                r"see \u001",
+                r"b[1mAKIAABCDEFGHIJKLMNOP done",
+                [r"see \u001", "b[1m* done"],
+            ),
+            (
+                "see [3",
+                "1mAKIAABCDEFGHIJKLMNOP done",
+                ["see [3", "1m* done"],
+            ),
+            (
+                "tok eyJhbGciOiJIUzI1NiJ9.^[[31",
+                "meyJzdWIiOiIx7fN5pQ8.sT1vW4yZ7cF0iL done",
+                ["tok *", "* done"],
+            ),
+            // A label cut itself, and a line another screen hid the end of.
+            ("passwor", "d=me4xcV1 then", ["*", "* then"]),
+            (
+                "it was [REDACTED SECRET]",
+                "EFGH5678ijkl done",
+                ["it was *", "* done"],
+            ),
+            // A whole key's next word stays.
+            (
+                r"[31mghp_abcdefghijklmnopqrstuvwxyz[0m",
+                "ok then",
+                ["[31m*[0m", "ok then"],
+            ),
+            // Quotes that don't hold the hidden value don't stretch it.
+            (
+                r#"say "it" with password=correcthorse"#,
+                r#"then "ok""#,
+                [r#"say "it" with password=*"#, r#"then "ok""#],
+            ),
+            (
+                r"\u001b[32mcargo\u001b[0m",
+                r"\u001b[1mtest\u001b[0m",
+                [r"\u001b[32mcargo\u001b[0m", r"\u001b[1mtest\u001b[0m"],
+            ),
+        ] {
+            let hidden = hidden.map(|l| l.replace('*', crate::secrets::MARKER));
+            assert_eq!(redacted(lines(&[first, second])), hidden);
+        }
+    }
+
+    #[test]
+    fn a_coloured_key_wrapped_over_three_lines_is_hidden_on_each() {
+        let m = crate::secrets::MARKER;
+        let out = redacted(lines(&[
+            r"key \u001b[31mghp_Q7xZ9kLm",
+            "P2wR8tY4",
+            r"uN6vB1cD\u001b[0m done",
+        ]));
+        assert_eq!(
+            out,
+            [format!(r"key \u001b[31m{m}"), m.into(), format!("{m} done")]
+        );
     }
 
     #[test]
