@@ -91,7 +91,7 @@ describe("a link for one person", () => {
     await openPreview(signedIn(), { ...config, returnTo: "/draft" }, page);
     expect(page.fetch).toHaveBeenCalledOnce();
     expect(asked(page)).not.toContain(secret);
-    expect(page.status.textContent).toBe("Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used.");
+    expect(page.status.textContent).toBe("Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used and, if it was made for several people, the name on your Yoke account.");
     expect(document.activeElement).not.toBe(button());
     expect(sessionStorage.getItem(key)).toBe(secret);
 
@@ -115,7 +115,7 @@ describe("a link for one person", () => {
     const page = arrive(no, no);
     await openPreview(signedIn(), config, page);
     button()!.click();
-    await vi.waitFor(() => expect(page.status.textContent).toBe("This link has been used or has expired. Ask for a new one."));
+    await vi.waitFor(() => expect(page.status.textContent).toBe("This link no longer works. Ask for a new one."));
     expect(button()).toBeNull();
     expect(sessionStorage.getItem(key)).toBeNull();
     expect(page.location.replace).not.toHaveBeenCalled();

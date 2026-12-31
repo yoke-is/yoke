@@ -31,7 +31,8 @@ export async function openPreview(clerk, config, options = {}) {
     location.replace(url.href);
   };
   // Using a link puts this account on the product's list, so it takes a press: arriving here,
-  // signing in or being redirected never sends it.
+  // signing in or being redirected never sends it. The page can't tell which kind of link this is
+  // without trusting the address, which its maker could change, so it says what either kind shows.
   const offer = () => {
     const button = status.ownerDocument.createElement('button');
     button.type = 'button'; button.textContent = 'Open';
@@ -43,13 +44,13 @@ export async function openPreview(clerk, config, options = {}) {
         await enter(response).catch(() => explain(refused));
       } else if (response?.status === 403) {
         button.remove(); storage.removeItem(linkKey);
-        status.textContent = 'This link has been used or has expired. Ask for a new one.';
+        status.textContent = 'This link no longer works. Ask for a new one.';
       } else {
         status.textContent = "Couldn't open it just now. Try again.";
         button.disabled = false; button.focus();
       }
     });
-    status.textContent = "Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used.";
+    status.textContent = "Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used and, if it was made for several people, the name on your Yoke account.";
     status.after(button);
   };
   try {

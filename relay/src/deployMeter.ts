@@ -16,9 +16,17 @@ export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
 type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean };
 /** One person's way in from outside the project. Only the link itself holds the secret. */
-type AccessLink = { id: string; hash: string; made: number; expires: number; used?: { by: string; at: number } };
+type AccessLink = { id: string; hash?: string; made: number; expires: number; used?: { by: string; at: number }; shared?: SharedLink };
+/** What a link for several people adds: its secret's hash, until when it lets people in, how many
+ * it has, when the first came, and who is in by it. A relay from before these links finds no
+ * `hash` to match and an `expires` far off, so it lets nobody in by one and keeps it. */
+type SharedLink = { hash: string; until: number; taken: number; first?: number; people: { id: string; user: string; at: number }[] };
+/** A link as its owner sees it, with the account ids that `listLinks` in deploy.ts swaps for names. */
+type LinkRow = { id: string; made: number; expires: number | null; used: number | null; limit?: number; taken?: number; people?: { id: string; user: string; at: number }[] };
 /** The most links a preview keeps, used and unused together. */
 export const MAX_LINKS = 50;
+/** How many people a link for several can ever let in: someone taken off it keeps their place. */
+const LINK_PEOPLE = 25;
 export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
@@ -162,30 +170,33 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return meter;
   }
   /** Whether this person can open the preview: anyone while it is Public, else its owner, whoever
-   * used a link to it, and the project's people, or its Admins alone for any setting but
+   * is in by a link to it, and the project's people, or its Admins alone for any setting but
    * Permissioned. The room comes last, since it may ask Clerk. */
   private async member(user: string): Promise<boolean> {
     const meter = await this.open();
     if (!meter) return false;
     const access = await this.access();
     if (user === meter.user || access === "public") return true;
-    if ((await this.links()).some(l => l.used?.by === user)) return true;
+    if ((await this.links()).some(l => l.used?.by === user || l.shared?.people.some(p => p.user === user))) return true;
     const room = await this.ctx.storage.get<string>("access_room");
     return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user, access !== "permissioned");
   }
 
-  /** Without the unused ones past their date, which then drop out of storage with the next write. */
+  /** Without those past their date that nobody is in by, which then drop out of storage with the next write. */
   private async links(): Promise<AccessLink[]> {
     const now = Date.now();
-    return (await this.ctx.storage.get<AccessLink[]>("access_links") ?? []).filter(l => l.used || l.expires > now);
+    return (await this.ctx.storage.get<AccessLink[]>("access_links") ?? []).filter(l => l.shared ? l.shared.people.length || l.shared.until > now : l.used || l.expires > now);
   }
 
-  /** For the owner, who sees that a link was used and when, never by whom. A used one no longer expires. */
-  async listLinks(): Promise<{ id: string; made: number; expires: number | null; used: number | null }[]> {
-    return (await this.links()).map(({ id, made, expires, used }) => ({ id, made, expires: used ? null : expires, used: used?.at ?? null }));
+  /** For the owner, who sees that a link for one person was used and when, never by whom. A used one
+   * no longer expires. One for several says who is in by it. */
+  async listLinks(): Promise<LinkRow[]> {
+    return (await this.links()).map(({ id, made, expires, used, shared }) => shared
+      ? { id, made, expires: shared.until, used: shared.first ?? null, limit: LINK_PEOPLE, taken: shared.taken, people: shared.people }
+      : { id, made, expires: used ? null : expires, used: used?.at ?? null });
   }
 
-  async makeLink(owner: string): Promise<{ ok: true; id: string; secret: string; expires: number } | { ok: false; error: "nothing_live" | "redeploy_required" | "too_many_links" }> {
+  async makeLink(owner: string, several = false): Promise<{ ok: true; id: string; secret: string; expires: number } | { ok: false; error: "nothing_live" | "redeploy_required" | "too_many_links" }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = await this.meter();
       if (meter?.user !== owner || meter.state !== "live") return { ok: false as const, error: "nothing_live" as const };
@@ -193,37 +204,72 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const links = await this.links();
       if (links.length >= MAX_LINKS) return { ok: false as const, error: "too_many_links" as const };
       const id = randomHex(16), secret = randomHex(32), made = Date.now(), expires = made + LINK_MS;
-      await this.ctx.storage.put("access_links", [...links, { id, hash: await accessHash(secret), made, expires }]);
+      const hash = await accessHash(secret);
+      const link: AccessLink = several ? { id, made, expires: Number.MAX_SAFE_INTEGER, shared: { hash, until: expires, taken: 0, people: [] } } : { id, hash, made, expires };
+      await this.ctx.storage.put("access_links", [...links, link]);
       return { ok: true as const, id, secret, expires };
     });
   }
 
-  /** Takes back what a link gave, with the sessions of whoever used it. A project member signs in again. */
+  /** Takes back what a link gave, with the sessions of whoever is in by it. A project member signs in again. */
   async removeLink(id: string): Promise<boolean> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const links = await this.links();
       const link = links.find(l => l.id === id);
       if (!link) return false;
       const grants = await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? [];
-      await this.ctx.storage.put({ access_links: links.filter(l => l !== link), access_grants: grants.filter(g => g.user !== link.used?.by) });
+      const out = [link.used?.by, ...(link.shared?.people ?? []).map(p => p.user)];
+      await this.ctx.storage.put({ access_links: links.filter(l => l !== link), access_grants: grants.filter(g => !out.includes(g.user)) });
       return true;
     });
   }
 
-  /** Spends a link on this person, for good. The caller holds the lock, so it lets in one person. */
+  /** Lets nobody new in by a link for several people, and leaves in those who are. */
+  async closeLink(id: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const links = await this.links();
+      const shared = links.find(l => l.id === id)?.shared;
+      if (!shared) return false;
+      shared.until = Math.min(shared.until, Date.now());
+      await this.ctx.storage.put("access_links", links);
+      return true;
+    });
+  }
+
+  /** Takes one person off a link for several, with their sessions. They may still hold a link like
+   * it, so `access_out` keeps them from using any to this preview until it is taken down. */
+  async removePerson(id: string, person: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const links = await this.links();
+      const shared = links.find(l => l.id === id)?.shared, gone = shared?.people.find(p => p.id === person);
+      if (!shared || !gone) return false;
+      shared.people = shared.people.filter(p => p !== gone);
+      const grants = await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? [];
+      const out = await this.ctx.storage.get<string[]>("access_out") ?? [];
+      await this.ctx.storage.put({ access_links: links, access_grants: grants.filter(g => g.user !== gone.user), access_out: [...new Set([...out, gone.user])] });
+      return true;
+    });
+  }
+
+  /** Spends a link on this person, or one of its places, for good. The caller holds the lock, so it
+   * lets in no more people than it has places for. */
   private async useLink(user: string, secret: string): Promise<boolean> {
     if (!await this.open()) return false;
-    const hash = await accessHash(secret), links = await this.links();
-    const link = links.find(l => l.hash === hash && !l.used);
-    if (!link) return false;
-    link.used = { by: user, at: Date.now() };
+    const hash = await accessHash(secret), links = await this.links(), at = Date.now();
+    const link = links.find(l => l.hash === hash && !l.used), shared = links.find(l => l.shared?.hash === hash)?.shared;
+    if (link) link.used = { by: user, at };
+    else if (shared && shared.until > at && shared.taken < LINK_PEOPLE && !(await this.ctx.storage.get<string[]>("access_out"))?.includes(user)) {
+      shared.taken++;
+      shared.first ??= at;
+      shared.people.push({ id: randomHex(16), user, at });
+    } else return false;
     await this.ctx.storage.put("access_links", links);
     return true;
   }
 
   /** A preview that is down keeps no links, grants or sessions, so deploying it again brings nobody back. */
   private async clearAccess(): Promise<void> {
-    await this.ctx.storage.delete(["access_links", "access_grants"]);
+    await this.ctx.storage.delete(["access_links", "access_grants", "access_out"]);
   }
 
   async setAccess(owner: string, access: DeployAccess, room?: string): Promise<boolean> {
