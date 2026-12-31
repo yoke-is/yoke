@@ -459,7 +459,7 @@ pub struct Store {
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
-    /// Told a project's id once an action on it is logged.
+    /// Told a project's id once its log of actions changes.
     on_action: OnceLock<Told>,
 }
 
@@ -473,7 +473,8 @@ impl Store {
         }
     }
 
-    /// Call `tell` with a project's id each time an action on it is logged. Set once, by the app.
+    /// Call `tell` with a project's id each time an action on it is logged, undone or closed. Set
+    /// once, by the app.
     pub fn on_action(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
         drop(self.on_action.set(Box::new(tell)));
     }
@@ -917,20 +918,30 @@ impl Store {
     }
 
     pub fn log_action(&self, a: &ProjectAction) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         actions.push(a.clone());
+        self.save_actions(g, actions, &a.project)
+    }
+
+    /// Save the log, let go of the lock, then say `project`'s actions changed.
+    fn save_actions(
+        &self,
+        locked: MutexGuard<'_, ()>,
+        actions: Vec<ProjectAction>,
+        project: &str,
+    ) -> io::Result<()> {
         write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
-        drop(_g);
+        drop(locked);
         if let Some(tell) = self.on_action.get() {
-            tell(&a.project);
+            tell(project);
         }
         Ok(())
     }
 
     /// Mark action `id` undone, once: a second undo is refused.
     pub fn mark_undone(&self, id: &str) -> io::Result<ProjectAction> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
@@ -944,32 +955,34 @@ impl Store {
         }
         a.undone = true;
         let out = a.clone();
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        self.save_actions(g, actions, &out.project)?;
         Ok(out)
     }
 
     /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
     pub fn dismiss(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.dismissed = true;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     /// Hand an undo back: action `id` can be undone again.
     pub fn reopen(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.undone = false;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     pub fn get_project(&self, id: &str) -> io::Result<Project> {

@@ -46,10 +46,13 @@ export async function noteLatest(id: string) {
   render();
 }
 
-/** Read the log again whenever Yoke logs an action, whatever made it: the window reads each project
- *  only once by itself. */
+/** Read a project's log again whenever it changes, whatever changed it: the window reads each project
+ *  only once by itself. A read already on its way is dropped, as it may hold what has since closed. */
 export function watchActions() {
-  void listen<string>("project-action", ({ payload }) => void noteLatest(payload));
+  void listen<string>("project-action", ({ payload }) => {
+    touch(payload);
+    void noteLatest(payload);
+  });
 }
 
 async function dismiss(p: Project, a: ProjectAction) {

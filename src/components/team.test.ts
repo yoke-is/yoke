@@ -289,3 +289,22 @@ it("shows a file removed after the log was first read, without a restart", async
   await settle();
   expect(teamLine(w as never)!.textContent).toContain("Removed a file.");
 });
+
+it("takes away a line whose action Yoke closed while the window was reading it", async () => {
+  const { teamLine, watchActions } = await import("./team");
+  const z = { ...d, id: "z", name: "Zoe" };
+  app.state.projects = [yoke, z];
+  const open = { ...action, id: "Z1", project: "z", summary: "Prepared Zoe's own swarm." };
+  const answers: ((a: unknown) => void)[] = [];
+  app.call.mockImplementation(((cmd: string) => (cmd === "last_project_action" ? new Promise((r) => answers.push(r)) : Promise.resolve(null))) as never);
+  watchActions();
+  const told = events.listen.mock.calls.filter(([name]) => name === "project-action").at(-1)![1] as (e: { payload: string }) => void;
+  told({ payload: "z" });
+  told({ payload: "z" });
+  // The read after it was closed answers first, the one from before it last.
+  answers[1](null);
+  await settle();
+  answers[0](open);
+  await settle();
+  expect(teamLine(z as never)).toBeNull();
+});

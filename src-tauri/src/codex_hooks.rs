@@ -184,7 +184,14 @@ pub(crate) mod tests {
             .unwrap();
         let p = rig.project(LOCAL, "chef", linked.to_str().unwrap());
         assert!(remove(&rig.bridge, &p).unwrap().is_none());
-        assert_eq!(hooks(&shared), Some(bds));
+        assert_eq!(hooks(&shared), Some(bds.clone()));
+        // The home folder's .codex is every project's.
+        let home = rig.bridge.run_script(LOCAL, "printf %s \"$HOME\"").unwrap();
+        let p = rig.project(LOCAL, "chef", &home.stdout);
+        fs::create_dir_all(format!("{}/.codex", p.folder)).unwrap();
+        fs::write(format!("{}/.codex/hooks.json", p.folder), &bds).unwrap();
+        assert!(remove(&rig.bridge, &p).unwrap().is_none());
+        assert_eq!(hooks(&p), Some(bds));
     }
 
     #[test]
@@ -276,9 +283,10 @@ pub(crate) mod tests {
         let open = || crate::team::last_undoable(&rig.bridge, "yoke").unwrap();
         let removed = open().unwrap();
         assert_eq!(removed.kind, ActionKind::CodexHooks);
-        // The window hears of both, so neither waits for a restart to show.
-        assert_eq!(*told.lock().unwrap(), ["yoke", "yoke"]);
+        // The window hears of both, so neither waits for a restart to show, and of each one closed.
+        assert_eq!(told.lock().unwrap().len(), 2);
         rig.bridge.store().dismiss(&removed.id).unwrap();
+        assert_eq!(*told.lock().unwrap(), ["yoke", "yoke", "yoke"]);
         assert_eq!(open().unwrap().id, moved.id);
     }
 
