@@ -650,16 +650,16 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
 /// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
-/// A tracker shared through Git is pushed by Dolt itself. It is kept there as Git commits, and by
-/// default a push starts that history over at 64 of them, or when it drops old files. Every Mac then
-/// sends and fetches the whole tracker again (2.2 GB for one of ours). Two settings stop that, and
-/// bd 1.2.2 ignores both, so bd pushes there only where Dolt is missing or too old to have them. A
-/// push Dolt fails is never handed to bd: one push by bd starts the history over for every Mac.
-/// Dolt reports each push to DoltHub unless its settings say not to, so it runs with a settings
-/// folder of Yoke's own. That has no DoltHub login, which a push through Git doesn't use.
 pub fn pull_next() -> String {
     let order = pull_order();
     let picture = crate::progress_pictures::STEP;
+    // A tracker shared through Git is pushed by Dolt itself. It is kept there as Git commits, and by
+    // default a push starts that history over at 64 of them, or when it drops old files. Every Mac then
+    // sends and fetches the whole tracker again (2.2 GB for one of ours). Two settings stop that, and
+    // bd 1.2.2 ignores both, so bd pushes there only where Dolt is missing or too old to have them. A
+    // push Dolt fails is never handed to bd: one push by bd starts the history over for every Mac.
+    // Dolt reports each push to DoltHub unless its settings say not to, so it runs with a settings
+    // folder of Yoke's own. That has no DoltHub login, which a push through Git doesn't use.
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
