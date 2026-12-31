@@ -263,8 +263,11 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
+    // What an invited person is told in place of `not_running`.
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
-    return restartOf(st)?.state ?? "unread";
+    const restart = restartOf(st);
+    return !restart || restart.state === "version" ? "unread" : restart.state;
   };
   const own = why(p);
   const others = macs.slice(1).map(why);
@@ -281,7 +284,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }),
     ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
+  // An invited person can't start the owner's agents, so those being off isn't theirs to see to.
+  const needs = [isGuestIn(p.id) && own === "off" ? null : own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -414,7 +418,8 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
+ *  when the panel doesn't list `r` (its agents open in the side panel all the same).
  *  A project that shares `r`'s swarm lists `a` itself again. */
 function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
@@ -423,7 +428,7 @@ function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark

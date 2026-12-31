@@ -184,8 +184,6 @@ pub enum Switch {
 /// restarted session 30 seconds.
 const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_secs(1);
-/// How many times a Concierge that didn't start is asked back: its last process may still be exiting.
-const REOPENS: usize = 5;
 /// How many more looks find it unchanged before a change whose answer was lost counts as not taken.
 const SETTLED: u32 = 3;
 
@@ -197,8 +195,12 @@ enum End {
     Restarting,
     /// It never left its old model, or was started again on it.
     Kept,
+    /// It is back on its old model, but needs a prompt or pause resolved.
+    Waiting,
     /// It was asked back on its old model and hasn't been seen to come up.
     AskedBack,
+    /// A change remains unfinished and safe recovery refuses to guess.
+    Unfinished,
     Down,
     /// It is down, and wasn't asked back since everything was stopped.
     Stopped,
@@ -242,7 +244,9 @@ fn switch_within(
         End::Restarting => return Ok(Switch::Pending),
         End::NotRunning => return Ok(Switch::Down),
         End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
+        End::Waiting => BridgeError::Refused(format!("{kept}so it is back on the one it had and waiting for attention. Open Agents to answer its prompt or resolve its pause.")),
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
+        End::Unfinished => BridgeError::Refused("The Concierge’s model change could not be finished safely. Its saved conversation and waiting messages are kept. File a ticket from Help to finish recovery without replacing its conversation.".into()),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
@@ -256,7 +260,9 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Switched => "done",
         End::Restarting => "it was still restarting",
         End::Kept => "it didn't start on that, so it stayed on the model it had",
+        End::Waiting => "it is back on its old model and waiting for attention",
         End::AskedBack => "it didn't start on that, so it was asked back on the model it had",
+        End::Unfinished => "the change remains unfinished; safe recovery kept its saved conversation and waiting work",
         End::Down => "it didn't start on that, nor again on the model it had",
         End::Stopped => {
             "it didn't start on that, and everything was stopped before it was asked back"
@@ -395,33 +401,48 @@ fn put_back(
     wait: Duration,
     look: Duration,
 ) -> End {
-    let mut asked = false;
-    for _ in 0..REOPENS {
-        match stop.unless_stopped_in_turn(k, || b.reopen_kitchen(k, Some(id))) {
-            // Everything was stopped meanwhile: Resume brings it back.
-            None => return End::Stopped,
-            Some(Ok(())) => {
-                asked = true;
-                break;
-            }
-            Some(Err(e)) => {
-                eprintln!("yoke: starting the Concierge of {id} again: {e}");
-                // It may have started all the same: the status says.
-                asked |= matches!(e, BridgeError::Timeout(_) | BridgeError::Unreachable(_));
-            }
+    let unstopped = stop.unstopped_while_borrowed();
+    use crate::agents_start::Started;
+    let asked = match crate::agents_start::bring_back_within(b, stop, k, Some(id), wait, &|| false)
+    {
+        Started::Stopped => return End::Stopped,
+        Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => true,
+        Started::Refused { code, .. }
+            if matches!(code.as_str(), "binding_unknown" | "still_exiting") =>
+        {
+            return End::Unfinished
         }
-        std::thread::sleep(look);
+        Started::Refused { code, .. } => matches!(
+            code.as_str(),
+            "lead_blocked" | "lead_paused" | "lead_not_ready"
+        ),
+        Started::Unsupported => return End::Unfinished,
+        Started::Mismatch { .. } | Started::Failed { .. } | Started::Unreachable { .. } => false,
+    };
+    if !unstopped() {
+        return End::Stopped;
     }
     if !asked {
         return End::Down;
     }
     let until = Instant::now() + wait;
     loop {
-        let up = |a: &AgentState| {
-            is_up(a) && a.blocked.is_none() && !is_moving(a) && a.model.as_deref() != Some(failed)
-        };
-        if b.status(project).is_ok_and(|s| s.sous().is_some_and(up)) {
-            return End::Kept;
+        if !unstopped() {
+            return End::Stopped;
+        }
+        if let Ok(status) = b.status(project) {
+            if let Some(a) = status.sous().filter(|a| {
+                is_up(a) && a.ready && !is_moving(a) && a.model.as_deref() != Some(failed)
+            }) {
+                if !unstopped() {
+                    return End::Stopped;
+                }
+                return if a.blocked.is_some() || a.paused.is_some() {
+                    End::Waiting
+                } else {
+                    End::Kept
+                };
+            }
         }
         if Instant::now() >= until {
             return End::AskedBack;
@@ -481,7 +502,7 @@ mod tests {
 
     fn says_state(rig: &Rig, model: &str, moving: bool, blocked: &str, ready: bool, state: &str) {
         let status = format!(
-            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","alive":true,"model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
     }
@@ -489,7 +510,11 @@ mod tests {
     /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.
     fn answers(rig: &Rig, lead_model: &str, open: &str) {
         rig.kitchen_cases(&format!(
-            "  lead-model) {lead_model} ;;\n  open) {open} ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;"
+            r#"  lead-model) {lead_model} ;;
+  resume-only) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+  start-delivery) echo '{{"code":"released"}}' ;;
+  ls) echo '{{"operations":["resume-only","start-delivery"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
+  status) cat "$(dirname "$0")/lead.json" ;;"#
         ));
     }
 
@@ -508,7 +533,16 @@ mod tests {
     const ASKS: &str = r#"{"reason":"needs approval"}"#;
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
-        let wait = Duration::from_millis(1500);
+        try_for(rig, p, id, Duration::from_millis(1500))
+    }
+
+    /// For a change that takes several looks to settle: each starts scripts, which can use up
+    /// [`try_switch`]'s wait on a busy Mac.
+    fn settle(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
+        try_for(rig, p, id, WAIT)
+    }
+
+    fn try_for(rig: &Rig, p: &Project, id: &str, wait: Duration) -> Result<Switch> {
         let stop = Stop::load(rig.bridge.store().dir());
         switch_within(&rig.bridge, &stop, p, id, wait, Duration::from_millis(20))
     }
@@ -629,7 +663,7 @@ mod tests {
             );
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         }
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         assert!(logged(&rig, &p).is_empty());
     }
 
@@ -678,7 +712,7 @@ mod tests {
             assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
             choose(rig.bridge.store(), &p, DEFAULT).unwrap();
         }
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
     }
 
     #[test]
@@ -689,7 +723,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
     }
 
     #[test]
@@ -698,13 +732,13 @@ mod tests {
         let p = rig.project("local", "chef", "/work/chef");
         says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
         // Its last process is still exiting the first time.
-        let open = r#"d="$(dirname "$0")"; [ -e "$d/tried" ] || { : > "$d/tried"; exit 1; }; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
+        let open = r#"d="$(dirname "$0")"; [ -e "$d/tried" ] || { : > "$d/tried"; echo '{"code":"still_exiting"}'; exit 0; }; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
-        let opens = ran(&rig, "open");
+        let opens = ran(&rig, "resume-only");
         assert_eq!(opens.len(), 2);
-        assert!(opens[1].contains(&"--resume".to_string()), "{opens:?}");
+        assert!(opens[1].contains(&"--kitchen-id".to_string()), "{opens:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         // One kitchen kept running is left alone, at a prompt or not.
         for blocked in ["null", ASKS] {
@@ -712,7 +746,7 @@ mod tests {
             let e = try_switch(&rig, &p, "opus").unwrap_err();
             assert!(e.to_string().contains("still on the one it had"), "{e}");
         }
-        assert_eq!(ran(&rig, "open").len(), 2);
+        assert_eq!(ran(&rig, "resume-only").len(), 2);
     }
 
     #[test]
@@ -724,7 +758,7 @@ mod tests {
         answers(&rig, r#": > "$(dirname "$0")/drop""#, "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
     }
 
     #[test]
@@ -735,7 +769,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "open").len(), 1);
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
         assert!(logged(&rig, &p)[0].ends_with("asked back on the model it had"));
     }
 
@@ -753,6 +787,84 @@ mod tests {
     }
 
     #[test]
+    fn an_unfinished_change_is_not_reported_as_an_unknown_signin_or_a_restored_lead() {
+        for code in ["binding_unknown", "still_exiting"] {
+            let rig = Rig::new();
+            let p = rig.project("local", "chef", "/work/chef");
+            says_state(&rig, "null", false, "null", false, "exited");
+            answers(
+                &rig,
+                "echo '{}'",
+                &format!(
+                    r#"echo '{{"code":"{code}","text":"The change was not finished. kitchen open --resume finishes it."}}'; exit 0"#
+                ),
+            );
+            assert!(is_down(rig.bridge.status(&p).unwrap().sous().unwrap()));
+            let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
+            assert!(!ran(&rig, "resume-only").is_empty());
+            assert!(error.contains("could not be finished safely"), "{error}");
+            assert!(error.contains("File a ticket from Help"), "{error}");
+            assert!(!error.contains("open --resume"));
+            assert!(logged(&rig, &p)
+                .last()
+                .unwrap()
+                .contains("change remains unfinished"));
+            assert!(rig.calls().iter().all(|c| c[0] != "open"));
+        }
+    }
+
+    #[test]
+    fn a_put_back_that_cannot_reach_or_start_the_lead_is_not_said_to_be_asked() {
+        for unreachable in [false, true] {
+            let rig = Rig::new();
+            let p = rig.project(
+                if unreachable { "box" } else { "local" },
+                "chef",
+                "/work/chef",
+            );
+            says(&rig, "null", false, "null");
+            answers(&rig, "echo '{}'", "exit 1");
+            if unreachable {
+                std::fs::write(rig.dir.path().join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+            }
+            let stop = Stop::load(rig.bridge.store().dir());
+            assert_eq!(
+                put_back(
+                    &rig.bridge,
+                    &stop,
+                    &p,
+                    &p.kitchen,
+                    "i1",
+                    "opus",
+                    Duration::from_millis(20),
+                    Duration::ZERO
+                ),
+                End::Down
+            );
+            assert_eq!(ran(&rig, "resume-only").len(), usize::from(!unreachable));
+        }
+    }
+
+    #[test]
+    fn a_put_back_that_checks_in_at_a_prompt_is_waiting_not_down_or_busy() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, r#"{"reason":"answer the prompt"}"#);
+        answers(
+            &rig,
+            "echo '{}'",
+            r#"d="$(dirname "$0")"; sed 's/"ready":false/"ready":true/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#,
+        );
+        let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
+        assert!(error.contains("waiting for attention"), "{error}");
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert!(logged(&rig, &p)
+            .last()
+            .unwrap()
+            .contains("waiting for attention"));
+    }
+
+    #[test]
     fn a_concierge_isnt_started_again_once_everything_is_stopped() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
@@ -764,7 +876,7 @@ mod tests {
         let e = switch_within(&rig.bridge, &stop, &p, "opus", wait, look).unwrap_err();
         assert!(e.to_string().contains("everything was stopped"), "{e}");
         assert!(logged(&rig, &p)[0].contains("everything was stopped"));
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
     }
 
     #[test]
@@ -778,20 +890,20 @@ mod tests {
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ -e \"$d/read\" ] || {{ : > \"$d/read\"; {dropped}; }}; cat \"$d/lead.json\" ;;"
         ));
         says(&rig, r#""opus""#, false, "null");
-        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
         says(&rig, r#""opus""#, false, "null");
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert_eq!(
             chosen(rig.bridge.store(), &p).unwrap(),
             on("claude", Some("opus"))
         );
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
         says_ready(&rig, r#""opus""#, false, ASKS, true);
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
-        assert!(ran(&rig, "open").is_empty());
+        assert!(ran(&rig, "resume-only").is_empty());
         says(&rig, r#""opus""#, false, "null");
         // Seen restarting, it was taken, whether it is still at it or back on its old model.
         std::fs::remove_file(rig.dir.path().join("read")).unwrap();
@@ -801,7 +913,7 @@ mod tests {
         let lead = rig.dir.path().join("lead.json");
         std::fs::copy(&lead, rig.dir.path().join("then.json")).unwrap();
         says(&rig, r#""opus""#, true, "null");
-        let e = try_switch(&rig, &p, "default").unwrap_err();
+        let e = settle(&rig, &p, "default").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
         says(&rig, r#""opus""#, true, "null");
         assert_eq!(try_switch(&rig, &p, "default"), Ok(Switch::Pending));

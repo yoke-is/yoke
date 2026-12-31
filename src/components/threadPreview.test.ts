@@ -300,6 +300,23 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
   });
 
+  it("has no line for an answer that only marks its message as room conversation, and never shows one", async () => {
+    const room = (id: string, at: number) => answer(id, at, "<!-- yoke:room-conversation -->");
+    const t = await start([sent("r", 1, "See you at three"), room("r", later)]);
+    expect(bar("r")).toBeNull();
+    expect(document.querySelectorAll(".reply-body")).toHaveLength(0);
+    // The same answer beside a person's reply.
+    t.chat.threads.set("p", [...base.slice(0, 3), room("b", later)] as never);
+    t.markThreadRead("p", "a", 3);
+    t.draw();
+    expect(bar().textContent).toContain("2 replies");
+    expect(bar().classList.contains("unread")).toBe(false);
+    await rest();
+    expect(rows().map(([, text]) => text)).toEqual(["This one.\n\n[Image: Logo]", "Nice"]);
+    bar().click();
+    expect([...document.querySelectorAll(".thread-panel .msg.spoken .reply-body")].map((b) => b.textContent!.trim())).toEqual(["This one.Logo"]);
+  });
+
   it("shows progress only while there is no answer, and says so", async () => {
     await start([...base, answer("a", 1.5, "Checking.", { is_final: false })]);
     await rest();
@@ -579,6 +596,50 @@ describe("the preview of a thread", () => {
     t.setThread("p", "a");
     t.draw();
     expect(shown).toEqual(pills(document.querySelector('.thread-panel [data-msg="a#0"] .reply-body')!));
+  });
+
+  it("opens from a thread's count in the Threads list, whatever channel it is in, and leaves it unread", async () => {
+    app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }], placed: { a: "bugs", b: "bugs" } } : null)) as never);
+    const t = await start();
+    await wait(0);
+    app.call.mockImplementation(async () => null);
+    const { threadsView } = await import("./chatView");
+    const draw = () => t.root.replaceChildren(threadsView(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const row = () => document.querySelector<HTMLElement>('.threads-item[data-thread="a"]')!;
+    const count = () => row().querySelector<HTMLElement>(".threads-count")!;
+    const hover = async () => { pointer("pointerenter", count()); pointer("pointermove", count()); await wait(600); };
+    expect([row().querySelector(".threads-channel")!.textContent, count().textContent]).toEqual(["#Bugs", expect.stringContaining("3 repliesNew")]);
+    await hover();
+    expect(rows()).toEqual([["AD", "This one.\n\n[Image: Logo]"], ["Sam Lee", "Nice"], ["AD", "Thanks."]]);
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    draw();
+    await wait(50);
+    expect(rows().at(-1), "with the row that replaced it").toEqual(["AD", "One more."]);
+    key("Escape");
+    pointer("pointerover", document.body, { clientX: 500, clientY: 500 });
+    key("Tab");
+    row().focus();
+    await wait(600);
+    expect(card(), "from the keyboard").not.toBeNull();
+    expect(row().classList.contains("unread")).toBe(true);
+    card()!.click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+    expect(card()).toBeNull();
+  });
+
+  it("opens for each line that Tab goes to straight from another, and closes with none after it", async () => {
+    const t = await start([...base, sent("c", 7, "Which font?"), answer("c", later + 1, "Inter.")]);
+    const { threadsView } = await import("./chatView");
+    t.root.replaceChildren(threadsView(p as never));
+    const tab = async (to: HTMLElement) => { key("Tab"); to.focus(); await wait(600); };
+    for (const [root, last] of [["a", "Thanks."], ["c", "Inter."], ["a", "Thanks."]]) {
+      await tab(document.querySelector<HTMLElement>(`.threads-item[data-thread="${root}"]`)!);
+      expect(rows().at(-1)?.[1], root).toBe(last);
+    }
+    await tab(document.querySelector<HTMLElement>(".threads-picks button")!);
+    expect(card()).toBeNull();
   });
 
   it("closes under a dialog, which then has Escape", async () => {

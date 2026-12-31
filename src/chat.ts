@@ -16,7 +16,7 @@ import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } fro
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
-import { claimsOf } from "./agentLogic";
+import { claimOrder, claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -221,8 +221,9 @@ export function resetTracker(p: Project) {
   noteBeads(p.id, []);
   noted.delete(p.id);
   dropTaskAsks(p.id);
-  // Which asks the new tracker's tasks cite isn't known until it is read.
+  // Which asks the new tracker's tasks cite, and who has which, isn't known until it is read.
   chat.filedFor.delete(p.id);
+  chat.beadClaims.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -331,6 +332,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    claimOrder(oldClaims) === claimOrder(claims) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
     oldWork?.size === work.size &&
@@ -544,16 +546,25 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
-/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+/** Whether `context` quotes a researcher's findings on what `p`'s Concierge handed it. */
+export function answersFindings(p: Project, context: string | undefined): boolean {
+  const source = decodeReply(context)?.source;
+  return !!source && (chat.threads.get(p.id) ?? []).some((e) => e.type === "reply" && !!e.from && source === `reply|${e.id}|${e.file}`);
+}
+
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered or found. */
 export function answersAgent(p: Project, context: string | undefined): boolean {
   const reply = decodeReply(context);
-  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+  return !!reply?.source.startsWith("reply|") && (!!threadTurns(p.id).find((t) => t.id === reply.id)?.cook || answersFindings(p, context));
 }
+
+/** `p`'s Concierge by name, where the channel on screen reaches it. */
+const conciergeHere = (p: Project): string[] => (onServer(p.id) || limitedChannel(p.id) ? [] : [conciergeName(p)]);
 
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
- * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too when an invited person's words answer an agent, or
+ * anyone's a researcher's findings, and go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -567,7 +578,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
     // Nor does one to the Concierge from a channel that doesn't hold it.
-    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
+    return g.kind === "kitchen" && answersAgent(p, context) ? conciergeHere(p) : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
@@ -577,7 +588,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if ("bare" in sent) return [];
   const recipients = sent.to;
   const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return answersFindings(p, context) ? conciergeHere(p) : [];
   return recipients.map((t) => t.label);
 }
 
