@@ -59,6 +59,8 @@ export interface CanvasOptions {
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
    *  Concierge, answering whether it was told. Without it there is no Send button. */
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
+  /** Whether the project has no agents to send it to, so there is no Send button. */
+  noAgents?: () => boolean;
   /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
   askHost?: () => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
@@ -75,13 +77,14 @@ export class CanvasPanel {
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
   private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
-  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", "aria-label": "Export", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
   private readonly offMenu = (ev: Event) => {
     const escape = ev instanceof KeyboardEvent && ev.key === "Escape";
     // This Escape is the menu's: the card behind it stays open.
     if (escape) ev.stopPropagation();
+    if (escape) this.exportBox.querySelector<HTMLElement>(".export-canvas")?.focus();
     if (escape || (!(ev instanceof KeyboardEvent) && !this.exportBox.contains(ev.target as Node))) this.showExportMenu(false);
   };
   /** An export's save panel is open: another waits for it. */
@@ -155,6 +158,7 @@ export class CanvasPanel {
     this.share.addEventListener("click", () => this.opts.onShare?.());
     const exportButton = iconButton(ExportIcon, "Export", () => this.showExportMenu(this.exportMenu.hidden), "export-canvas");
     exportButton.setAttribute("aria-haspopup", "menu");
+    exportButton.setAttribute("aria-expanded", "false");
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -313,6 +317,8 @@ export class CanvasPanel {
 
   private showExportMenu(open: boolean) {
     this.exportMenu.hidden = !open;
+    this.exportBox.querySelector(".export-canvas")?.setAttribute("aria-expanded", String(open));
+    if (open) this.exportMenu.querySelector<HTMLElement>("button")?.focus();
     const listen = open ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
     listen("pointerdown", this.offMenu, true);
     listen("keydown", this.offMenu, true);
@@ -340,12 +346,14 @@ export class CanvasPanel {
 
   /** Send to agents is offered on an added canvas this Mac keeps, once there's someone to tell. */
   private sends(): boolean {
+    if (this.opts.noAgents?.()) return false;
     const guest = !!this.live && !this.live.saves;
     return this.attached && (guest ? !!this.opts.askHost : !!this.opts.onSent);
   }
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
   private sendToAgents(): Promise<void> {
+    this.send.hidden = !this.sends();
     if (this.sending || this.closing || !this.sends()) return this.sending ?? Promise.resolve();
     this.sending = this.sendNow().finally(() => {
       this.sending = null;

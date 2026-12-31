@@ -95,8 +95,9 @@ pub struct Spec<'a> {
 /// Run a child to completion or kill it at the timeout.
 ///
 /// Output pipes are drained on threads; after the child exits we give them a
-/// moment and then return what was read. An ssh ControlMaster forked by the
-/// child can hold the pipes open long after the command itself finished.
+/// moment, read what is still in the pipes and return it. That is all the child
+/// itself wrote. An ssh ControlMaster forked by the child can hold the pipes open
+/// long after the command itself finished; what it writes later is left out.
 pub fn run(spec: Spec) -> Result<Output, ExecError> {
     run_until(spec, &|| false).map(|out| out.expect("never cancelled"))
 }
@@ -170,41 +171,80 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
     }))
 }
 
-type Drained = (Arc<Mutex<Vec<u8>>>, Arc<Mutex<bool>>);
-
-fn drain<R: Read + Send + 'static>(mut r: R) -> Drained {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let done = Arc::new(Mutex::new(false));
-    let (b, d) = (buf.clone(), done.clone());
-    // one-shot: reads one command's output until it exits
-    thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match r.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => b.lock().unwrap().extend_from_slice(&chunk[..n]),
-            }
-        }
-        *d.lock().unwrap() = true;
-    });
-    (buf, done)
+struct Pipe {
+    from: std::fs::File,
+    read: Vec<u8>,
 }
 
-/// Wait for the pipes to reach end-of-file, at most one second in all.
+impl Pipe {
+    /// Read what the pipe holds now, without waiting for more. True at its end.
+    fn read_ready(&mut self) -> bool {
+        if !ready(std::os::fd::AsRawFd::as_raw_fd(&self.from), 0) {
+            return false;
+        }
+        // The most a pipe holds, so one read empties it.
+        let mut chunk = vec![0u8; 1 << 16];
+        match self.from.read(&mut chunk) {
+            Ok(0) | Err(_) => true,
+            Ok(n) => {
+                self.read.extend_from_slice(&chunk[..n]);
+                false
+            }
+        }
+    }
+}
+
+/// Whether `fd` has something to read or is at its end, waiting up to `ms` for it (-1: for good).
+fn ready(fd: i32, ms: i32) -> bool {
+    let mut asked = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, which outlives the call.
+    unsafe { libc::poll(&mut asked, 1, ms) > 0 }
+}
+
+type Drained = (Arc<Mutex<Pipe>>, Arc<Mutex<bool>>);
+
+fn drain(from: impl Into<std::os::fd::OwnedFd>) -> Drained {
+    let from = std::fs::File::from(from.into());
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&from);
+    let read = Vec::new();
+    let pipe = Arc::new(Mutex::new(Pipe { from, read }));
+    let done = Arc::new(Mutex::new(false));
+    let (p, d) = (pipe.clone(), done.clone());
+    // one-shot: reads one command's output until it exits
+    thread::spawn(move || {
+        // It waits without the lock, so `settle` can always read what is there.
+        while !(ready(fd, -1) && p.lock().unwrap().read_ready()) {}
+        *d.lock().unwrap() = true;
+    });
+    (pipe, done)
+}
+
+/// Wait for the pipes to reach end-of-file, at most one second in all, then read what one that
+/// didn't still holds: on a stalled Mac its thread may not have had a turn.
 fn settle(pipes: &[&Drained]) {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while pipes.iter().any(|d| !*d.1.lock().unwrap()) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
+    for (pipe, done) in pipes {
+        if !*done.lock().unwrap() {
+            pipe.lock().unwrap().read_ready();
+        }
+    }
 }
 
-fn take(buf: &Arc<Mutex<Vec<u8>>>) -> String {
-    String::from_utf8_lossy(&buf.lock().unwrap()).into_owned()
+fn take(pipe: &Arc<Mutex<Pipe>>) -> String {
+    String::from_utf8_lossy(&pipe.lock().unwrap().read).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     #[test]
     fn a_cancelled_run_kills_the_child_and_answers_none() {
@@ -295,15 +335,38 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(3500));
     }
 
+    /// A pipe whose thread hasn't had a turn, or, when `done`, has read to the end.
+    fn pipe(from: impl Into<std::os::fd::OwnedFd>, done: bool) -> Drained {
+        let (from, read) = (File::from(from.into()), Vec::new());
+        let pipe = Mutex::new(Pipe { from, read });
+        (Arc::new(pipe), Arc::new(Mutex::new(done)))
+    }
+
+    fn nothing() -> File {
+        File::open("/dev/null").unwrap()
+    }
+
+    #[test]
+    fn what_a_finished_command_wrote_is_read_though_its_reader_had_no_turn() {
+        // It leaves a process behind that keeps the pipe open. 4,000 bytes fit in any pipe.
+        let script = "sleep 5 & printf '%04000d' 7";
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let held = pipe(child.stdout.take().unwrap(), false);
+        assert!(child.wait().unwrap().success());
+        let started = std::time::Instant::now();
+        settle(&[&held]);
+        assert!(started.elapsed() < Duration::from_millis(3500));
+        let said = take(&held.0);
+        assert_eq!((said.len(), said.ends_with("07")), (4000, true));
+    }
+
     #[test]
     fn open_pipes_share_one_second() {
-        let open = || -> Drained {
-            (
-                Arc::new(Mutex::new(Vec::new())),
-                Arc::new(Mutex::new(false)),
-            )
-        };
-        let (a, b) = (open(), open());
+        let (a, b) = (pipe(nothing(), false), pipe(nothing(), false));
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
         let took = started.elapsed();
@@ -316,9 +379,7 @@ mod tests {
 
     #[test]
     fn closed_pipes_return_at_once() {
-        let closed =
-            || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(true))) };
-        let (a, b) = (closed(), closed());
+        let (a, b) = (pipe(nothing(), true), pipe(nothing(), true));
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
         let took = started.elapsed();
@@ -327,9 +388,7 @@ mod tests {
 
     #[test]
     fn waits_for_the_last_pipe_to_close() {
-        let pipe =
-            |done| -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(done))) };
-        let (closed, open) = (pipe(true), pipe(false));
+        let (closed, open) = (pipe(nothing(), true), pipe(nothing(), false));
         let flag = open.1.clone();
         let started = std::time::Instant::now();
         thread::spawn(move || {

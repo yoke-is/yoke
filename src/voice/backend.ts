@@ -27,7 +27,7 @@ export type VoiceEvent =
   | { type: "speech-end" }
   | { type: "final"; text: string }
   | { type: "warning"; kind: string; message: string }
-  | { type: "model-progress"; stage: "download" | "unpack" | "verify"; done: number; total: number }
+  | { type: "model-progress"; stage: "download"; done: number; total: number }
   | { type: "error"; message: string }
   /** The screen locked or the Mac is going to sleep; focus coming back resumes. */
   | { type: "paused"; reason: "lock" | "sleep" }
