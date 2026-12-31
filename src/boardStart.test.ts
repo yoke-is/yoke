@@ -48,7 +48,7 @@ it("tells an invited person beside Start now why they can't press it", async () 
 it("Start now turns on once someone is Responsible, and moves the task to In progress", async () => {
   const { start, call, tell, el } = await setup({ assignee: "eng1" });
   expect(start().disabled).toBe(false);
-  expect(el.querySelector(".drawer .start-why")).toBeNull();
+  expect(start().title).toBe("");
   start().click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "status", status: "in_progress" } }));
   await vi.waitFor(() => expect(tell).toHaveBeenCalledWith("Moved demo-1 “A task” to In progress on the board. Start it, or have the agent that holds it resume."));
@@ -66,13 +66,13 @@ it("says why when moving the task fails, and offers Start now again", async () =
 });
 
 it("greys Start now, then turns it on, as a Responsible is picked on the board", async () => {
-  const { start, call, el } = await setup();
+  const { start, call } = await setup();
   expect(start().disabled).toBe(true);
   const original = call.getMockImplementation()!;
   call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, assignee: "eng1" }]) : original(cmd, args)) as never);
   // A poll (every 4 s) brings the new Responsible.
   await vi.waitFor(() => expect(start().disabled).toBe(false), { timeout: 6000 });
-  expect(el.querySelector(".drawer .start-why")).toBeNull();
+  expect(start().title).toBe("");
 }, 10_000);
 
 it("refuses a drag to In progress while nobody is Responsible, without writing or telling", async () => {
