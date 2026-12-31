@@ -167,6 +167,7 @@ it("offers Preview for a shared image that couldn't be shown on its own, until t
 
 it("draws a shared image on a tile unasked, and never puts a button in it", async () => {
   await openWith(roomImage);
+  vi.stubGlobal("IntersectionObserver", undefined);
   const { libraryTile } = await import("./libraryView");
   const tile = libraryTile(project as never, roomImage as never);
   await vi.waitFor(() => expect(roomAttempts).toHaveBeenCalledTimes(1));

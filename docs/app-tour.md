@@ -16,7 +16,9 @@ Follow tasks, owners and progress together.
 
 ## Library
 
-Every item shows its labels. Yoke labels sketches, images and HTML files by itself. Choose the tag on an item to give it labels of your own, separated by commas. Choose a label, or **Labels** beside the views, to show only the items that have it. With several chosen, an item must have them all. The host, and an invited Admin, can also rename a label there or take it off every item, and Undo puts it back. A Team lead can too, when every item it was given to is one that neither an Admin nor the owner added.
+Every item shows its labels. Yoke labels sketches, images and HTML files by itself. On the host’s Mac, a sketch you attach, or a file you keep from a message you sent, is also labelled Attached for as long as a message carries it, sent or still in the message box; taking it out of the box or deleting the message takes the label off. Choose the tag on an item to give it labels of your own, separated by commas. Choose a label, or **Labels** beside the views, to show only the items that have it. With several chosen, an item must have them all. The host, and an invited Admin, can also rename a label there or take it off every item, and Undo puts it back. A Team lead can too, when every item it was given to is one that neither an Admin nor the owner added.
+
+Choose the bent arrow beside an item's tag to write a follow-up to it: how you see it the next day, or what came of it. The new note says which item it follows up, and the earlier item lists its follow-ups, oldest first. Each name is a link to that item. A follow-up can have follow-ups of its own. Removing the earlier item keeps the note, which then says that the item is no longer in the Library; Undo brings the link back. Anyone who can add to the Library can write one, and everyone who can open it sees the links.
 
 Made a recording in another app? Drop the audio file on the chat, up to 25 MB. Yoke adds it to the Library and names it in your message, so you can say what to do with it. In a private channel, attach the file instead: everyone in the project can see the Library.
 

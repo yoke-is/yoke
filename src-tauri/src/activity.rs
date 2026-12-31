@@ -186,7 +186,7 @@ mod tests {
         };
         said(d.path(), "p", NOW, "a", as_role(Role::Agent));
         said(d.path(), "p", NOW, "b", as_role(Role::Notice));
-        said(d.path(), "p", NOW, "c", Author::guest("m-megan", "Megan"));
+        said(d.path(), "p", NOW, "c", Author::guest("m-tamsin", "Tamsin"));
         let peer = |name: &str, person| AgentPeer {
             name: name.into(),
             project: "p".into(),
