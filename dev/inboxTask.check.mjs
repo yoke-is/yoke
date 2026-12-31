@@ -1,8 +1,8 @@
 // Headless check: one press on a task's row in each Inbox section shows the real task beside the
-// Inbox, which stays the page: what it needs above its description, its Discussion at the newest
-// message, and the message box in view with nothing scrolled, in wide, narrow and phone-wide
-// windows, in Chromium and WebKit. Escape closes the task alone, back on its row, and a scroll of
-// the Discussion runs its full length through a redraw.
+// Inbox, which stays the page: opened at what it needs, above its description, with the message box
+// in view, and its newest message one press of Chat away, in wide, narrow and phone-wide windows,
+// in Chromium and WebKit. Escape closes the task alone, back on its row, and a scroll of the task
+// runs its full length through a redraw.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/inboxTask.check.mjs OUT_DIR [chromium|webkit]
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -60,14 +60,14 @@ async function inbox(browser, [, width, height]) {
 const read = (page) => page.evaluate(() => {
   const panel = document.querySelector('.task-panel .drawer');
   const box = (el) => { const r = el?.getBoundingClientRect(); return r && { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
-  const chat = panel.querySelector('.task-chat');
+  const scroll = panel.querySelector('.task-scroll');
   const needs = panel.querySelector('.task-meta > .unblock'), desc = panel.querySelector('.task-meta > [data-task-section="description"]');
   return {
     window: { width: innerWidth, height: innerHeight },
     title: box(panel.querySelector('.drawer-head')), text: box(panel.querySelector('.task-compose .vc-text')), send: box(panel.querySelector('.task-compose .vc-send')), compose: box(panel.querySelector('.task-compose')),
     needs: box(needs), needsFirst: !!needs && (!desc || !!(needs.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING)),
-    last: box([...chat.querySelectorAll('.discussion-line')].at(-1)), chat: box(chat), metaTop: panel.querySelector('.task-meta').scrollTop,
-    fromEnd: chat.scrollHeight - chat.scrollTop - chat.clientHeight, long: chat.scrollHeight > chat.clientHeight * 2,
+    last: box([...scroll.querySelectorAll('.discussion-line')].at(-1)), scroll: box(scroll), top: scroll.scrollTop,
+    fromEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight, long: scroll.scrollHeight > scroll.clientHeight * 2,
   };
 });
 
@@ -94,11 +94,14 @@ async function presses(browser, engine, size) {
       const b = at[part];
       assert.ok(b && b.height && b.top >= 0 && b.bottom <= at.window.height + 0.5 && b.left >= 0 && b.right <= at.window.width + 0.5, `${name}: ${part} is in the window: ${JSON.stringify(b)}`);
     }
-    assert.ok(at.long && at.fromEnd <= 2, `${name}: a long history opens at its newest message, ${at.fromEnd}px away`);
-    assert.ok(at.last.bottom <= at.chat.bottom + 0.5 && at.chat.bottom <= at.compose.top + 1, `${name}: the newest message is above the box`);
-    assert.ok(at.needsFirst && at.metaTop === 0 && at.needs.top < at.chat.top, `${name}: what it needs is at the top`);
+    assert.ok(at.needsFirst && at.top === 0 && at.needs.top >= at.scroll.top && at.needs.top < at.scroll.bottom, `${name}: it opens at what it needs`);
     if (r.name === 'merge') assert.equal(await panel.getByRole('button', { name: 'Approve' }).count(), 0, `${name}: a merge is approved with Review`);
     if (r.name === 'news') assert.equal(await panel.getByRole('button', { name: 'Approve' }).count(), 1, `${name}: anything else is approved here`);
+    await panel.locator('.task-places [data-place="Chat"]').click();
+    await page.waitForTimeout(100);
+    const end = await read(page);
+    assert.ok(end.long && end.fromEnd <= 2, `${name}: Chat goes to the newest message of a long history, ${end.fromEnd}px away`);
+    assert.ok(end.last.bottom <= end.scroll.bottom + 0.5 && end.scroll.bottom <= end.compose.top + 1, `${name}: the newest message is above the box`);
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
     assert.equal(await main.count(), 1, `${name}: Escape closes the task, not the Inbox`);
@@ -109,27 +112,28 @@ async function presses(browser, engine, size) {
   await context.close();
 }
 
-/** A smooth scroll up the Discussion, with the whole window redrawn while it moves. */
+/** A smooth scroll up the task from its newest message, with the whole window redrawn while it moves. */
 async function scrolls(browser, engine) {
   const { page, context, errors } = await inbox(browser, SIZES[0]);
   await ROWS[0].row(page).click();
   await page.locator('.task-panel .task-chat .discussion-line').nth(49).waitFor();
+  await page.locator('.task-panel .task-places [data-place="Chat"]').click();
   await page.waitForTimeout(300);
   const frames = await page.evaluate(async () => {
     const app = await import('/src/app.ts');
-    const chat = document.querySelector('.task-panel .task-chat');
-    const start = chat.scrollTop, seen = [];
-    chat.scrollBy({ top: -900, behavior: 'smooth' });
+    const scroll = document.querySelector('.task-panel .task-scroll');
+    const start = scroll.scrollTop, seen = [];
+    scroll.scrollBy({ top: -900, behavior: 'smooth' });
     let drew = null, still = 0;
     const began = performance.now();
     while (performance.now() - began < 5000 && still < 20) {
       await new Promise(requestAnimationFrame);
-      const y = start - document.querySelector('.task-panel .task-chat').scrollTop;
+      const y = start - document.querySelector('.task-panel .task-scroll').scrollTop;
       if (drew === null && y > 30 && y < 800) { app.render(); drew = y; }
       still = seen.length && seen.at(-1) === y && y > 0 ? still + 1 : 0;
       seen.push(y);
     }
-    return { drew, seen, same: chat.isConnected };
+    return { drew, seen, same: scroll.isConnected };
   });
   assert.ok(frames.drew !== null && frames.same, `${engine}: redrawn while it was moving: ${JSON.stringify(frames)}`);
   assert.ok(Math.abs(frames.seen.at(-1) - 900) <= 2, `${engine}: the scroll ran its full length: ${frames.seen.at(-1)}`);

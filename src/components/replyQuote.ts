@@ -1,6 +1,7 @@
 import { h } from "../dom";
 import { markdown } from "./markdownView";
 import { stripMarkers } from "../thread";
+import { AGENT_LINE } from "../epicDiscussionLogic";
 import type { ReplyReference } from "../replyLogic";
 import { messagePill } from "./messageReference";
 import { messageImage } from "./messageImage";
@@ -45,10 +46,26 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
     pill.setAttribute("aria-label", pill.title);
   }
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
+  if (show && ref.source.startsWith(AGENT_LINE)) {
+    // As the Board says it: the log opens where it was left, not at the line.
+    pill.title = "Show in the agent-to-agent chat log";
+    pill.setAttribute("aria-label", `${pill.textContent}. ${pill.title}`);
+  }
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
   const text = h("div", { class: "reply-quote-text" }, ...(words?.trim() ? asQuoted(words, `quote:${ref.source}`, project) : snapshotWords(stripMarkers(ref.text))));
   if (!image) return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, text);
   const media: HTMLElement = h("div", { class: "reply-quote-media" }, messageImage(image.src, image.alt, project, undefined, ref.image, () => media.replaceWith(text)));
   return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, media);
+}
+
+/** A quote of a message deleted since: whose it was, and that it is gone. */
+export function deletedQuote(ref: ReplyReference): HTMLElement {
+  const pill = messagePill(ref.id, () => {});
+  pill.disabled = true;
+  pill.title = "The original message was deleted";
+  pill.setAttribute("aria-label", pill.title);
+  return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source },
+    h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from)),
+    h("div", { class: "reply-quote-text" }, "This message was deleted."));
 }

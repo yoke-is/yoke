@@ -27,6 +27,9 @@ try {
     assert.ok(words.some((w) => w.endsWith('@Sam Ortiz')), 'a name written with a space is one pill');
     assert.ok(words.some((w) => w.endsWith('@Priya')));
     assert.equal(await reply.locator('.agent-pill').count(), 1, 'the agent is a pill');
+    // The answer's words are grey; the names in them are not.
+    const ink = (l) => l.evaluateAll((els) => els.map((e) => getComputedStyle(e).color));
+    assert.deepEqual([await ink(reply), await ink(pills)], [['rgb(85, 83, 75)'], Array(3).fill('rgb(21, 20, 15)')], 'names in full ink in a grey answer');
     // Pressing a person's pill opens their side panel in the thread's place.
     const sam = reply.locator('.person-mention', { hasText: '@Sam Ortiz' });
     await sam.click();

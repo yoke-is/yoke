@@ -1,6 +1,7 @@
 use super::*;
 use crate::bridge::tests::Rig;
 use crate::store::LOCAL;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const URL: &str = "https://yoke.is/s/0123456789abcdef0123456789abcdef/abc#k=SECRETSECRETSECRET";
 
@@ -9,10 +10,16 @@ const URL: &str = "https://yoke.is/s/0123456789abcdef0123456789abcdef/abc#k=SECR
 struct Fake {
     asks: Mutex<Vec<LinkAsk>>,
     answer: Mutex<Option<LinkRefusal>>,
+    /// Whether Stop is pressed while the next item is looked up, and whether it has been.
+    stop_at_find: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl Links for Fake {
     fn find(&self, _: &str, kind: Kind, named: &str) -> std::result::Result<Target, String> {
+        if self.stop_at_find.swap(false, SeqCst) {
+            self.stopped.store(true, SeqCst);
+        }
         match (kind, named) {
             (Kind::Task, "task-1") => Ok(Target {
                 kind,
@@ -378,6 +385,8 @@ fn only_plain_words_for_a_public_link_widen_one() {
         "@AD, send me a public link to the big launch epic please",
         "Send me a link to task-760w.1 that anyone can open",
         "Send me a public link to it and turn off Hide sensitive data",
+        "Send me a public link to your last answer",
+        "Make me a public link to that reply",
     ] {
         assert!(asks_for_anyone(yes), "{yes}");
     }
@@ -528,6 +537,175 @@ fn nothing_is_made_for_an_invite_or_for_anyone_but_the_owner() {
     );
 }
 
+fn reply(id: &str, file: &str, text: &str) -> Event {
+    Event::Reply {
+        id: id.into(),
+        at: now_ms(),
+        file: file.into(),
+        seq: None,
+        is_final: true,
+        text: text.into(),
+        from: None,
+    }
+}
+
+#[test]
+fn an_answer_is_linked_by_its_reply_file_and_the_log_finds_its_words() {
+    let d = desk();
+    let mut found = reply("guest", "guest.1.md", "Two builds failed.");
+    if let Event::Reply { from, is_final, .. } = &mut found {
+        (*from, *is_final) = (Some("ash".into()), false);
+    }
+    let answer = reply(
+        "guest",
+        "guest.md",
+        "_Shown before review._\n\nBoth are fixed.",
+    );
+    d.t.append(&d.p.id, &[answer, found]).unwrap();
+    for (file, named) in [("a.md", "guest.md"), ("b.md", "guest.1.md")] {
+        d.ask(
+            file,
+            &format!(r#"{{"from":"AD","asked":"msg-ask","answer":"{named}"}}"#),
+        );
+    }
+    let asked: Vec<_> = (d.asks().into_iter())
+        .map(|a| (a.target.id, a.author, a.text))
+        .collect();
+    let want = [
+        ("guest#1", "AD", "Both are fixed."),
+        ("guest#0", "ash", "Two builds failed."),
+    ];
+    assert_eq!(asked, want.map(|(a, b, c)| (a.into(), b.into(), c.into())));
+    let left = d.beside("a.md.link").unwrap();
+    assert!(
+        left.contains(
+            "the answer guest.md to msg-guest, AD's answer alone and not the message it answers,"
+        ),
+        "{left}"
+    );
+    let log = d.audited();
+    assert_eq!(
+        log[0].action,
+        "AD made a secret link to the answer guest.md to msg-guest that only signed-in project members can open, asked for in msg-ask"
+    );
+    for (entry, said) in [
+        (&log[0], "_Shown before review._\n\nBoth are fixed."),
+        (&log[1], "Two builds failed."),
+    ] {
+        assert_eq!(entry.link.as_deref(), Some("message:guest"));
+        let words = crate::audit::words(d.rig.bridge.store().dir(), &d.t, &d.p.id, &entry.id);
+        assert!(
+            matches!(words, Ok(crate::audit::Words::Text { ref words, .. }) if words == said),
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_only_the_owner_may_share_gets_no_link() {
+    let d = desk();
+    let dir = d.rig.bridge.store().dir();
+    let people = Some(vec!["g2".to_string()]);
+    let (channel, _) = crate::channels::add(dir, &d.p.id, "Pay", None, people, "Pat").unwrap();
+    crate::channels::place(dir, &d.p.id, "secretly", &channel.id).unwrap();
+    let gone = |id: &str| Event::Cancelled {
+        id: id.into(),
+        at: now_ms(),
+        deleted: true,
+    };
+    let edit = "_Reviewer edit: shorter_\n\nDone.\n\n<!-- yoke:reviews wide.md -->";
+    d.t.append(
+        &d.p.id,
+        &[
+            sent("secretly", now_ms(), "Raises", pat()),
+            reply("secretly", "secretly.md", "Ten percent."),
+            reply("private", "private.md", "Your phone says hi."),
+            reply("ask", "ask.md", "The key is out."),
+            reply("ask", "ask.2.md", "The key is gone."),
+            gone("ask/ask.md"),
+            sent("dead", now_ms(), "Never mind", pat()),
+            reply("dead", "dead.md", "Not minding."),
+            gone("dead"),
+            reply(
+                "wide",
+                "wide.md",
+                "_Shown before review._\n\nDone, at length.",
+            ),
+            reply("wide", "review.md", edit),
+            reply("bare", "same.md", "One"),
+            reply("narrow", "same.md", "Two"),
+            reply("quote", "quote.md", "<!-- yoke:room-conversation -->"),
+            reply("setup", "setup.md", "Noted."),
+        ],
+    )
+    .unwrap();
+    for (n, (named, why)) in [
+        ("secretly.md", "that answer is in a private channel"),
+        ("private.md", "only the owner sees that answer"),
+        ("ask.md", "that answer was deleted"),
+        ("dead.md", "the message it answers was deleted"),
+        ("wide.md", "a reviewer edited"),
+        ("review.md", "a reviewer edited"),
+        ("same.md", "more than one message"),
+        ("quote.md", "no words of that answer"),
+        ("setup.md", "there is no answer"),
+        ("nope.md", "there is no answer"),
+        ("msg-ask", "there is no answer"),
+        ("", "there is no answer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = format!("r{n}.md");
+        d.ask(
+            &file,
+            &format!(r#"{{"from":"AD","asked":"msg-ask","answer":"{named}"}}"#),
+        );
+        let said = d.beside(&format!("{file}.why")).unwrap_or_default();
+        assert!(said.contains(why), "{named}: {said}");
+        assert!(d.beside(&format!("{file}.link")).is_none(), "{named}");
+    }
+    d.ask(
+        "two.md",
+        r#"{"from":"AD","asked":"msg-ask","answer":"ask.2.md","message":"msg-news"}"#,
+    );
+    assert!(d
+        .beside("two.md.why")
+        .unwrap()
+        .contains("can't read this request"));
+    assert!(d.asks().is_empty() && d.audited().is_empty());
+}
+
+#[test]
+fn an_answers_place_is_the_one_the_chat_draws() {
+    #[derive(Deserialize)]
+    struct Shared {
+        events: Vec<Event>,
+        places: std::collections::BTreeMap<String, String>,
+        deleted: Vec<String>,
+    }
+    let shared: Shared =
+        serde_json::from_str(include_str!("../../../../test-fixtures/answer-places.json")).unwrap();
+    assert_eq!(shared.places.len(), 5);
+    for (file, key) in &shared.places {
+        let id = key.split('#').next().unwrap();
+        let (n, _) = place(&shared.events, id, file).unwrap();
+        assert_eq!(&format!("{id}#{n}"), key, "{file}");
+    }
+    for file in &shared.deleted {
+        assert_eq!(place(&shared.events, "a", file), None, "{file}");
+    }
+    // Which of them stand where another answer did.
+    let moved = |id: &str, file: &str| place(&shared.events, id, file).unwrap().1;
+    assert!(!moved("a", "a.1.md"));
+    assert!(
+        moved("a", "a.3.md"),
+        "the final answer was second before it"
+    );
+    assert!(moved("b", "b.1.md"), "the final answer was first before it");
+    assert!(!moved("b", "b.md"));
+}
+
 #[test]
 fn a_message_in_a_private_channel_stays_the_owners_to_share() {
     let d = desk();
@@ -542,6 +720,24 @@ fn a_message_in_a_private_channel_stays_the_owners_to_share() {
         r#"{"from":"AD","asked":"msg-ask","message":"msg-secretly"}"#,
     );
     assert!(d.beside("c.md.why").unwrap().contains("private channel"));
+    assert!(d.asks().is_empty());
+    // Yoke's note about it, written once the channel is open, is no more the agent's to share.
+    crate::channels::set_people(dir, &d.p.id, &channel.id, None, "Pat").unwrap();
+    let note = Event::Posted {
+        id: "unsure".into(),
+        at: now_ms(),
+        file: unconfirmed_file("secretly"),
+        text: unconfirmed_note("Concierge"),
+        by_concierge: false,
+        answers: None,
+    };
+    d.t.append(&d.p.id, &[note]).unwrap();
+    d.ask(
+        "n.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-unsure"}"#,
+    );
+    let why = d.beside("n.md.why").unwrap_or_default();
+    assert!(why.contains("private channel"), "{why}");
     assert!(d.asks().is_empty());
 }
 
@@ -566,6 +762,30 @@ fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
         "No link was made: the relay is down.\n"
     );
     assert!(d.beside("s.md.link").is_none() && d.audited().is_empty());
+}
+
+#[test]
+fn a_request_refused_as_stop_comes_waits_and_its_reason_is_left_after_resume() {
+    let d = desk();
+    let body = r#"{"from":"AD","asked":"msg-ask","task":"task-9"}"#;
+    fs::create_dir_all(d.dir()).unwrap();
+    fs::write(d.dir().join("r.md"), format!("{MARKER}\n{body}")).unwrap();
+    let read = || {
+        let deliver = || !d.links.stopped.load(SeqCst);
+        (d.t.outbox_while(&d.rig.bridge, &d.p.id, &deliver)).unwrap();
+    };
+    d.links.stop_at_find.store(true, SeqCst);
+    read();
+    assert!(d.links.stopped.load(SeqCst));
+    assert!(d.dir().join("claimed/r.md").exists() && d.beside("r.md").is_none());
+    assert!(!d.dir().join("claimed/r.md.why").exists());
+    d.links.stopped.store(false, SeqCst);
+    read();
+    assert_eq!(
+        d.beside("r.md.why").unwrap(),
+        "No link was made: there is no \"task-9\" in this project.\n"
+    );
+    assert!(d.beside("r.md").is_some() && !d.dir().join("claimed/r.md").exists());
 }
 
 #[test]

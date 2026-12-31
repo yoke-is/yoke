@@ -9,23 +9,26 @@ import { leaveInboxFor } from "./inboxArrival";
 import { macOverChat } from "./macOverChat";
 import { rereadMergeAsks } from "./mergeApprovals";
 
-/** `over`: the project on screen when it was opened, which another Mac's task stays over. A task
+/** `panel`: the side panel it was opened from, if any; the chat can show the same message.
+ *  `over`: the project on screen when it was opened, which another Mac's task stays over. A task
  *  opened from the Inbox has the view "inbox": it shows there alone, whatever project it is in. */
-interface Request { project: string; view: typeof state.view | "inbox"; id: string; back: HTMLElement | null; msg: string | undefined; over: string | null }
+interface Request { project: string; view: typeof state.view | "inbox"; id: string; back: HTMLElement | null; msg: string | undefined; panel: string | undefined; over: string | null }
+const msgOf = (el: HTMLElement | null) => el?.closest<HTMLElement>("[data-msg]")?.dataset.msg;
+const panelOf = (el: HTMLElement | null) => el?.closest<HTMLElement>("[data-panel]")?.dataset.panel;
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
 let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
-  requested = { project, view: state.view, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg, over: state.selected };
+  requested = { project, view: state.view, id, back, msg: msgOf(back), panel: panelOf(back), over: state.selected };
   putTaskOverSettings(true);
   render();
 }
 
 /** Open a task of any project over the Inbox, which stays the page. */
 export function openInboxTask(project: string, id: string, back: HTMLElement | null) {
-  requested = { project, view: "inbox", id, back, msg: undefined, over: null };
+  requested = { project, view: "inbox", id, back, msg: undefined, panel: undefined, over: null };
   render();
 }
 
@@ -89,7 +92,8 @@ function close() {
   render();
   // A redraw of the view can replace the pill while its details are open.
   const pills = old ? [...document.querySelectorAll<HTMLElement>(".bead-pill[data-bead-id]")].filter(el => el.dataset.beadId === old.id && !el.closest(".task-panel, [inert]")) : [];
-  const same = pills.find(el => el.closest<HTMLElement>("[data-msg]")?.dataset.msg === old?.msg) ?? pills[0];
+  const copies = pills.filter(el => msgOf(el) === old?.msg);
+  const same = copies.find(el => panelOf(el) === old?.panel) ?? copies[0] ?? pills[0];
   const row = old?.view === "inbox" ? document.querySelector<HTMLElement>(`[data-inbox-task="${CSS.escape(`${old.project}/${old.id}`)}"]`) : null;
   const back = old?.back?.isConnected ? old.back : row ?? same?.querySelector<HTMLElement>('button');
   back?.focus({preventScroll:true});
