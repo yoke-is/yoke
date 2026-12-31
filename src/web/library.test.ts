@@ -161,3 +161,21 @@ it('says the owner\'s Yoke needs an update when it can\'t read an ask for pictur
   g.answer((await g.nextAsk()).req, { op: 'refused', error: 'not a Library ask: unknown variant `pictures`' })[0]();
   await read;
 });
+
+it('tells the host the project is in front, saying nothing else, and reads who checked in', async () => {
+  g = await guest('owner');
+  online();
+  const told = g.bridge.invoke('check_in', { id: room });
+  const first = await g.nextAsk();
+  expect(first.ask).toEqual({ op: 'check_in' });
+  g.answer(first.req, { op: 'checked_in' })[0]();
+  await expect(told).resolves.toBeNull();
+  const read = g.bridge.invoke('check_ins', { id: room });
+  const second = await g.nextAsk(2);
+  expect(second.ask).toEqual({ op: 'check_ins' });
+  g.answer(second.req, { op: 'check_ins', ages: { host: null, people: { ana: 12 } } })[0]();
+  await expect(read).resolves.toEqual({ host: null, people: { ana: 12 } });
+  const other = expect(g.bridge.invoke('check_ins', { id: room })).rejects.toThrow("The owner's Yoke answered with something else; try again.");
+  g.answer((await g.nextAsk(3)).req, { op: 'checked_in' })[0]();
+  await other;
+});

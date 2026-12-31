@@ -473,16 +473,23 @@ function askForAgentForm(p: Project): HTMLElement {
   const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
     const hires = joinedIn(p.id)?.hires ?? [];
-    held.replaceChildren(...hires.map((x) => h(
-      "li",
-      {},
-      callOwner(heldHireText(x), p.id),
-      ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
+    held.replaceChildren(...hires.map((x) => {
+      const gone = () => {
         const room = joinedIn(p.id);
         if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
-      }), "link held-agent-dismiss")]),
-    )));
+      };
+      const waits = x.state === "waiting" || x.state === "room";
+      return h(
+        "li",
+        {},
+        callOwner(heldHireText(x), p.id),
+        " ",
+        waits
+          ? button("Cancel", () => void call("chat_cancel", { id: p.id, message: x.id }).then(gone, (err) => say(message(err))), "link held-agent-cancel")
+          : button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(gone), "link held-agent-dismiss"),
+      );
+    }));
   };
   drawHeld();
   // Stops once the dialog that was on screen has closed.
