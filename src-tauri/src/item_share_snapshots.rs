@@ -20,13 +20,30 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
     let media = MEDIA.get_or_init(|| {
-        Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
-            .unwrap()
+        // The address up to its closing bracket, past spaces, escaped characters, a quoted title
+        // and bracket pairs in it; one that never closes goes to the end of its line.
+        let rest = r#"[^()"\\\r\n]*(?:(?:\\[^\r\n]|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\([^()\\\r\n]*(?:\\[^\r\n][^()\\\r\n]*)*\))[^()"\\\r\n]*)*\)"#;
+        let is = "(?:yoke-image:|data:)";
+        let address = format!(r"\(\s*(?:<\s*{is}[^<>\\\r\n]*(?:\\[^\r\n][^<>\\\r\n]*)*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
+        Regex::new(&format!(
+            r"(?i)(?P<alt>!\[[^\]\r\n]*)?\]{address}|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+"
+        ))
+        .unwrap()
     });
     let text = without_markers(text);
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
-    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
-    media.replace_all(&text, "[Image omitted]").trim().into()
+    let text = crate::chat::page_references(&text);
+    media
+        .replace_all(&text, |c: &regex::Captures| {
+            // Alt text with a line break or a bracket in it stays; only the address goes.
+            if c.name("alt").is_none() && c[0].starts_with(']') {
+                "] [Image omitted]"
+            } else {
+                "[Image omitted]"
+            }
+        })
+        .trim()
+        .into()
 }
 
 /// `text` as it was written, but for Yoke's own markers.
@@ -639,6 +656,7 @@ mod tests {
             serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
                 "to": peer("you"), "text": "It waits.", "reply_to": about})
         };
+        let post = |id: &str, file: &str| serde_json::json!({"type": "posted", "id": id, "at": 4, "file": file, "text": "Posted."});
         let from = crate::chat::FromImessage {
             chat: "c1".into(),
             message: "m1".into(),
@@ -651,9 +669,13 @@ mod tests {
             sent("quoting", &quoting),
             reply("quoting"),
             note("about-own", "own"),
+            post("unsure-own", "send-unconfirmed-own.md"),
+            post("unsure-quoting", "send-unconfirmed-quoting.md"),
             sent("plain", "Ship it"),
             reply("plain"),
             note("about-plain", "plain"),
+            post("unsure-plain", "send-unconfirmed-plain.md"),
+            post("update", "own.md"),
         ]
         .map(|e| format!("{e}\n"));
         let file = dir.join("threads").join(format!("{}.jsonl", p.id));
@@ -681,12 +703,22 @@ mod tests {
             "quoting",
             "quoting#0",
             "about-own",
+            "unsure-own",
+            "unsure-quoting",
             "thread-own",
             "thread-quoting",
+            "thread-unsure-own",
         ] {
             assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
         }
-        for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
+        for id in [
+            "plain",
+            "plain#0",
+            "about-plain",
+            "unsure-plain",
+            "update",
+            "thread-plain",
+        ] {
             assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
         }
         // A thread that can't be read may hold a private one.
@@ -991,6 +1023,70 @@ mod tests {
         // Someone else's write, which may have added a task of a new prefix.
         std::fs::write(&manifest, "root-2").unwrap();
         assert_eq!(preview(), (true, "See task-•••.".into()));
+    }
+
+    #[test]
+    fn an_inline_pictures_address_goes_however_it_is_written() {
+        for (text, want) in [
+            (
+                "a ![two\nlines](data:text/plain,SECRET) b",
+                "a ![two\nlines] [Image omitted] b",
+            ),
+            (
+                "a ![x [y]](yoke-image:SECRET) b",
+                "a ![x [y]] [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,one SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,y \"SECRET (1) :)\") b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](<data:text/plain,one SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](< DATA:text/plain,SECRET> 'SECRET') b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:image/svg+xml,<svg a=\"b\" c=\"rotate(4)\">SECRET</svg>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,f(1) SECRET) b (c)",
+                "a [Image omitted] b (c)",
+            ),
+            (
+                r"a ![x](data:text/plain,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](data:image/png,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r#"a ![x](data:text/plain,y "S\")SECRET" (\)SECRET)) b"#,
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](<data:text/plain,y\>\)SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,((1)) SECRET\nb",
+                "a [Image omitted]\nb",
+            ),
+            (
+                "a [x](https://example.com/data:1) b",
+                "a [x](https://example.com/data:1) b",
+            ),
+        ] {
+            assert_eq!(shared_text(text), want, "{text}");
+        }
     }
 
     #[test]

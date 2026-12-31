@@ -381,6 +381,39 @@ describe("who Send DM can write to", () => {
     expect(offered(draw())[0]).toEqual(["Yoke team", ["Ada Park"]]);
   });
 
+  it.each([DRODIO, ADA])("removes only the former member when $name leaves while To is open", async (former) => {
+    answers.support_dm_list = { ok: true, member: former.handle, conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    const panel = draw();
+    const list = panel.querySelector("select");
+    const picked = chosen(panel);
+    const box = panel.querySelector("textarea")!;
+    box.value = "Keep these words";
+    expect(offered(panel)[0]).toEqual(["Yoke team", [former === DRODIO ? ADA.name : DRODIO.name]]);
+
+    answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
+    await s.refreshSupport();
+    expect(s.supportMember()).toBeNull();
+    expect(draw()).toBe(panel);
+    expect(panel.querySelector("select")).toBe(list);
+    expect(chosen(panel)).toBe(picked);
+    expect(offered(panel)).toEqual([
+      ["Yoke team", [former === DRODIO ? ADA.name : DRODIO.name]],
+      ["People in your projects", ["Sam Ortiz · Demo"]],
+      ["Only on this Mac", ["Yourself"]],
+    ]);
+    expect(box.value).toBe("Keep these words");
+  });
+
+  it("keeps the available team after a read for someone who was never a member", async () => {
+    answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    await s.refreshSupport();
+    expect(offered(draw())[0]).toEqual(["Yoke team", [DRODIO.name, ADA.name]]);
+  });
+
   it("a send to a person that fails after another was picked is back in their box with why", async () => {
     const { s, draw, pick } = await load();
     await s.writeToFounder(HEY);
@@ -412,7 +445,7 @@ describe("who Send DM can write to", () => {
 
   it("picking someone while the team is looked up keeps them, and the team is listed once found", async () => {
     let found!: (v: unknown) => void;
-    app.call.mockImplementationOnce(() => new Promise((r) => { found = r; }));
+    answers.support_dm_team = new Promise((r) => { found = r; });
     const { s, draw, pick } = await load();
     const finding = s.writeToFounder(HEY);
     draw();
@@ -446,6 +479,21 @@ describe("who Send DM can write to", () => {
     expect(people()).toBeUndefined();
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_host", unread: 0, last: { id: "1", from: "user_host", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Mo · Theirs"]);
+  });
+
+  it("someone in a group with them is offered and named by the name the host has now, never by an id", async () => {
+    app.state.projects = [{ id: "g", name: "Theirs" }];
+    app.state.selected = "g";
+    role.guest = ["g"];
+    const names = { user_me: "Me", user_kim: "Quiet Kim", user_lee: "Lee Park", user_x: "user_x", user_y: "Someone with no name", user_ana: "Someone with no name" };
+    app.state.joined = [{ room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false, channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names } }];
+    // Lee wrote before taking a new name, and Ana while having one.
+    chat.turns = [{ author: { role: "guest", id: "user_lee", name: "Lee" } }, { author: { role: "guest", id: "user_ana", name: "Ana" } }, { author: { role: "guest", id: "user_y", name: "Someone with no name" } }];
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Ana · Theirs", "Lee Park · Theirs", "Mo · Theirs", "Quiet Kim · Theirs"]);
+    await pick("Quiet Kim · Theirs");
+    expect(draw().querySelector("h3")!.textContent).toBe("Quiet Kim");
   });
 
   it("someone in several shared projects is offered each one's people by their own place in it", async () => {

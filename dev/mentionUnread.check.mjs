@@ -85,7 +85,7 @@ try {
   await guest.evaluate(async () => {
     const { state } = await import('/src/app.ts');
     const room = state.joined[0].room;
-    const hello = { type: 'sent', id: 'hello-1', at: Date.now(), text: '@Sam hello', to: room, label: 'Shared project', author: { name: 'DROdio', role: 'host' } };
+    const hello = { type: 'sent', id: 'hello-1', at: Date.now(), text: '@Sam hello', to: room, label: 'Shared project', author: { name: 'Marlow', role: 'host' } };
     // In the mock's saved thread, so it is still there when the window reads the thread again.
     const key = `yoke-mock-thread-${room}`;
     localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key) ?? '[]'), hello]));

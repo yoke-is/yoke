@@ -1,10 +1,43 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import { onUsed } from "../called";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: {} }));
 vi.mock("../app", () => app);
 vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 import type { Project } from "../logic";
 import { domainShare } from "./domainShare";
+
+it("counts a project's first domain as sharing it, and not one that was refused", async () => {
+  const count = vi.fn();
+  onUsed(count);
+  const p = { id: "p-first-domain", name: "Site" } as Project;
+  let refuse = true;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd !== "room_domain_add") return { domains: [], not_set_up: false };
+    if (refuse) throw { message: "Not now." };
+    return { domain: "ibm.com", role: "viewer", joined: 0 };
+  });
+  const drawn = () => {
+    const at = document.createElement("div");
+    at.append(...(domainShare(p) ?? []).filter((x) => x !== null));
+    return at;
+  };
+  const add = () => {
+    const at = drawn();
+    at.querySelector<HTMLInputElement>(".domain-input")!.value = "ibm.com";
+    at.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  };
+  await vi.waitFor(() => expect(drawn().querySelector(".domain-form")).not.toBeNull());
+  add();
+  await vi.waitFor(() => expect(drawn().textContent).toContain("Not now."));
+  expect(count).not.toHaveBeenCalled();
+  refuse = false;
+  add();
+  await vi.waitFor(() => expect(drawn().textContent).toContain("Shared with ibm.com"));
+  expect(count.mock.calls).toEqual([["project_shared"]]);
+  onUsed(null);
+  app.call.mockReset();
+});
 
 it("offers the form again once the server's operator has set domains up, without a restart", async () => {
   const p = { id: "p1", name: "Site" } as Project;
