@@ -15,7 +15,8 @@
 # of builds since replaced (scripts/cargo-prune.py).
 #
 # `test` runs without the person's global git config, so the repos the tests make don't run their hooks;
-# set GIT_CONFIG_GLOBAL to give it one. `fmt` compiles nothing, so it runs at once, with no slot.
+# set GIT_CONFIG_GLOBAL to give it one. Its temp folder (TMPDIR) is its own, and is removed when the
+# run ends or is stopped. `fmt` compiles nothing, so it runs at once, with no slot.
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
@@ -146,7 +147,20 @@ if [ "${1:-}" = --holding-slot ]; then
   sub="${1:-}"; case "$sub" in +*) sub="${2:-}" ;; esac
   # The tests make throwaway git repos, and a global core.hooksPath would run this person's own
   # commit hooks in each one. A repo's own settings still apply.
-  case "$sub" in test|t) export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}" ;; esac
+  case "$sub" in test|t)
+    export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}"
+    # A test's node, a background pass or bd's usage sender can write once more after the test removed
+    # its folder, which brings the folder back. So the whole run gets one, removed when it ends.
+    export BD_DISABLE_METRICS=1
+    temp="${TMPDIR:-/tmp}"
+    if temp=$(mktemp -d "${temp%/}/yt.XXXXXX"); then # short: a socket's path fits 103 bytes
+      finish() { chmod -R u+rwX "$temp" 2>/dev/null; rm -rf "$temp"; }
+      trap finish EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      export TMPDIR="$temp"
+    fi ;;
+  esac
   "$cargo" "$@"
   status=$?
   [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"

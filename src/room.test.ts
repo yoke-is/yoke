@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
@@ -392,6 +392,10 @@ it("a Viewer's card says only the role: a Viewer has no messages to wait", async
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
   expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them, then for your Approve."]);
+  // With no agents, nothing waits for Approve.
+  app.state.status.set(p.id, { kitchen_id: "", agents: [] });
+  const bare = waitingCards({ ...p, folder: "/s", kitchen: { host: "local", name: "no-swarm:s" } });
+  expect(bare[1].querySelector("p")?.textContent).toBe("As Collaborator. Their messages wait until you admit them.");
 });
 
 it("a guest sees no one else's request to join", async () => {

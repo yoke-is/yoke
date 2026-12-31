@@ -3,6 +3,8 @@ import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { meetingsIn } from "../meetingLogic";
+import { meetingCard, meetingsVersion } from "./meetingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { AGENT_LINE } from "../epicDiscussionLogic";
@@ -28,13 +30,13 @@ import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { openNewChat } from "./newChat";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
+import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -44,7 +46,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -78,12 +80,15 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
+import { beingWritten, handoffOf } from "../frontLine";
+import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { replyInThread, rootInThread } from "../threadLogic";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
@@ -92,7 +97,7 @@ import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { chatNotice, unreachableBanner, unreachableProblem } from "./status";
 import { chatRestart } from "./kitchenRestart";
 import { firstChatGuide } from "./firstChatGuide";
 import { teamLine } from "./team";
@@ -115,7 +120,7 @@ import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
-import { ArrowDown, Trash2 } from "lucide";
+import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
@@ -304,26 +309,41 @@ channelsFrom({
       const group = groups.find((g) => g.some((t) => t.id === id));
       if (!group) return false;
       const root = threads.top(id);
-      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      const asked = group.find((t) => t.id === id)!;
+      const inThread = root !== group[0].id || (answer !== null && replyInThread(asked, asked.replies.find((r) => r.key === answer)));
       return inThread && open !== root;
     };
   },
 });
 showMessagesWith((project, key) => showInChat(project, key));
 
+/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
+ *  message, but the chat shows the person. */
+const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
+
+/** `wholeNames(p)`, read once, when first needed: a long message asks for them at every run of its text. */
+function wholeNamesOnce(p: Project): () => PersonMention[] {
+  let names: PersonMention[] | undefined;
+  return () => (names ??= wholeNames(p));
+}
+
+/** The people an @name in `p` can show, `known` being all it can name. A first name an agent has is the agent's. */
+const shownPeople = (whole: readonly PersonMention[], known: readonly Mentionable[]) => [...whole, ...known.filter(isPersonMention)];
+
 /** A mention of one of the project's people: their face and the name they were mentioned by, set
  *  as an agent's pill is. The @ stays in the pill's text, so a copy of the message keeps it, but
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null, m.person.ring);
+  const face = memberAvatar(initials(m.label), m.label, m.person.self ? ownPhoto() : photoAt(m.person.photo), null, m.person.ring);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: look, title: spelled(m.label) }, face, words);
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
-  pill.setAttribute("title", spelled(m.label));
+  // Not a `title`: its tooltip would show beside their card (personCard.ts).
+  pill.setAttribute("aria-description", spelled(m.label));
   return pill;
 }
 
@@ -489,7 +509,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? replyInThread(t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
@@ -542,10 +562,10 @@ export function chatView(p: Project): HTMLElement {
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
-  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
+  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -661,7 +681,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, chatNotice(), composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -676,7 +696,26 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p));
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+}
+
+/** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */
+function pinnedMessages(p: Project): PinnedMessage[] {
+  const ids = pinnedThreads(p.id);
+  if (!ids.length) return [];
+  const turns = chatTurns(p);
+  const view = channelsOf(p.id);
+  const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
+  // Each channel's threads once, however many of them are pinned.
+  const threads = new Map<string, ReturnType<typeof channelThreads>>();
+  return ids.flatMap((id) => {
+    const root = turns.find((t) => t.id === id);
+    if (!root) return [];
+    const channel = channelOf(root, view);
+    const there = threads.get(channel) ?? channelThreads(p, turns.filter((t) => channelOf(t, view) === channel));
+    threads.set(channel, there);
+    return [{ id, channel, about: threadTitle(p, id, there).name, show: topKey([root], id), hostOnly: hostOnly.has(id) }];
+  });
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
@@ -783,7 +822,7 @@ export function threadsView(p: Project): HTMLElement {
   ]));
   mount(box, [channelsNav(p, answerIds, asks), el]);
   const problem = unreachableProblem(p);
-  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, chatNotice(), terminalDrawer(p)]);
   // Only the thread open beside the list can be read here.
   const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
   watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
@@ -809,14 +848,15 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
   const words = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
   const open = openThread(p.id)?.root === root.id;
+  const count = h("span", { class: "threads-count" },
+    h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
+    repliesLabel(sum.count),
+    unread ? h("span", { class: "threads-new" }, "New") : null);
   const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
-    h("span", { class: "threads-about" }, threadTitle(p, root.id, t.turns).name),
+    h("span", { class: "threads-about" }, threadTitle(p, root.id, channelThreads(p, t.turns)).name),
     h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererOf(p, ask.turn) : who}: `), words(ask?.text ?? sum.newest!.text)),
-    h("span", { class: "threads-foot" },
-      h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
-      repliesLabel(sum.count),
-      unread ? h("span", { class: "threads-new" }, "New") : null,
+    h("span", { class: "threads-foot" }, count,
       waiting && !task ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
   ], () => {
     const held = document.activeElement === row;
@@ -825,6 +865,8 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
     if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
   }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
+  // Its channel may not be the one on screen.
+  threadPreview(count, p, root.id, () => myThreads(p).find((x) => x.root.id === root.id)?.turns ?? []);
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
@@ -897,7 +939,22 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+}
+
+/** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
+ *  `place` is unique on the page: the chat and the agent log can show the same line. */
+export function focusKept(el: HTMLElement, place: string): HTMLElement {
+  const seen = new Map<string, number>();
+  for (const c of el.querySelectorAll<HTMLElement>("button, a[href], summary")) {
+    if (c.dataset.focusKey) continue;
+    // A task's or pull request's pill says its state too, which can change while it has focus.
+    const name = c.closest<HTMLElement>("[data-bead-id]")?.dataset.beadId ?? c.querySelector(".pr-label")?.textContent ?? c.getAttribute("aria-label") ?? c.textContent ?? "";
+    const n = seen.get(name) ?? 0;
+    seen.set(name, n + 1);
+    focusKeyed(c, `line:${place}:${name}:${n}`);
+  }
+  return el;
 }
 
 /** Whether Yoke is in front with `p`'s chat on screen. */
@@ -948,26 +1005,35 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
   el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
   el.dataset.thread = root;
-  previewOn(el, {
-    key: `thread:${p.id}|${root}`,
-    version: () => chat.threads.get(p.id),
-    read: () => threadPreviewRows(p, root),
-    words: (text) => unwrapPills(beadRuns(p, text)),
-    open: () => el.click(),
-    shown: () => openThread(p.id)?.root === root,
-  });
+  threadPreview(el, p, root);
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
   bars.set(`${p.id}|${root}`, el);
   return el;
 }
 
+/** Give `line` the preview of the thread under `root`, which is among `turns`: the channel's on screen unless given. */
+function threadPreview(line: HTMLElement, p: Project, root: string, turns?: () => Turn[]) {
+  previewOn(line, {
+    key: `thread:${p.id}|${root}`,
+    version: () => chat.threads.get(p.id),
+    read: () => threadPreviewRows(p, root, turns?.()),
+    words: (text) => unwrapPills(beadRuns(p, text)),
+    open: () => line.click(),
+    shown: () => openThread(p.id)?.root === root,
+  });
+}
+
 /** The replies in the thread under `root` as its preview shows them: who, when and the plain words. The
  *  latest progress on an answer is among them until the answer comes. */
-function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
-  const { groups, threads } = channelThreads(p);
+function threadPreviewRows(p: Project, root: string, turns?: Turn[]): { rows: PreviewRow[]; count: number } {
+  const { groups, threads } = channelThreads(p, turns);
   const top = groups.find(([t]) => t.id === root);
   if (!top) return { rows: [], count: 0 };
+  return previewRows(p, root, rootInThread(top), threads);
+}
+
+function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads): { rows: PreviewRow[]; count: number } {
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
@@ -1072,8 +1138,7 @@ export function answererOf(p: Project, t: Turn): string {
 /** What the thread under `root` is called: the host's name for it, else its answers', else its first
  *  words. `may`: whether this person can rename it. The host's own iMessages stay unnamed by hand,
  *  since a name goes to everyone in the channel. */
-export function threadTitle(p: Project, root: string, turns?: Turn[]): { name: string; named: boolean; may: boolean } {
-  const { groups, threads } = channelThreads(p, turns);
+export function threadTitle(p: Project, root: string, { groups, threads } = channelThreads(p)): { name: string; named: boolean; may: boolean } {
   const first = groups.find(([t]) => t.id === root)?.[0];
   const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root);
   const words = first?.posted ? first.replies[0]?.text ?? "" : sentWithFiles(first?.text ?? "");
@@ -1143,6 +1208,12 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
   const drawn = kept.get(place);
   const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
+  const make = (t: Turn, group: TurnGroup, after: Replay[]) => {
+    const fresh = turn(p, t, known, after, group);
+    // The channel can show this message too: the buttons of its page cards and pasted texts are told apart by place.
+    if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(":is(.page-preview, .paste-sent) [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+    return fresh;
+  };
   return {
     draw(t, group) {
       const keeps = keepTurns.on && settled(t);
@@ -1152,13 +1223,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       if (k?.made.keeps && same(k.t, t) && same(k.sends, sends) && stillTrue(k.made) && (drawn!.events === events || eventCame(k.made))) {
         repaintAgentPills(p, k.nodes, roster, projectRoster);
         repaintPersonPills(p, k.nodes);
-        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...turn(p, t, known, [], group).childNodes]);
+        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...make(t, group, []).childNodes]);
       } else {
         const after: Replay[] = [];
         keepTurns.made++;
-        const { value: fresh, made } = noting(keeps, () => turn(p, t, known, after, group));
-        // The channel can show this message too: its page cards' buttons are told apart by place.
-        if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+        const { value: fresh, made } = noting(keeps, () => make(t, group, after));
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
         // Drawn the same as last time, but for its clocks: the nodes on the page stay, so the message
@@ -1230,6 +1299,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
+    wholeNames(p).map((m) => m.label),
     // Which of them name the reader, whose messages are set apart.
     ownHandles(p),
     // Every project's: a message can name another's agent, or have gone to its Concierge.
@@ -1244,6 +1314,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
+    meetingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
@@ -1307,7 +1378,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]): Node => {
     // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
-    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name]) : [];
+    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name], () => []) : [];
     if (live instanceof Node && !rest.length) return live;
     return h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   };
@@ -1806,24 +1877,30 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   // Mark whole source mentions before Markdown splits adjacent text into separate runs.
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
-  const handles: string[] = [];
-  const marked = splitMentions(body, roster).map((run) => {
-    if (!run.mention) return run.text;
-    return `${marker}${handles.push(run.text) - 1}${marker}`;
+  const handles: { text: string; person?: PersonMention }[] = [];
+  const mark = (text: string, person?: PersonMention) => `${marker}${handles.push({ text, person }) - 1}${marker}`;
+  const people = wholeNamesOnce(p);
+  // A person's whole name first, or its first word would name an agent. Markdown's _ can touch either end of it.
+  const source = body.includes("@") ? mentionSource(body).replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, " ") : "";
+  let at = 0;
+  const marked = (source ? spacedNameRuns(source, people()) : [body]).map((run) => {
+    const text = body.slice(at, (at += (typeof run === "string" ? run : run.text).length));
+    if (typeof run !== "string") return mark(text, run.mention);
+    return splitMentions(text, roster).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
   }).join("");
   const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
-  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)].text);
   const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
     if (!part) return [];
     if (i % 2) {
-      const written = handles[Number(part)];
-      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const { text: written, person: named } = handles[Number(part)];
+      const person = named ?? shownPeople(people(), roster).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
       const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
       if (person) return [personMentionPill(p, person, written)];
       // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
       return [group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written)];
     }
-    return agentRuns(p, unwrapPills(beadRuns(p, part)));
+    return agentRuns(p, unwrapPills(beadRuns(p, part)), people);
   }));
   return markdown(parseMarkdown(marked, owner), paint, undefined, scope, tools, p.id, literal);
 }
@@ -1893,7 +1970,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
         // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
-        ...(t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        noAgent: !t.label,
+        ...(t.toPeople && t.label && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
           cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
           allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
           run: () => void cancelMessage(p, t),
@@ -1918,6 +1996,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         ) : null,
         isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
       ),
+      mine && group.some((x) => isReceived(x, Date.now(), !!onServer(p.id))) ? receivedLine(p) : null,
       reactionRow(p, t.id),
     );
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), colour }));
@@ -1960,7 +2039,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           : agentFace(kindOf(agent?.backend)),
         h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
-        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
+        h("span", { class: "who-at" }, `${where}${r.isFinal || r.front ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -1973,6 +2052,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
+      ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
@@ -1991,9 +2071,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // Notes give a message no thread to open, so how an agent outside the project's own stands (waiting
     // for its person, or why it didn't answer) stays under the message until something follows it.
     const stands = !!t.bot && piece.kind === "reply" && piece.at === t.replies.length - 1 && !!t.replies[piece.at].note;
-    if (answersInThread(t) && !stands) for (const node of nodes) inThread.add(node);
+    const front = piece.kind === "reply" && !!t.replies[piece.at].front;
+    if (answersInThread(t) && !stands && !front) for (const node of nodes) inThread.add(node);
+    // An ordinary message there, not an update on the work.
+    if (front) for (const node of nodes) if (node instanceof Element) node.classList.remove("progress");
     f.append(...nodes);
   }
+  const partial = beingWritten(t);
+  if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined)));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
@@ -2047,7 +2132,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
-  if (server) {
+  const saved = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const standing = saved && followed(t, saved);
+  // The agent it was written to was interrupted, and is the one it still waits on.
+  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || waitsOn(standing) === t.cook);
+  const handoff = interrupted ? undefined : standing;
+  if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped, wait === "slow"));
+  else if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(read(() => onServer(p.id)?.requests[t.id]), name, t.answered) : null;
     if (line) f.append(h("div", { class: "working note" }, line));
@@ -2055,7 +2146,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
   else if (t.sending && !t.answered && !t.toPeople) f.append(...again, working(p, t, target, mine, name, grouped));
-  else if (t.notSent && !t.answered && !t.toPeople) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null));
+  else if (t.notSent && !t.answered && !t.toPeople) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null, mine && roleIn(p.id) === "host" ? cancelLink(p, t, name, grouped) : null));
   else if (t.handedOff && (wait === "working" || wait === "slow")) {
     if (mine && roleIn(p.id) === "host") {
       const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));
@@ -2063,7 +2154,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (interrupted) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
   else if (wait === "working" || (wait === "slow" && none)) {
@@ -2116,7 +2207,7 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
   const { at, resent, retry } = t.askedAgain;
-  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  const how = resent ? `${name} may not have had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
@@ -2278,6 +2369,8 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
   const long = waitState(t, Date.now()) === "slow";
+  // The front line passed it on: who has it now isn't in the thread.
+  const passed = t.replies.some((r) => r.front);
   const prompt = chat.atPrompt.get(p.id)?.has(t.id) ? `Waiting for ${name}, who is stopped at a prompt` : null;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
@@ -2287,7 +2380,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || passed || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -2309,7 +2402,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked || unsure || long && sous.state !== "busy"
+      : !sous || doubted || picked || unsure || passed || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? isGuestIn(p.id) || long ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
@@ -2318,14 +2411,62 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
+/** Under the viewer's own message: it is saved where the project is kept, whoever has it next. */
+function receivedLine(p: Project): HTMLElement {
+  const where = onServer(p.id) ? "in the project" : isGuestIn(p.id) ? "on the owner's Mac" : "on this Mac";
+  return h("div", { class: "received", title: `Saved ${where}` }, icon(Check, 13), "Received");
+}
+
+/** The front line's reply as it is written. The thread has its own copy once it is whole. */
+function writingNow(p: Project, t: Turn, name: string, text: string, agent: AgentState | undefined): HTMLElement {
+  return h("div", { class: "msg spoken under-ask being-written", "aria-busy": "true" },
+    h("div", { class: "who" }, agentFace(kindOf(agent?.backend)), h("b", {}, name), h("span", { class: "who-at" }, time(Date.now()))),
+    h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
+}
+
+/** The one line on how a message the front line took stands, changed in place as its handoff goes on. */
+function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mine: boolean, name: string, grouped: boolean, slow: boolean): HTMLElement {
+  const roster = rosterOf(target);
+  const has = roster.find((a) => a.name === line.to);
+  const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
+  const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
+  // Kitchen can call an agent busy and say beside it that it is held.
+  const on = roster.find((a) => a.name === waitsOn(line));
+  const blocked = on?.state === "blocked" || !!on?.blocked;
+  const active = roster.find((a) => a.role === "sous")?.active;
+  // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
+  const long = slow && isLate(t, line, Date.now()) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
+  const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
+  const err = chat.pollError.get(t.id);
+  const own = mine && roleIn(p.id) === "host";
+  // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
+  const ask = (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
+  const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
+  if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
+  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
+    err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
+    t.cook && on?.name === t.cook && on.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
+}
+
+/** Cancel in words, for a message with no dots to hover: nothing sends it until the person asks. */
+function cancelLink(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement {
+  const b = withContext(button(grouped ? `Cancel for ${name}` : "Cancel", () => void cancelMessage(p, t), "link"), controlContext("Cancel this message", p));
+  (b as HTMLButtonElement).disabled = isCancelling(t.id);
+  return b;
+}
+
+/** Hovering the dots swaps them for the cancel button. */
+function waitingDots(cancel: HTMLElement | null): HTMLElement {
+  const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
+  return cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots;
+}
+
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
   const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
-  const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
   return h(
     "div",
     { class: "working" },
-    // Hovering the dots swaps them for the cancel button.
-    cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots,
+    waitingDots(cancel),
     h("span", {}, `${lead}, `, clock),
     problem ? h("span", { class: "poll-error" }, problem) : null,
     interrupt,
@@ -2358,8 +2499,9 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
 }
 
 /** Decorate only prose left over after task, memory and message references. An agent that has left
- *  is named by its own name or the one it was given, which are kept after it goes. */
-function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
+ *  is named by its own name or the one it was given, which are kept after it goes. The whole names
+ *  of `people` stay text. */
+function agentRuns(p: Project, runs: (Node | string)[], people = wholeNamesOnce(p)): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   // Only those named here, or an agent new to the project would have every message with an @ made again.
@@ -2367,18 +2509,20 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
     const written = run.toLowerCase();
     return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
   };
+  const isPerson = (name: string) => people().some((m) => [m.handle, m.label].some((n) => handleKey(n) === handleKey(name)));
+  const named = (run: string) => agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : [], isPerson);
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
+    .flatMap((run) => typeof run === "string" ? spacedNameRuns(run, people(), true).flatMap((r) => (typeof r === "string" ? named(r) : [r.text])) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
  *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
  *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
-function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[], whole = wholeNamesOnce(p)): (Node | string)[] {
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
-    const people = known().filter(isPersonMention);
-    return spacedNameRuns(run, people).flatMap((spaced) => {
+    const people = shownPeople(whole(), known());
+    return spacedNameRuns(run, whole()).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
       return splitMentions(spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;
@@ -2400,6 +2544,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools, owner?: object): HTMLElement[] {
   let mentions: Mentionable[] | undefined;
   const known = () => (mentions ??= knownMentions(p));
+  const people = wholeNamesOnce(p);
   return markdown(
     parseMarkdown(text, owner),
     withArci((t) =>
@@ -2407,7 +2552,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
       // Plain confirmation phrases only; Markdown code remains literal.
       agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => memoryNamed(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      )), known))),
+      )), known, people), people)),
     runAction(p),
     scope,
     images,
@@ -2443,8 +2588,9 @@ function startHere(p: Project): HTMLElement | null {
   return h(
     "div",
     { class: "chat-start" },
-    h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    firstChatGuide(p),
+    h("h2", {}, peopleOnly(p, state.status.get(p.id)) ? "Say something to the people here" : `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    // Its examples are requests to a Concierge.
+    peopleOnly(p, state.status.get(p.id)) ? null : firstChatGuide(p),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
       // relayUp is also false before the first check has answered, so this can't say sharing is down.
@@ -2506,7 +2652,7 @@ function facts(p: Project): HTMLElement {
       "dl",
       { class: "facts" },
       h("dt", {}, "Concierge"),
-      h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
+      h("dd", {}, peopleOnly(p, state.status.get(p.id)) ? "None yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
       ...(isGuestIn(p.id) ? [] : [

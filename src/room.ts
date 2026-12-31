@@ -10,7 +10,7 @@ import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import { onProjectReadable, projectReadable } from "./app";
-import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
+import { isRemote, refusedWhilePreparing, withoutAgents, type Project, type UiError } from "./logic";
 import { joinedLine, type Came } from "./joinNameLogic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
@@ -22,6 +22,8 @@ import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, in
 import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
+import { used } from "./called";
+import { browserStore } from "./mentionMarksLogic";
 import { threadLinked } from "./threadLogic";
 import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
@@ -113,6 +115,44 @@ export interface RoomView {
 
 /** How long the window says that a new agent was added. */
 const ADDED_SHOWN_MS = 60_000;
+/** The projects already shared, kept across launches: opening Share only makes the room, and the
+ *  first invite, link or domain shares the project. Withdrawn, those can be in no list. */
+const SHARED = "yoke.shared";
+/** Those noted since this launch, for a store that keeps nothing. */
+const notedShared = new Set<string>();
+/** Projects with an invite on its way: a read then can list it before it counts. */
+const inviting = new Set<string>();
+async function whileInviting<T>(id: string, send: () => Promise<T>): Promise<T> {
+  inviting.add(id);
+  try {
+    return await send();
+  } finally {
+    inviting.delete(id);
+  }
+}
+/** Whether it wasn't noted before. */
+function noteShared(id: string): boolean {
+  if (notedShared.has(id)) return false;
+  notedShared.add(id);
+  let ids: unknown;
+  try {
+    ids = JSON.parse(browserStore().getItem(SHARED) ?? "[]");
+  } catch {
+    // Unreadable: started again.
+  }
+  const known = Array.isArray(ids) ? ids : [];
+  if (known.includes(id)) return false;
+  try {
+    browserStore().setItem(SHARED, JSON.stringify([...known, id]));
+  } catch {
+    // Never in the way of the invite; at worst it counts once more after a relaunch.
+  }
+  return true;
+}
+/** Someone can now get into project `id`. */
+export function letIn(id: string) {
+  if (noteShared(id)) used("project_shared");
+}
 /** Each project's room; null when it has none. */
 const rooms = new Map<string, RoomView | null>();
 /** Record a project's room. When it has none (closed, or sharing stopped in Settings), what was
@@ -120,6 +160,8 @@ const rooms = new Map<string, RoomView | null>();
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
   rooms.set(id, view);
+  // Shared before this was kept. One moved here lists none of the invites made for it earlier.
+  if (view?.members.length || view?.moved) noteShared(id);
   // Each Added line goes by itself.
   for (const a of view?.added ?? []) {
     const left = a.at + ADDED_SHOWN_MS - Date.now();
@@ -329,12 +371,16 @@ const dismissed = new Map<string, JoinRequest>();
 
 /** Admit, Dismiss, or undo either, on `x`'s request to join `p`. */
 const answer = (p: Project, x: JoinRequest, act: "admit" | "dismiss" | "reopen" | "uninvite") =>
-  runSignedIn(p, async () => {
+  runSignedIn(p, () => whileInviting(p.id, async () => {
     dismissed.delete(p.id);
     await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink({ email: x.email, role: "viewer" }));
     if (act === "dismiss") dismissed.set(p.id, x);
+    if (act === "admit") {
+      used("person_invited");
+      letIn(p.id);
+    }
     return call<RoomView | null>("room_view", { id: p.id });
-  });
+  }));
 
 /** The People rows for requests to join: open ones with Admit and Dismiss, answered ones with Undo. */
 function requestRows(p: Project, r: RoomView): HTMLElement[] {
@@ -404,6 +450,7 @@ async function loadInvites(p: Project) {
       links.set(p.id, got?.links ?? []);
       history.set(p.id, got?.history ?? []);
       inviteErrors.delete(p.id);
+      if (!inviting.has(p.id) && (got?.links.length || got?.history.length)) noteShared(p.id);
     }
   } catch (e) {
     if ((linkEdits.get(p.id) ?? 0) === at) (history.delete(p.id), inviteErrors.set(p.id, (e as UiError).message));
@@ -626,6 +673,9 @@ function createLink(p: Project, bead?: string, canvas?: string) {
       } finally {
         makingLink.delete(p.id);
       }
+      // One that was there already comes with no count of who joined.
+      if (l.joined === null) noteShared(p.id);
+      else letIn(p.id);
       const had = links.get(p.id)?.find((x) => x.id === l.id);
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), had ? { ...l, joined: had.joined } : l]);
@@ -756,6 +806,7 @@ function copyUnsent(p: Project, x: Unsent) {
         say(p.id, why, x);
         throw { ...(e as UiError), offer: x };
       }
+      letIn(p.id);
       edited(p.id);
       void loadInvites(p);
       const copied = await slot.give(made.link);
@@ -822,7 +873,8 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         // The relay makes the invite before the mail goes out: read the history either way.
         let invite: string;
         try {
-          invite = await call<string>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) }).catch(orCopyLink({ email, role, bead, canvas }));
+          invite = await whileInviting(p.id, () => call<string>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) }).catch(orCopyLink({ email, role, bead, canvas })));
+          letIn(p.id);
         } finally {
           sending.delete(key);
           void loadInvites(p);
@@ -902,6 +954,21 @@ const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || a
 /** What Share draws until the room is known: its cards, with nobody in it yet. */
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
 /** The Invite people action resumes the same project after sign-in. */
+/** The projects whose Share a button opened on a role of its own choosing (`shareAs`). */
+const sharedAs = new Set<string>();
+/** Open project `id`'s Share on `role`. With none, a role an earlier button chose is forgotten, so it
+ *  is never what the next person is invited as unasked. */
+export function shareAs(id: string, role: RoomRole | null) {
+  if (role) {
+    linkRoles.set(id, role);
+    inviteRoles.set(id, role);
+    sharedAs.add(id);
+  } else if (sharedAs.delete(id)) {
+    linkRoles.delete(id);
+    inviteRoles.delete(id);
+  }
+}
+
 export async function prepareInvite(p: Project) {
   preparing.add(p.id);
   try {
@@ -1254,7 +1321,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null, ringFor(m)), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them${withoutAgents(p) ? "" : ", then for your Approve"}.`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },

@@ -43,6 +43,22 @@ export function pickThreads(change: Partial<ThreadsPick>) {
   } catch { /* Kept for this session only. */ }
 }
 
+const pinKey = (project: string) => `yoke.threads-pinned.${project}`;
+/** The threads the person pinned, by their first message, the newest pin first. Read each time, so
+ *  another window's pins count. */
+export function pinnedThreads(project: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(pinKey(project)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
+  } catch { return []; }
+}
+export function pinThread(project: string, root: string, on: boolean) {
+  const rest = pinnedThreads(project).filter((id) => id !== root);
+  try {
+    localStorage.setItem(pinKey(project), JSON.stringify((on ? [root, ...rest] : rest).slice(0, 500)));
+  } catch { /* No storage: the button stays as it was. */ }
+}
+
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
  *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
 export const places = new Map<string, string>();

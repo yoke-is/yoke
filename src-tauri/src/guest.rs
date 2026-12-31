@@ -532,6 +532,13 @@ pub struct Joined {
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
+    /// The folder on this Mac where this person's own agents work for the project, once they
+    /// started one there. It stays on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    /// Yoke made `folder`, and no agent has started in it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folder_unused: bool,
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
@@ -620,6 +627,8 @@ pub struct GuestView {
     pub moved_from: Vec<String>,
     /// This Mac's own agents offered to the project, and how each stands.
     pub offers: Vec<OfferView>,
+    /// The folder on this Mac where this person's own agents last worked for the project.
+    pub folder: Option<String>,
     /// The project's messages for those agents that wait for this person's Approve or are under
     /// way.
     pub agent_asks: Vec<AskView>,
@@ -1086,6 +1095,8 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            folder: None,
+            folder_unused: false,
             asks_said: false,
             joined_at: now_ms(),
             first_joined_at: None,
@@ -1530,6 +1541,42 @@ impl GuestRoom {
         self.log_offer("offer", name, runtime);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// The folder an own agent of this person starts in for the project: the one they `picked`, or
+    /// a new one under `home`'s `~/Projects`, named after the project, when they picked none. It is
+    /// kept for their next agent. One made for an agent that didn't start is used again, so tries
+    /// that fail don't each make a folder.
+    fn work_in(&mut self, home: &Path, picked: &str) -> Result<String, String> {
+        if !self.may_offer() {
+            return Err("Only an Admin who has been let in can bring their own agents.".into());
+        }
+        let picked = picked.trim();
+        if !picked.is_empty() && !(Path::new(picked).is_absolute() && Path::new(picked).is_dir()) {
+            return Err("That folder isn't on this Mac. Choose another.".into());
+        }
+        let again = (self.j.folder.as_ref())
+            .filter(|f| picked.is_empty() && self.j.folder_unused && Path::new(f).is_dir());
+        let folder = match again {
+            Some(made) => made.clone(),
+            None => {
+                let name = self.project().name;
+                let (folder, made) =
+                    crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
+                        .map_err(|e| e.to_string())?;
+                self.j.folder_unused = made.is_some();
+                folder
+            }
+        };
+        self.j.folder = Some(folder.clone());
+        self.persist();
+        Ok(folder)
+    }
+
+    /// An agent started in the folder `work_in` gave.
+    pub fn worked_in(&mut self) {
+        self.j.folder_unused = false;
+        self.persist();
     }
 
     /// Which of this Mac's agents `name` is, by the node's id for it; none leaves it as it was.
@@ -3028,6 +3075,7 @@ impl GuestRoom {
                 })
                 .collect(),
             offers: self.offers(),
+            folder: self.j.folder.clone(),
             agent_asks: self.ask_views(),
         }
     }
@@ -3639,6 +3687,9 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             let (offers, asks) = o.with_offers(&r.offers_for(&o.j.room));
             let had = std::mem::replace(&mut o.j.offers, offers);
             let asked = o.take_asks(&r);
+            if o.j.folder.is_none() {
+                (o.j.folder, o.j.folder_unused) = (r.j.folder.clone(), r.j.folder_unused);
+            }
             if let Err(e) = o.save() {
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
                 o.j.outbox = was;
@@ -3719,6 +3770,9 @@ pub struct Guest {
     /// Held for a whole join, by a sign-in's retry and while a host's move is followed, so none
     /// can save the room it replaced over another's, or open one room twice.
     joining: Arc<Mutex<()>>,
+    /// Held while an own agent starts, and while leaving ends them, so none starts for a project
+    /// already left.
+    own_agents: Mutex<()>,
 }
 
 impl Guest {
@@ -3733,6 +3787,7 @@ impl Guest {
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
             joining: Arc::default(),
+            own_agents: Mutex::new(()),
         }
     }
 
@@ -3976,6 +4031,7 @@ impl Guest {
                 .find(|l| l.id == id)
                 .map(|l| (l.path.clone(), Arc::clone(&l.room)))
         };
+        let mut folder = (None, false);
         let mut first_joined_at = None;
         if let Some((_, room)) = &here {
             let mut old = lock_room(room);
@@ -3983,6 +4039,9 @@ impl Guest {
                 return Err(ALREADY_IN.into());
             }
             first_joined_at = Some(old.j.first_joined());
+            // Their own agents here may still work in it. Read now: the join doesn't wait for the
+            // old room again once the invite is used.
+            folder = (old.j.folder.clone(), old.j.folder_unused);
         }
         let path = match &here {
             Some((path, _)) => path.clone(),
@@ -3996,6 +4055,7 @@ impl Guest {
             })?;
         if first_joined_at.is_some() {
             r.j.first_joined_at = first_joined_at;
+            (r.j.folder, r.j.folder_unused) = folder;
             r.persist();
         }
         self.connect(r);
@@ -4465,6 +4525,50 @@ impl Guest {
         })?
     }
 
+    /// Hold this while starting an agent of this person's own, or leaving.
+    pub fn own_agents(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.own_agents.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// End, with `end` (its id), each agent this person started for joined project `room`, before
+    /// they leave it: afterwards nothing would list them. Leave only once all have ended, so one
+    /// that hasn't keeps its Stop.
+    pub fn end_own_agents(
+        &self,
+        room: &str,
+        home: &Path,
+        end: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Ok(started) = self.with(room, |r| r.j.folder.is_some()) else {
+            return Ok(());
+        };
+        let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
+        let running = match crate::node_local::running_in(home, room) {
+            Ok(running) => running,
+            // Someone who started none here isn't held by a node that doesn't answer.
+            Err(_) if !started => return Ok(()),
+            Err(e) => {
+                return Err(sentence(format!(
+                    "Yoke couldn't check your agents on this Mac, so you haven't left: {e}"
+                )))
+            }
+        };
+        for (id, name) in running {
+            end(&id)
+                .map_err(|e| sentence(format!("{name} didn't stop, so you haven't left: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// The folder an agent of this person's own starts in for joined project `room`
+    /// (`GuestRoom::work_in`).
+    pub fn work_in(&self, room: &str, home: &Path, picked: &str) -> Result<String, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(OFFERS_STOPPED.into());
+        }
+        self.with(room, |r| r.work_in(home, picked))?
+    }
+
     /// While the host approves invited people's requests first, it waits for their Approve.
     pub fn hire(&self, room: &str, name: &str, backend: &str) -> Result<Hired, String> {
         self.hire_within(room, name, backend, HIRE_WAIT)
@@ -4719,7 +4823,7 @@ pub(crate) mod tests {
     mod asks;
 
     use super::*;
-    use crate::room::tests::{host_room, sam, FakeSous};
+    use crate::room::tests::{host_room, sam, sam_back, FakeMembers, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
     use std::sync::mpsc;
 
@@ -8362,6 +8466,10 @@ pub(crate) mod tests {
         ] {
             let d = tempfile::tempdir().unwrap();
             let g = shut_out(d.path(), shut);
+            g.with("", |r| {
+                (r.j.folder, r.j.folder_unused) = (Some("/here".into()), true)
+            })
+            .unwrap();
             let before = g.view("").unwrap();
             let key = RoomKey::random().encode();
             let link = format!("yoke://join/{}#k={key}&i=s", before.room);
@@ -8385,6 +8493,9 @@ pub(crate) mod tests {
             old.lock().unwrap().revoked();
             let saved = load_first(&g.dir).unwrap().unwrap();
             assert!(!saved.j.removed && saved.j.key == key);
+            // Where their own agents here work is still known.
+            let kept = (saved.j.folder.as_deref(), saved.j.folder_unused);
+            assert_eq!(kept, (Some("/here"), true));
         }
     }
 
@@ -9984,6 +10095,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leaving_first_ends_the_agents_started_for_the_project() {
+        use std::cell::RefCell;
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        let ended = RefCell::new(Vec::new());
+        let end = |id: &str| {
+            ended.borrow_mut().push(id.to_string());
+            match id {
+                "a2" => Err("still running".to_string()),
+                _ => Ok(()),
+            }
+        };
+        let home = |agents: serde_json::Value| {
+            let home = tempfile::tempdir().unwrap();
+            crate::node_local::stand_in_listing(home.path(), agents);
+            home
+        };
+        let a = |id: &str, name: &str, project: &str| serde_json::json!({"id": id, "name": name, "life": "running", "project": project});
+        let all = serde_json::json!([
+            a("a1", "scout", ROOM),
+            a("b1", "own", "mine"),
+            a("c1", "other", SECOND)
+        ]);
+        // Joined anew, the project's file doesn't know of a folder, but its agents still end.
+        g.end_own_agents(ROOM, home(all).path(), &end).unwrap();
+        assert_eq!(ended.take(), ["a1"]);
+        // One that doesn't end says so by name, and its person stays in the project.
+        let stuck = serde_json::json!([a("a2", "probe", ROOM)]);
+        let e = g
+            .end_own_agents(ROOM, home(stuck).path(), &end)
+            .unwrap_err();
+        assert_eq!(e, "probe didn't stop, so you haven't left: still running.");
+        // A node that can't say holds only someone who started an agent here.
+        let broken = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        g.end_own_agents(ROOM, broken.path(), &end).unwrap();
+        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
+            .unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        let e = g.end_own_agents(ROOM, broken.path(), &end).unwrap_err();
+        assert!(
+            e.starts_with("Yoke couldn't check your agents on this Mac, so you haven't left: "),
+            "{e}"
+        );
+        assert_eq!(g.view("").unwrap().room, ROOM);
+    }
+
+    #[test]
     fn a_link_that_isnt_an_invite_is_refused_whatever_this_mac_joined() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
@@ -10721,6 +10880,50 @@ pub(crate) mod tests {
                 g.on_frame(back, Instant::now());
             }
         }
+    }
+
+    #[test]
+    fn an_owners_agents_work_in_a_folder_of_the_shared_project() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.j.project = "Launch Plan/../x".into();
+        let home = d.path().join("home");
+        let made = home.join("Projects/Launch-Plan..x");
+        // Not before they are let in, nor in another role: no folder is made.
+        assert!(g.work_in(&home, "").is_err());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        g.j.admitted = true;
+        for role in [Collaborator, Viewer] {
+            g.hello(true, None, Some(role));
+            assert!(g.work_in(&home, "").is_err(), "{role:?}");
+        }
+        assert!(!home.exists());
+        g.hello(true, None, Some(Owner));
+        assert_eq!(g.view(Instant::now()).folder, None);
+        let folder = g.work_in(&home, "").unwrap();
+        assert_eq!(Path::new(&folder), made);
+        assert!(made.is_dir());
+        // Kept for the next agent. Tried again when none started, it is the same folder; a new one
+        // after one did is another, though nothing is in it yet.
+        assert_eq!(g.work_in(&home, "").unwrap(), folder);
+        g.worked_in();
+        assert_eq!(g.view(Instant::now()).folder, Some(folder.clone()));
+        let saved: Joined = serde_json::from_slice(&std::fs::read(&g.path).unwrap()).unwrap();
+        assert_eq!(saved.folder, Some(folder.clone()));
+        assert_eq!(g.work_in(&home, &folder).unwrap(), folder);
+        assert!(g.work_in(&home, "").unwrap().ends_with("Launch-Plan..x-2"));
+        // One they picked is used as it is; one that isn't there, or isn't whole, changes nothing.
+        let picked = d.path().join("clone");
+        std::fs::create_dir(&picked).unwrap();
+        let picked = picked.to_str().unwrap();
+        assert_eq!(g.work_in(&home, picked).unwrap(), picked);
+        for bad in ["/nowhere/at/all", "clone", "."] {
+            assert!(g.work_in(&home, bad).is_err(), "{bad}");
+        }
+        assert_eq!(g.view(Instant::now()).folder.as_deref(), Some(picked));
+        g.j.removed = true;
+        assert!(g.work_in(&home, picked).is_err());
     }
 
     #[test]
@@ -13842,6 +14045,7 @@ pub(crate) mod tests {
             }
             r.withdraw_offer("scout").unwrap();
             r.j.offers[1].state = OfferState::Waiting;
+            r.j.folder = Some("/here".into());
             r.asks.iter().map(|a| a.id.clone()).collect::<Vec<_>>()
         });
         // The new room knows one from the host's list alone, and its person withdrew another there.
@@ -13873,6 +14077,7 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stands(&mut again), (offers, asks), "after a restart too");
+        assert_eq!(again.j.folder.as_deref(), Some("/here"));
     }
 
     #[test]
@@ -14393,6 +14598,31 @@ pub(crate) mod tests {
             let posts = posts
                 .filter(|e| matches!(e, Event::Posted { answers: Some(to), .. } if to == "s1"));
             assert_eq!(posts.count(), read, "{people:?}");
+        }
+    }
+
+    #[test]
+    fn a_delivery_note_goes_only_where_its_message_does() {
+        for (people, read) in [(["m2"], 0), (["m1"], 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+            let out = h.broadcast(&[Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("s1"),
+                text: crate::chat::unconfirmed_note("Concierge"),
+                by_concierge: false,
+                answers: None,
+            }]);
+            assert!(
+                !out.iter().any(|f| f.kind == "event"),
+                "never as everyone's"
+            );
+            for f in delivered_to(out, "m1", &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(g.thread().len(), read, "{people:?}");
         }
     }
 
@@ -14990,6 +15220,1017 @@ pub(crate) mod tests {
             };
             assert_eq!(kinds, [kind]);
             assert_eq!(lines(&g), ["wait"], "its writer reads it either way");
+        }
+    }
+
+    /// The relay's `member` frame about Sam.
+    fn relays_word_on_sam(seq: u64) -> Frame {
+        Frame {
+            kind: "member".into(),
+            from: Some("relay".into()),
+            member: Some("m1".into()),
+            name: Some("Sam".into()),
+            body: Some(String::new()),
+            seq: Some(seq),
+            ..Frame::default()
+        }
+    }
+
+    /// A host with a private channel, and Sam (`m1`), Bo (`m2`) and Cy (`m3`), each with a Yoke.
+    struct Trio {
+        d: tempfile::TempDir,
+        h: HostRoom,
+        guests: Vec<(&'static str, GuestRoom, u64)>,
+        plans: String,
+    }
+
+    impl Trio {
+        fn new(people: &[&str]) -> Trio {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, sams, plans) = private_channel(d.path(), people);
+            h.room.members.push(crate::room::Member {
+                id: "m3".into(),
+                name: "Cy".into(),
+                admitted: true,
+                ..Default::default()
+            });
+            let link = secret_link(&h.room, "inv-secret");
+            let mut guests = vec![("m1", sams, 0)];
+            for m in ["m2", "m3"] {
+                let dir = d.path().join(m);
+                let relay = "https://relay.test";
+                let mut g = join_first(&dir, &link, m, relay, &FakeRelay, &tokens()).unwrap();
+                g.j.member = m.into();
+                g.hello(true, Some("host-me"), None);
+                g.set_dm_relay(true);
+                guests.push((m, g, 0));
+            }
+            let mut t = Trio {
+                d,
+                h,
+                guests,
+                plans,
+            };
+            t.round();
+            t
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.d.path().join("host")
+        }
+
+        /// Make the channel for each of `turns` in order: no one named is everyone.
+        fn make_for(&self, turns: &[&[&str]]) {
+            for people in turns {
+                let people = people.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+                let people = (!people.is_empty()).then_some(people);
+                crate::channels::set_people(&self.dir(), "P", &self.plans, people, "Dan").unwrap();
+            }
+        }
+
+        fn placed(&self, id: &str) {
+            crate::channels::place(&self.dir(), "P", id, &self.plans).unwrap();
+        }
+
+        /// `id` reaches the thread, saying its own id.
+        fn arrives(&self, id: &str) {
+            crate::chat::Threads::new(&self.dir())
+                .add_from_server("P", &[said(id, id)])
+                .unwrap();
+        }
+
+        /// An answer to `id` reaches the thread.
+        fn answered(&self, id: &str, text: &str) {
+            crate::chat::Threads::new(&self.dir())
+                .add_from_server("P", &[replied(id, text)])
+                .unwrap();
+        }
+
+        /// The host deletes message `id`.
+        fn deleted(&self, id: &str) -> Event {
+            let e = Event::Cancelled {
+                id: id.into(),
+                at: 5,
+                deleted: true,
+            };
+            let threads = crate::chat::Threads::new(&self.dir());
+            threads
+                .add_from_server("P", std::slice::from_ref(&e))
+                .unwrap();
+            e
+        }
+
+        fn round(&mut self) {
+            let all = crate::chat::Threads::new(&self.dir()).load("P").unwrap();
+            let out = self.h.broadcast(&all);
+            self.give(out);
+        }
+
+        /// `round`, as the app looks: how many sealed lines went.
+        fn look(&mut self) -> usize {
+            let sous = FakeSous::default();
+            *sous.events.borrow_mut() = crate::chat::Threads::new(&self.dir()).load("P").unwrap();
+            let shown = self.h.shown();
+            let mut found = crate::room::gather(&sous, false, &|_| Vec::new());
+            let again = self.h.going_again(found.events().unwrap());
+            found.shrink(shown, &again, &|| false);
+            let out = self.h.apply(found);
+            let sealed = out.iter().filter(|f| f.kind == crate::room::CHANNEL);
+            let sealed = sealed.count();
+            self.give(out);
+            sealed
+        }
+
+        fn give(&mut self, out: Vec<Frame>) {
+            for (m, g, seq) in &mut self.guests {
+                for f in delivered_to(out.clone(), m, seq) {
+                    g.on_frame(f, Instant::now());
+                }
+            }
+        }
+
+        fn readers(&self, text: &str) -> Vec<&'static str> {
+            (self.guests.iter())
+                .filter(|(_, g, _)| lines(g).iter().any(|t| t == text))
+                .map(|(m, ..)| *m)
+                .collect()
+        }
+
+        /// The time and the list of people a message held in the channel now is under.
+        fn held_under(&self) -> (usize, usize) {
+            let held = crate::channels::private_list(&self.dir(), "P", &self.plans);
+            held.unwrap().unwrap()
+        }
+
+        /// A message held `under` that goes now, and reaches the thread: its id, which it says.
+        fn held_goes(&mut self, (nth, list): (usize, usize)) -> String {
+            let plans = Some(&*self.plans);
+            let id = crate::channels::place_held_under(
+                &self.dir(),
+                "P",
+                plans,
+                true,
+                Some(nth),
+                Some(list),
+            );
+            let id = id.unwrap().unwrap();
+            self.arrives(&id);
+            self.round();
+            id
+        }
+
+        /// The host removes Sam from the project, or they leave it.
+        fn sam_is_out(&mut self, removed: bool) {
+            if removed {
+                self.h.revoke("m1", &sam()).unwrap();
+            } else {
+                let left = Frame {
+                    left: Some(true),
+                    ..relays_word_on_sam(8)
+                };
+                let mut stay = self.h.room.members.clone();
+                stay.retain(|m| m.id != "m1");
+                self.h
+                    .on_frame(left, &FakeSous::default(), &FakeMembers(stay));
+            }
+            assert!(self.h.room.members.iter().all(|m| m.id != "m1"));
+            // Not left for their return to clear: the file may not be writable then.
+            let kept = self.dir().join("channels/P.json");
+            let kept: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(kept).unwrap()).unwrap();
+            let plans = &kept["private"][&self.plans];
+            let earlier = format!("{}{}", plans["ended"], plans["earlier"]);
+            assert!(!earlier.contains(r#""m1""#), "{earlier}");
+            self.round();
+        }
+
+        /// Sam uses a new invite, and waits for the host's Admit.
+        fn sam_is_back(&mut self, removed: bool) {
+            let frame = Frame {
+                returning: removed.then_some(true),
+                ..relays_word_on_sam(9)
+            };
+            self.h.on_frame(frame, &FakeSous::default(), &sam_back());
+            let sams = self.h.room.members.iter().find(|m| m.id == "m1");
+            assert!(!sams.unwrap().admitted);
+            self.round();
+        }
+
+        fn admit_sam(&mut self) {
+            let (out, let_in) = self.h.admit("m1", &FakeSous::default(), &sam_back());
+            let_in.unwrap();
+            self.give(out);
+            self.round();
+        }
+
+        /// Sam's "wait" in the channel, as the host's app takes it in.
+        fn sam_writes(&mut self, sous: &FakeSous) -> String {
+            let plans = self.plans.clone();
+            let g = &mut self.guests[0].1;
+            g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+            let (id, f) = g.unacked().remove(0);
+            // After the frames about them (`relays_word_on_sam`).
+            let f = relayed(vec![f], "m1", &mut 20).remove(0);
+            let out = self.h.on_frame(f, sous, &sam());
+            self.give(out);
+            id
+        }
+    }
+
+    #[test]
+    fn what_waited_while_a_channel_changed_hands_reaches_those_it_was_for_once_it_is_open() {
+        // Written, and in the thread before the channel changes hands, or only after.
+        for late in [false, true] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            if !late {
+                t.arrives("first");
+            }
+            t.make_for(&[&["m2"]]);
+            t.placed("second");
+            if late {
+                t.arrives("second");
+                t.arrives("first");
+            } else {
+                t.arrives("second");
+            }
+            t.make_for(&[&[]]);
+            t.placed("open");
+            t.arrives("open");
+            t.round();
+            assert_eq!(t.readers("first"), ["m1", "m2"], "late: {late}");
+            assert_eq!(t.readers("second"), ["m2"], "after Sam was taken out");
+            assert_eq!(t.readers("open"), ["m1", "m2", "m3"]);
+            t.round();
+            for (m, g, _) in &t.guests {
+                assert!(g.j.channel_keys.is_empty(), "{m} keeps no key of it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_shared_while_the_channel_is_for_others_reaches_its_writer_once_they_may_read_it() {
+        let turns: [&[&str]; 3] = [&[], &["m1"], &["m1", "m3"]];
+        for back in turns {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.make_for(&[&["m2"]]);
+            t.arrives("first");
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"]);
+            t.round();
+            let sams = &t.guests[0].1.j;
+            assert!(sams.channel_keys.is_empty(), "taken out: handed no key");
+            assert!(sams.events.is_empty(), "nor the line");
+            t.placed("second");
+            t.arrives("second");
+            t.round();
+            t.make_for(&[back]);
+            t.round();
+            // Opened, those it was for since it was written; private, its people now.
+            let who = if back.is_empty() { &["m1", "m2"] } else { back };
+            assert_eq!(t.readers("first"), who, "now for {back:?}");
+            if back.is_empty() {
+                assert_eq!(t.readers("second"), ["m2"], "written after Sam was out");
+            }
+            // It goes again once, not at every round.
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            let more = t.h.broadcast(&all);
+            assert!(more.iter().all(|f| f.kind != crate::room::CHANNEL));
+        }
+    }
+
+    #[test]
+    fn a_line_from_when_a_channel_was_private_is_noted_as_heard_by_its_readers_alone() {
+        // Sent only once the channel is open, or sent before and again then.
+        for sent_before in [false, true] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"]]);
+            if sent_before {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), ["m1", "m2"]);
+            let heard = t.h.facts().heard;
+            let to = (heard.iter())
+                .filter(|h| h.keys.iter().any(|k| k.contains("first")))
+                .map(|h| h.to.iter().map(String::as_str).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let both = vec!["m1", "m2"];
+            let want = if sent_before {
+                vec![vec!["m2"], both]
+            } else {
+                vec![both]
+            };
+            assert_eq!(to, want, "sent before: {sent_before}");
+        }
+    }
+
+    #[test]
+    fn someone_waiting_for_admit_again_is_still_owed_what_they_missed() {
+        // Waiting when the line is shared, or only after.
+        for waits_first in [true, false] {
+            let mut t = Trio::new(&["m1"]);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            t.placed("first");
+            t.make_for(&[&["m2"]]);
+            t.arrives("first");
+            if waits_first {
+                admit(&mut t, false);
+            }
+            t.round();
+            admit(&mut t, false);
+            t.round();
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"], "not while they wait");
+            admit(&mut t, true);
+            t.round();
+            assert_eq!(
+                t.readers("first"),
+                ["m1", "m2"],
+                "waits first: {waits_first}"
+            );
+        }
+        // Removed, they are owed nothing, also if they come back.
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.make_for(&[&["m2"]]);
+        t.arrives("first");
+        t.round();
+        let sam = t.h.room.members.iter().find(|m| m.id == "m1").cloned();
+        t.h.revoke("m1", &crate::room::tests::sam()).unwrap();
+        // Back before the room next looks.
+        t.h.room.revoked.clear();
+        t.h.room.members.extend(sam);
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m2"]);
+    }
+
+    #[test]
+    fn a_late_answer_missed_while_waiting_for_admit_again_goes_once_admitted() {
+        // The channel is open since its message was written, or private for others.
+        let turns: [&[&[&str]]; 2] = [&[&[]], &[&[], &["m2"]]];
+        for since in turns {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.arrives("first");
+            t.look();
+            t.make_for(since);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            admit(&mut t, false);
+            t.answered("first", "answer");
+            assert_eq!(t.look(), 1, "sealed for no one yet, {since:?}");
+            assert_eq!(t.look(), 0, "it waits for them, {since:?}");
+            admit(&mut t, true);
+            assert_eq!(t.look(), 1, "it goes again, {since:?}");
+            assert_eq!(t.look(), 0, "once, {since:?}");
+            // Sam's window shows the channel again once it is open.
+            t.make_for(&[&[]]);
+            t.look();
+            assert_eq!(t.readers("answer"), ["m1"], "{since:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_from_when_the_channel_was_open_still_reaches_one_of_its_people_who_missed_it() {
+        // Sam is let in again before the channel is open, or after.
+        for first in [true, false] {
+            let mut t = Trio::new(&["m2"]);
+            t.make_for(&[&[]]);
+            t.look();
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m1", "m2"]]);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            admit(&mut t, false);
+            t.look();
+            assert_eq!(t.readers("first"), ["m2"]);
+            if first {
+                admit(&mut t, true);
+            }
+            t.make_for(&[&[]]);
+            t.look();
+            admit(&mut t, true);
+            t.look();
+            // Written while everyone could read it, it is everyone's again.
+            assert_eq!(t.readers("first"), ["m1", "m2", "m3"], "first: {first}");
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            assert!(t.h.going_again(&all).is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn who_a_channel_is_private_for_next_cant_open_a_line_that_went_with_a_key_of_its_own() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        t.round();
+        t.make_for(&[&["m2", "m3"]]);
+        t.placed("next");
+        t.arrives("next");
+        t.round();
+        // Sam's window no longer shows a channel that isn't theirs.
+        assert_eq!(t.readers("first"), ["m2"]);
+        // What is said there now is sealed with a key Sam was never handed.
+        assert_eq!(t.readers("next"), ["m2", "m3"]);
+        assert!(t.guests[0].1.j.channel_keys.is_empty());
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        assert_eq!(t.readers("next"), ["m2", "m3"]);
+    }
+
+    #[test]
+    fn a_line_of_a_time_that_is_over_goes_at_once_to_all_it_was_for_then_and_to_no_one_since() {
+        // In the thread before the channel changes hands, or only once it is private for others.
+        for late in [false, true] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            if !late {
+                t.arrives("first");
+            }
+            t.make_for(&[&["m3"], &[], &["m2"]]);
+            if late {
+                t.arrives("first");
+            }
+            t.placed("second");
+            t.arrives("second");
+            // Written after Sam was taken out, it is for who that time was for last.
+            t.answered("first", "answer");
+            t.round();
+            // Nobody had to wait for theirs: once it is open, no line goes again.
+            t.make_for(&[&[]]);
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            let more = t.h.broadcast(&all);
+            assert!(more.iter().all(|f| f.kind != crate::room::CHANNEL));
+            t.give(more);
+            assert_eq!(t.readers("first"), ["m1", "m3"], "late: {late}");
+            assert_eq!(t.readers("answer"), ["m3"], "late: {late}");
+            assert_eq!(t.readers("second"), ["m2"], "late: {late}");
+        }
+    }
+
+    #[test]
+    fn an_answer_written_after_its_asker_was_taken_out_is_not_theirs() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.round();
+        t.make_for(&[&["m2"]]);
+        t.answered("first", "answer");
+        t.round();
+        assert_eq!(t.readers("answer"), ["m2"]);
+        t.make_for(&[&[]]);
+        t.answered("first", "later");
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        assert_eq!(t.readers("answer"), ["m2"]);
+        assert_eq!(t.readers("later"), ["m2"]);
+    }
+
+    #[test]
+    fn a_late_answer_goes_to_who_the_channel_was_for_and_not_to_who_it_is_for_since() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[], &["m2"]]);
+        t.answered("first", "answer");
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("answer"), ["m1"]);
+    }
+
+    #[test]
+    fn a_line_sent_again_keeps_its_picture() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        let shot = said("first", &format!("![Board](data:image/png;base64,{data})"));
+        crate::chat::Threads::new(&t.dir())
+            .add_from_server("P", &[shot])
+            .unwrap();
+        t.make_for(&[&["m2"]]);
+        t.round();
+        t.make_for(&[&[]]);
+        let sous = FakeSous::default();
+        *sous.events.borrow_mut() = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        // Out of time before its picture is smaller, it waits.
+        let mut found = crate::room::gather(&sous, false, &|_| Vec::new());
+        let again = t.h.going_again(found.events().unwrap());
+        assert_eq!(again.len(), 1);
+        found.shrink(t.h.shown(), &again, &|| true);
+        assert!(t
+            .h
+            .apply(found)
+            .iter()
+            .all(|f| f.kind != crate::room::CHANNEL));
+        // Nor does it go unlooked at, as when the channel is opened in the middle of a look.
+        let found = crate::room::gather(&sous, false, &|_| Vec::new());
+        assert!(t
+            .h
+            .apply(found)
+            .iter()
+            .all(|f| f.kind != crate::room::CHANNEL));
+        let room = Mutex::new(t.h);
+        let found = crate::relay::look_for(
+            &room,
+            &sous,
+            false,
+            &AtomicBool::new(false),
+            Duration::from_secs(120),
+        );
+        t.h = room.into_inner().unwrap();
+        let out = t.h.apply(found);
+        t.give(out);
+        let sams = texts(&t.guests[0].1);
+        assert!(
+            sams.iter().any(|s| s.contains("](data:image/")),
+            "the picture"
+        );
+        assert!(!sams.iter().any(|s| s.contains("[Image not shown")));
+        // Nothing more goes again.
+        let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+        assert!(t.h.going_again(&all).is_empty());
+    }
+
+    #[test]
+    fn someone_taken_out_is_handed_no_key_once_the_channel_is_private_again() {
+        let mut t = Trio::new(&["m1"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert!(!t.guests[0].1.j.channel_keys.is_empty(), "for that line");
+        t.make_for(&[&["m2"]]);
+        t.round();
+        assert!(t.guests[0].1.j.channel_keys.is_empty());
+    }
+
+    #[test]
+    fn a_waiting_line_reaches_someone_taken_out_before_the_channel_was_opened() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+    }
+
+    #[test]
+    fn a_line_written_after_someone_was_taken_out_is_never_theirs() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.make_for(&[&["m2"]]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2", "m3"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m2", "m3"]);
+    }
+
+    #[test]
+    fn a_held_message_reaches_all_it_was_for_or_its_writer_is_told_it_didnt_go() {
+        // Who the channel is for before it is approved, with the app started again or not, and
+        // after; and who reads it, if it goes. Private for others since is a time of its own.
+        let (sams, bos): ([&[&str]; 2], [&[&str]; 2]) = ([&["m1"], &[]], [&["m2"], &[]]);
+        let twice: [&[&str]; 4] = [&["m1"], &[], &["m3"], &[]];
+        let both: &[&str] = &["m1", "m2"];
+        for (before, after, again, readers) in [
+            (&twice[..], &[][..], false, Some(both)),
+            (&twice[..], &[][..], true, Some(both)),
+            (&[][..], &twice[..], false, Some(both)),
+            (&sams[..], &[][..], false, Some(both)),
+            (&sams[..], &[][..], true, Some(both)),
+            // Approved while it was theirs, its writer reads it though taken out after.
+            (&[][..], &bos[..], false, Some(both)),
+            // Taken out before that, they can't be shown it: they are told.
+            (&bos[..], &[][..], false, None),
+            (&bos[..], &[][..], true, None),
+        ] {
+            let case = format!("{before:?} {after:?} {again}");
+            let mut t = Trio::new(&["m1", "m2"]);
+            let sous = FakeSous::default();
+            t.h.room.auto_approve = false;
+            let id = t.sam_writes(&sous);
+            assert_eq!(t.h.room.held.len(), 1);
+            t.make_for(before);
+            t.round();
+            if again {
+                t.h = HostRoom::load(&t.dir(), "P").unwrap().unwrap();
+                let hello = Frame {
+                    channels: Some(true),
+                    ..host_hello_as("host-me")
+                };
+                t.h.on_frame(hello, &sous, &sam());
+            }
+            let (out, sent) = t.h.approve("m1", &id, &sous);
+            t.give(out);
+            let Some(readers) = readers else {
+                assert!(sent.is_err() && sous.sent.borrow().is_empty(), "{case}");
+                let outbox = &t.guests[0].1.j.outbox;
+                let ack = outbox.iter().find(|m| m.id == id).unwrap().ack.clone();
+                let error = crate::room::WRITTEN_PRIVATE.to_string();
+                assert_eq!(ack, Some(Ack::Refused { error }), "{case}");
+                continue;
+            };
+            sent.unwrap();
+            let placed = crate::channels::view(&t.dir(), "P").unwrap().placed;
+            let message = placed.keys().next().unwrap();
+            t.make_for(after);
+            t.arrives(message);
+            t.round();
+            assert_eq!(t.readers(message), readers, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_held_message_yoke_quit_while_sending_goes_once_and_to_its_own_people() {
+        // Whether the thread had it before Yoke quit.
+        for saved in [true, false] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            let sous = FakeSous::default();
+            t.h.room.auto_approve = false;
+            let id = t.sam_writes(&sous);
+            t.make_for(&[&["m1"], &[], &["m3"], &[]]);
+            sous.quits.set(Some(saved));
+            crate::room::tests::quits_in(|| t.h.approve("m1", &id, &sous));
+            t.h = HostRoom::load(&t.dir(), "P").unwrap().unwrap();
+            let hello = Frame {
+                channels: Some(true),
+                ..host_hello_as("host-me")
+            };
+            t.h.on_frame(hello, &sous, &sam());
+            t.h.approve("m1", &id, &sous).1.unwrap();
+            assert_eq!(sous.sent.borrow().len(), 1, "saved {saved}");
+            let message = sous.ids.borrow()[0].clone();
+            t.arrives(&message);
+            t.round();
+            assert_eq!(t.readers(&message), ["m1", "m2"], "saved {saved}");
+        }
+    }
+
+    #[test]
+    fn someone_out_of_the_project_and_back_is_owed_no_line_from_before() {
+        // The channel was Sam's and Cy's when the line was written. Who it is for next: before Sam
+        // is out, while they are, and while they wait for Admit; whether the line goes after the
+        // host's Admit; and who reads it, whether Sam was removed or left. A channel that still has
+        // Sam in it when they come back is theirs again once they are let in.
+        type Turns = &'static [&'static [&'static str]];
+        let cases: [(Turns, Turns, Turns, bool, &[&str]); 11] = [
+            (&[&["m2"]], &[], &[&[]], false, &["m2", "m3"]),
+            (&[&["m2"]], &[], &[&[]], true, &["m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[], true, &["m1", "m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[&[]], true, &["m1", "m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[&[]], false, &["m1", "m2", "m3"]),
+            (
+                &[&["m1", "m2"]],
+                &[],
+                &[&["m2"], &[]],
+                true,
+                &["m1", "m2", "m3"],
+            ),
+            (&[&["m1", "m2"]], &[&["m2"]], &[&[]], true, &["m2", "m3"]),
+            (&[&["m1", "m2"]], &[&["m2"]], &[&[]], false, &["m2", "m3"]),
+            // Over before they are out.
+            (&[&[]], &[], &[], true, &["m3"]),
+            (&[&[], &["m2"]], &[], &[], false, &["m3"]),
+            (&[&["m2"], &[]], &[], &[], true, &["m2", "m3"]),
+        ];
+        for removed in [true, false] {
+            for (before, away, back, after_admit, readers) in cases {
+                let mut t = Trio::new(&["m1", "m3"]);
+                let list = t.held_under();
+                t.make_for(before);
+                t.sam_is_out(removed);
+                t.make_for(away);
+                t.sam_is_back(removed);
+                t.make_for(back);
+                if after_admit {
+                    t.admit_sam();
+                }
+                let id = t.held_goes(list);
+                if !after_admit {
+                    t.admit_sam();
+                }
+                // A Yoke shows what is said in a channel only while its person can read it.
+                t.make_for(&[&[]]);
+                t.round();
+                let case = format!("removed {removed}: {before:?} {away:?} {back:?} {after_admit}");
+                assert_eq!(t.readers(&id), readers, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn someone_back_before_the_host_hears_they_left_is_owed_no_line_from_before() {
+        // Back through a reusable link, with the frame of their leave come only now; the same
+        // while the member list can't be read; and with that frame gone, listed as waiting.
+        for case in ["back in", "no list", "waiting"] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"], &[]]);
+            let sous = FakeSous::default();
+            let mut listed = t.h.room.members.clone();
+            let left = Frame {
+                left: Some(true),
+                ..relays_word_on_sam(8)
+            };
+            match case {
+                "back in" => drop(t.h.on_frame(left, &sous, &FakeMembers(listed))),
+                // An empty one stands for a relay that doesn't answer.
+                "no list" => drop(t.h.on_frame(left, &sous, &FakeMembers(Vec::new()))),
+                _ => {
+                    let sams = listed.iter_mut().find(|m| m.id == "m1").unwrap();
+                    sams.admitted = false;
+                    t.h.merge(listed.clone());
+                    let (out, let_in) = t.h.admit("m1", &sous, &FakeMembers(listed));
+                    let_in.unwrap();
+                    t.give(out);
+                }
+            }
+            let sams = t.h.room.members.iter().find(|m| m.id == "m1").unwrap();
+            assert!(sams.admitted, "{case}");
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_message_goes_to_no_one_who_was_taken_out_before() {
+        // Who the channel was for when it was written (no one named is everyone), whether it
+        // reached the thread before Sam was taken out, and whether the room looks before it is
+        // deleted, and before the channel is opened.
+        for case in 0..16 {
+            let [open, late, shared, looks] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+            let mut t = Trio::new(&["m1", "m2"]);
+            if open {
+                t.make_for(&[&[]]);
+            }
+            t.placed("first");
+            if !late {
+                t.arrives("first");
+            }
+            t.make_for(&[&["m2"]]);
+            if late {
+                t.arrives("first");
+            }
+            if shared {
+                t.round();
+            }
+            let deleted = t.deleted("first");
+            if looks {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            t.round();
+            let got = |who: usize| {
+                t.guests[who]
+                    .1
+                    .j
+                    .events
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let case = format!("open {open}, late {late}, shared {shared}, looks {looks}");
+            let words = said("first", "first");
+            // Written and first shared with the channel open, it is everyone's.
+            let everyones = open && !late && !shared && !looks;
+            assert_eq!(got(0).contains(&words), everyones, "{case}");
+            assert_eq!(got(1), [words, deleted], "{case}");
+        }
+    }
+
+    #[test]
+    fn an_answer_to_a_deleted_message_goes_to_no_one_taken_out_since() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.deleted("first");
+        // From an agent that had it all the same.
+        t.answered("first", "answer");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        let answer = replied("first", "answer");
+        let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == answer);
+        assert_eq!([had(0), had(1), had(2)], [false, true, false]);
+    }
+
+    #[test]
+    fn an_owners_agents_answer_goes_to_no_one_taken_out_before_it() {
+        // Whether the room shares the answer before the channel is opened, and whether the
+        // message is deleted, which its answer then goes with.
+        for (shared, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            let under = t.held_under();
+            let id = t.held_goes(under);
+            t.round();
+            if !deleted {
+                t.make_for(&[&["m2"]]);
+            }
+            let answer = Event::Bot {
+                id: id.clone(),
+                at: 6,
+                alias: "scout".into(),
+                role: "bot".into(),
+                from: "scout".into(),
+                text: "answer".into(),
+                author: Default::default(),
+            };
+            let threads = crate::chat::Threads::new(&t.dir());
+            threads
+                .add_from_server("P", std::slice::from_ref(&answer))
+                .unwrap();
+            if deleted {
+                t.deleted(&id);
+                t.make_for(&[&["m2"]]);
+            }
+            if shared {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            t.round();
+            let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == answer);
+            let case = format!("shared {shared}, deleted {deleted}");
+            assert_eq!([had(0), had(1), had(2)], [false, true, false], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_message_cancelled_but_not_deleted_still_reaches_those_it_was_for() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"]]);
+        let cancelled = Event::Cancelled {
+            id: "first".into(),
+            at: 5,
+            deleted: false,
+        };
+        let threads = crate::chat::Threads::new(&t.dir());
+        threads.add_from_server("P", &[cancelled]).unwrap();
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+    }
+
+    #[test]
+    fn a_deleted_message_someone_missed_doesnt_go_again() {
+        for (deleted, readers) in [(false, &["m1", "m2", "m3"][..]), (true, &["m2"])] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.make_for(&[&[]]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"]]);
+            let bos = |t: &mut Trio, admitted: bool| {
+                let bo = t.h.room.members.iter_mut().find(|m| m.id == "m2");
+                bo.unwrap().admitted = admitted;
+            };
+            // Bo is sent it, with no key to open it yet.
+            bos(&mut t, false);
+            t.round();
+            assert!(t.readers("first").is_empty());
+            if deleted {
+                t.deleted("first");
+            }
+            bos(&mut t, true);
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), readers, "deleted {deleted}");
+        }
+    }
+
+    #[test]
+    fn someone_who_leaves_while_waiting_for_admit_again_is_in_no_earlier_list() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.make_for(&[&["m2"]]);
+        let sams = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+        sams.unwrap().admitted = false;
+        t.sam_is_out(false);
+    }
+
+    #[test]
+    fn someone_back_reads_what_they_wrote_waiting_though_the_channel_was_opened_before_admit() {
+        for removed in [true, false] {
+            let mut t = Trio::new(&["m1"]);
+            t.sam_is_out(removed);
+            t.sam_is_back(removed);
+            let sous = FakeSous::default();
+            t.sam_writes(&sous);
+            assert_eq!(t.h.room.held.len(), 1);
+            t.make_for(&[&["m1", "m2"], &[]]);
+            let (out, let_in) = t.h.admit("m1", &sous, &sam_back());
+            let_in.unwrap();
+            t.give(out);
+            let id = match sous.ids.borrow().first() {
+                Some(id) => id.clone(),
+                None => panic!("it never went: {:?}", t.h.room.held.len()),
+            };
+            t.arrives(&id);
+            t.round();
+            assert_eq!(t.readers(&id), ["m1", "m2"], "removed {removed}");
+        }
+    }
+
+    #[test]
+    fn a_message_taken_in_while_the_channels_cant_be_read_never_goes_to_no_one() {
+        // The channel was private once since it was added, or twice, so which isn't known.
+        for (turns, goes) in [(&[][..], true), (&[&[][..], &["m1"]][..], false)] {
+            let mut t = Trio::new(&["m1"]);
+            t.make_for(turns);
+            t.round();
+            t.h.room.members[0].admitted = false;
+            let file = t.dir().join("channels/P.json");
+            let kept = std::fs::read(&file).unwrap();
+            std::fs::write(&file, "not json").unwrap();
+            let sous = FakeSous::default();
+            t.guests[0]
+                .1
+                .queue_for("wait", None, None, None, Some(&t.plans))
+                .unwrap();
+            // From a Yoke that doesn't say it was written in private.
+            t.guests[0].1.j.outbox[0].to = Some(String::new());
+            let (id, f) = t.guests[0].1.unacked().remove(0);
+            let f = relayed(vec![f], "m1", &mut 20).remove(0);
+            t.h.on_frame(f, &sous, &sam());
+            assert_eq!(t.h.room.held.len(), 1);
+            std::fs::write(&file, kept).unwrap();
+            let (out, let_in) = t.h.admit("m1", &sous, &sam());
+            assert_eq!(let_in.is_ok(), goes, "{turns:?}: {let_in:?}");
+            assert!(t.h.room.members[0].admitted, "let in either way");
+            t.give(out);
+            assert_eq!(sous.sent.borrow().len(), usize::from(goes), "{turns:?}");
+            let outbox = &t.guests[0].1.j.outbox;
+            let refused = (outbox.iter()).any(|m| {
+                m.id == id && matches!(&m.ack, Some(Ack::Refused { error }) if error == crate::room::WRITTEN_PRIVATE)
+            });
+            assert_eq!(refused, !goes, "{turns:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_that_says_which_private_time_it_is_of_reaches_that_times_people() {
+        // Who the channel is for when it was written, before it comes, and after it was sent; and
+        // who reads it once it is open. One taken out before it comes isn't known to be meant.
+        type Turns = &'static [&'static [&'static str]];
+        let cases: [(&[&str], Turns, Turns, &[&str]); 4] = [
+            (&["m1", "m2"], &[], &[&["m1"], &[]], &["m1", "m2"]),
+            (
+                &["m1", "m2"],
+                &[&["m1", "m3"]],
+                &[&["m1"], &[]],
+                &["m1", "m3"],
+            ),
+            (&["m1", "m2"], &[&["m1"], &[]], &[], &["m1"]),
+            (
+                &["m1", "m2"],
+                &[&["m1"], &[], &["m1", "m3"]],
+                &[&[]],
+                &["m1"],
+            ),
+        ];
+        for (then, before, after, readers) in cases {
+            let case = format!("{then:?} {before:?} {after:?}");
+            let mut t = Trio::new(then);
+            let plans = t.plans.clone();
+            let g = &mut t.guests[0].1;
+            g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+            let (_, f) = g.unacked().remove(0);
+            assert_eq!(g.j.outbox[0].to.as_ref().unwrap().len(), 31, "{case}");
+            t.make_for(before);
+            t.round();
+            let sous = FakeSous::default();
+            let f = relayed(vec![f], "m1", &mut 20).remove(0);
+            let out = t.h.on_frame(f, &sous, &sam());
+            t.give(out);
+            let id = sous.ids.borrow().first().cloned().expect(&case);
+            t.make_for(after);
+            t.arrives(&id);
+            t.round();
+            assert_eq!(t.readers(&id), readers, "{case}");
         }
     }
 
@@ -15649,8 +16890,17 @@ pub(crate) mod tests {
             retry: None,
             author: crate::chat::Author::default(),
         };
+        let unsure = |id: &str| Event::Posted {
+            id: format!("n-{id}"),
+            at: 3,
+            file: crate::chat::unconfirmed_file(id),
+            text: crate::chat::unconfirmed_note("Concierge"),
+            by_concierge: false,
+            answers: None,
+        };
         // Ask again never leaves the host's Mac.
         let cases = [
+            (unsure("s1"), vec![SEALED], unsure("s2"), vec!["event"]),
             (progress("s1"), vec![SEALED], progress("s2"), vec!["event"]),
             (cancel("s1"), vec![SEALED], cancel("s2"), vec!["event"]),
             (again("s1"), vec![], again("s2"), vec![]),
@@ -15873,9 +17123,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_an_older_yoke_held_in_private_is_its_peoples_or_nobodys() {
+    fn a_message_an_older_yoke_held_in_private_is_its_peoples_or_doesnt_go() {
         // Whether this Yoke read the room before the channel was for others.
-        for (read_before, reads) in [(true, vec!["m1".to_string()]), (false, vec![])] {
+        for read_before in [true, false] {
             let d = tempfile::tempdir().unwrap();
             let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
             let host_dir = d.path().join("host");
@@ -15902,12 +17152,19 @@ pub(crate) mod tests {
                 h = HostRoom::new(&host_dir, h.room.clone()).unwrap();
             }
             set(None);
-            h.approve("m1", &id, &sous).1.unwrap();
+            let sent = h.approve("m1", &id, &sous).1;
+            assert_eq!(sent.is_ok(), read_before, "{sent:?}");
+            assert_eq!(sous.sent.borrow().len(), usize::from(read_before));
+            if !read_before {
+                // Which time it is of can't be told, so nobody could read it: its writer is told.
+                assert!(sent.unwrap_err().contains(crate::room::WRITTEN_PRIVATE));
+                continue;
+            }
             let view = crate::channels::view(&host_dir, "P").unwrap();
             let written = crate::channels::written(&host_dir, "P").unwrap();
             let line = said(view.placed.keys().next().unwrap(), "wait");
             let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
-            assert_eq!(spell.people, reads);
+            assert_eq!(spell.people, ["m1"]);
         }
     }
 

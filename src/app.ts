@@ -2,7 +2,7 @@
 // actions; every action ends by asking for a render.
 
 import { forgetCardDrafts } from "./cardDrafts";
-import { holdForPress } from "./pressHold";
+import { holdForPress, pressInProgress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { called } from "./called";
 import { rememberRemote } from "./remoteStatus";
@@ -26,7 +26,7 @@ export interface KitchenInfo {
 
 export type Mode =
   | { kind: "view" }
-  | { kind: "add" }
+  | { kind: "add"; withoutAgents?: true }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
@@ -93,6 +93,8 @@ export interface GuestView {
   moved_from?: string[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** The folder on this Mac where this person's own agents last worked for the project. */
+  folder?: string | null;
   /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
   agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
@@ -294,9 +296,33 @@ export function lastBuildView(): "chat" | "board" {
   return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
-export function showNotice(msg: string) {
+/** Whether something lies over the notice drawn in `main`: another pane in a narrow window, or a
+ *  thread, a task, a live view or another right-hand panel in a wide one, which can be dragged wide enough to reach it.
+ *  A task's own panel spans the view and lets presses through: its drawer is what covers. */
+function covered(main: HTMLElement, line: Element): boolean {
+  const { right } = line.getBoundingClientRect();
+  return main.inert || [...document.querySelectorAll(".window > :is(.side-panel, .live-view), .window > .task-panel :is(.drawer, .canvas-panel)")].some((over) => over.getBoundingClientRect().left < right);
+}
+
+/** Say `msg` where the chat and the Board show it, and in a toast when that is covered. `lines`: task
+ *  news, one task to a line, which a toast says on the pages with no such place too. Screen readers
+ *  aren't given the toast when they read the words from the chat's own status, covered or not. */
+export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
+  // A press in progress holds that redraw, and what covers the line shows only once it's drawn. Task
+  // news doesn't wait: a notice after it would take its place, unseen, and a guest finds it nowhere else.
+  // Said then, it may be read out again from the chat's status once that is drawn.
+  if (lines && pressInProgress()) return toast(msg, { lines, plain: true });
+  const tell = () => state.notice === msg && toastUnseen(msg, lines);
+  if (!holdForPress(tell, "notice")) tell();
+}
+
+function toastUnseen(msg: string, lines: boolean) {
+  const main = document.querySelector("main");
+  const line = main?.querySelector(":scope > .notice");
+  const heard = !main?.inert && !!line?.querySelector('[role="status"]');
+  if (main && line ? covered(main, line) : lines) toast(msg, { silent: heard, lines, plain: lines });
 }
 
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
@@ -511,7 +537,7 @@ export async function makingProject(make: () => Promise<Project>): Promise<Proje
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest; withoutAgents?: boolean }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return STILL_ADDING;
   try {
     const p = await makingProject(() => call<Project>("add_project", f));
