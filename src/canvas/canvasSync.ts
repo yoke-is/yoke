@@ -63,6 +63,9 @@ export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared l
  *  its project's agents are still being checked. */
 export const mayOpenSoon = (e: unknown) => refusedWhilePreparing(e) || isUnreachable(toUiError(e));
 
+/** A canvas that isn't on its task: reading it again soon changes nothing. */
+export class NotOnTask extends Error {}
+
 /** An element as Excalidraw needs it to place and draw it, stored under its own id.
  *  Another peer's document may hold anything. */
 export function isElement(e: unknown, key?: string): e is El {
@@ -393,6 +396,10 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
+/** The longest wait between tries to open a canvas a guest's message was dropped for. */
+export const REOPEN_MAX_MS = 60_000;
+/** Canvases tried again at once; past this the oldest waits for its guest's next message. */
+const REOPENING_MAX = 64;
 /** How long guests have to send back what the host lacks once a canvas opens. */
 export const SYNCING_MS = 10_000;
 export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
@@ -409,7 +416,7 @@ export class CanvasRoom {
   constructor(
     private readonly wire: RoomWire,
     private readonly role: "host" | "guest",
-    /** Host only: the canvas's file (`doc` is `bead/canvas`), or null. Throws for one not added to its bead. */
+    /** Host only: the canvas's file (`doc` is `bead/canvas`), or null. Throws NotOnTask for one not added to its bead. */
     private readonly load: (doc: string) => Promise<string | null> = async () => null,
     /** Host only: write the file of a canvas no tab has open. */
     private readonly save: (doc: string, text: string, empty: boolean) => Promise<void> = async () => {},
@@ -418,15 +425,17 @@ export class CanvasRoom {
     private hostOnline = true,
     /** Host only: the canvases added to a bead. */
     private readonly list: (bead: string) => Promise<string[]> = async () => [],
-    /** Host only: the SHA-256 of a canvas's file now, or null with none. Given, the room checks every CHECK_MS. */
+    /** Host only: the SHA-256 of a canvas's file now, or null with none. Given, the room checks every CHECK_MS,
+     *  and tries again to open the canvases in `dropped`. */
     private readonly stamp?: (doc: string) => Promise<string | null>,
     /** How a scene's text is hashed to compare with `stamp`. */
     private readonly hash: (text: string) => Promise<string> = sha256,
   ) {
-    if (role === "host" && stamp) this.checker = setInterval(() => void this.check(), CHECK_MS);
+    if (role === "host" && stamp) this.checker = setInterval(() => (void this.check(), void this.reopen()), CHECK_MS);
   }
   private checker?: ReturnType<typeof setInterval>;
   private checking = false;
+  private reopening = false;
 
   /** Host: the room closed; stop checking files. */
   close() {
@@ -461,6 +470,8 @@ export class CanvasRoom {
       entry.ready = this.load(doc).then(async (text) => {
         canvas.seed(text);
         entry.known = text === null ? null : await this.hash(text);
+        // Guests' requests for it went unanswered: all it holds answers every one of them.
+        if (this.dropped.delete(doc)) this.post(doc, "sync2", Y.encodeStateAsUpdate(canvas.doc), CANVAS_TOO_BIG, TOO_BIG);
         if (this.lost.has(doc) || this.unsynced.has(doc)) {
           this.sync(doc, canvas);
           setTimeout(() => {
@@ -523,6 +534,30 @@ export class CanvasRoom {
     }
   }
 
+  /** Host: open the canvases in `dropped` that are due, one at a time. One that opens answers its guests. */
+  private async reopen() {
+    if (this.reopening) return;
+    this.reopening = true;
+    try {
+      for (const [doc, d] of [...this.dropped]) {
+        if (this.checker === undefined) return;
+        if (Date.now() < d.at || !this.dropped.has(doc)) continue;
+        // Stop refuses the stamp but not the reads `open` makes, so with everything stopped nothing is read.
+        const e: unknown = await this.stamp!(doc).then(() => this.open(doc)).then(() => null, (x: unknown) => x);
+        if (e instanceof NotOnTask) {
+          this.dropped.delete(doc);
+          this.lost.delete(doc);
+          this.unsynced.delete(doc);
+        } else if (e) {
+          d.wait = Math.min(d.wait * 2, REOPEN_MAX_MS);
+          d.at = Date.now() + d.wait;
+        }
+      }
+    } finally {
+      this.reopening = false;
+    }
+  }
+
   /** Guest: whether the host is online. Edits made while it was away go with the sync when it's back. */
   setHostOnline(on: boolean) {
     if (on === this.hostOnline) return;
@@ -545,6 +580,10 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
+  /** Host: canvases a guest's message was dropped for, as they couldn't be opened: when to try each
+   *  again, and how long it waits after that try fails. */
+  private readonly dropped = new Map<string, { at: number; wait: number }>();
+
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
   async receive(parts: (Part | Incoming)[]) {
@@ -558,7 +597,11 @@ export class CanvasRoom {
         }
         const canvas = await this.open(m.doc).catch(() => null);
         if (!canvas) {
-          if (!("from" in p) || p.role === "viewer") continue;
+          // Only a Viewer's request counts: what a Viewer draws is never taken.
+          if (!("from" in p) || (p.role === "viewer" && m.op !== "sync1")) continue;
+          if (!this.dropped.has(m.doc)) this.dropped.set(m.doc, { at: Date.now() + CHECK_MS, wait: CHECK_MS });
+          if (this.dropped.size > REOPENING_MAX) this.dropped.delete(this.dropped.keys().next().value!);
+          if (p.role === "viewer") continue;
           if (m.op === "sync1") this.unsynced.set(m.doc, (this.unsynced.get(m.doc) ?? new Set()).add(p.from));
           else this.lost.add(m.doc);
           continue;
@@ -675,7 +718,7 @@ export class CanvasRoom {
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
     if (!e) return;
-    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the owner is away, so your latest drawing hasn't reached them yet");
+    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw { kind: "unsent", message: "Yoke can't reach the owner right now, so they don't have your latest drawing yet" };
     clearTimeout(e.timer);
     const before = e.sending;
     await this.flush(doc, e);

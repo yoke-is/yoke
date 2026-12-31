@@ -6,7 +6,7 @@
 // host refuses any other, so a guest can't make files on the host's Mac.
 import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
-import { CanvasRoom, mayOpenSoon, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { CanvasRoom, mayOpenSoon, NotOnTask, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
 import { plainWords, refusedWhilePreparing } from "../logic";
@@ -88,7 +88,7 @@ function hostRoom(id: string, call: Call): CanvasRoom {
       "host",
       async (doc) => {
         const k = key(doc);
-        if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new Error("that canvas isn't added to its task");
+        if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new NotOnTask("that canvas isn't added to its task");
         return call<string | null>("canvas_load", { id, ...k });
       },
       (doc, scene, empty) =>

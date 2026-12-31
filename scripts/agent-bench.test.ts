@@ -214,6 +214,15 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(stdout).toBe("");
   });
 
+  it("starts no background git maintenance, which could still be writing in the copy when it is removed", () => {
+    const r = repo(), trace = join(r.dir, "trace");
+    Object.assign(r.env, { GIT_TRACE: trace });
+    expect(r.run("printf 42 > answer.txt", "echo PASS").rows[0]).toMatchObject({ landed: true });
+    const ran = readFileSync(trace, "utf8");
+    expect(ran).toMatch(/git commit .*Round 1/);
+    expect(ran).not.toMatch(/maintenance run|gc --auto/);
+  });
+
   it("goes on to the next task when a copy can't be removed, and says where it is", () => {
     const r = repo();
     const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
@@ -227,11 +236,14 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(status).toBe(0);
   });
 
-  it("stopped with Ctrl-C after a copy couldn't be removed, still removes the current one", async () => {
+  it.each([
+    ["still removes the current one", "true", 1],
+    ["says where the current one is when it can't be removed either", "mkdir locked; touch locked/file; chmod 500 locked", 2],
+  ])("stopped with Ctrl-C after a copy couldn't be removed, %s", async (_, second, stuck) => {
     const r = repo();
     const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
     writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
-    const agent = r.put("agent", `if [ -e ${r.dir}/first ]; then echo $$ > ${r.dir}/pid; exec sleep 60; fi; touch ${r.dir}/first; mkdir locked; touch locked/file; chmod 500 locked; printf 42 > answer.txt`);
+    const agent = r.put("agent", `if [ -e ${r.dir}/first ]; then ${second}; echo $$ > ${r.dir}/pid; exec sleep 60; fi; touch ${r.dir}/first; mkdir locked; touch locked/file; chmod 500 locked; printf 42 > answer.txt`);
     const child = spawn(process.execPath, r.args(agent, "echo PASS"), { env: r.env });
     let stderr = "";
     child.stderr.on("data", (d) => { stderr += d; });
@@ -243,7 +255,9 @@ describe("a replay", { timeout: 30_000 }, () => {
     for (const d of locked) chmodSync(join(d, "work/locked"), 0o755); // So the test's own cleanup can remove it.
     expect(code).toBe(130);
     expect(left).toEqual(locked);
-    expect(stderr.match(/couldn't remove/g)).toHaveLength(1);
+    expect(left).toHaveLength(stuck);
+    for (const d of left) expect(stderr).toContain(`couldn't remove ${realpathSync(d)}: `);
+    expect(stderr.match(/couldn't remove/g)).toHaveLength(stuck);
   });
 
   it("prints a result it can't save and stops, rather than paying for the next", () => {

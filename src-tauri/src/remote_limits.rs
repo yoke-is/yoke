@@ -22,6 +22,10 @@ pub fn read(p: &Project, st: &KitchenStatus) -> BTreeMap<String, Vec<Window>> {
     let mut out = BTreeMap::new();
     for a in st.agents.iter().filter(|_| !p.is_local()) {
         let windows = (a.rate_limits.as_ref()).map_or(Vec::new(), claude_windows);
+        // An empty one says nothing of either account, so the last one with windows is kept.
+        if windows.is_empty() {
+            continue;
+        }
         let (account, last) = seen.entry((p.id.clone(), a.name.clone())).or_default();
         let same = |w: &Window| last.iter().any(|l| l.resets_at == w.resets_at);
         if *account == a.kitchen_account || !windows.iter().any(same) {
@@ -269,5 +273,24 @@ mod tests {
         ];
         let used = shown("box", rows).map(|w| w["used_percent"].as_f64());
         assert_eq!(used, [Some(90.0), None, None, Some(3.0)]);
+    }
+
+    #[test]
+    fn an_empty_reading_doesnt_hide_which_account_the_last_one_was_made_on() {
+        let empty = |account: &str| json!({"account": account, "rate_limits": null});
+        let rows = [
+            (on("a", 90, 900), Some(90.0)),
+            (empty("a"), None),
+            // Moved, and still reporting the old account; then moved back before it restarted.
+            (on("b", 90, 900), None),
+            (empty("b"), None),
+            (on("b", 91, 900), None),
+            (on("a", 91, 900), Some(91.0)),
+            (empty("b"), None),
+            (on("b", 3, 1500), Some(3.0)),
+        ];
+        let want = rows.each_ref().map(|(_, used)| *used);
+        let got = shown("box", rows.map(|(row, _)| row));
+        assert_eq!(got.map(|w| w["used_percent"].as_f64()), want);
     }
 }

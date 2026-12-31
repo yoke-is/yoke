@@ -53,6 +53,10 @@ pub enum Ask {
         mime: String,
         #[serde(default)]
         url: Option<String>,
+        /// The item it follows up. Left out when unused: an older host refuses a field it
+        /// doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follows: Option<String>,
     },
     /// Rename an item, set its labels, and with `words` replace a text item's words with the bytes that follow.
     Edit {
@@ -91,6 +95,10 @@ pub enum Ask {
         #[serde(default)]
         have: BTreeMap<String, String>,
     },
+    /// The asker has the project in front of them now. It says nothing else: not where in it.
+    CheckIn {},
+    /// How long ago each person checked in: an admitted Owner's only.
+    CheckIns {},
 }
 
 impl Ask {
@@ -112,6 +120,8 @@ pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or
 pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
 /// Why a guest who isn't an admitted Owner can't see the agents' latest pictures.
 pub const OWNERS_PICTURES: &str = "Only an Admin the owner let in can see the agents' pictures";
+/// Why a guest who isn't an admitted Owner can't see who checked in.
+pub const OWNERS_CHECK_INS: &str = "Only an Admin the owner let in can see who checked in";
 /// Why the host's app can't answer with them yet.
 pub const PICTURES_UNREADY: &str =
     "The owner's Yoke can't read the agents' pictures right now. Trying again.";
@@ -149,6 +159,10 @@ pub enum Reply {
     /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
     /// can take more than a header may.
     Pictures {},
+    CheckedIn {},
+    CheckIns {
+        ages: crate::room::CheckInAges,
+    },
 }
 
 impl Reply {
@@ -249,6 +263,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
         title: new.title,
         mime: new.mime,
         url: new.url,
+        follows: new.follows,
     };
     Ok((ask, payload))
 }
@@ -325,6 +340,18 @@ pub const MEMORY_HOST_UPDATE: &str =
 /// What an Owner's or Team lead's window says when the host's Yoke predates labels.
 pub const LABELS_HOST_UPDATE: &str =
     "The owner's Yoke needs an update before an item's labels can change.";
+
+/// What an invited person's window says when the host's Yoke predates follow-ups.
+pub const FOLLOWS_HOST_UPDATE: &str =
+    "The owner's Yoke needs an update before a note can link to an earlier one. Add it without the link, or ask them to update.";
+
+/// The host's refusal of a follow-up, in words that say what to do.
+pub fn follows_refusal(error: String) -> String {
+    if unread_ask(&error) {
+        return FOLLOWS_HOST_UPDATE.into();
+    }
+    error
+}
 
 /// The host's refusal of an edit that sets labels, in words that say what to do.
 pub fn labels_refusal(error: String) -> String {
@@ -856,6 +883,7 @@ mod tests {
             room_adder: None,
             lead_edit: false,
             card: None,
+            follows: None,
             labels: vec![],
             sketch: false,
             draft: false,
@@ -882,6 +910,17 @@ mod tests {
     }
 
     #[test]
+    fn a_check_in_says_nothing_but_that_and_can_say_nothing_else() {
+        let sent = |ask: &Ask| serde_json::to_string(ask).unwrap();
+        assert_eq!(sent(&Ask::CheckIn {}), r#"{"op":"check_in"}"#);
+        assert_eq!(sent(&Ask::CheckIns {}), r#"{"op":"check_ins"}"#);
+        for more in [r#""channel":"c1""#, r#""draft":"hi""#, r#""at":1"#] {
+            let ask = format!(r#"{{"op":"check_in",{more}}}"#);
+            assert!(serde_json::from_str::<Ask>(&ask).is_err(), "{ask}");
+        }
+    }
+
+    #[test]
     fn an_older_hosts_refusal_reads_as_needing_an_update_however_it_is_cased() {
         for error in [
             format!("{NOT_AN_ASK}: unknown variant `memory`."),
@@ -903,6 +942,26 @@ mod tests {
         let old = format!("{NOT_AN_ASK}: unknown field `labels`");
         assert_eq!(labels_refusal(old), LABELS_HOST_UPDATE);
         assert_eq!(labels_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
+        let old = format!("{NOT_AN_ASK}: unknown field `follows`");
+        assert_eq!(follows_refusal(old), FOLLOWS_HOST_UPDATE);
+        assert_eq!(follows_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
+    }
+
+    /// A host from before follow-ups refuses a field it doesn't know, so every other add must go
+    /// without it.
+    #[test]
+    fn only_a_follow_up_names_an_earlier_item_to_the_host() {
+        let ask = |follows: Option<&str>| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                follows: follows.map(Into::into),
+                ..Default::default()
+            };
+            serde_json::to_value(add_ask(new).unwrap().0).unwrap()
+        };
+        assert_eq!(ask(None).get("follows"), None);
+        assert_eq!(ask(Some("i1"))["follows"], "i1");
     }
 
     #[test]
