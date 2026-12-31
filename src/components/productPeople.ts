@@ -5,7 +5,7 @@ import { spelled } from "../spelledName";
 import { askFirst } from "./askPublic";
 import { writeClipboard } from "./copyButton";
 import { icon } from "./icons";
-import { day, letsIn, linkLine, peopleIn, type LinkPerson, type Product, type ProductLink } from "./shippedLogic";
+import { day, letsIn, linkLine, type LinkPerson, type Product, type ProductLink } from "./shippedLogic";
 
 /** A private product's links while its panel is open, and the form that makes one: copied, or sent
  *  by email. */
@@ -124,16 +124,15 @@ function personRow(pr: Product, s: People, l: ProductLink, p: LinkPerson): HTMLE
   return h("li", {}, h("span", {}, h("bdi", {}, name), ` · ${day(p.at)}`), question ?? b);
 }
 
-/** A link for several people: who is in by it, how many places are left, and what ends which access. */
+/** A link for several people: who is in by it, how many places are left, and what ends which access.
+ *  Its questions give no count: someone may have come in since the list was read. */
 function sharedRow(pr: Product, s: People, l: ProductLink): HTMLElement {
-  const name = l.name ?? "the unnamed link", people = l.people ?? [], one = people.length === 1;
+  const name = l.name ?? "the unnamed link", people = l.people ?? [];
   const stop = asks(s, `close:${l.id}`, "Stop new people", "Stopping…", `Stop new people on ${name}`, [
-    "After this, nobody new can come in by this link. It can't be opened again, but you can make another. ",
-    people.length ? `The ${peopleIn(l)} already in ${one ? "keeps" : "keep"} access.` : "Nobody is in by it, so it leaves this list.",
+    "After this, nobody new can come in by this link. It can't be opened again, but you can make another. Anyone already in keeps access. If nobody is, the link leaves this list.",
   ], "Stop new people", () => void change(pr, s, `close:${l.id}`, "product_link_close", { link: l.id }, "Nobody new can use that link now."));
   const remove = asks(s, l.id, "Remove link", "Removing…", `Remove the link ${name}`, [
-    "This ends the link for everyone. ",
-    people.length ? `The ${peopleIn(l)} who came in by it ${one ? "loses" : "lose"} access too. Project members keep theirs. To let someone back in, send them a new link.` : "Nobody is in by it.",
+    "This ends the link for everyone. Anyone who came in by it loses access too. Project members keep theirs. To let someone back in, send them a new link.",
   ], "Remove link", () => void change(pr, s, l.id, "product_link_remove", { link: l.id }));
   return h("li", { class: "shipped-shared" },
     h("span", {}, linkLine(l)),

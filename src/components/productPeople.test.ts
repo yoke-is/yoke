@@ -368,7 +368,7 @@ it("opens a message to the address typed, and keeps the address when none opened
 });
 
 const HOUR = 3_600_000;
-const mia = { id: "1".repeat(32), at: new Date(2026, 11, 30, 9).getTime(), name: "Mia Lee" };
+const mia = { id: "1".repeat(32), at: new Date(new Date().getFullYear(), 11, 30, 9).getTime(), name: "Mia Lee" };
 const odd = { id: "2".repeat(32), at: mia.at, name: "<img src=x>\nMia Lee" };
 const nameless = { id: "3".repeat(32), at: mia.at, name: null };
 const press_ = (o: Partial<ProductLink> = {}): ProductLink => ({ id: "c".repeat(32), used: mia.at, name: "Press list", people: [mia, odd, nameless], limit: 25, taken: 4, expires: Date.now() + 100 * HOUR, ...o });
@@ -422,10 +422,11 @@ it.each([
 
 it.each([
   ["Remove Mia Lee, in since Dec 30", "Remove", "product_link_person_remove", { person: mia.id }, ["loses the access this link gave", "No link for several people lets them open this page again until you take it down", "A link for one person does", "another Yoke account"], "Removed Mia Lee."],
-  ["Stop new people on Press list", "Stop new people", "product_link_close", {}, ["nobody new can come in", "can't be opened again", "The 3 people already in keep access"], "Nobody new can use that link now."],
-  ["Remove the link Press list", "Remove link", "product_link_remove", {}, ["This ends the link for everyone", "The 3 people who came in by it lose access too", "Project members keep theirs"], undefined],
+  ["Stop new people on Press list", "Stop new people", "product_link_close", {}, ["nobody new can come in", "can't be opened again", "Anyone already in keeps access. If nobody is, the link leaves this list"], "Nobody new can use that link now."],
+  ["Remove the link Press list", "Remove link", "product_link_remove", {}, ["This ends the link for everyone", "Anyone who came in by it loses access too", "Project members keep theirs"], undefined],
 ])("%s: says what it does before it does it, and says a refusal", async (label, yes, cmd, args, says, note) => {
-  answers.product_links = [press_()];
+  // Someone may have come in since the list was read, so what it says of them holds for an empty one too.
+  answers.product_links = [press_("person" in args ? {} : { people: [] })];
   await opened(product());
   await flush();
   press(label);
@@ -445,7 +446,7 @@ it.each([
   answer().click();
   await flush();
   expect($(".shipped-people [role=alert]")!.textContent).toBe("Couldn't reach Yoke's server.");
-  expect(rows()).toHaveLength(4);
+  expect(rows()).toHaveLength("person" in args ? 4 : 1);
   answers[cmd] = null;
   press(label);
   answer().focus();

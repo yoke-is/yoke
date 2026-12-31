@@ -76,8 +76,7 @@ const full = (l: ProductLink) => (l.taken ?? 0) >= (l.limit ?? 0);
 /** Whether a link for several people still lets someone new in. */
 export const letsIn = (l: ProductLink, now = new Date()) => !full(l) && (l.expires ?? 0) > now.getTime();
 
-/** "3 people", as a link's row and its questions count them. */
-export const peopleIn = (l: ProductLink) => (l.people?.length === 1 ? "1 person" : `${l.people?.length || "no"} people`);
+const peopleIn = (l: ProductLink) => (l.people?.length === 1 ? "1 person" : `${l.people?.length || "no"} people`);
 
 /** "For Ada · used Dec 16", or "Press list · 3 people in · 22 of 25 places left · open until Jan 7". */
 export function linkLine(l: ProductLink, now = new Date()): string {
