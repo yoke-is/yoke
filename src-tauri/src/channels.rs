@@ -217,6 +217,9 @@ struct Ended {
     /// The lists of people it had then before that one.
     #[serde(default, skip_serializing_if = "Earlier::is_empty")]
     earlier: Earlier,
+    /// When `recover` put here what was said by then, no one knows which time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsure: Option<u64>,
 }
 
 impl Earlier {
@@ -268,7 +271,8 @@ impl Ended {
     /// that kept no record had it private.
     fn allowed_for(&self) -> bool {
         let nobody = self.people.as_ref().is_some_and(Vec::is_empty);
-        nobody && (self.from, self.to) == (0, 0) && self.coming.is_empty()
+        let found = self.unsure.is_some() || !self.coming.is_empty();
+        nobody && !found && self.earlier.is_empty() && (self.from, self.to) == (0, 0)
     }
 }
 
@@ -288,6 +292,24 @@ impl Private {
             let known = if nth == last { &self.people[..] } else { &[] };
             e.people.get_or_insert_with(|| known.to_vec());
         }
+    }
+
+    /// Count at least `times` over: those it lacks are nobody's.
+    fn past(&mut self, times: usize) {
+        while self.ended.len() < times {
+            self.ended.push(Ended {
+                people: Some(Vec::new()),
+                ..Ended::default()
+            });
+        }
+    }
+
+    /// Whether it has each of the times a whole log tells of, `logged`, or without one each `keyed`.
+    fn covers(&self, least: usize, logged: Option<usize>, keyed: impl Fn() -> usize) -> bool {
+        let has = self.ended.len() + usize::from(self.since.is_some());
+        let allowed = self.ended.iter().filter(|e| e.allowed_for()).count();
+        let made = self.ended.iter().any(|e| e.unsure.is_some());
+        has >= least && logged.map_or_else(|| has >= keyed(), |t| made || has - allowed >= t)
     }
 
     /// The one time it was private, if there was only one.
@@ -360,6 +382,7 @@ impl Private {
             people: Some(self.people.clone()),
             coming,
             earlier: std::mem::take(&mut self.earlier),
+            unsure: None,
         });
     }
 
@@ -457,6 +480,9 @@ pub struct View {
     /// A thread's first message → the name the host gave the thread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub threads: BTreeMap<String, String>,
+    /// The channels with messages whose private time isn't known. For the host's window alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -513,8 +539,11 @@ fn load(dir: &Path, project: &str) -> Result<Saved> {
 /// `WRITING` held.
 fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
     let path = file(dir, project)?;
-    let before = load(dir, project)?;
+    let mut before = load(dir, project)?;
     let mut saved = saved.clone();
+    for id in recover(dir, project, &mut before)? {
+        (saved.private).insert(id.clone(), before.private[&id].clone());
+    }
     // One opened, and private again before where it was opened was noted: that time ends first, so
     // its people stay its own.
     let again = |id: &String| (saved.channels.iter()).any(|c| &c.id == id && c.people.is_some());
@@ -544,20 +573,16 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
                 // Unread, all of it counts as private.
                 let len = || thread().map_or(0, |t| t.len());
                 p.since = Some(if was_open { len() } else { 0 });
-                // A Yoke that kept none of this may have had it private before, and its keys are
-                // the first time's: that one is over, and nobody's.
-                if was_open && p.ended.is_empty() {
-                    p.ended.push(Ended {
-                        people: Some(Vec::new()),
-                        ..Ended::default()
-                    });
-                }
+                // A Yoke that kept none of this may have had it private before.
+                p.past(usize::from(was_open));
                 // What is left of the last time stays that time's.
                 let left = std::mem::take(&mut p.coming);
                 match p.ended.last_mut() {
                     Some(last) => last.coming.extend(left),
                     None => p.coming = left,
                 }
+                let keyed = crate::room::keyed(dir, project)?;
+                p.past(keyed.get(&c.id).copied().unwrap_or(0));
                 // Nor are its people among those this time was for before.
                 p.people.clone_from(people);
             }
@@ -573,6 +598,111 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
 
     note_opened(dir, project, &mut saved, &before.placed);
     Ok(())
+}
+
+/// Make anew each channel's record that lacks times the log tells of, or without a whole log the
+/// room's keys, as an older Yoke or an older copy leaves it. What was said there by then is for
+/// those in it each time, by the log, or when that can't tell for nobody but the host. Which.
+fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> {
+    let line = |l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_default();
+    let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl")));
+    let log: Vec<_> = log.unwrap_or_default().lines().map(line).collect();
+    let whole = !log.contains(&serde_json::Value::Null);
+    let keys = std::cell::LazyCell::new(|| crate::room::keyed(dir, project));
+    let thread = std::cell::LazyCell::new(|| crate::chat::Threads::new(dir).load(project));
+    let mut found = Vec::new();
+    for c in &saved.channels {
+        let here = || saved.placed.iter().filter(|(_, at)| **at == c.id);
+        // Whether the thread had a line by the end of then, or a message of its was made then, by its
+        // id. The server's say no time, but have nothing to share until their line is there.
+        let used = |from, to| {
+            let made = |m: &str| Some(ulid::Ulid::from_string(m).ok()?.timestamp_ms());
+            (thread.iter().flatten()).any(|e| e.at() < to)
+                || (here()).any(|(m, _)| made(m).is_some_and(|at| (from..to).contains(&at)))
+        };
+        let had = saved.private.get(&c.id);
+        let mut lines: Vec<_> = log.iter().filter(|l| l["channel"] == c.id).collect();
+        lines.retain(|l| l["action"] == "channel_add" || l.get("people").is_some());
+        // One that was open before it was private has an earlier time.
+        let null = Some(&serde_json::Value::Null);
+        let open = had.is_some_and(|p| p.since > Some(0))
+            || (lines.iter()).any(|l| [l.get("people"), l.get("before")].contains(&null));
+        let least = if open && c.people.is_some() { 2 } else { 0 };
+        let logged = logged_times(&lines, c, used).filter(|_| whole);
+        let times = logged.as_ref().map(|(times, _)| times.len());
+        let keyed = || (keys.as_ref().ok()).map(|k| k.get(&c.id).map_or(least, |n| least.max(*n)));
+        if had.is_some_and(|p| p.covers(least, times, || keyed().unwrap_or(0))) {
+            continue;
+        }
+        let Some(keyed) = keyed() else {
+            // The room shares nothing meanwhile, and `save` makes none private.
+            if c.people.is_none() {
+                continue;
+            }
+            return crate::room::keyed(dir, project).map(|_| found);
+        };
+        let times = (logged.filter(|(_, most)| keyed <= *most)).map(|(times, _)| times);
+        // One on the project's server isn't opened there, and may have no line in this log.
+        let there = c.people.is_none() && saved.on_server.contains_key(&c.id);
+        if times.is_none() && keyed == 0 && there {
+            continue;
+        }
+        let mut p = Private::default();
+        match times.as_deref() {
+            Some([]) => continue,
+            Some([_]) if c.people.is_some() => p.past(keyed.saturating_sub(1)),
+            _ => {
+                let times = || times.iter().flatten();
+                let mut people = times().next().cloned().unwrap_or_default();
+                times().for_each(|t| people.retain(|m| t.contains(m)));
+                p.past(keyed);
+                p.ended.push(Ended {
+                    people: Some(people),
+                    coming: here().map(|(m, _)| m.clone()).collect(),
+                    unsure: Some(crate::chat::now_ms()),
+                    ..Ended::default()
+                });
+            }
+        }
+        p.since = c.people.as_ref().map(|_| 0);
+        p.people = c.people.clone().unwrap_or_default();
+        saved.private.insert(c.id.clone(), p);
+        found.push(c.id.clone());
+    }
+    Ok(found)
+}
+
+/// Who channel `c` was for at the end of each time it was private, by `log`, and the most times it
+/// can have keys of (`save` allows for one). One for nobody, over while the thread had nothing
+/// and the channel no messages (`used`), is left out: its record looks like one allowed for. None
+/// unless the log goes from the channel's adding, here or again on the server, to who it is for now.
+fn logged_times(
+    log: &[&serde_json::Value],
+    c: &Channel,
+    used: impl Fn(u64, u64) -> bool,
+) -> Option<(Vec<Vec<String>>, usize)> {
+    let (mut times, mut allowed, mut was, mut from) = (Vec::<Vec<String>>::new(), 0, None, 0);
+    for l in log {
+        // Each change says who it was for before.
+        if (l.get("before")).is_some_and(|b| Some(b) != was) {
+            return None;
+        }
+        let (at, private) = (l["at"].as_u64(), was.is_some_and(|w| w.is_array()));
+        from = if private { from } else { at.unwrap_or(0) };
+        if let Ok(people) = serde_json::from_value(l["people"].clone()) {
+            if private {
+                times.pop();
+            }
+            times.push(people);
+        } else if l["action"] == "channel_add" {
+            allowed = 1;
+        } else if private && times.last() == Some(&vec![]) && !used(from, at.unwrap_or(u64::MAX)) {
+            times.pop();
+        }
+        was = Some(&l["people"]);
+    }
+    let most = times.len() + allowed;
+    (was == Some(&serde_json::json!(c.people))).then_some((times, most))
 }
 
 /// Note where the thread was for each channel of `saved`, as it is kept, that was just opened, and
@@ -623,6 +753,10 @@ fn general() -> Channel {
 fn view_of(dir: &Path, project: &str, saved: Saved) -> View {
     View {
         moved: !saved.on_server.is_empty() || crate::project_chat::synced(dir, project),
+        unsure: (saved.private.iter())
+            .filter(|(_, p)| (p.ended.iter()).any(|e| e.unsure.is_some() && !e.coming.is_empty()))
+            .map(|(id, _)| id.clone())
+            .collect(),
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
         threads: saved.threads,
@@ -736,12 +870,16 @@ impl Written {
 /// What of each of the project's channels was written in private. Read after the `View` it is used
 /// with: what was private stays in it, so a later one never lacks any.
 pub fn written(dir: &Path, project: &str) -> Result<Written> {
-    let saved = load(dir, project)?;
-    if saved.opened().is_empty() {
+    let mut saved = load(dir, project)?;
+    if recover(dir, project, &mut saved)?.is_empty() && saved.opened().is_empty() {
         return Ok(Written(saved.private, saved.names));
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    if !recover(dir, project, &mut saved)?.is_empty() {
+        // Kept before any key is handed out, so that time has one number from then on.
+        write_json(&file(dir, project)?, &saved)?;
+    }
     let placed = saved.placed.clone();
     note_opened(dir, project, &mut saved, &placed);
     Ok(Written(saved.private, saved.names))
@@ -751,6 +889,7 @@ pub fn written(dir: &Path, project: &str) -> Result<Written> {
 /// yet, is taken to be where the thread is now, and is left for the app to note.
 pub fn written_unsaved(dir: &Path, project: &str) -> Result<Written> {
     let mut saved = load(dir, project)?;
+    recover(dir, project, &mut saved)?;
     let opened = saved.opened();
     if !opened.is_empty() {
         let placed = saved.placed.clone();
@@ -1406,12 +1545,14 @@ pub fn set_people_from(
             },
         },
     );
-    Ok((view_of(dir, project, saved), before))
+    Ok((view(dir, project)?, before))
 }
 
 /// Take `member`, who is out of the project, out of the lists of people that `project`'s channels
 /// had before the ones they have now, so nothing from then is theirs if they come back.
 pub fn forget_earlier(dir: &Path, project: &str, member: &str) -> Result<()> {
+    // A record that is lost is made anew first, or it would name them again.
+    written(dir, project)?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let mut found = false;
@@ -1428,6 +1569,10 @@ pub fn forget_earlier(dir: &Path, project: &str, member: &str) -> Result<()> {
             forget(&mut p.people);
         }
         for e in &mut p.ended {
+            // Emptied, it isn't one that was only allowed for (`allowed_for`).
+            if e.to == 0 && (e.people.iter().flatten()).any(|m| m == member) {
+                e.earlier.before.push((0, Vec::new()));
+            }
             e.people.iter_mut().for_each(&mut forget);
             (e.earlier.before.iter_mut()).for_each(|(_, people)| forget(people));
         }
@@ -1788,6 +1933,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
             .collect(),
         placed,
         moved: false,
+        unsure: Vec::new(),
     }
 }
 
@@ -1834,7 +1980,22 @@ pub fn private_at<'a>(
 ) -> Option<Spell<'a>> {
     let channel = added_of(view, e)?;
     let of = |p: &'a Private| {
-        let nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
+        let mut nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
+        // Whose own time isn't known may be of the one that was on when that was found, which goes on
+        // from line 0. An answer to it is for those of both, and of the time it was written in: under
+        // the one whose people were all in the others, or for no one.
+        if p.ended.get(nth).is_some_and(|t| t.unsure.is_some()) && says(e).is_none() {
+            let next = (p.ended.get(nth + 1)).map_or(p.since, |t| Some(t.from));
+            let on = next.filter(|from| *from == 0).map(|_| nth + 1);
+            for other in on.into_iter().chain(p.spanned(at)) {
+                let theirs = p.meant(nth, at, e);
+                let in_other = |m: &&str| p.people(other).iter().any(|o| o == m);
+                if !theirs.iter().all(in_other) {
+                    let fewer = p.meant(other, at, e).is_subset(&theirs);
+                    nth = if fewer { other } else { UNKNOWN };
+                }
+            }
+        }
         Some(Spell {
             channel,
             nth,
@@ -1979,24 +2140,31 @@ pub fn list_now(dir: &Path, project: &str, channel: &str, nth: usize) -> Option<
 /// The one time `channel` was private, if there was only one and that can be read. `keyed` when it
 /// had keys the first time, so that wasn't only allowed for by `save`.
 pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Option<usize> {
-    let saved = load(dir, project).ok()?;
-    match saved.private.get(channel) {
-        Some(p) => {
-            (p.only()).or((!keyed && p.last() == 1 && p.ended[0].allowed_for()).then_some(1))
-        }
-        None => (saved.channels.iter())
-            .any(|c| c.id == channel && c.people.is_some())
-            .then_some(0),
-    }
+    let written = written(dir, project).ok()?;
+    let p = written.0.get(channel)?;
+    (p.only()).or((!keyed && p.last() == 1 && p.ended[0].allowed_for()).then_some(1))
 }
 
-/// Whether `channel` is private and was never known to be open, so whatever waits in it counts as
-/// written in private, though the Yoke that held it noted nothing of that. So when it can't be read.
-pub fn always_private(dir: &Path, project: &str, channel: &str) -> bool {
-    load(dir, project).map_or(true, |saved| {
-        let from_the_start = |p: &Private| p.since == Some(0) && p.ended.is_empty();
-        saved.private.get(channel).is_none_or(from_the_start)
-            && (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some())
+/// When `channel` was last made private, by its log.
+fn made_private(dir: &Path, project: &str, channel: &str) -> Option<u64> {
+    let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl"))).ok()?;
+    let mut lines = (log.lines().rev()).filter_map(|l| serde_json::from_str(l).ok());
+    let made = |l: &serde_json::Value| l["before"].is_null() && l["people"].is_array();
+    lines.find(|l: &serde_json::Value| l["channel"] == channel && made(l))?["at"].as_u64()
+}
+
+/// Whether what was held in `channel` at `held_at` was written in private, though nothing noted it:
+/// it was never known to be open, or was made anew since (`recover`). So when it can't be read.
+pub fn always_private(dir: &Path, project: &str, channel: &str, held_at: Option<u64>) -> bool {
+    written(dir, project).map_or(true, |w| {
+        w.0.get(channel).is_some_and(|p| {
+            let unsure = p.ended.iter().filter_map(|e| e.unsure).max();
+            let since = || made_private(dir, project, channel);
+            let then = |at| since().is_none_or(|since| at >= since);
+            (p.since == Some(0) && p.ended.iter().all(Ended::allowed_for))
+                && held_at.is_none_or(then)
+                || unsure.is_some_and(|by| held_at.is_none_or(|at| at <= by))
+        })
     })
 }
 
@@ -2213,6 +2381,36 @@ mod tests {
         place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
+        // With its record lost, a late answer is for no one who isn't in the channel by then.
+        let mut saved = load(d.path(), "p1").unwrap();
+        saved.private.clear();
+        write_json(&file(d.path(), "p1").unwrap(), &saved).unwrap();
+        for then in [vec![], vec!["m2".into()], vec!["m1".into(), "m2".into()]] {
+            set_people(d.path(), "p1", &c.id, Some(then.clone()), "Ana").unwrap();
+            let theirs = private(7, &answer("m2")).unwrap();
+            assert_eq!(theirs.contains(&"m1".into()), then.len() == 2);
+        }
+        // So is one that comes once the channel is open again. Those in it each time have it.
+        let [sam, bo] = ["m1", "m2"].map(String::from);
+        let both = vec![sam.clone(), bo.clone()];
+        let [sam, bo] = [vec![sam], vec![bo]];
+        for (name, was, then, has) in [
+            ("One", &sam, &bo, &vec![]),
+            ("Two", &both, &bo, &bo),
+            ("Three", &sam, &both, &sam),
+        ] {
+            let (c, _) = add(d.path(), "p1", name, None, Some(was.clone()), "Ana").unwrap();
+            place(d.path(), "p1", "m3", &c.id).unwrap();
+            let set = |to| set_people(d.path(), "p1", &c.id, to, "Ana").unwrap();
+            set(None);
+            set(Some(was.clone()));
+            let mut saved = load(d.path(), "p1").unwrap();
+            saved.private.clear();
+            write_json(&file(d.path(), "p1").unwrap(), &saved).unwrap();
+            set(Some(then.clone()));
+            set(None);
+            assert_eq!(private(8, &answer("m3")).as_ref(), Some(has));
+        }
     }
 
     #[test]
@@ -2563,6 +2761,56 @@ mod tests {
     }
 
     #[test]
+    fn with_no_log_only_a_channel_on_the_server_is_known_never_to_have_been_private() {
+        let d = tempfile::tempdir().unwrap();
+        let add = |name| add(d.path(), "p1", name, None, None, "Ana").unwrap().0.id;
+        let (plans, empty) = (add("Plans"), add("Empty"));
+        place(d.path(), "p1", "s1", &plans).unwrap();
+        std::fs::remove_file(d.path().join("channels/p1.jsonl")).unwrap();
+        let mut saved = load(d.path(), "p1").unwrap();
+        saved.on_server = [&plans, &empty].map(|id| (id.clone(), id.clone())).into();
+        assert!(recover(d.path(), "p1", &mut saved).unwrap().is_empty());
+        // One that saves nothing holds the same back, and leaves it to be noted.
+        assert_eq!(written_unsaved(d.path(), "p1").unwrap().0.len(), 2);
+        assert!(load(d.path(), "p1").unwrap().private.is_empty());
+        // The host is told of the one with messages. What waits in either isn't the next time's.
+        for id in [&plans, &empty] {
+            let (v, _) = set_people(d.path(), "p1", id, Some(vec![]), "Ana").unwrap();
+            assert_eq!(v.unsure, std::slice::from_ref(&plans));
+            assert_eq!(only_spell(d.path(), "p1", id, false), None);
+        }
+    }
+
+    #[test]
+    fn a_time_for_nobody_is_told_from_one_allowed_for_by_its_messages() {
+        // The message said then, which the record lacks, and when its line is from: after, none yet,
+        // none yet but its id is new, or before.
+        for (then, at) in [("s-0", u64::MAX), ("s-1", 0), ("new", 0), ("s-2", 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let (c, _) = add(d.path(), "p1", "Plans", None, None, "Ana").unwrap();
+            for (says, people) in [("new", Some(vec![])), (then, None), ("new", None)] {
+                let says = says.replace("new", &crate::store::new_id());
+                place(d.path(), "p1", &says, &c.id).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
+            }
+            let line = crate::chat::Event::Cancelled {
+                id: then.into(),
+                at,
+                deleted: false,
+            };
+            let threads = crate::chat::Threads::new(d.path());
+            let lines = [line].into_iter().filter(|_| at > 0).collect::<Vec<_>>();
+            threads.add_from_server("p1", &lines).unwrap();
+            let mut saved = load(d.path(), "p1").unwrap();
+            let ended = &mut saved.private.get_mut(&c.id).unwrap().ended;
+            ended[1].coming.clear();
+            let found = recover(d.path(), "p1", &mut saved).unwrap();
+            assert_eq!(found.is_empty(), ["s-0", "s-1"].contains(&then), "{then}");
+        }
+    }
+
+    #[test]
     fn a_public_channel_read_from_the_server_has_only_the_host_in_it_and_keeps_who_joins() {
         let d = tempfile::tempdir().unwrap();
         let read = |people: Option<Vec<String>>| {
@@ -2613,6 +2861,7 @@ mod tests {
             (kept.id.as_str(), kept.joined),
             ("c1", Some(vec!["m1".into()]))
         );
+        assert!(written(d.path(), "p1").unwrap().0.is_empty());
     }
 
     #[test]
@@ -2660,6 +2909,18 @@ mod tests {
         let l = &saved.private[&launch.id];
         let lists = (l.ended.iter().filter_map(|e| e.people.as_ref())).chain([&l.people]);
         assert!(lists.flatten().all(|m| m != "m1"));
+    }
+
+    #[test]
+    fn a_channels_record_lacks_nothing_when_the_one_it_was_for_leaves_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let sam = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d.path(), "p1", "Plans", None, sam, "Ana").unwrap();
+        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
+        place(d.path(), "p1", "s1", &c.id).unwrap();
+        forget_earlier(d.path(), "p1", "m1").unwrap();
+        written(d.path(), "p1").unwrap();
+        assert!(view(d.path(), "p1").unwrap().unsure.is_empty());
     }
 
     #[test]
