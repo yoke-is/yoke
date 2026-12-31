@@ -474,7 +474,10 @@ it('a stored Leave keeps a refusal that arrives after the two-second token deadl
   let release!: (value: Response) => void, entered!: () => void;
   const sent = new Promise<void>(r => { entered = r; });
   const response = new Promise<Response>(r => { release = r; });
-  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => { entered(); return response; });
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async url => {
+    if (String(url).endsWith('/leave')) { entered(); return response; }
+    return Response.json({ projects: [], invites: [] });
+  });
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close() {} }) as WebSocket,
     persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => 'A', relay, [relay]);
   try {

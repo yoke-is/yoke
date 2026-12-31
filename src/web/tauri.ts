@@ -10,7 +10,7 @@ import { namesHelp } from '../help';
 const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
-/** The longest a leave waits for the relay to hear of it. */
+/** The longest a leave waits before it can send, while sign-in is unavailable. */
 const LEAVE_WAIT = 2_000;
 import { numberedEvents } from './channels';
 import { nthPicture, referPictures } from './roomImages';
