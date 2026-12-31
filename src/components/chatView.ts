@@ -335,7 +335,7 @@ const shownPeople = (whole: readonly PersonMention[], known: readonly Mentionabl
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, m.person.self ? ownPhoto() : photoAt(m.person.photo), null, m.person.ring);
+  const face = memberAvatar(initials(m.label), m.label, m.person.self ? ownPhoto() : photoAt(m.person.photo), null, m.person.self ? ownRing() : m.person.ring);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
