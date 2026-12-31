@@ -289,6 +289,21 @@ it("places a caret code moves mid-composition in the composed words, and an edit
   expect(box.value).toBe("abにほ");
 });
 
+it("comes back to where the caret was moved while another app was in front", () => {
+  const box = mount();
+  box.focus();
+  box.value = "See you at 5";
+  box.setSelectionRange(11, 11);
+  // Switching apps leaves the box the page's active element: it only hears that focus went and came.
+  box.dispatchEvent(new FocusEvent("blur"));
+  const text = box.firstChild!;
+  document.getSelection()!.collapse(text, 12);
+  document.dispatchEvent(new Event("selectionchange"));
+  box.dispatchEvent(new FocusEvent("focus"));
+  expect(document.getSelection()!.anchorOffset).toBe(12);
+  expect([box.selectionStart, box.selectionEnd]).toEqual([12, 12]);
+});
+
 it("reads the caret of a composition that commits after focus left", () => {
   const box = mount();
   box.value = "cd";

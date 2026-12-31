@@ -53,11 +53,18 @@ jobs:
       web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -417,6 +424,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
           components: rustfmt
@@ -486,7 +499,8 @@ jobs:
     # tests stays on GitHub's Macs, because it mounts disk images.
     runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
     # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
-    timeout-minutes: 65
+    # On our own Mac the job takes about 9, and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
+    timeout-minutes: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && 30 || 65 }}
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -575,6 +589,7 @@ jobs:
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -709,6 +724,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}

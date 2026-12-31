@@ -46,7 +46,7 @@ const START_DELIVERY: &str = "start-delivery";
 
 /// What a start needs free on the disk that holds the home folder there, in KiB: 1 GiB. An agent
 /// that can't write its conversation loses it.
-const MIN_FREE_KIB: u64 = 1024 * 1024;
+pub(crate) const MIN_FREE_KIB: u64 = 1024 * 1024;
 
 /// The wait before `bring_back` asks again.
 const BUSY_AGAIN: Duration = Duration::from_secs(2);
@@ -207,6 +207,11 @@ fn key(b: &KitchenBridge, k: &KitchenRef) -> Key {
 /// Start project `id`'s agents, or join the start already under way in this Yoke. Blocks until it
 /// is over, up to a few minutes.
 pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
+    start_only(b, stop, id, None)
+}
+
+/// `start`, for kitchen `only` alone when one is named.
+fn start_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>) -> Started {
     let project = match b.store().get_project(id) {
         Ok(project) => project,
         Err(e) => {
@@ -219,7 +224,7 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
     let _claim = IndependentStart::begin(b, k);
     loop {
         let started = joined(b, k, |key| {
-            run(b, stop, k, key, || find(b, &project), &|| false)
+            run(b, stop, k, key, || find_only(b, &project, only), &|| false)
         });
         if !matches!(&started, Started::Refused { code, .. } if code == "setup_cancelled") {
             return started;
@@ -423,8 +428,17 @@ pub fn offered(b: &KitchenBridge, id: &str) -> crate::bridge::Result<bool> {
 /// and releases the work that waited once they are back. When that fails, the kitchen's status
 /// says it still waits.
 pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
+    pressed(b, stop, id, None)
+}
+
+/// `press`, which starts nothing unless the project's kitchen is still `kitchen`.
+pub(crate) fn press_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, kitchen: &str) -> Started {
+    pressed(b, stop, id, Some(kitchen))
+}
+
+fn pressed(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>) -> Started {
     let Ok(project) = b.store().get_project(id) else {
-        return start(b, stop, id);
+        return start_only(b, stop, id, only);
     };
     let k = &project.kitchen;
     if !stop.is_stopped() && free_kib(b, &k.host).is_some_and(|free| free < MIN_FREE_KIB) {
@@ -433,7 +447,7 @@ pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
             text: String::new(),
         };
     }
-    let started = start(b, stop, id);
+    let started = start_only(b, stop, id, only);
     if matches!(started, Started::Up { .. }) {
         log(b, id, "start_agents", "Started this project's agents again with their conversations; Stop everything stops them");
     } else if let Some(words) = recovered_words(&started) {
@@ -460,7 +474,7 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
         !a.ready
             || a.blocked.is_some()
             || a.paused.is_some()
-            || matches!(a.state.as_str(), "starting" | "exited")
+            || matches!(a.state.as_str(), "starting" | "paused" | "exited")
     }) {
         return Ok(false);
     }
@@ -528,7 +542,7 @@ fn release_while(
 }
 
 /// The free space on `host`'s home disk, in KiB. None when it can't be read, which stops nothing.
-fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
+pub(crate) fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
     let out = b.run_script(host, "df -Pk \"$HOME\"").ok()?;
     let fields: Vec<&str> = out.stdout.lines().last()?.split_whitespace().collect();
     let used = fields.iter().rposition(|f| {
@@ -539,7 +553,7 @@ fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
 }
 
 /// The project's audit log says who did it, and how to undo it.
-fn log(b: &KitchenBridge, id: &str, action: &str, words: &str) {
+pub(crate) fn log(b: &KitchenBridge, id: &str, action: &str, words: &str) {
     let dir = b.store().dir();
     let host = crate::audit::Actor {
         name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
@@ -743,6 +757,23 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
             .iter()
             .all(|needed| listed.operations.iter().any(|o| o == needed)),
     })
+}
+
+/// `find`, which refuses any kitchen but `only` when one is named.
+fn find_only(b: &KitchenBridge, project: &Project, only: Option<&str>) -> Result<Target, Started> {
+    let target = find(b, project)?;
+    if only.is_some_and(|only| only != target.kitchen.id) {
+        return Err(Started::Mismatch {
+            problem: "This project's agents aren't the ones this was asked for.".into(),
+        });
+    }
+    Ok(target)
+}
+
+/// The id of the kitchen Yoke recorded for `project`, once its Mac lists it with the same folder.
+/// Starts nothing.
+pub(crate) fn bound(b: &KitchenBridge, project: &Project) -> Result<String, Started> {
+    Ok(find(b, project)?.kitchen.id)
 }
 
 /// The id Yoke has for `k`, else the name its project has for it.
@@ -949,6 +980,7 @@ mod tests {
     state=exited; [ -e "$root/up" ] && state=idle
     if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
+    if [ -r "$root/plain-status" ]; then cat "$root/plain-status"; exit 0; fi
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
@@ -1535,6 +1567,22 @@ echo "Connection to box closed by remote host." >&2; exit 255
             assert!(hand_out(&f.b, &f.stop, &f.id).unwrap());
             assert_eq!(f.leads(), 1);
             assert_eq!(f.asked("start-delivery"), 1);
+        }
+    }
+
+    #[test]
+    fn handing_out_waits_for_a_plain_pause_to_clear() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("up");
+            fs::write(f.dir.path().join("plain-status"), r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"paused","ready":true}],"delivery":{"awaiting_release":"a1"}}"#).unwrap();
+            assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 0, "{host}");
+            f.unset("plain-status");
+            assert!(hand_out(&f.b, &f.stop, &f.id).unwrap(), "{host}");
+            assert_eq!(f.asked("start-delivery"), 1, "{host}");
+            assert_eq!(f.asked("resume-only"), 0, "{host}");
+            assert_eq!(f.leads(), 0, "{host}");
         }
     }
 
