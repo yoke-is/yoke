@@ -195,6 +195,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);
   const show = open.show;
   open.show = undefined;
+  const focus = open.focus;
+  open.focus = false;
   queueMicrotask(() => {
     // By height, not by rows: an answer takes the place of the line that waited for it. Short of the
     // end, a scroll may still be on its way there. One waiting for that keeps the end it was for.
@@ -204,6 +206,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
       goTo(d, show);
     }
     if (!d.callOff || !atEnd) offerNew(d);
+    if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
 }

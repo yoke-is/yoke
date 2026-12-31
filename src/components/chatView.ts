@@ -82,6 +82,7 @@ import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, se
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
+import { onlyRoomMarker } from "../thread";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
@@ -160,8 +161,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
- *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`).
+ *  `pastGuide`: the reader scrolled to the end of an empty chat, past the first-chat guide's heading. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; pastGuide?: boolean; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -199,7 +201,7 @@ export const CHAT_PAGE = 100;
 export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean; focus?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -207,8 +209,8 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
-export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too, and `focus` puts the keyboard there. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false) {
   // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
   if (key.startsWith(AGENT_LINE)) {
     setView("chat");
@@ -216,7 +218,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     return;
   }
   closeThreadList();
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, focus };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -458,7 +460,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   let newest = { at: -Infinity, key: topKey(top, root), lead: withLead(p, top[0]) };
   const all = [top, ...(threads.under.get(root) ?? [])].flat();
   for (const t of all) {
-    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && !onlyRoomMarker(r.text) && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
   }
   const events = chat.threads.get(p.id) ?? [];
   const posts = limitedChannel(p.id) ? [] : all.filter((t) => t.posted && t.id !== root && t.at >= newest.at);
@@ -512,6 +514,11 @@ export function chatView(p: Project): HTMLElement {
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
+    const opened = openThread(p.id);
+    if (t && jump.focus && opened) {
+      opened.focus = true;
+      jump.focus = false;
+    }
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
@@ -833,6 +840,10 @@ export function threadsView(p: Project): HTMLElement {
 
 const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
+/** Whether someone's @-mention of the viewer in `t` is one they haven't read: neither the thread since, nor that message in its channel. */
+const namedUnread = (p: Project, t: MyThread) =>
+  listedUnread(p, t) && threadUnread(p.id, t.root.id, t.named) && !t.turns.some((x) => x.at === t.named && openedIn(browserStore(), p.id).has(mentionKey(x)));
+
 function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: readonly ChatEvent[]): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
@@ -868,6 +879,10 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
+  if (namedUnread(p, t)) {
+    row.classList.add("names-you");
+    row.querySelector(".threads-new")!.textContent = "New mention";
+  }
   if (!task) return row;
   // Beside the row, since a button can't hold another.
   const needs = focusKeyed(button("Needs you", () => openTaskAsk(p.id, task), "threads-needs-you"), `thread-ask:${p.id}|${root.id}`);
@@ -1041,7 +1056,7 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
     const [first] = group;
     if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
-      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
+      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && !onlyRoomMarker(r.text)) : [];
       const answered = said.some((r) => r.isFinal);
       for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
@@ -1777,8 +1792,10 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   // The reader moved, so the place kept for them is gone; a redraw reads a new one. Dropped here,
   // where the move is taken in: a redraw can read it before its scroll event, which then sees none.
   if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
-  s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
+  // Down to the end is the reader's; a thread that got shorter only ever moves up to it.
+  if (atEnd && top > (s.pinned ?? s.top) && (toGuide(s) ?? 0) <= -1) s.pastGuide = true;
+  s.top = top;
   // The end of a window that stops short of the thread's end isn't the newest message.
   if (atEnd && !s.win.last) s.win.atBottom = true;
   else leaveEnd(s);
@@ -1829,11 +1846,24 @@ function scroller(id: string): Scroller {
   return s;
 }
 
-/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
- *  see `holdAnchor`. */
+/** Room left above the first-chat guide's heading when the view starts there. */
+const GUIDE_GAP_PX = 12;
+
+/** How far the first-chat guide's heading is from the top of the view, or null when the view belongs at
+ *  the end: no guide, something under it that waits on the person, or they scrolled past the heading. */
+function toGuide({ el, col, pastGuide }: Scroller): number | null {
+  const start = col?.lastElementChild;
+  if (pastGuide || !start?.querySelector(".chat-guide")) return null;
+  return start.getBoundingClientRect().top - el.getBoundingClientRect().top - GUIDE_GAP_PX;
+}
+
+/** Go to the end, above any `room` made below it, or to the first-chat guide's heading when the end
+ *  would hide it. By the distance left, and not at all when there: see `holdAnchor`. */
 function pin(s: Scroller, room = 0) {
   const { el } = s;
-  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const end = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const guide = toGuide(s);
+  const short = guide === null ? end : Math.min(end, guide);
   if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
   if (room) dropRoom(s);
   s.pinned = el.scrollTop;
@@ -2017,6 +2047,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       let mentions: Mentionable[] | undefined;
       return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
     }
+    if (onlyRoomMarker(r.text)) return [];
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;

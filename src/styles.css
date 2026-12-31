@@ -538,6 +538,8 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
    top whenever a redraw replaces the messages. */
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* Room for the first-chat guide's heading and first example under the list, which scrolls. */
+.window:not(.compact-guest) > main.chat.narrow .thread-box:has(.chat-guide) > .channels { max-height: 22vh; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
@@ -596,6 +598,8 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 13px; }
 :is(.threads-item, .catch-up-item) { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 :is(.threads-item, .catch-up-item):hover { background: var(--side-hover); }
+.threads-item.names-you { background: color-mix(in srgb, var(--mention) 10%, var(--white)); }
+.threads-item.names-you:hover { background: color-mix(in srgb, var(--mention) 18%, var(--white)); }
 .threads-item.current { background: var(--side-sel); }
 .threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1360,6 +1364,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start .actions { gap: 10px; margin-top: 6px; }
 .chat-guide { display: grid; gap: 10px; max-width: 560px; }
 .chat-guide-try { display: flex; align-items: center; gap: 8px; }
+.chat-guide p { text-wrap: pretty; }
 .chat-guide ul { display: grid; gap: 6px; justify-items: start; margin: 0 0 6px; padding: 0; list-style: none; }
 .chat-example { padding: 6px 10px; border-radius: var(--radius-control); background: var(--side); color: var(--ink); font: inherit; text-align: left; }
 .chat-example:hover { background: var(--side-sel); }
@@ -1876,9 +1881,11 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .shipped-people p { margin: 0; }
 .shipped-people button.link { flex: none; padding: 0; }
 .shipped-people button.link:disabled { color: var(--muted); }
-.shipped-people .row { display: flex; align-items: center; gap: 8px; }
+.shipped-people .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shipped-members { display: flex; align-items: center; gap: 6px; }
+.shipped-way { display: inline-flex; align-items: center; gap: 6px; }
 .shipped-add { display: grid; gap: 6px; }
-.shipped-add .row { justify-content: space-between; }
+.shipped-add .row { flex-wrap: nowrap; justify-content: space-between; }
 .shipped-add input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
