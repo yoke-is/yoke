@@ -11,6 +11,7 @@ import { roomMembers } from "./room";
 import { hidePanels, putSettingsBehind } from "./settingsFront";
 import { spelled } from "./spelledName";
 import { closeSupport } from "./supportDm";
+import { rosterPhoto } from "./ownerRoster";
 
 const POLL_MS = 5000;
 
@@ -219,6 +220,15 @@ export async function markDmRead(at: number): Promise<boolean> {
   }
   await readList(project);
   return true;
+}
+
+/** Where `member`'s photo is, as far as this window knows: the host knows everyone's, an invited person
+ *  the host's, everyone's in a project on the server, and an Owner those on their list. */
+export function dmPhoto(p: string, member: string): string | null {
+  const room = isGuestIn(p) ? joinedIn(p) : undefined;
+  if (room) return (room.host_id === member ? room.host?.photo : room.server?.people.find((x) => x.id === member)?.photo ?? rosterPhoto(p, member)) ?? null;
+  const project = state.projects.find((x) => x.id === p);
+  return (project && roomMembers(project)?.find((x) => x.id === member)?.photo) ?? null;
 }
 
 export const UNNAMED = "Someone in this project";

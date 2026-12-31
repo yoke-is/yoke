@@ -133,7 +133,7 @@ export interface DmRow {
   current: boolean;
 }
 
-/** A project's conversations as rows above its channels: newest first, the open one marked. */
+/** A project's conversations as rows below its channels: newest first, the open one marked. */
 export function dmRows(list: DmList | undefined, open: string | null): DmRow[] {
   return [...(list?.conversations ?? [])]
     .sort((a, b) => b.last.when - a.last.when)

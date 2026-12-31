@@ -52,6 +52,8 @@ const dm = vi.hoisted(() => ({ dmLists: new Map<string, unknown>(), open: null a
 vi.mock("../dm", () => ({
   dmLists: dm.dmLists,
   dmName: (_p: string, m: string) => ({ ann: "Ann Lee", bo: "Bo Diaz" } as Record<string, string>)[m] ?? m,
+  dmPhoto: (_p: string, m: string) => (m === "bo" ? "https://img.test/bo" : null),
+  UNNAMED: "Someone in this project",
   dmOpen: () => dm.open,
   openDm: (p: string, w: string) => dm.openDm(p, w),
 }));
@@ -267,7 +269,7 @@ describe("the Channels panel", () => {
     });
     draw();
     // No group yet, and its heading is there.
-    expect(heads()).toEqual([["Groups", "New group", "New group", "false"], ["Channels", "New channel", "New channel", "false"]]);
+    expect(heads()).toEqual([["Groups", "New group", "New group", "false"], ["Channels", "New channel", "New channel", "false"], ["Direct messages", undefined, undefined, undefined]]);
     expect(document.querySelector("nav.channels ul button[title^='New']")).toBeNull();
     for (const [cls, field] of [["group-add", "Group name"], ["channel-add", "Channel name"]]) {
       const plus = () => document.querySelector<HTMLElement>(`.${cls}`)!;
@@ -831,7 +833,7 @@ describe("an invited person's Channels panel", () => {
     const note = () => panel.missingChannels("r")?.textContent;
     const waiting = { ...joined(null), admitted: true };
     app.state.joined = [waiting];
-    expect(note()).toBe("ChannelsThe channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke.");
+    expect(note()).toBe("ChannelsThe channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke.Direct messages");
     for (const other of [
       { ...waiting, channels: shared },
       { ...waiting, admitted: false },
@@ -2214,13 +2216,39 @@ describe("the channel a question was asked in", () => {
   });
 });
 
-describe("direct messages above the channels", () => {
+describe("direct messages below the channels", () => {
   const last = (from: string, when: number) => ({ id: `d-${when}`, from, to: "me", text: "hi", at: when, delivered: true, when });
 
-  it("isn't there while the project has no conversations", () => {
+  it("keeps its heading with no conversations, last in the column, with a + for someone who can start one", () => {
     dm.dmLists.clear();
+    const newChat = vi.fn();
+    const drawFor = (start?: () => void) => {
+      document.body.replaceChildren(panel.channelsPanel(p, [], new Set(), [], [], new Set(), 0, start));
+      return document.querySelector("nav.channels > section:last-child")!;
+    };
+    const section = drawFor(newChat);
+    expect([section.getAttribute("aria-label"), section.querySelector(".channels-head")!.textContent, section.querySelectorAll("li").length]).toEqual(["Direct messages", "Direct messages", 0]);
+    const add = section.querySelector<HTMLButtonElement>(".channels-head button")!;
+    expect([add.title, add.getAttribute("aria-label")]).toEqual(["New direct message", "New direct message"]);
+    add.click();
+    expect(newChat).toHaveBeenCalledOnce();
+    // A Viewer can only answer.
+    expect(drawFor().querySelector("button")).toBeNull();
+  });
+
+  it("shows each person's photo, or their initials without one, and neither for someone with no name", async () => {
+    const called = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => (cmd === "person_photo" ? "data:image/png;base64,AA==" : called(cmd, a)));
+    dm.dmLists.set("p", { me: "me", conversations: [{ with: "bo", last: last("bo", 9), unread: 0 }, { with: "ann", last: last("ann", 3), unread: 0 }, { with: "Someone in this project", last: last("x", 1), unread: 0 }] });
     draw();
-    expect(document.querySelector('section[aria-label="Direct messages"]')).toBeNull();
+    const faces = () => [...document.querySelectorAll(".dm-row .member-avatar")].map((f) => f.querySelector("img")?.getAttribute("src") ?? (f.querySelector("svg") ? "a person" : f.textContent));
+    // Until the photo has been read.
+    expect(faces()).toEqual(["BD", "AL", "a person"]);
+    await flush();
+    draw();
+    expect(faces()).toEqual(["data:image/png;base64,AA==", "AL", "a person"]);
+    app.call.mockImplementation(called);
+    dm.dmLists.clear();
   });
 
   it("lists each conversation by the other person's name, newest first, with its unread count, and opens one", () => {
@@ -2232,8 +2260,6 @@ describe("direct messages above the channels", () => {
     dm.openDm = (project, other) => void opened.push(`${project}:${other}`);
     draw();
     const section = document.querySelector('section[aria-label="Direct messages"]')!;
-    // Above the channels.
-    expect(section.nextElementSibling?.textContent).toContain("Channels");
     const rows = [...section.querySelectorAll(".dm-row")].map((r) => [r.querySelector(".dm-row-name")!.textContent, r.querySelector(".dm-row-unread")?.getAttribute("aria-label") ?? "", r.getAttribute("aria-current")]);
     expect(rows).toEqual([["Bo Diaz", "", "true"], ["Ann Lee", "2 unread", null]]);
     section.querySelector<HTMLButtonElement>('[data-with="ann"]')!.click();

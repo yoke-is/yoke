@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
 vi.mock("./app", () => app);
 vi.mock("./chat", () => ({ chat: { threads: new Map() } }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
-vi.mock("./room", () => ({ roomMembers: () => null }));
+const at = vi.hoisted(() => ({ joined: undefined as unknown, members: null as unknown, roster: {} as Record<string, string> }));
+vi.mock("./role", () => ({ isGuestIn: () => !!at.joined, joinedIn: () => at.joined }));
+vi.mock("./room", () => ({ roomMembers: () => at.members }));
+vi.mock("./ownerRoster", () => ({ rosterPhoto: (_room: string, id: string) => at.roster[id] ?? null }));
 
 const list = (unread: number) => ({ me: "me", conversations: [{ with: "ann", last: { id: "1", from: "ann", to: "me", text: "hi", at: 1, delivered: true, when: 1 }, unread }] });
 
@@ -26,6 +28,22 @@ describe("direct message state", () => {
     app.call.mockRejectedValueOnce({ kind: "invalid", message: "You were removed from this project." });
     await dm.refreshDms();
     expect(dm.dmLists.has("p")).toBe(false);
+  });
+
+  it("finds a person's photo wherever this window has one, and none for someone who is gone", async () => {
+    const { dmPhoto } = await import("./dm");
+    const found = (...ids: string[]) => ids.map((id) => dmPhoto("p", id));
+    try {
+      at.members = [{ id: "ann", photo: "ann.png" }, { id: "bo" }];
+      expect(found("ann", "bo", "gone")).toEqual(["ann.png", null, null]);
+      at.roster = { cy: "cy.png" };
+      at.joined = { host_id: "host", host: { name: "Hal", photo: "hal.png" } };
+      expect(found("host", "cy", "ann")).toEqual(["hal.png", "cy.png", null]);
+      at.joined = { host_id: "host", server: { people: [{ id: "di", photo: "di.png" }] } };
+      expect(found("host", "di", "gone")).toEqual([null, "di.png", null]);
+    } finally {
+      Object.assign(at, { joined: undefined, members: null, roster: {} });
+    }
   });
 
   it("drops a read of a conversation that was closed for another while it was out", async () => {

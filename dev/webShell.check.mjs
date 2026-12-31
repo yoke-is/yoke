@@ -309,6 +309,7 @@ async function checkChannels(browser, name, dir, viewport) {
     assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['plans', 'General', 'launch']);
     assert.equal(await list.locator('.group-list [data-channel="c-plans"]').count(), 1, 'a channel for chosen people is a group');
     assert.equal(await list.locator('.channel-add').count(), 0);
+    assert.equal(await list.locator('.people-list').count(), 0);
     // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
     await page.waitForTimeout(1_000);
     assert.deepEqual(await page.evaluate(() => window.misfiled), [], 'General never holds a message of another channel');

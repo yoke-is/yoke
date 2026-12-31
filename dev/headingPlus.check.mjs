@@ -33,18 +33,16 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
         continue;
       }
       // Read in one step, as the chat redraws.
-      const seen = () => page.evaluate(() => [...document.querySelectorAll('nav.channels .channels-head button')].map((b) => {
+      const seen = () => page.evaluate(() => [...document.querySelectorAll('nav.channels :is(.group-add, .channel-add)')].map((b) => {
         const [r, head, words] = [b, b.parentElement, b.previousElementSibling].map((e) => e.getBoundingClientRect());
-        return { says: b.title, shown: getComputedStyle(b).opacity === '1', onLine: Math.abs((r.top + r.bottom - words.top - words.bottom) / 2) <= 1.5 && r.right <= head.right && r.left >= words.right, height: head.height };
+        return { says: b.title, shown: getComputedStyle(b).opacity === '1', onLine: Math.abs((r.top + r.bottom - words.top - words.bottom) / 2) <= 1.5 && r.right <= head.right && r.left >= words.right, taller: head.height - words.height };
       }));
       const shows = async (want, why) => {
         const now = await seen();
         assert.deepEqual(now.map((b) => [b.says, b.shown, b.onLine]), [['New group', want[0], true], ['New channel', want[1], true]], `${at}: ${why}`);
-        return now.map((b) => b.height);
+        return now.map((b) => b.taller);
       };
-      const heights = await shows(touch ? [true, true] : [false, false], 'at rest');
-      const plain = await nav.locator('section[aria-label="Direct messages"] .channels-head').evaluate((e) => e.getBoundingClientRect().height);
-      assert.deepEqual(heights, [plain, plain], `${at}: a heading with a + is as tall as one without`);
+      assert.deepEqual(await shows(touch ? [true, true] : [false, false], 'at rest'), [0, 0], `${at}: a heading with a + is no taller than its words`);
 
       if (!touch) {
         for (const [i, title] of ['Groups', 'Channels'].entries()) {

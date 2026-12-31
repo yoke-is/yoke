@@ -511,6 +511,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels::-webkit-scrollbar,
 .compact-guest .thread-box > .channels::-webkit-scrollbar { display: none; }
 .compact-guest .channels-head { display: none; }
+.compact-guest .people-list > .channels-head { display: flex; }
 .compact-guest .channels ul { display: flex; gap: 6px; }
 .compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 /* With the channels above it, the thread's 64px while sketching (below) is its own row, and the box
@@ -562,6 +563,8 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 @media (hover: hover) { .channels-head:not(:hover) > .heading-add:not(:focus-visible, [aria-expanded="true"]) { opacity: 0; } }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list, .group-list { margin-bottom: 14px; }
+.people-list { margin: 14px 0 0; }
+.dm-row .member-avatar { width: 18px; height: 18px; font-size: 8px; }
 /* Many pins scroll in a box of their own, so the channels stay near. */
 .pin-list ul { max-height: 240px; overflow-y: auto; }
 .thread-pin[hidden] { display: none; }
@@ -624,7 +627,11 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .threads-more, .catch-up-more, .threads-owed { display: block; }
 .threads-list .threads-owed { width: 100%; margin-bottom: 12px; text-align: left; color: var(--bad, #a61b1b); }
 .window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
-@media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
+@media (pointer: coarse) {
+  .compact-guest .dm-row { min-height: 44px; }
+  .compact-guest .people-list > .channels-head { min-height: 44px; margin: 0; }
+  .compact-guest .heading-add { min-width: 44px; min-height: 44px; margin: 0; align-items: center; justify-content: center; }
+}
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .channel-row-actions { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; padding: 0 4px 2px 22px; }
 .channel-row-actions > * { white-space: nowrap; }

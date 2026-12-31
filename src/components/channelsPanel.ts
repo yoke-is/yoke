@@ -15,12 +15,15 @@ import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
 import { closeThreadList, dropThread, heldAt, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
-import { dmLists, dmName, dmOpen, openDm } from "../dm";
+import { dmLists, dmName, dmOpen, dmPhoto, openDm, UNNAMED } from "../dm";
 import { dmRows } from "../dmLogic";
 import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 import { parked } from "../threadOpen";
-import { Plus } from "lucide";
+import { Plus, UserRound } from "lucide";
+import { initials } from "../memberAvatarsLogic";
+import { memberAvatar, photoAt } from "../photos";
+import { browserGuest } from "../platform";
 
 const views = new Map<string, ChannelsView>();
 /** How often each project's `views` was set: a read begun before the last time may be older. */
@@ -144,7 +147,8 @@ export function missingChannels(project: string): HTMLElement | null {
   if (!v.admitted || v.server || shutOut(v) || v.not_let_in || v.other_account) return null;
   return h("nav", { class: "channels", "aria-label": "Channels" },
     h("div", { class: "channels-head" }, h("span", {}, "Channels")),
-    h("p", { class: "channel-note" }, "The channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke."));
+    h("p", { class: "channel-note" }, "The channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke."),
+    dmSection(project));
 }
 
 function noteNames(project: string, view: ChannelsView | undefined) {
@@ -814,9 +818,9 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     threadsRow(p.id, listed, unreadThreads),
     pinSection(p.id, pins),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
-    dmSection(p.id),
     ...section(false),
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
+    dmSection(p.id, newChat),
   );
   nav.addEventListener("wheel", turnSideways, { passive: false });
   return nav;
@@ -891,17 +895,19 @@ function pinSection(project: string, pins: readonly PinnedMessage[]): HTMLElemen
     })));
 }
 
-/** This project's direct-message conversations, above its channels; each opens beside the chat. */
-function dmSection(project: string): HTMLElement | null {
+/** This project's direct-message conversations, below its channels; each opens beside the chat. Its
+ *  heading shows with none too, and its + opens `newChat`, for someone who can start one. The web app
+ *  can't read or send direct messages, so it has no section. */
+function dmSection(project: string, newChat?: () => void): HTMLElement | null {
+  if (browserGuest) return null;
   const rows = dmRows(dmLists.get(project), settingsInFront(project) ? null : dmOpen(project));
-  if (!rows.length) return null;
-  return h("section", { class: "dm-list", "aria-label": "Direct messages" },
-    sectionHead("Direct messages"),
+  return h("section", { class: "dm-list people-list", "aria-label": "Direct messages" },
+    sectionHead("Direct messages", newChat && headingAdd("New direct message", project, "dm-add", newChat)),
     h("ul", {}, ...rows.map((r) => {
       const name = dmName(project, r.with);
       const said = `${r.unread} unread`;
       const row = button(
-        [h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
+        [face(project, r.with, name), h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
         () => openDm(project, r.with),
         r.current ? "dm-row current" : "dm-row",
       );
@@ -909,6 +915,12 @@ function dmSection(project: string): HTMLElement | null {
       if (r.current) row.setAttribute("aria-current", "true");
       return h("li", {}, row);
     })));
+}
+
+/** The photo of `member`, else their initials; someone this window has no name for has neither. */
+function face(project: string, member: string, name: string): HTMLElement {
+  if (name === UNNAMED) return h("span", { class: "member-avatar", "aria-hidden": "true" }, icon(UserRound, 12));
+  return memberAvatar(initials(name), name, photoAt(dmPhoto(project, member)), null);
 }
 
 /** A channel's count of messages that @-mention the person, worded as the sidebar's project count. */
