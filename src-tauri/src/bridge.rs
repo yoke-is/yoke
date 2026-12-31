@@ -1328,7 +1328,8 @@ impl KitchenBridge {
         program: &str,
         rest: &[String],
     ) -> Option<String> {
-        if first != "kitchen" || !crate::kitchen_builds::is_yokes(program) {
+        // On this Mac, a program that isn't Yoke's own is the one the person chose.
+        if first != "kitchen" || (host == LOCAL && !crate::kitchen_builds::is_yokes(program)) {
             return None;
         }
         let words = || rest.iter().take_while(|a| *a != "--");
@@ -4416,7 +4417,7 @@ pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
-/// supervisor survive removal of this short-lived launcher.
+/// supervisor survive removal of this short-lived launcher. The job gets the connection's PATH and HOME.
 fn remote_resume_script(
     cwd: &str,
     argv: &[String],
@@ -4426,7 +4427,7 @@ fn remote_resume_script(
     // Reserve SSH's eight-second connection budget plus time for result cleanup.
     let seconds = timeout.as_secs().saturating_sub(10).max(1);
     let command = format!(
-        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
+        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nHOME=$(cat \"$1/home\")\nexport PATH HOME\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
         remote_script(cwd, argv, kitchen)
     );
     let mut end = "YOKE_RESUME_SCRIPT".to_string();
@@ -4454,6 +4455,7 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$PATH" >"$dir/path"
+printf '%s' "$HOME" >"$dir/home"
 cat >"$dir/run.sh" <<'{end}'
 {command}
 {end}
@@ -7200,7 +7202,7 @@ if action == 'bootstrap':
     (root / 'job-dir').write_text(str(pathlib.Path(sys.argv[3]).parent))
     if (root / 'no-result').exists():
         sys.exit(0)
-    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin'), check=True)
+    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin', HOME='/var/empty'), check=True)
 elif action != 'bootout':
     raise AssertionError(action)
 "#).unwrap();
@@ -7238,6 +7240,23 @@ esac
             .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
             .unwrap();
         assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
+    }
+
+    #[test]
+    fn a_remote_start_finds_the_swarms_own_build_by_the_connections_home() {
+        let rig = gui_rig();
+        let d = rig.dir.path();
+        fs::write(d.join("resume-success"), "").unwrap();
+        let (own, link) = (d.join("own"), d.join(".kitchen/kitchens/i1/bin"));
+        fs::create_dir(&own).unwrap();
+        fs::create_dir_all(&link).unwrap();
+        fs::copy(d.join("kitchen"), own.join("kitchen")).unwrap();
+        fs::write(own.join("resume-success"), "").unwrap();
+        std::os::unix::fs::symlink(own.join("kitchen"), link.join("kitchen")).unwrap();
+        let args = ["resume-only", "--kitchen-id", "i1"];
+        rig.bridge.kitchen_call("box", "", &args).unwrap();
+        assert!(own.join("lifecycle.log").exists());
+        assert!(!d.join("lifecycle.log").exists());
     }
 
     #[test]

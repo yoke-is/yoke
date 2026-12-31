@@ -847,11 +847,15 @@ pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
                         failed.push(format!("{}: {e}", k.name));
                     }
                 }
-                if failed.is_empty() {
+                let (state, mut text) = if failed.is_empty() {
                     (State::Done, format!("Stopped {} swarms.", running.len()))
                 } else {
                     (State::Failed, failed.join("; "))
+                };
+                if let Some(why) = kitchen.passed_over() {
+                    text = format!("{text} {why}");
                 }
+                (state, text)
             }
         },
         "resume" => (State::Done, "Requests are taken again.".into()),
