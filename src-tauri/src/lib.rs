@@ -136,6 +136,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod remote_signin;
+pub mod repair_context;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
@@ -201,6 +202,7 @@ pub mod waiting;
 pub mod whatsnew;
 pub mod worker;
 pub mod worker_deploy;
+pub mod worker_keys;
 pub mod yoke_account;
 pub mod yoked;
 
@@ -235,6 +237,7 @@ const HOST_ONLY: &[&str] = &[
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "deploy_inspect",
     "deploy_merged_count",
@@ -272,6 +275,7 @@ const HOST_ONLY: &[&str] = &[
     "presence_retry",
     "presence_set",
     "presence_state",
+    "product_link_email",
     "product_link_make",
     "product_link_remove",
     "product_links",
@@ -314,6 +318,9 @@ const HOST_ONLY: &[&str] = &[
     "worker_contact_undo",
     "worker_default_folder",
     "worker_folders",
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
@@ -814,6 +821,20 @@ fn from_room<T>(r: Result<T, String>) -> R<T> {
         kind: sharing_error_kind(&message).into(),
         message,
     })
+}
+
+/// What the window is told of the agents the host sent. None running (`AppSous::agents`) is said by
+/// its own kind, since the window reads an empty list as every agent having left the project.
+/// Owners' own agents run on their Macs, so they still go with it.
+fn shared_status(sent: serde_json::Value) -> serde_json::Value {
+    if sent["closed"] == true {
+        return serde_json::json!({
+            "kind": "agents_closed",
+            "message": "This project's agents aren't running right now.",
+            "owner_agents": sent["owner_agents"].as_array().cloned().unwrap_or_default(),
+        });
+    }
+    sent
 }
 
 /// Error shape the UI receives: a kind it can branch on plus readable text.
@@ -2608,12 +2629,13 @@ fn deploy_preview(
         }
     };
     let stopped = || stop.is_stopped();
+    let seen = worker_keys::Seen::from_now(&id);
     let ready = match source {
         Ok(folder) => {
             // Said before a build that can take minutes, not after it.
             deploy_room(b.store(), &id)?;
             settled.and_then(|()| {
-                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped, &seen)
             })
         }
         Err(reason) => Err(reason),
@@ -2625,6 +2647,8 @@ fn deploy_preview(
     // taken down meanwhile. `send` asks about Stop again.
     let p = b.store().get_project(&p.id).map_err(removed)?;
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
+    // Read only now, so a key removed or replaced during the build isn't sent as it was.
+    let ready = ready.and_then(|ready| ready.with_keys(&seen));
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
@@ -2638,6 +2662,7 @@ fn deploy_preview(
             site_deploy::send(relay, &account.token(), &id, ready, &stopped, room.as_deref())
         }
     };
+    let outcome = site_deploy::without_keys(&seen, outcome);
     let who = site_deploy::Who {
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
@@ -3001,6 +3026,41 @@ async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<
     .await
 }
 
+/// The names of the keys saved for preview `id`'s Worker. No command answers with a value.
+#[tauri::command]
+async fn worker_keys(b: State<'_, Bridge>, id: String) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::names(&id).map_err(failed)
+    })
+    .await
+}
+
+/// Save a key for preview `id`'s Worker in the Keychain. Nothing is sent until the next deploy.
+#[tauri::command]
+async fn worker_key_set(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    value: String,
+) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::set(b.store(), &id, &name, &value, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// Delete one of preview `id`'s keys from the Keychain: the undo for `worker_key_set`.
+#[tauri::command]
+async fn worker_key_remove(b: State<'_, Bridge>, id: String, name: String) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::remove(b.store(), &id, &name, deployer()).map_err(failed)
+    })
+    .await
+}
+
 /// The links that let people outside the project open its private product, with who each is for.
 #[tauri::command]
 async fn product_links(b: State<'_, Bridge>, id: String) -> R<Vec<product_links::Link>> {
@@ -3028,7 +3088,45 @@ async fn product_link_make(b: State<'_, Bridge>, id: String, name: String) -> R<
     .await
 }
 
-/// Take back a link, with the access it gave: the undo for `product_link_make`.
+/// Invite `email` to open a private product, `name`: a message with a link of its own opens in this
+/// Mac's mail app, for the person to send.
+#[tauri::command]
+async fn product_link_email(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    name: String,
+    email: String,
+) -> R<()> {
+    let stop = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        let open = |to: &str, subject: &str, body: &str| {
+            // Stopped while the link was being made: the mail app doesn't open either.
+            if stop.is_stopped() {
+                return Err("Everything is stopped.".into());
+            }
+            links::open_mail(to, subject, body)
+                .map_err(|_| "Couldn't open your mail app. Use Secret link instead.".into())
+        };
+        product_links::email(
+            b.store(),
+            &base,
+            &token,
+            &id,
+            &name,
+            &email,
+            deployer(),
+            open,
+        )
+        .map_err(failed)
+    })
+    .await
+}
+
+/// Take back a link, with the access it gave: the undo for `product_link_make` and
+/// `product_link_email`.
 #[tauri::command]
 async fn product_link_remove(b: State<'_, Bridge>, id: String, link: String) -> R<()> {
     blocking(&b, move |b| {
@@ -3200,7 +3298,8 @@ async fn kitchen_status(
         return from_room(
             g.with(&id, |r| r.agents())
                 .and_then(|a| a.ok_or_else(|| "The owner hasn't shared its agents yet.".into())),
-        );
+        )
+        .map(shared_status);
     }
     let stop = Arc::clone(s.inner());
     let bridge = Arc::clone(b.inner());
@@ -3923,8 +4022,14 @@ async fn change_channel<T: Send + 'static>(
     .await
 }
 
+/// A removed channel being added back: who had joined it, or everyone when absent, as in `Channel`.
+#[derive(serde::Deserialize)]
+struct Back {
+    joined: Option<Vec<String>>,
+}
+
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
-/// absent). Logged; `channel_remove` is its undo.
+/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that.
 #[tauri::command]
 async fn channel_add(
     app: tauri::AppHandle,
@@ -3933,9 +4038,23 @@ async fn channel_add(
     name: String,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
+    back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (channel, view) = project_channels::add(dir, id, server, &name, agents, people, by)?;
+        let (channel, view) = match back {
+            None => project_channels::add(dir, id, server, &name, agents, people, by)?,
+            Some(Back { joined }) => {
+                let was = channels::Channel {
+                    id: String::new(),
+                    name,
+                    at: 0,
+                    agents,
+                    people,
+                    joined,
+                };
+                project_channels::put_back(dir, id, server, was, by)?
+            }
+        };
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -3976,18 +4095,20 @@ async fn channel_agents(
 }
 
 /// Name the thread under message `message` of project `id` (blank: as its answers name it). Logged;
-/// its Undo is this again with the `before` it answers.
+/// its Undo is this again with the `before` it answers, and `undo`.
 #[tauri::command]
 async fn thread_rename(
     b: State<'_, Bridge>,
     id: String,
     message: String,
     name: String,
+    undo: bool,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (view, before) = channels::name_thread(b.store().dir(), &id, &message, &name, &author)?;
+        let dir = b.store().dir();
+        let (view, before) = channels::name_thread(dir, &id, &message, &name, &author, undo)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3999,14 +4120,33 @@ async fn thread_rename(
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     id: String,
     channel: String,
 ) -> R<serde_json::Value> {
-    change_channel(app, &b, id, move |dir, id, server, by| {
-        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+    let rooms = Arc::clone(r.inner());
+    change_channel(app, &b, id, move |_, id, server, by| {
+        let (view, removed) = rooms.remove_channel(id, server, &channel, by)?;
         let mut answer = serde_json::json!(view);
         answer["removed"] = serde_json::json!(removed);
         Ok(answer)
+    })
+    .await
+}
+
+/// `channels_list`, asking the project's server first when it moved to one: the window reads a
+/// `channel` this way before removing it, so Undo adds back what was removed.
+#[tauri::command]
+async fn channels_latest(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
+        Ok(project_channels::latest(
+            dir,
+            &id,
+            server.as_deref(),
+            &channel,
+        )?)
     })
     .await
 }
@@ -10011,8 +10151,13 @@ async fn agent_instructions(
 /// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
 /// an agent's owner sets how freely it takes others' requests. One recorded under an earlier
 /// account of theirs is their own when the usage-limit mover counts it so (`owners::stamp_mine`).
-fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
-    let me = owners::current(b);
+/// `me` is `owners::current`: with no account when nobody is signed in, `None` when it can't tell.
+fn own_agent(
+    b: &bridge::KitchenBridge,
+    me: Option<owners::Who>,
+    id: &str,
+    cook: &str,
+) -> bridge::Result<()> {
     let mut st = bridge::KitchenStatus {
         awaiting_release: None,
         kitchen_id: String::new(),
@@ -10035,8 +10180,14 @@ fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<
     if mine {
         Ok(())
     } else {
+        let log_in = match me {
+            Some(me) if me.user_id.is_none() && owner.user_id.is_some() => {
+                "Log in to Yoke to change this. "
+            }
+            _ => "",
+        };
         Err(bridge::BridgeError::Refused(format!(
-            "Only {}, whose agent {cook} is, can change its autonomy.",
+            "{log_in}Only {}, whose agent {cook} is, can change its autonomy.",
             owner.name
         )))
     }
@@ -10070,7 +10221,7 @@ async fn agent_autonomy_set(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -10097,7 +10248,7 @@ async fn agent_autonomy_undo(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -10939,6 +11090,8 @@ pub fn run() {
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.
     let _ = memory_store::drop_legacy(&store_dir);
+    // Before anything reads a thread.
+    help_tickets::clean_threads(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
@@ -11659,6 +11812,9 @@ pub fn run() {
             site_deploy_state,
             site_product_plan,
             site_access_set,
+            worker_key_remove,
+            worker_key_set,
+            worker_keys,
             site_preview_open,
             site_deploy,
             page_preview_share,
@@ -11670,6 +11826,7 @@ pub fn run() {
             products,
             product_thumbnail,
             product_links,
+            product_link_email,
             product_link_make,
             product_link_remove,
             starter_ci_state,
@@ -11795,6 +11952,7 @@ pub fn run() {
             urgent_keep,
             urgent_undo,
             reading_retry,
+            channels_latest,
             channels_list,
             message_timing_read,
             channel_add,
@@ -12165,6 +12323,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_project_with_no_agents_running_is_not_an_empty_list() {
+        let open = serde_json::json!({"kitchen_id": "k", "agents": []});
+        assert_eq!(super::shared_status(open.clone()), open);
+        let fern = serde_json::json!([{"name": "fern", "runtime": "codex"}]);
+        let closed = serde_json::json!({"agents": [], "closed": true, "owner_agents": fern});
+        let told = super::shared_status(closed);
+        assert_eq!(told["kind"], "agents_closed");
+        assert_eq!(told["owner_agents"], fern);
+        assert!(told.get("agents").is_none());
+    }
+
+    #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(
             "https://my.server".into(),
@@ -12203,7 +12373,8 @@ mod tests {
         use crate::owners::{claim, hired, tests::SIGNED_IN, Who};
         let rig = crate::bridge::tests::Rig::new();
         let store = rig.bridge.store();
-        let may = |cook: &str| match super::own_agent(&rig.bridge, "p", cook) {
+        let who = || crate::owners::current(&rig.bridge);
+        let may = |cook: &str| match super::own_agent(&rig.bridge, who(), "p", cook) {
             Ok(()) => true,
             Err(e) => {
                 assert!(e.to_string().contains("can change its autonomy"), "{e}");
@@ -12283,6 +12454,18 @@ mod tests {
         }
         assert!(may("this-mac") && !may("other-mac"));
         assert!(!may("now") && !may("named"));
+
+        // Only then does the refusal say to log in, and only where an account is what's missing.
+        let refused = |me: Option<Who>, cook: &str| {
+            let e = super::own_agent(&rig.bridge, me, "p", cook).unwrap_err();
+            e.to_string()
+        };
+        let only = "Only DROdio, whose agent now is, can change its autonomy.";
+        let log_in = format!("Log in to Yoke to change this. {only}");
+        assert_eq!(refused(who(), "now"), log_in);
+        assert!(refused(who(), "other-mac").starts_with("Only Someone else,"));
+        assert_eq!(refused(Some(account("user_ana")), "now"), only);
+        assert_eq!(refused(None, "now"), only, "a sign-in that can't be read");
     }
 
     #[test]
@@ -12706,9 +12889,12 @@ mod tests {
         let sent = sent_to_relay(&d.request());
         assert_eq!(sent["visibility"], "anyone");
         let plain = opened_with(link.lines().next().unwrap(), &sent);
+        // All the relay can read. The sealed bytes, opened above, can spell a short name by chance.
+        let mut card = sent.clone();
+        card.as_object_mut().unwrap().remove("sealed");
         for (what, shown) in [
             ("the item", plain.to_string()),
-            ("the card", sent.to_string()),
+            ("the card", card.to_string()),
         ] {
             let low = shown.to_lowercase();
             for name in ["dana", "whitfield", "marcus", "oyelaran"] {
@@ -12725,8 +12911,8 @@ mod tests {
             "the lead and a renamed agent, as shown"
         );
         assert!(
-            sent.to_string().contains("said yes"),
-            "the card has its words: {sent}"
+            card.to_string().contains("said yes"),
+            "the card has its words: {card}"
         );
     }
 
@@ -14640,6 +14826,236 @@ mod tests {
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
         }
+    }
+
+    /// What someone does to preview `id`'s keys while it deploys.
+    type KeyChange = dyn Fn(&crate::store::Store, &str);
+
+    /// Deploys a Worker whose key is saved as the window saves it. While it builds, `during` runs.
+    /// Answers what was logged, the uploads sent and every file Yoke wrote, as one text.
+    fn deploy_with_key(
+        answer: (&'static str, &'static str),
+        during: impl FnOnce(&crate::store::Store, &str) + Send,
+    ) -> (crate::site_deploy::Entry, Vec<String>, String) {
+        deploy_built_with_key(crate::site_deploy::tests::BUILDS, answer, during, None)
+    }
+
+    /// `deploy_with_key`, where the Worker's build runs `script`, and `uploading` runs while the
+    /// relay has the upload and hasn't answered it.
+    fn deploy_built_with_key(
+        script: &str,
+        answer: (&'static str, &'static str),
+        during: impl FnOnce(&crate::store::Store, &str) + Send,
+        uploading: Option<&KeyChange>,
+    ) -> (crate::site_deploy::Entry, Vec<String>, String) {
+        use crate::site_deploy::tests as deploys;
+        fn written(dir: &std::path::Path) -> String {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| match e.path() {
+                    p if p.is_dir() => written(&p),
+                    p => String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned(),
+                })
+                .collect()
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let gate = "touch started; while [ ! -e go ]; do sleep 0.05; done";
+        let folder = deploys::worker_project(deploys::WORKER_CONFIG, &format!("{gate}\n{script}"));
+        let at = folder.path().to_string_lossy().to_string();
+        let project = rig.project(crate::store::LOCAL, "chef", &at);
+        let store = rig.bridge.store();
+        crate::worker_keys::set(store, &project.id, "API_KEY", "sk_test_1234567890", None).unwrap();
+        let (has_it, arrived) = std::sync::mpsc::channel();
+        let (go_on, answered) = std::sync::mpsc::channel::<()>();
+        let holds = uploading.is_some();
+        let (relay, seen) =
+            deploys::relay_holding(vec![deploys::TAKES_KEYS, answer], move |request| {
+                if holds && request == 1 {
+                    has_it.send(()).unwrap();
+                    answered.recv().unwrap();
+                }
+            });
+        let source = std::sync::Arc::new(|_: &str| Ok(deploys::token_for("user_a", 1)));
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        let entry = std::thread::scope(|s| {
+            let deploy = s.spawn(|| {
+                let asked = crate::site_deploy::Who::default();
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &relay,
+                    &account,
+                    &project.id,
+                    asked,
+                    |_, _| {},
+                )
+            });
+            eventually("the build starts", || {
+                folder.path().join("started").exists()
+            });
+            during(store, &project.id);
+            std::fs::write(folder.path().join("go"), "").unwrap();
+            if let Some(uploading) = uploading {
+                let long = std::time::Duration::from_secs(60);
+                arrived.recv_timeout(long).expect("the upload arrives");
+                uploading(store, &project.id);
+                go_on.send(()).unwrap();
+            }
+            deploy.join().unwrap().unwrap()
+        });
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().skip(1).map(|r| r.1.clone()).collect();
+        (
+            entry,
+            sent,
+            // Only what Yoke wrote when the project's own files hold the key.
+            match script == deploys::BUILDS {
+                true => written(rig.dir.path()) + &written(folder.path()),
+                false => written(rig.dir.path()),
+            },
+        )
+    }
+
+    #[test]
+    fn a_deployed_workers_key_is_in_no_file_or_answer_on_the_mac() {
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (entry, sent, files) = deploy_with_key(ok, |_, _| {});
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(r#""secrets":{"API_KEY":"sk_test_1234567890"}"#));
+        assert!(files.contains(r#""action":"deploy""#), "the log was read");
+        assert!(!files.contains("sk_test_"));
+        assert!(!serde_json::to_string(&entry).unwrap().contains("sk_test_"));
+        // A relay that quoted the key in its refusal wouldn't get it into the log either.
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_worker sk_test_1234567890"}"#,
+        );
+        let (entry, _, files) = deploy_with_key(quoting, |_, _| {});
+        assert!(!entry.ok);
+        assert!(!format!("{entry:?}{files}").contains("sk_test_"));
+    }
+
+    #[test]
+    fn a_key_in_a_name_or_an_error_stays_out_of_the_log_and_the_answer() {
+        let builds = crate::site_deploy::tests::BUILDS;
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let clean = |entry: &crate::site_deploy::Entry, files: &str| {
+            let answer = serde_json::to_string(entry).unwrap();
+            assert!(files.contains(r#""action":"deploy""#), "the log was read");
+            for part in ["sk_test_", "1234567890"] {
+                assert!(!files.contains(part), "{part} in {files}");
+                assert!(!answer.contains(part), "{part} in {answer}");
+            }
+        };
+        let in_name = "The key API_KEY is written in a file or setting that has a key in its own name, so it wouldn't stay secret. Have the Worker read it from env.API_KEY instead, then deploy.";
+        let hidden =
+            "The deploy didn't go through. The reason had one of this preview's keys in it";
+        for (script, reason) in [
+            // A published file named after the key, with the key in it and without.
+            (
+                "printf sk_test_1234567890 > public/sk_test_1234567890.js",
+                in_name,
+            ),
+            ("printf hi > public/sk_test_1234567890.js", in_name),
+            // A name Yoke can't publish, which its refusal quotes.
+            ("printf hi > 'public/sk_test_1234567890 .js'", hidden),
+            // What wrangler printed, whole and cut off.
+            ("echo '[ERROR] no sk_test_1234567890'; exit 1", hidden),
+            ("echo '[ERROR] no sk_test_12'; exit 1", hidden),
+        ] {
+            let (entry, sent, files) =
+                deploy_built_with_key(&format!("{script}\n{builds}"), ok, |_, _| {}, None);
+            let said = entry.reason.as_deref().unwrap_or_default();
+            assert!(said.starts_with(reason), "{script}: {said}");
+            assert!(sent.is_empty(), "{script}");
+            clean(&entry, &files);
+        }
+        // A key removed while the build that quotes it runs.
+        let (entry, _, files) = deploy_built_with_key(
+            "echo '[ERROR] no sk_test_1234567890'; exit 1",
+            ok,
+            |store, id| {
+                crate::worker_keys::remove(store, id, "API_KEY", None).unwrap();
+            },
+            None,
+        );
+        clean(&entry, &files);
+        // A relay that names a path with the key in it.
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_path","path":"/sk_test_1234567890.js"}"#,
+        );
+        let (entry, _, files) = deploy_with_key(quoting, |_, _| {});
+        assert!(entry.reason.as_deref().unwrap().starts_with(hidden));
+        clean(&entry, &files);
+        // A deploy that goes through, leaving out a private file named after the key.
+        let (entry, sent, files) = deploy_built_with_key(
+            &format!(
+                "mkdir -p public/secrets; echo x > public/secrets/sk_test_1234567890\n{builds}"
+            ),
+            ok,
+            |_, _| {},
+            None,
+        );
+        assert!(entry.ok && sent.len() == 1, "{entry:?}");
+        let shown = ["/credentials.js", "a file whose name isn't shown"];
+        assert_eq!(entry.skipped, shown);
+        clean(&entry, &files);
+    }
+
+    #[test]
+    fn a_key_removed_or_replaced_during_the_upload_stays_out_of_its_result() {
+        let builds = crate::site_deploy::tests::BUILDS;
+        let leaves_out = format!(
+            "mkdir -p public/secrets; echo x > public/secrets/sk_test_1234567890\n{builds}"
+        );
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_path","path":"/sk_test_1234567890.js"}"#,
+        );
+        let remove = |store: &crate::store::Store, id: &str| {
+            assert!(crate::worker_keys::remove(store, id, "API_KEY", None)
+                .unwrap()
+                .is_empty());
+        };
+        let replace = |store: &crate::store::Store, id: &str| {
+            crate::worker_keys::set(store, id, "API_KEY", "sk_new_0987654321", None).unwrap();
+        };
+        let changes: [&KeyChange; 2] = [&remove, &replace];
+        for change in changes {
+            for answer in [ok, quoting] {
+                let (entry, sent, files) =
+                    deploy_built_with_key(&leaves_out, answer, |_, _| {}, Some(change));
+                assert!(sent[0].contains(r#""secrets":{"API_KEY":"sk_test_1234567890"}"#));
+                assert_eq!(entry.ok, answer == ok, "{entry:?}");
+                if entry.ok {
+                    let shown = ["/credentials.js", "a file whose name isn't shown"];
+                    assert_eq!(entry.skipped, shown);
+                }
+                let said = files + &serde_json::to_string(&entry).unwrap();
+                assert!(said.contains(r#""action":"deploy""#), "the log was read");
+                for part in ["sk_test_", "1234567890", "sk_new_", "0987654321"] {
+                    assert!(!said.contains(part), "{part} in {said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_removed_or_replaced_during_the_build_isnt_sent_as_it_was() {
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (_, sent, _) = deploy_with_key(ok, |store, id| {
+            crate::worker_keys::remove(store, id, "API_KEY", None).unwrap();
+        });
+        assert!(!sent[0].contains("secrets") && !sent[0].contains("sk_test_"));
+        let (_, sent, _) = deploy_with_key(ok, |store, id| {
+            crate::worker_keys::set(store, id, "API_KEY", "sk_new_0987654321", None).unwrap();
+        });
+        assert!(sent[0].contains("sk_new_0987654321") && !sent[0].contains("sk_test_"));
     }
 
     #[test]

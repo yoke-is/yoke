@@ -1415,6 +1415,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
@@ -1557,12 +1558,17 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
+    // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
     // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
@@ -4186,7 +4192,12 @@ esac"#).unwrap();
         for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
-        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+        for cmd in [
+            "product_links",
+            "product_link_email",
+            "product_link_make",
+            "product_link_remove",
+        ] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [

@@ -1754,6 +1754,24 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_on_an_agents_screen_is_hidden() {
+        let screen = lines(&[
+            "$ git grep --color=always AKIA",
+            "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31mAKIA\u{1b}[mABCDEFGHIJKLMNOP",
+        ]);
+        assert_eq!(
+            redact_screen(&screen),
+            [
+                screen[0].clone(),
+                format!(
+                    "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31m{}",
+                    crate::secrets::MARKER
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
         let screen = lines(&[
             "$ export TOKEN=sk-ant-api03-abcdefghijklmn",

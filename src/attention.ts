@@ -378,10 +378,7 @@ export function saidNews(): string | null {
 
 function say(line: string) {
   said = line;
-  showNotice(line);
-  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
-  // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
+  showNotice(line, true);
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */

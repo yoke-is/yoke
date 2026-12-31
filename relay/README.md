@@ -768,6 +768,9 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
+**Who has left.** `GET /members` also answers `former`, each `{id, name}` of someone not in `members` whose name the log's
+`member` events hold, so that what they wrote can say who wrote it.
+
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
@@ -1179,15 +1182,18 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
-  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" }, "secrets": { "NAME": "value" } }`,
   its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
   is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
   `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
   they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
   day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
   `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
-  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
-  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  are its assets binding, plain-text `vars` (1,024 characters each) and `secrets` (5 KiB each), at
+  most 50 of the two together: never a KV, service or other binding, which would reach past the
+  outbound policy. `secrets` are uploaded as Cloudflare `secret_text` bindings and are never stored,
+  logged or answered with here; `GET /api/deploys/<project>` says `worker_secrets: true` where they
+  are taken. Its code is uploaded only
   into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
   sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
   namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
@@ -1431,7 +1437,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
    joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
-   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   out; a project they had been taken out of, or left with no device chain of theirs in it,
+   can drop off the list the next time their projects are listed (`GET /api/projects`), and then its log
+   keeps their name, which `GET /members` still gives as `former`; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
