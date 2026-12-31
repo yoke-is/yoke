@@ -321,6 +321,29 @@ describe("sign-in", () => {
     expect((app.state as { view?: string }).view).toBe("chat");
   });
 
+  it.each(["signs in", "cancels"])("opens the step when a support ticket's Send finds the saved session ended, and the person %s", async (does) => {
+    const ticket = await import("./supportTicket");
+    let ended = true;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_sign_in") ended = false;
+      if (cmd === "support_ticket_create" && ended) throw { kind: "auth", message: "Sign in to Yoke to make a ticket." };
+      return cmd === "support_ticket_create" ? { number: 42, messages: [] } : cmd.startsWith("auth_") ? ANA : null;
+    });
+    await loadPerson();
+    (await import("./stopSignal")).observeStop(false);
+    ticket.startTicket(project as never, "");
+    ticket.openTicket()!.draft = "help";
+    void ticket.sendTicket("help");
+    await settle();
+    if (does === "signs in") await signInFromStep("Create a ticket");
+    else signInOverlay()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(calls().filter((c) => c === "support_ticket_create")).toHaveLength(does === "signs in" ? 2 : 1);
+    expect(ticket.openTicket()).toMatchObject(does === "signs in" ? { draft: "", ticket: { number: 42 } } : { draft: "help", ticket: null, error: null });
+    ticket.resetTicket();
+  });
+
   it.each([
     ["room_create", "Share the Site project"],
     ["room_link", "Share the Site project"],

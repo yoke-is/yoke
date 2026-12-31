@@ -9,7 +9,8 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
-import { noteDeployed, readSite, type DeployEntry, type SiteState } from "./sitePreview";
+import { noteDeployed, readSite, type SiteState } from "./sitePreview";
+import { deployWithKeys } from "./workerKeys";
 import type { PageAccess } from "./pagePreview";
 
 export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAccess, "deploy" | "publications"> {
@@ -71,7 +72,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       try {
         if (!deployed) {
           // Even a deploy that failed may have reached the relay: other copies read it again.
-          const entry = await call<DeployEntry>("site_deploy", { id: project.id }).finally(() => noteDeployed(project.id));
+          const entry = await deployWithKeys(project.id).finally(() => noteDeployed(project.id));
           if (cancelled) return;
           if (!entry.ok || !entry.url) { status.textContent = entry.reason || notDeployed; return; }
           deployed = entry.url;

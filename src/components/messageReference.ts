@@ -8,6 +8,8 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
   const id = key.split("#")[0];
   const pill = button([icon(MessageSquare, 12), `msg-${id.slice(-7)}`], () => show(key), "chip msg-pill");
   const reply = key.split("#")[1];
+  // The label is too short to tell whether only the host sees that message (`hostOnlyParts` in drag/gesture.ts).
+  pill.dataset.cites = id;
   pill.title = `Show Yoke message ${id}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`} in chat`;
   pill.setAttribute("aria-label", `${pill.textContent}. ${pill.title}`);
   return pill;
