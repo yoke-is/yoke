@@ -1,7 +1,7 @@
 //! What `yoked` does with a request, whichever connection it came on: the local socket and
 //! `yoked call` both hand requests here, so the two give the same answer.
 
-use super::agents::Agents;
+use super::agents::{Agents, AGAIN};
 use super::contract::{self, Attach, Attached, Connect, Connected, Message};
 use super::done::{Done, Entry, State};
 use super::key::NodeKey;
@@ -281,16 +281,15 @@ impl Server {
         self.stopped || self.starting.get(id) == Some(&Some(Halt::All))
     }
 
-    /// Whether the start or message `id` is still under way, or one that starts agent `id` again.
+    /// Whether the start or message `id` is still under way.
     pub fn is_starting(&self, id: &str) -> bool {
-        self.starting.contains_key(id) || self.waking.contains_key(id)
+        self.starting.contains_key(id)
     }
 
     /// Take a start of the node's own in place of agent `from`, before `from` is ended: from here
-    /// on no message starts it too, and a Stop of it stops this. Its id, for
-    /// [`Server::started`].
+    /// on no message starts it too, and a Stop of it stops this. Gives this start's id.
     pub(super) fn begin_again(&mut self, from: &str) -> String {
-        let id = format!("again-{}", &ulid::Ulid::new().to_string()[10..]);
+        let id = format!("{AGAIN}{}", &ulid::Ulid::new().to_string()[10..]);
         self.starting.insert(id.clone(), None);
         self.waking.insert(from.into(), id.clone());
         id
@@ -813,7 +812,10 @@ impl Server {
     /// What the run `agent` (the id of the request that started or woke it) answered: `working`
     /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
     fn answer_of(&self, agent: &str) -> io::Result<Value> {
-        let starting = self.starting.contains_key(agent) || self.waits(agent);
+        let agent = self.agents.went_on_as(agent);
+        // Ended by a lower that is about to start it again.
+        let again = (self.waking.get(agent)).is_some_and(|by| by.starts_with(AGAIN));
+        let starting = again || self.starting.contains_key(agent) || self.waits(agent);
         if starting || self.agents.may_still_run(agent) {
             return Ok(json!({"state": "working"}));
         }

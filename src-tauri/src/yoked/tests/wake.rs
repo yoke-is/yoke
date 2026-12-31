@@ -582,33 +582,27 @@ fn what_comes_while_a_lowered_agent_starts_again_holds() {
     let of = |agent: &str| json!({"agent": agent, "text": "more", "autonomy": "intern"});
     let raise = json!({"agent": "con", "autonomy": "yolo"});
     let con = |to: &str| again("con", to);
-    // Which one is at work, on what, what comes, what the lower then says, and how often it ran.
-    for (old, prompt, method, params, says, runs) in [
-        (
-            "con-h1",
-            "hold",
-            "agent.message",
-            of("con-h1"),
-            h1.clone(),
-            2,
-        ),
+    // Which one is at work, what comes, what the lower then says, and how often it ran.
+    for (old, method, params, says, runs) in [
+        ("con-h1", "agent.message", of("con-h1"), &h1, 2),
+        ("con-h1", "agent.answer", of("con-h1"), &h1, 2),
         // It ran before its Concierge was stopped, and runs on.
-        ("con-h1", "hold", "agent.stop", of("con"), h1, 2),
-        ("con-h1", "hold", "agent.stop", of("con-h1"), cancelled, 1),
-        (
-            "con-h1",
-            "hold",
-            "stop",
-            json!({"agents_only": true}),
-            all,
-            1,
-        ),
-        ("con-h1", "hold", "gone", json!({}), gone, 2),
+        ("con-h1", "agent.stop", of("con"), &h1, 2),
+        ("con-h1", "agent.stop", of("con-h1"), &cancelled, 1),
+        ("con-h1", "stop", json!({"agents_only": true}), &all, 1),
+        ("con-h1", "gone", json!({}), &gone, 2),
+        // A person's Stop of it had come first, and hadn't ended it yet.
+        ("con-h1", "stopped", json!({}), &ended(""), 1),
         // Its turn was over: only what it left still ran.
-        ("con-h1", "linger", "agent.list", json!({}), ended(""), 1),
-        ("con", "hold", "agent.autonomy", raise, con("Apprentice"), 2),
-        ("con", "hold", "agent.autonomy", of("con"), con("Intern"), 2),
+        ("con-h1", "agent.list", json!({}), &ended(""), 1),
+        ("con", "agent.autonomy", raise, &con("Apprentice"), 2),
+        ("con", "agent.autonomy", of("con"), &con("Intern"), 2),
     ] {
+        let prompt = if method == "agent.list" {
+            "linger"
+        } else {
+            "hold"
+        };
         let mut m = Mac::new();
         let first = if old == "con" { prompt } else { "first words" };
         m.start(
@@ -627,6 +621,9 @@ fn what_comes_while_a_lowered_agent_starts_again_holds() {
         wait_for("it to work", &|| now().session.is_some() && ready());
         // As in a node that started since, which knows of nothing the person confirmed.
         shared.lock().confirmed = Default::default();
+        if method == "stopped" {
+            shared.lock().work.stopping([old.to_string()]);
+        }
         fs::write(m.bin.join("held"), "").unwrap();
         let ask = |id, method, to| body(&Client::connected(&m.n).ask(id, method, to));
         // one-shot: a lower and what comes meanwhile, joined here.
@@ -644,9 +641,11 @@ fn what_comes_while_a_lowered_agent_starts_again_holds() {
             fs::remove_file(m.bin.join("held")).unwrap();
             (lower.join().unwrap(), other.join().unwrap())
         });
-        assert_eq!(says_now["result"], says, "{method}");
+        assert_eq!(says_now["result"], *says, "{method}");
         assert_eq!(other["busy"] == true, method == "agent.message", "{other}");
-        let up = says == con("Apprentice");
+        let works = other["state"] == "working";
+        assert_eq!(works, method == "agent.answer", "{other}");
+        let up = *says == con("Apprentice");
         assert_eq!(other["error"] == "con isn't running.", up, "{other}");
         let ran = m.lines("args.txt").len() - usize::from(old != "con");
         assert_eq!(ran, runs, "{method}: {says}");
@@ -657,4 +656,56 @@ fn what_comes_while_a_lowered_agent_starts_again_holds() {
         );
         assert_eq!(m.n.confirm.asked(), 1, "a lower asked the person: {method}");
     }
+}
+
+#[test]
+fn a_concierge_started_again_keeps_the_agents_it_started() {
+    let mut m = Mac::new();
+    m.start("con", json!({"role": "concierge", "prompt": "hold"}));
+    let shared = m.n.shared.clone();
+    let agent = |id: &str| shared.lock().agents.get(id).cloned().unwrap();
+    wait_for("it to work", &|| agent("con").session.is_some());
+    started_by(&m.n, "con", "h1", "claude");
+    m.ended("con-h1");
+    let mut ask = |id: &str, method: &str, of: Value| body(&m.c.ask(id, method, of));
+    // Started again by the first, it still brings its agent down with it.
+    for to in ["Apprentice", "Intern"] {
+        let down = json!({"agent": "con", "autonomy": to.to_lowercase()});
+        let r = ask(to, "agent.autonomy", down)["result"].to_string();
+        let set = format!("The agents it started were set to {to} too: h1.");
+        assert!(r.contains(&set), "{r}");
+    }
+    // Stopping it leaves alone one that is just being started again.
+    let h1 = agent("con-h1");
+    let said = json!({"agent": "con-h1", "text": "more", "autonomy": "intern"});
+    let wake: agents::Wake = serde_json::from_value(said).unwrap();
+    let again = shared.lock().begin_again("con-h1");
+    let saved = shared.lock().agents.wake(&again, &wake.start(&h1), &h1);
+    saved.unwrap();
+    ask("s", "agent.stop", json!({"agent": "con"}));
+    assert!(!shared.lock().start_cancelled(&again));
+}
+
+#[test]
+fn an_agent_started_again_twice_answers_by_its_first_id() {
+    let home = tempfile::tempdir().unwrap();
+    let (n, con, _) = busy_concierge(home.path(), "c", "yolo");
+    let _end = EndAgents(n.shared.clone());
+    let codex = home.path().join("bin/codex");
+    fs::write(&codex, BUSY_CODEX).unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let h1 = started_by(&n, &con, "h1", "codex");
+    let now = || n.shared.lock().agents.latest(&h1).cloned().unwrap();
+    let mut c = Client::connected(&n);
+    let mut state = |id: &str, method: &str, of: Value| {
+        body(&c.ask(id, method, of));
+        body(&c.ask("q", "agent.answer", json!({"agent": h1})))["state"].clone()
+    };
+    for (runs, to) in [(1, "teammate"), (2, "intern")] {
+        wait_for("its conversation", &|| now().session.is_some());
+        let down = json!({"agent": con, "autonomy": to});
+        assert_eq!(state(to, "agent.autonomy", down), "working");
+        assert_eq!(now().was.len(), runs);
+    }
+    assert_eq!(state("s", "agent.stop", json!({"agent": h1})), "ended");
 }

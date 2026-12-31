@@ -186,6 +186,8 @@ pub struct Agent {
 
 /// How many of an agent's earlier ids are kept, after its first.
 pub const WAS_KEPT: usize = 100;
+/// How the id of a run begins that the node started in place of one a lower ended.
+pub const AGAIN: &str = "again-";
 
 impl Agent {
     /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
@@ -489,6 +491,15 @@ impl Agents {
     /// [`Agents::now`], the agent itself.
     pub fn latest(&self, id: &str) -> Option<&Agent> {
         self.now(id).and_then(|now| self.get(now))
+    }
+
+    /// The run that goes on with what run `id` was told: the last one the node started in its place
+    /// because of a lower, or its own.
+    pub fn went_on_as<'a>(&'a self, id: &'a str) -> &'a str {
+        let runs = (self.latest(id).into_iter()).flat_map(|a| a.was.iter().chain([&a.id]));
+        let after = runs.skip_while(|run| *run != id).skip(1);
+        let again = after.take_while(|run| run.starts_with(AGAIN));
+        again.last().map_or(id, |run| run)
     }
 
     /// Every agent as it is saved, without looking at what runs.

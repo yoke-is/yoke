@@ -6387,6 +6387,8 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         if runs {
             assert_eq!(life(), Some(Life::Running), "{during:?}");
             assert_eq!(saved().unwrap().autonomy.unwrap().name(), why, "{during:?}");
+            let con = n.shared.lock().agents.latest("con").cloned().unwrap();
+            assert!(saved().unwrap().by.is_none_or(|by| by == con.id));
             wait_for("its words", &|| told() == 2);
             let runs_with = n.shared.talks()["con-h1"].1;
             assert_eq!(runs_with, agents::access(saved().unwrap().autonomy));

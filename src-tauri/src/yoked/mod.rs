@@ -501,10 +501,6 @@ fn log_level(s: &mut Server, a: &Agent, to: Autonomy) {
 /// and started again in its conversation ([`start_again`]), and the log and this say how that went;
 /// or that it may not have ended, and the node goes on stopping it.
 fn bring_down(shared: &Arc<Shared>, a: &Agent, to: Autonomy) -> Result<Option<String>, String> {
-    // An earlier lower may have started it again since `a` was read.
-    let Some(a) = shared.lock().agents.latest(&a.id).cloned() else {
-        return Ok(None);
-    };
     let lower = agents::access(Some(to));
     let name = to.name();
     // One lower at a time per node, held from reading the running access to recording the new
@@ -547,7 +543,7 @@ fn bring_down(shared: &Arc<Shared>, a: &Agent, to: Autonomy) -> Result<Option<St
     };
     drop(talks);
     let again = shared.lock().begin_again(&a.id);
-    let done = end_and_start_again(shared, &a, to, &why, &again);
+    let done = end_and_start_again(shared, a, to, &why, &again);
     shared.lock().started(&again);
     done
 }
