@@ -254,6 +254,18 @@ export function onlyWorkerTimedOut(output) {
   return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
 }
 
+/** What to say about the tests in changed files that passed here but may take longer than CI allows (`slowTests`
+ *  in scripts/vitest-slot.mjs lists them), or null. A hint, since this Mac's load alone can slow a test. */
+export function slowAdvice(slow, changed) {
+  const seen = slow.filter((t) => changed.includes(t.file));
+  if (!seen.length) return null;
+  const lines = [...new Set(seen.map((t) => t.file))].flatMap((file) => [
+    ...seen.filter((t) => t.file === file).map((t) => `  ${file}: ${t.name} (${(t.ms / 1000).toFixed(1)} s)`),
+    `    npx vitest run ${file} --testTimeout=5000`,
+  ]);
+  return `\nThese passed here but took over 5 s, setup and teardown included, and CI stops a test at 5 s. This Mac's load may be all that slowed them; the command under each file runs it with CI's limit:\n${lines.join("\n")}`;
+}
+
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
@@ -435,8 +447,10 @@ function main() {
     const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
     const command = ["npm", "--silent", "test", ...args];
     console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
-    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1", ...process.env } : process.env });
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: { ...(process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1" } : {}), ...process.env, YOKE_SLOW_TESTS: join(kept, "slow") } });
     const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    const slow = r.status === 0 && existsSync(join(kept, "slow")) && slowAdvice(JSON.parse(readFileSync(join(kept, "slow"), "utf8")), changed);
+    if (slow) advice.push(slow);
     rmSync(kept, { recursive: true, force: true });
     if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
     failed.push("UI tests (every test passed, but Vitest's worker timed out)");
