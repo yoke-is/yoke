@@ -78,10 +78,20 @@ async function run(engine) {
     assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
     const heading = panel.locator('.thread-name h3');
     assert.equal(await heading.innerText(), 'Pricing page launch', 'the name its answer gave it');
+    // Its pencil shows only under the pointer (or the keyboard's focus, below), and moves nothing as it comes.
+    const rename = panel.getByRole('button', { name: 'Rename thread' });
+    const pencil = () => rename.evaluate((el) => getComputedStyle(el).opacity);
+    const places = async () => JSON.stringify([await heading.boundingBox(), await rename.boundingBox()]);
+    await page.mouse.move(5, 5);
+    assert.equal(await pencil(), '0', 'no pencil until the name is pointed at');
+    const resting = await places();
     await shot('thread');
+    await heading.hover();
+    assert.equal(await pencil(), '1', 'the pencil, with the name pointed at');
+    assert.equal(await places(), resting, 'nothing moves as the pencil shows');
+    await shot('thread-pointed-at');
 
     // The host's own name for it, and its Undo.
-    const rename = panel.getByRole('button', { name: 'Rename thread' });
     const before = await panel.locator('.side-panel-head').boundingBox();
     await rename.click();
     const field = panel.getByRole('textbox', { name: 'Thread name' });
@@ -96,8 +106,13 @@ async function run(engine) {
     await panel.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.thread-name h3')?.textContent === 'Pricing page launch');
     await rename.click();
+    await page.mouse.move(5, 5);
     await field.press('Escape');
     await rename.waitFor();
+    assert.equal(await rename.evaluate((el) => el === document.activeElement), true);
+    assert.equal(await pencil(), '1', 'the pencil, with the keyboard on it');
+    await rename.evaluate((el) => el.blur());
+    assert.equal(await pencil(), '0', 'no pencil once the keyboard leaves it');
     assert.equal(await panel.count(), 1, 'Escape leaves the box, not the thread');
 
     // A reply stays in the thread, and the channel's own words come back.

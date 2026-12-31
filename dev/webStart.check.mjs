@@ -40,10 +40,12 @@ const cors = { 'access-control-allow-origin': origin, 'access-control-allow-head
 /** A stand-in for the relay and the sign-in service. `made` records what the page asked to make.
  *  `nameless`: the account has no name, and Hana's Garden is one it is in already (`in: true`), or
  *  has an invite to, by email or through `domain`. As the relay does, a join that `asks_name` is
- *  refused until the account has a name, and one that doesn't is let in without. */
+ *  refused until the account has a name, and one that doesn't is let in without. With `theirs`, they
+ *  made a project of that name, which someone else is in too. */
 async function standIn(page, signedIn, nameless) {
   const made = [];
-  let named = null;
+  const theirs = nameless?.theirs;
+  let named = theirs ?? null;
   let account = nameless ? '' : 'Sam Rivera';
   let isIn = !!nameless?.in;
   const garden = { project: ROOM, name: 'Garden', role: 'collaborator', host: 'Hana' };
@@ -70,7 +72,7 @@ async function standIn(page, signedIn, nameless) {
     if (url.pathname === '/api/orgs/own') return send({ org: 'org_check', name: 'Sam Rivera' });
     if (url.pathname === '/api/rooms') return send({ room: ROOM, org: 'org_check', kind: 'project' }, 201);
     if (url.pathname === '/api/account' && req.method() === 'PATCH') { account = body.name; return send({ name: account }); }
-    if (nameless) {
+    if (nameless && !theirs) {
       if (url.pathname === '/api/projects') return send({ projects: isIn ? [{ ...garden, admitted: true }] : [], invites: isIn ? [] : [{ ...garden, ...(nameless.domain && { domain: nameless.domain }) }] });
       if (url.pathname === `/api/projects/${ROOM}/join`) {
         if (!account && body.asks_name === true) return send({ error: 'name_needed' }, 409);
@@ -86,7 +88,7 @@ async function standIn(page, signedIn, nameless) {
     if (url.pathname === `${p}/name`) { named = body.name; return send({ seq: 2 }); }
     if (url.pathname === `${p}/channels`) return send({ seq: 2, channels: [{ id: 'general', name: 'General', agents: null, people: null }] });
     if (url.pathname === `${p}/tasks`) return send({ seq: 2, tasks: [] });
-    if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }] });
+    if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }, ...(theirs ? [{ id: 'user_other', name: '', role: 'owner', admitted: true }] : [])] });
     if (url.pathname === `${p}/requests`) return send({ seq: 2, requests: [] });
     if (url.pathname === `${p}/leases`) return send({ seq: 2, leases: [] });
     if (url.pathname.startsWith(p)) return send({ seq: 2, messages: [], events: [] });
@@ -279,6 +281,26 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await shot(page, `${engineName}-${width}-name-saved`);
         assert.deepEqual(made, ['redeem'], `${at}: tried once, not again by itself`);
         assert.deepEqual(errors, [], `${at}: page errors`);
+        await context.close();
+      }
+
+      // Someone with no name signs in partway through Create, in a project with others already: they are
+      // asked for a name once that project is on screen, not over the form.
+      {
+        const { page, context, errors } = await fresh(false, { theirs: 'Garden plans' });
+        await page.evaluate(() => {
+          sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'check', verifier: 'v'.repeat(43) }));
+          sessionStorage.setItem('yoke.web.createAfterSignIn', String(Date.now()));
+        });
+        await page.goto(`${origin}/oauth/callback?code=code&state=check`);
+        await page.locator('.web-start-yoke').waitFor();
+        await page.waitForTimeout(500);
+        await shot(page, `${engineName}-${width}-create-signed-in`);
+        const asked = page.locator('dialog.join-name');
+        assert.equal(await asked.count(), 0, `${where}: no question over Create`);
+        await page.reload();
+        await asked.waitFor();
+        assert.deepEqual(errors, [], `${where}: page errors`);
         await context.close();
       }
       console.log(`ok: ${where}`);

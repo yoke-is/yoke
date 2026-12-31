@@ -980,6 +980,23 @@ describe("opening a shared project with no name on the account", () => {
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
+  it.each([["Create", { mode: { kind: "add" } }], ["the Inbox", { mode: { kind: "inbox" } }], ["Settings", { mode: { kind: "settings" } }], ["People", { mode: { kind: "people" } }], ["setup", { setup: true }], ["a Create they signed in for", {}]])("waits while %s is on screen, then asks once in the project", async (page, over) => {
+    const askNameOnOpen = await signIn(nameless);
+    if (page === "a Create they signed in for") sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    Object.assign(app.state, over);
+    openedAgain(askNameOnOpen);
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    sessionStorage.clear();
+    // Its row can be open for a new name.
+    for (const mode of [{ kind: "rename", id: "r" }, { kind: "view" }]) {
+      Object.assign(app.state, { mode, setup: false });
+      void askNameOnOpen();
+      expect(!!document.querySelector("dialog.join-name"), mode.kind).toBe(mode.kind === "rename");
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")?.click();
+      await new Promise((r) => setTimeout(r));
+    }
+  });
+
   it("keeps the name they type on their account", async () => {
     const askNameOnOpen = await signIn(nameless);
     const saved = askNameOnOpen();

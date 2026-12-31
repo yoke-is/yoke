@@ -321,6 +321,9 @@ let askedOn: string | null = null;
 /** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
 let askAgain: ReturnType<typeof setTimeout> | undefined;
 
+/** Whether the window shows the open project, not another page, or one it is about to go to instead. */
+const projectShown = () => ["view", "rename"].includes(state.mode.kind) && !state.setup && !leftCreate();
+
 /** Someone whose account has no name has a project open where others know them by it: ask for one,
  *  once each time they open it, and let them go on without it. Called after every draw, since what
  *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
@@ -328,7 +331,7 @@ export async function askNameOnOpen(): Promise<void> {
   const id = state.selected;
   if (askedOn !== id) askedOn = null;
   const person = signedInPerson();
-  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
+  if (!id || !projectShown() || askedOn || busy || askingName() || !person || !needsName(person)) return;
   if (!seenByOthers(joinedIn(id), id, person.user_id)) return;
   clearTimeout(askAgain);
   if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
@@ -536,14 +539,16 @@ function signUpForCreate() {
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
+/** Whether someone left Create to sign in, not too long ago to go on with it. */
+const leftCreate = () => Date.now() - Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) < SIGN_IN_WAIT;
+
 /** Goes on to naming the project someone left to sign in for, once someone is signed in: the page
  *  is drawn signed out on the way to sign-in and back. Whether there was one to go on to. */
 function resumeCreate(): boolean {
   if (!signedInPerson()) return false;
-  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
-  if (!left) return false;
+  const left = leftCreate();
   sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-  if (Date.now() - left >= SIGN_IN_WAIT) return false;
+  if (!left) return false;
   webStep = "yoke";
   return true;
 }
