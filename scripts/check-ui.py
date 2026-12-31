@@ -297,14 +297,18 @@ def compare(repo, command, base, **options):
     return compare_both(repo, command, base, **options)[0]
 
 
-ERROR_LINE = re.compile(r"(?:(?:Uncaught )?[\w.]*(?:Error|Exception)(?: \[\w+\])?:|FAIL|✗|✘|×|not ok)")
+# Playwright's own errors open with the call, as in "locator.click: Timeout 30000ms exceeded.", and name no error.
+ERROR_LINE = re.compile(r"(?:(?:Uncaught )?[\w.]*(?:Error|Exception)(?: \[\w+\])?:|(?:locator|page|frame|browser|elementHandle|keyboard|mouse|expect)\w*\.\w+: |FAIL|✗|✘|×|not ok)")
+# What Node prints below a stack: the error's other properties, and its version.
+ERROR_DUMP = re.compile(r"[{}\[\]]|\w+: (?:['\"\[{\d]|undefined|null|true|false)|Node\.js v")
 
 
 def first_error(log):
     """The first line of a run's output that opens like an error, else its last line."""
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in log.read_text(errors="replace").splitlines()]
-    lines = [line for line in lines if line and not line.startswith("Node.js v")]
-    return next((line for line in lines if ERROR_LINE.match(line)), lines[-1] if lines else "it printed nothing")[:300]
+    lines = [line for line in lines if line]
+    said = [line for line in lines if not ERROR_DUMP.match(line)] or lines
+    return next((line for line in said if ERROR_LINE.match(line)), said[-1] if said else "it printed nothing")[:300]
 
 
 def compare_both(repo, command, base, **options):
