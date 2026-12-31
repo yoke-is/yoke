@@ -414,10 +414,15 @@ pub fn redact_for_memory(text: &str) -> String {
 
 /// Byte ranges of `text` that [`redact_for_memory`] hides, not sorted; one can be part of another.
 pub(crate) fn memory_hides(text: &str) -> Vec<Range<usize>> {
+    let mut hide = past_codes(text, memory_spans);
     // Another screen may have been here first. The space in its marker would end a password it is
-    // part of, so it is read without one, at the same length.
-    let text = text.replace(MARKER, &MARKER.replace(' ', "_"));
-    past_codes(&text, memory_spans)
+    // part of, so the text is read without one too, at the same length. Only that way, a value
+    // could run on through the marker and take in the label of the password after it.
+    if text.contains(MARKER) {
+        let joined = text.replace(MARKER, &MARKER.replace(' ', "_"));
+        hide.extend(past_codes(&joined, memory_spans));
+    }
+    hide
 }
 
 fn memory_spans(text: &str) -> Vec<Range<usize>> {
@@ -940,6 +945,24 @@ mod tests {
         }
         for text in ["It was [REDACTED SECRET].", "[REDACTED SECRET]: use that"] {
             assert_eq!(redact_for_memory(text), text);
+        }
+    }
+
+    #[test]
+    fn a_password_after_a_marker_and_its_own_label_is_hidden_for_memory() {
+        for between in [r"\n", "<br>", "|"] {
+            let text = format!(
+                "log: token: AKIAQRSTUVWXYZABCDEF{between}password: maple73brook{between} ok"
+            );
+            for (screen, once) in &screens(&text)[..3] {
+                assert!(once.contains(MARKER), "{screen}: {once}");
+                let out = redact_for_memory(once);
+                assert!(!out.contains("maple73brook"), "{screen}: {out}");
+                assert!(
+                    out.starts_with("log: token: ") && out.ends_with(" ok"),
+                    "{out}"
+                );
+            }
         }
     }
 
