@@ -250,7 +250,7 @@ type SharingDomain = { domain: string; role: RoomRole; created: number };
 
 /** A project as someone in it, or waiting for Admit, sees it in their list. `onServer: false`: the
  *  project is still kept on its creator's Mac, so it can't open from the server yet. */
-export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
+export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false; membership?: string }
 
 export function randomToken(bytes = 32): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
@@ -2092,7 +2092,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const now = place();
     if (!now) return "not_member";
-    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName(), ...(!this.meta("tasks_on_server") && { onServer: false as const }) };
+    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName(), membership: this.membershipOf(user), ...(!this.meta("tasks_on_server") && { onServer: false as const }) };
   }
 
   /** The invite to `address` waiting here, as whoever owns it sees it. */

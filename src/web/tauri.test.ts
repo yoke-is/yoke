@@ -1052,6 +1052,31 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
+  it('reopens a waiting server project from its listed membership before a delayed-token Leave', async () => {
+    const f = await serverBridge();
+    const first = '1'.repeat(32), newer = '2'.repeat(32);
+    f.net.membership = first;
+    f.net.list = async () => ({ projects: [{ ...garden, admitted: false, membership: f.net.membership }], invites: [] });
+    try {
+      // A fresh bridge has no join response or saved room: only the project list from reload.
+      expect(await f.store.rooms('A')).toEqual([]);
+      await f.bridge.invoke('guest_open', { room: garden.project });
+      let entered!: () => void, release!: () => void;
+      const started = new Promise<void>(r => { entered = r; });
+      const held = new Promise<void>(r => { release = r; });
+      f.net.token = async () => { entered(); await held; };
+      const leaving = f.bridge.invoke('guest_leave', { id: garden.project });
+      const refused = expect(leaving).rejects.toMatchObject({ message: "You joined this project again, so Yoke didn't leave it." });
+      await started; f.net.membership = newer; f.net.token = async () => {}; release(); await refused;
+      expect(f.net.calls).not.toContainEqual(expect.stringContaining('/members'));
+      expect(f.net.calls.find(c => c.startsWith(`POST /api/rooms/${garden.project}/leave`))).toContain(first);
+      expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, admitted: false });
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(f.net.calls.filter(c => c.startsWith(`POST /api/rooms/${garden.project}/leave`)).at(-1)).toContain(newer);
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
+  });
+
   it.each(['token', 'left'] as const)('names the server join before its %s waits, and a second Leave works', async wait => {
     const f = await serverBridge();
     const first = '1'.repeat(32), again = '2'.repeat(32);

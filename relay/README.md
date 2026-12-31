@@ -313,7 +313,8 @@ reads no body; the error itself goes only to the Worker's log.
 
 A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
-with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
 and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
 from an older relay). An explicit empty string names only that older, id-less join. A leave that

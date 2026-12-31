@@ -30,6 +30,27 @@ const accept = async (p: Project, who: Someone) => {
 };
 const isIn = async (p: Project, who: Someone) => (await p.api(who, "GET", "/events")).status === 200;
 
+it('a reopened waiting project lists only its caller own membership and keeps a join made during token renewal', async () => {
+  const p = await project({ moved: false });
+  const [ada, bo] = [await person('ada'), await person('bo')];
+  const first = await redeem(p, ada, await link(p, false));
+  const his = await redeem(p, bo, await link(p, false));
+  await p.move([]);
+  expect((await p.api(ada, 'GET', '/members')).status).toBe(403);
+  const listed = async (who: Someone) => (await call(who, 'GET', '/api/projects')).body.projects.find((r: Msg) => r.project === p.room);
+  const reopened = await listed(ada);
+  expect(reopened).toMatchObject({ admitted: false, membership: first });
+  expect((await listed(bo)).membership).toBe(his);
+  expect((await listed(p.host)).membership).toBeUndefined();
+  // Leave captured the reopened list before its sign-in wait; another device joined meanwhile.
+  const newer = await redeem(p, ada, await link(p, false));
+  expect(await routes["the room's"](p, ada, { membership: reopened.membership })).toEqual({ status: 409, body: { error: 'joined_again', membership: newer } });
+  const refreshed = await listed(ada);
+  expect(refreshed.membership).toBe(newer);
+  expect((await routes["the room's"](p, ada, { membership: refreshed.membership })).status).toBe(204);
+  expect((await listed(bo)).membership).toBe(his);
+});
+
 it('a waiting caller can refresh its own join from a refused leave, then leave on a second press', async () => {
   const p = await project({ moved: false });
   const ada = await person('ada');
