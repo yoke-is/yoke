@@ -14,13 +14,11 @@ import { initials } from "../memberAvatarsLogic";
 import { newMessageId } from "../messageIdLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn } from "../role";
-import { admittedMembers, needsYokeUpdate } from "../room";
 import { composing, sendKeyHint, sendsNow } from "../sendKey";
 import { andList, dmPeople } from "../sketchDm";
-import { spelled } from "../spelledName";
 import { closeThreadList, newChatShown, showNewChat } from "../threadOpen";
 import { pointTo } from "./activeOption";
-import { channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
+import { channelPeople, channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
 import { dmLine } from "./dmPanel";
 import { icon } from "./icons";
 import { toast } from "./toast";
@@ -92,7 +90,7 @@ const RETRY_MS = 5000;
 
 /** Who can read a group of `people`: `all`, unless one of them needs a newer Yoke to. */
 function readers(p: Project, people: Channel["people"], all: string): string {
-  const old = channelOldLine({ id: "", name: "", at: 0, people }, admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) })));
+  const old = channelOldLine({ people }, channelPeople(p));
   return old ? `The project's agents can read it. ${old}` : all;
 }
 
@@ -189,7 +187,16 @@ function make(p: Project): Page {
     void readDm(p.id, one.id).then((got) => { reading.got = got; }, (e) => {
       reading.error = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." });
     }).then(() => {
-      if (past !== reading || (had && reading.got && sameThread(had, reading.got))) return;
+      if (past !== reading) return;
+      if (had && reading.error) {
+        // What was read stays, and a later draw reads again.
+        setTimeout(() => {
+          reading.of = "";
+          if (past === reading && newChatShown(p.id)) render();
+        }, RETRY_MS);
+        return;
+      }
+      if (had && reading.got && sameThread(had, reading.got)) return;
       show();
       // Only a new message scrolls, so a redraw never pulls someone reading back down.
       if (had?.messages.length !== reading.got?.messages.length) newest();
@@ -372,6 +379,8 @@ function make(p: Project): Page {
     el, find,
     sync(now) {
       p = now;
+      // Off the page, the list went back to its oldest.
+      if (!el.isConnected) queueMicrotask(newest);
       if (sending) return;
       const all = recipients(p);
       // Someone who left, or a channel that went, goes from the field; a new name shows.
@@ -381,8 +390,6 @@ function make(p: Project): Page {
         return draw();
       }
       drawPast();
-      // Off the page, the list went back to its oldest.
-      if (!el.isConnected) queueMicrotask(newest);
       markSeen();
       drawSend();
       if (listing && JSON.stringify(matching(all, to, find.value)) !== JSON.stringify(options)) drawOptions();

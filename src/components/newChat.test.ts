@@ -22,13 +22,13 @@ vi.mock("../app", () => ({ call: vi.fn(), state: { selected: "p" }, render: () =
 vi.mock("../chat", () => ({ chat: { sendError: m.sendError }, sendMessage: m.sendMessage }));
 vi.mock("../dm", () => ({ dmLists: m.dmLists, markReadWith: m.markReadWith, openDm: m.openDm, readDm: m.readDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
 vi.mock("../role", () => ({ isGuestIn: () => m.guest }));
-vi.mock("../room", () => ({ admittedMembers: () => m.people, needsYokeUpdate: (_p: unknown, id: string) => m.old.includes(id) }));
 vi.mock("../sketchDm", () => ({ dmPeople: () => m.people, andList: (n: string[]) => (n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`) }));
 vi.mock("./dmPanel", () => ({ dmLine: (x: { text: string }) => Object.assign(document.createElement("li"), { textContent: x.text }) }));
 vi.mock("./toast", () => ({ toast: m.toast }));
 vi.mock("./channelsPanel", () => ({
   showChannel: m.showChannel,
   makeGroup: m.makeGroup,
+  channelPeople: () => m.people.map((x) => ({ id: x.id, label: x.name, old: m.old.includes(x.id) })),
   groupWith: (_p: string, ids: string[], name = "") => m.channels.find((c) => c.people?.length === ids.length && ids.every((id) => c.people!.includes(id)) && (!name || c.name === name)),
   channelsOf: () => ({ channels: m.channels, placed: {} }),
 }));
@@ -88,6 +88,8 @@ beforeEach(async () => {
   write("");
   type("");
   $<HTMLInputElement>(".new-chat-name").value = "";
+  // Whoever the last test left in the field was read once more on opening.
+  m.readDm.mockClear();
 });
 
 it("lists channels, groups and people, and puts a name that starts with what was typed first", () => {
@@ -203,7 +205,35 @@ it("shows the newest again on coming back, and leaves someone reading back where
   await openNewChat(p);
   await settle();
   expect(list.scrollTop, "back from another view").toBe(500);
+  closeThreadList();
+  draw();
+  list.scrollTop = 0;
+  m.people = [{ id: "a", name: "Ana Bell-Ito" }];
+  await openNewChat(p);
+  await settle();
+  expect(list.scrollTop, "back after their name changed").toBe(500);
   m.readDm.mockResolvedValue({ me: "me", messages: [] });
+});
+
+it("keeps what it read when a later read fails, and reads again a few seconds later", async () => {
+  m.readDm.mockResolvedValueOnce({ me: "me", messages: [{ id: "1", text: "Morning" }] });
+  pick("ana");
+  await settle();
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    m.dmLists.set("p", { conversations: [{ with: "a", last: { id: "2" } }] });
+    m.readDm.mockRejectedValueOnce(new Error("disk"));
+    draw();
+    await vi.advanceTimersByTimeAsync(4000);
+    draw();
+    expect(m.readDm).toHaveBeenCalledTimes(2);
+    expect($(".new-chat-past").textContent).toBe("Morning");
+    m.readDm.mockResolvedValueOnce({ me: "me", messages: [{ id: "1", text: "Morning" }, { id: "2", text: "There?" }] });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect($(".new-chat-past").textContent).toBe("MorningThere?");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("marks what it shows as read, once, and only with Yoke in front", async () => {

@@ -8,7 +8,8 @@ import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
-import { heldIn } from "../room";
+import { admittedMembers, heldIn, needsYokeUpdate } from "../room";
+import { spelled } from "../spelledName";
 import type { ChatEvent } from "../thread";
 import { HOST_ONLY } from "../imessageLogic";
 import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
@@ -109,6 +110,7 @@ type Cooks = readonly { name: string; label: string }[];
 /** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
  *  a private channel. */
 type People = readonly { id: string; label: string; old?: boolean }[];
+export const channelPeople = (p: Project): People => admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
 
 const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });

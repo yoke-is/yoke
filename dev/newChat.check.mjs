@@ -77,6 +77,8 @@ try {
     await page.locator('.msg .mention', { hasText: '@engineering' }).first().waitFor();
     await shot('group-sent');
 
+    const unread = nav.locator('.dm-row', { hasText: 'Sam Ortiz' }).getByLabel(/unread/);
+    await unread.waitFor({ timeout: 3000 });
     await compose.click();
     await page.keyboard.type('sam');
     await page.keyboard.press('Enter');
@@ -84,7 +86,7 @@ try {
     await fits('to one person');
     await shot('to-person');
     // What it shows counts as read, as in the conversation itself.
-    await nav.locator('.dm-row', { hasText: 'Sam Ortiz' }).getByLabel(/unread/).waitFor({ state: 'detached', timeout: 3000 });
+    await unread.waitFor({ state: 'detached', timeout: 3000 });
     // The app draws again every few seconds: what is typed, and the caret, stay.
     await page.keyboard.type('pr');
     await page.waitForTimeout(6000);
