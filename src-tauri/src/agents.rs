@@ -947,12 +947,13 @@ pub fn save_image(
 pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
     check_cook(cook)?;
     let k = b.kitchen_of(project)?;
-    let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
-        BridgeError::Failed(format!(
+    if b.tools(&k.host)?.kitchen.is_none() {
+        return Err(BridgeError::Failed(format!(
             "Yoke can't find the swarm runtime on {}.",
             where_(&k.host)
-        ))
-    })?;
+        )));
+    }
+    let kitchen = b.kitchen_program(&k)?;
     if k.host == LOCAL {
         return attach_line(LOCAL, None, &kitchen, &k.name, cook);
     }

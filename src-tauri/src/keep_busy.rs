@@ -96,13 +96,19 @@ pub const PULL_LINE: &str = "sh \"$HOME/.yoke/keep-busy/pull-next.sh\"";
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
 /// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
 /// the one named in `DIR/kitchen` when `install` wrote one and it is still there (the kitchen the
-/// app runs on that Mac);
+/// app runs on that Mac), or the build that serves this swarm where that one is Yoke's own
+/// (`kitchen_builds`);
 /// and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
-        "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
+        "{build}export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
 yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
-id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
+id=${{{at}:-}}\n\
+case \"$yk\" in */.yoke/kitchen/*|*/.local/share/yoke-worker/*) here=$id; \
+[ -n \"$here\" ] || here=$(kitchen ls | jq -r --arg d \"$(pwd -P)\" 'first(.kitchens[] | select(.cwd == $d) | .id) // empty'); \
+[ -z \"$here\" ] || yk=$(yoke_build \"$here\" \"$yk\") ;; esac\n\
+kc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n",
+        build = crate::kitchen_builds::SHELL,
     )
 }
 
