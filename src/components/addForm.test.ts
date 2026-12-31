@@ -146,6 +146,9 @@ it("says macOS may ask before a project is added from a folder it guards, typed 
   [...form.querySelectorAll("button")].find((b) => b.textContent === "Choose…")!.click();
   await new Promise((r) => setTimeout(r, 0));
   expect(said()).toContain("use your Documents folder");
+  form.querySelector<HTMLInputElement>("[name=withoutAgents]")!.click();
+  type("folder", "/Users/me/Desktop/site");
+  expect(said(), "a project without agents too").toContain("use your Desktop folder");
 });
 
 it.each([
@@ -165,4 +168,36 @@ it.each(["Desktop", "Documents", "Downloads"])("gives macOS's %s prompt a reason
   const prompt = new RegExp(`<key>NS${folder}FolderUsageDescription</key>\\s*<string>([^<]*)</string>`).exec(plist)?.[1] ?? "";
   expect(prompt).toContain(`in your ${folder} folder`);
   expect(prompt).toContain("Yoke works without it");
+});
+
+it("makes a project without agents when asked, on a Mac that could run them, and only on this Mac", async () => {
+  const { addForm } = await import("./addForm");
+  const ask = async (without: boolean, press: boolean, host = "local") => {
+    app.addProject.mockClear();
+    const form = addForm(without) as HTMLFormElement;
+    const field = (n: string) => form.querySelector<HTMLInputElement>(`[name=${n}]`)!;
+    if (press) field("withoutAgents").click();
+    field("name").value = "Garden";
+    field("folder").value = "/garden";
+    field("host").value = host;
+    field("host").dispatchEvent(new Event("input"));
+    form.requestSubmit();
+    finish(null);
+    await new Promise((r) => setTimeout(r, 0));
+    return (app.addProject.mock.calls[0] as unknown[])[0] as { withoutAgents?: boolean };
+  };
+  expect((await ask(false, false)).withoutAgents).toBeUndefined();
+  expect((await ask(false, true)).withoutAgents).toBe(true);
+  expect((await ask(true, false)).withoutAgents).toBe(true);
+  expect((await ask(true, false, "imac")).withoutAgents).toBeUndefined();
+});
+
+it("on a Mac that can't run agents says so, with nothing to choose", async () => {
+  const { addForm } = await import("./addForm");
+  app.call.mockResolvedValueOnce([{ id: "claude", done: false, detail: "" }] as never);
+  const form = addForm();
+  const box = form.querySelector<HTMLInputElement>("[name=withoutAgents]")!;
+  await vi.waitFor(() => expect(box.disabled).toBe(true));
+  expect(box.checked).toBe(true);
+  expect(form.textContent).toContain("This Mac isn't set up for agents.");
 });

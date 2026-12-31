@@ -24,6 +24,8 @@ export interface ShellState {
   stop: Stop;
   /** What the Mac has said; null until the app core has been read. */
   control: Mirror | null;
+  /** Where a tapped message link is, while its message can't show. */
+  opening: string | null;
 }
 
 export interface ShellActions {
@@ -41,7 +43,13 @@ export interface ShellActions {
   demo(): void;
 }
 
-export function shellView(s: ShellState, act: ShellActions): HTMLElement {
+/** Anonymous usage's own parts: the note over every tab's page, and its section at the end of Settings. */
+export interface UsageParts {
+  note?: HTMLElement | null;
+  section?: HTMLElement | null;
+}
+
+export function shellView(s: ShellState, act: ShellActions, usage: UsageParts = {}): HTMLElement {
   if (s.scanning) return scanView(act);
   const title = TABS.find((t) => t.id === s.tab)!.label;
   return h(
@@ -53,8 +61,10 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
+      s.opening ? h("p", { class: "opening", role: "status" }, s.opening) : null,
     ),
-    h("main", { class: "phone-page" }, page(s, act), demoOffer(s, act)),
+    usage.note ?? null,
+    h("main", { class: "phone-page" }, page(s, act), s.tab === "settings" ? (usage.section ?? null) : null, demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },

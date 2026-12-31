@@ -4,7 +4,7 @@ import { Directory } from "../src/mail";
 import { ProjectLog } from "../src/projectLog";
 import { Room } from "../src/room";
 import { StreamView } from "../src/streamView";
-import { BASE, call, clerk, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
+import { BASE, call, clerk, joinTeam, mockClerk, named, person, project, socket, teams, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => {
@@ -116,6 +116,27 @@ it("tells them once about someone let in at once by a reusable link", async () =
   const { body } = await p.rooms("POST", "/invites", { role: "collaborator", reusable: true });
   expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).body.admitted).toBe(true);
   expect((await p.api(ada, "GET", "/events")).body.events).toMatchObject([{ kind: "member", ref: ada.user, data: { role: "collaborator" } }]);
+});
+
+it("asks Clerk's team list each time someone comes in to an older team's room, however new its last answer", async () => {
+  const p = await project({ team: true });
+  const [ada, bea] = [await person("ada"), await person("bea")];
+  for (const who of [ada, bea]) joinTeam("org_t", who);
+  const { body: link } = await p.rooms("POST", "/invites", { role: "collaborator", reusable: true });
+  const open = () => call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: link.secret });
+  const share = "5".repeat(32);
+  await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", share));
+  const stands = (method: string) => call(bea, method, `/api/rooms/${p.room}/shares/${share}/join`, method === "POST" ? {} : undefined);
+  expect((await open()).status).toBe(201);
+  expect((await open()).status).toBe(201);
+  expect(await stands("GET")).toEqual({ status: 200, body: { status: "none" } });
+  teams.get("org_t")!.delete(ada.user);
+  teams.get("org_t")!.delete(bea.user);
+  for (let i = 0; i < 2; i++) expect(await open()).toEqual({ status: 403, body: { error: "not_member" } });
+  expect((await p.api(ada, "GET", "/members")).body).toEqual({ error: "not_member" });
+  // Reading where they stand changes nothing, so the last answer will do.
+  expect((await stands("GET")).status).toBe(200);
+  expect(await stands("POST")).toEqual({ status: 403, body: { error: "not_member" } });
 });
 
 it("doesn't tell anyone when the host removes someone who was only waiting", async () => {
