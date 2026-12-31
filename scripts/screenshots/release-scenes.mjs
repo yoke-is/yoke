@@ -379,7 +379,7 @@ export const SCENES = {
     query: 'needs=3',
     steps: [
       { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
-      { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
+      { text: 'Each task that needs you is listed here. Click one to open it beside the Inbox.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
@@ -1452,26 +1452,6 @@ export const SCENES = {
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
     },
   },
-  'retire-now': {
-    alt: 'An idle agent’s row, saying when it retires, with Retire now',
-    query: 'calm',
-    steps: [
-      { text: 'Point at an idle agent to see how long until it retires.', at: 'aside.panel .agent:hover .retire-line' },
-      { text: 'Press Retire now to let it go at once.', at: 'aside.panel .agent:hover .retire-line .link' },
-    ],
-    run: async ({ page }) => {
-      const idle = page.locator('aside.panel ul.agents > .agent:has(.retire-line)').first();
-      await idle.waitFor();
-      // The window is rebuilt just after it loads and again on the first 5 s availability read.
-      // A rebuild under a still pointer can leave no row hovered for a few frames, and the
-      // picture is then measured without the retire line. Hover once the panel has stayed put
-      // for longer than that read.
-      await settled(page, 'aside.panel', 6000);
-      await idle.hover();
-      await idle.locator('.retire-line .link').waitFor();
-      return { selector: 'aside.panel .agent:hover', pad: 60 };
-    },
-  },
   'claude-pointer': {
     alt: 'Add agents, offering to write a CLAUDE.md that points at AGENTS.md',
     steps: [
@@ -1613,7 +1593,7 @@ export const SCENES = {
     query: 'hands&needs=2',
     steps: [
       { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
-      { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
+      { text: 'Tasks that need you, in all your projects. Click one to open it beside the Inbox.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -2106,7 +2086,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const prompt = page.locator('.update-prompt');
       if (await prompt.count()) await prompt.locator('button').first().click();
-      await page.locator('aside.panel .remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15_000 });
+      await page.locator('aside.panel .remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15_000 });
       await page.locator('aside.panel .mac-head .agent-counts').first().waitFor();
       await settled(page, 'aside.panel .owner-head .agent-counts');
       return { selector: 'aside.panel', pad: 0 };
@@ -2923,14 +2903,14 @@ export const SCENES = {
         said('report', 95, 'How did the open day go?'),
         answer('report', 90, '84 people came, about twice as many as last year.'),
         said('beds', 60, 'Which beds do we plant first?'),
-        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        answer('beds', 55, 'The south beds: they get the most sun.'),
         said('letter', 40, 'Draft the thank-you letter to the volunteers'),
         said('seeds', 30, 'Are we short of any seeds?'),
         answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
       ], 'seeds');
       await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
       await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
-      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("most sun")').waitFor();
       await settled(page, 'main.catch-up section');
       return { selector: '.window', pad: 0 };
     },
@@ -2954,7 +2934,7 @@ export const SCENES = {
   },
   'other-mac-login': {
     alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
-    query: 'accounts&othermacs&signedin=1&update=none',
+    query: 'accounts&othermacs=picture&signedin=1&update=none',
     steps: [
       { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
       { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
@@ -2963,11 +2943,11 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await settings(page, 'Accounts on your other Macs');
       const box = page.locator('.mac-logins');
-      await box.locator('.mac-sign-in').click();
+      await box.locator('.mac-sign-in').first().click();
       await box.locator('input[name="signin-code"]').waitFor();
       await settled(page, '.mac-logins input[name="signin-code"]');
       await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      return { selector: '.window', pad: 0 };
+      return { selector: '.mac-logins' };
     },
   },
   'thread-names': {
@@ -2975,7 +2955,7 @@ export const SCENES = {
     query: 'signedin=1&silent=1&update=none',
     steps: [
       { text: 'What this thread is about, named by the agent that answered.', at: '.thread-panel .thread-name h3' },
-      { text: 'In your own project, press the pencil to change it.', at: '.thread-panel .thread-rename' },
+      { text: 'In your own project, point at the name and press its pencil to change it.', at: '.thread-panel .thread-rename' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2988,7 +2968,8 @@ export const SCENES = {
         answer('plans', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
       ], 'plans');
       const panel = await openReplies(page, 'open day on Saturday');
-      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).waitFor();
+      // Its pencil shows only while the name is pointed at.
+      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).hover();
       await settled(page, '.thread-panel .thread-name h3');
       return { selector: '.window', pad: 0 };
     },

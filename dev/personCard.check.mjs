@@ -36,6 +36,12 @@ async function check(kind, name) {
     await page.waitForTimeout(1500);
 
     // From the name: the picture is larger than the one on the message, and the card says who and how to write.
+    // First with a cover over it that goes, as a dialog does: a pointer that lies still opens nothing.
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;z-index:9999"></div>'));
+    await pill.hover({ force: true, position: { x: 5, y: 5 } });
+    await page.evaluate(() => document.getElementById('cover').remove());
+    await page.waitForTimeout(1000);
+    assert.equal(await card.count(), 0, 'no card opens until the pointer moves');
     await pill.hover();
     await card.waitFor();
     await card.locator('.face').waitFor();

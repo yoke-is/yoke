@@ -4,7 +4,7 @@
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
-import { approveLabel, approveTip, denyTip, heldNews, heldTo, heldSince, hireNote, hireStep, needsHost } from "./heldLogic";
+import { approveLabel, approveTip, denyLabel, denyTip, heldNews, heldTo, heldSince, hireNote, hireStep, needsHost } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -61,8 +61,10 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** The channel it was sent in; absent for General. */
+  channel?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
-  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string } };
+  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string }; no_room?: boolean; unchecked?: boolean };
   /** An Owner's own agent, on their Mac, offered to the project again after the host removed it, which they approve first. */
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
@@ -1229,7 +1231,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               " · ",
             ]
           : []),
-        hireStep(x) === "starting" ? null : tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        hireStep(x) === "starting" ? null : tag(button(denyLabel(x), () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
         hireNote(x) ? h("p", { class: "room-hire-note", role: "status" }, hireNote(x)) : null,
         x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
@@ -1320,7 +1322,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them${withoutAgents(p) ? "" : ", then for your Approve"}.`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them.${withoutAgents(p) ? "" : " Then those to agents wait for your Approve, and those only to people go in the chat."}`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },
@@ -1346,6 +1348,9 @@ function heldSinceParts(x: Held): (HTMLElement | string)[] {
   const since = heldSince(x);
   return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
+
+/** Whether a message sent in `channel` of `project` waits for the host. */
+export const heldIn = (project: string, channel: string): boolean => !!rooms.get(project)?.held.some((x) => x.channel === channel);
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
 export function heldRequests(projects: readonly Project[]): HeldRequest[] {

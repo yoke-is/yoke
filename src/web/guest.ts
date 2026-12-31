@@ -6,6 +6,7 @@ import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
+import type { CheckInAsk } from './library';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -424,7 +425,7 @@ export class GuestRoom {
   }
 
   /** Asks the host's app for its Library, waiting for a connection that is just starting. */
-  async askLibrary(ask: LibraryAsk) {
+  async askLibrary(ask: LibraryAsk | CheckInAsk) {
     if (this.removed || this.stopped) throw new Error(LIBRARY_OFFLINE);
     if (!this.record.admitted || this.waiting()) throw new Error('Wait for the owner to let you in first.');
     await this.library.ready();

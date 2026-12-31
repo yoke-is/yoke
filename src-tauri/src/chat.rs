@@ -32,7 +32,7 @@ pub(crate) mod agent_limits {
     };
 }
 mod agent_control;
-mod channel_post;
+pub(crate) mod channel_post;
 mod deliver;
 #[cfg(test)]
 pub(crate) use deliver::shown;
@@ -44,6 +44,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
+pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -391,6 +392,7 @@ pub enum Event {
         at: u64,
         text: String,
         to: String,
+        /// Empty when no agent was given it ([`people::given_to_no_agent`]).
         label: String,
         /// Set when the message went to this cook in `to`'s kitchen, not to its chief of staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,7 +505,8 @@ pub enum Event {
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
     /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
-    /// words went again from the waiting list, which is no retry and isn't shown.
+    /// words went again from the waiting list, which is no retry and isn't shown; without a
+    /// `ticket` nothing confirmed that they did.
     AskedAgain {
         id: String,
         at: u64,
@@ -577,7 +580,7 @@ pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
 }
 
 /// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
-const FROM_LIST: u8 = 0;
+pub(crate) const FROM_LIST: u8 = 0;
 
 impl Event {
     /// When it was recorded, epoch ms.
@@ -849,8 +852,10 @@ pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
 
 /// Swap each image in the event recorded at byte `at` of `thread`'s file for a reference to it,
 /// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>[.<width>.<height>])`, the
-/// size when its header gives one.
+/// size when its header gives one. A ticket's link still in one of Help's lines goes too.
 pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
+    // `clean_threads` couldn't move it to its file yet; the line on disk keeps it for the next try.
+    crate::help_tickets::clean(e);
     let mut n = 0;
     let fields: Vec<&mut String> = match e {
         Event::Sent { text, context, .. } => {
@@ -2213,9 +2218,12 @@ impl Threads {
             }
             _ => {}
         }
-        if !open_messages(&events, now_ms())
-            .iter()
-            .any(|(id, _)| id == message)
+        // One no agent was given waits for none, so it isn't among the open ones.
+        let for_people = sent_with_id(&events, message).is_some_and(given_to_no_agent);
+        if !for_people
+            && !open_messages(&events, now_ms())
+                .iter()
+                .any(|(id, _)| id == message)
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
@@ -3478,6 +3486,7 @@ impl OpenIndex {
                 context,
                 ..
             } if author.role != Role::Notice
+                && !given_to_no_agent(event)
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
             {
                 self.asked.push(Asked {
@@ -3537,18 +3546,20 @@ impl OpenIndex {
             } => {
                 self.settled.insert(id.clone());
             }
-            // Sent again from the waiting list: only its ticket changed. An interrupt before that
-            // still leaves Yoke's own retries to the person.
+            // Sent again from the waiting list: only its ticket changed, if it got one. An interrupt
+            // before that still leaves Yoke's own retries to the person.
             Event::AskedAgain {
                 id,
                 at,
-                ticket: Some(ticket),
+                ticket,
                 retry: Some(FROM_LIST),
                 ..
             } => {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     m.asked = m.asked.max(*at);
-                    m.ticket = Some(ticket.clone());
+                    if ticket.is_some() {
+                        m.ticket.clone_from(ticket);
+                    }
                 }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
@@ -6699,6 +6710,36 @@ exit 5
             channel_post::signed(Some("birch"), "Hi."),
             "**birch:**\n\nHi."
         );
+    }
+
+    #[test]
+    fn an_agents_question_in_a_channel_is_listed_as_its_own_until_that_agent_resolves_it() {
+        let (rig, mut p, outbox, t) = channel_rig();
+        rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
+        p.chief = "AD".into();
+        let post = |from: &str, text: &str| {
+            let ask = serde_json::json!({"from": from, "channel": "product", "text": text});
+            fs::write(outbox.join("q.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let open = crate::hands::open_questions(&t.load(&p.id).unwrap());
+            serde_json::to_value(open).unwrap()
+        };
+        post("AD", "<!-- yoke:needs-answer -->\nShip it?");
+        post("sous", "<!-- yoke:needs-answer -->\nMerge it?");
+        let open = post("birch", "<!-- yoke:needs-answer -->\nWhich key?");
+        let from = [0, 1, 2].map(|n| open[n]["from"].as_str());
+        assert_eq!(from, [None, None, Some("birch")], "{open}");
+        let id = open[2]["id"].as_str().unwrap();
+        let left = post(
+            "birch",
+            &format!("<!-- yoke:resolved msg-{id} -->\nSorted."),
+        );
+        assert_eq!(left, serde_json::json!([open[0], open[1]]));
+        // Only posts are signed: a reply is the Concierge's, however it starts.
+        let reply = serde_json::json!({"type": "reply", "id": "H", "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": "<!-- yoke:needs-answer -->\n**Now:**\n\nShip it?"});
+        let replied = [sent("H", 1), serde_json::from_value(reply).unwrap()];
+        assert_eq!(crate::hands::open_questions(&replied)[0].from, None);
     }
 
     #[test]
