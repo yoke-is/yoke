@@ -478,6 +478,21 @@ pub fn remove(
     id: &str,
     by: &str,
 ) -> Result<(View, Channel)> {
+    let here = as_it_is(dir, project, id)?;
+    let done = remove_there(dir, project, server, id, by);
+    if let (Err(_), Some(here)) = (&done, here) {
+        channels::log_if_gone(dir, project, &here);
+    }
+    done
+}
+
+fn remove_there(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    id: &str,
+    by: &str,
+) -> Result<(View, Channel)> {
     // One the server never took is only here.
     let shared = !channels::is_refused(dir, project, id)?;
     let (mut was, mut there) = (None, None);
@@ -497,15 +512,9 @@ pub fn remove(
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
         _removing = channels::Removing::new(dir, project, id);
-        let gone = |all: &[Channel]| !all.iter().any(|c| c.id == id);
-        let said = match ask_change(dir, project, server, change, &gone) {
-            Ok(said) => said,
-            Err(e) => {
-                drop(_removing);
-                (here.iter()).for_each(|c| channels::log_if_gone(dir, project, c));
-                return Err(e);
-            }
-        };
+        let said = ask_change(dir, project, server, change, &|all| {
+            !all.iter().any(|c| c.id == id)
+        })?;
         was = was_there(here, said);
         there = Some(its);
     }
