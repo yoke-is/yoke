@@ -103,6 +103,19 @@ it("sends to a group in its own channel and opens it", async () => {
   expect(shown()).toBe(false);
 });
 
+it("doesn't send on the Return that takes an input method's word", async () => {
+  tick("#General");
+  write("会議");
+  const press = async (keyCode: number) => {
+    $("textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true, cancelable: true }));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  await press(229);
+  expect(m.sendMessage).not.toHaveBeenCalled();
+  await press(13);
+  expect(m.sendMessage).toHaveBeenCalledOnce();
+});
+
 it("says why a channel message didn't go, keeps the words, and tries again under the same id", async () => {
   m.sendMessage.mockImplementationOnce(async () => {
     m.sendError.set("p", "That channel is gone.");

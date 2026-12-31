@@ -538,6 +538,8 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
    top whenever a redraw replaces the messages. */
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* Room for the first-chat guide's heading and first example under the list, which scrolls. */
+.window:not(.compact-guest) > main.chat.narrow .thread-box:has(.chat-guide) > .channels { max-height: 22vh; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
@@ -775,6 +777,9 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
 .lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
 .lib-tile:hover .lib-preview { border-color: var(--ink); }
+.lib-tile.gone { cursor: default; }
+.lib-tile.gone .lib-preview { border-color: var(--rule); }
+.attach-strip.sent .lib-tile { width: 120px; }
 .lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
@@ -1360,6 +1365,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start .actions { gap: 10px; margin-top: 6px; }
 .chat-guide { display: grid; gap: 10px; max-width: 560px; }
 .chat-guide-try { display: flex; align-items: center; gap: 8px; }
+.chat-guide p { text-wrap: pretty; }
 .chat-guide ul { display: grid; gap: 6px; justify-items: start; margin: 0 0 6px; padding: 0; list-style: none; }
 .chat-example { padding: 6px 10px; border-radius: var(--radius-control); background: var(--side); color: var(--ink); font: inherit; text-align: left; }
 .chat-example:hover { background: var(--side-sel); }
