@@ -2629,7 +2629,7 @@ mockIPC(async (cmd, args) => {
     case "thread_rename": {
       const { message, name: typed } = args as { message: string; name: string };
       const name = typed.trim().split(/\s+/).join(" ");
-      if ([...name].length > 60) throw { kind: "invalid", message: "A thread's name can be at most 60 characters." };
+      if ([...name].length > 140) throw { kind: "invalid", message: "A thread's name can be at most 140 characters." };
       const names = (mockChannels(a.id).threads ??= {});
       const before = names[message] ?? null;
       if (name) names[message] = name;
