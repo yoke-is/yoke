@@ -627,11 +627,34 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it("opens a focused chat search from Discuss's bar, but not Build's", async () => {
+    const { buildBar } = await import("./toolbar");
+    const { closeCommandPalette } = await import("../commandPalette");
+    const bar = buildBar(p);
+    document.body.append(bar);
+    try {
+      const launch = named(bar, "Search chats");
+      expect(launch).toBeDefined();
+      expect(launch!.previousElementSibling).toBe(bar.querySelector(".discuss-views"));
+      launch!.click();
+      const field = document.querySelector<HTMLInputElement>('[role="combobox"]');
+      expect(field?.getAttribute("aria-label")).toBe("Search chats");
+      expect(document.activeElement).toBe(field);
+      app.state.view = "board";
+      expect(named(buildBar(p), "Search chats")).toBeUndefined();
+    } finally {
+      closeCommandPalette(false);
+      bar.remove();
+      app.state.view = "chat";
+    }
+  });
+
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
     const { buildBar } = await import("./toolbar");
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
+    expect(named(buildBar(p), "Search chats")).toBeDefined();
     // Nor someone taken out of the project, who has no message box.
     app.state.joined = [{ ...app.state.joined[0], access: "collaborator" }];
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat", "Sketch"]);

@@ -6,7 +6,7 @@ import { oneKeyOn } from "./oneKey";
 import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { button, focusKeyed, h } from "./dom";
+import { button, focusAgain, focusKeyed, h } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
@@ -43,6 +43,7 @@ interface Palette {
   /** The toggles pressed; one typed as a modifier is in the search itself. */
   on: Set<Toggle>;
   filters: HTMLElement;
+  messagesOnly: boolean;
 }
 let palette: Palette | null = null;
 const headings = { project: "Projects", task: "Tasks", person: "People", agent: "Agents", chat: "Chats", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", inbox: "Inbox", message: "Messages" };
@@ -111,24 +112,28 @@ function destinations(): PaletteEntry[] {
 let beforeAny: (() => void) | undefined;
 
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
-export function openCommandPalette(beforeActivate = beforeAny) {
+export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = false) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
   if (document.querySelector('[aria-modal="true"]')) return;
-  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and messages…" });
+  const input = h("input", { role: "combobox", "aria-label": messagesOnly ? "Search chats" : "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: messagesOnly ? "Search all chats…" : "Search projects, people, agents, chats, tasks and messages…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
   const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
   const filters = filterBar(() => current);
-  const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
+  const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": messagesOnly ? "Search chats" : "Command palette" },
     h("div", { class: "command-search" }, input, close), filters, list, status,
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"), h("span", { class: "command-hint" }, "Narrow messages with ", h("code", {}, "is:thread"), " or ", h("code", {}, "with:@name")))));
-  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate, on: new Set(), filters };
+  const current: Palette = { el, input, list, status, entries: messagesOnly ? [] : destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(messagesOnly ? [] : state.projects.map((p) => p.id)), failed: new Map(), beforeActivate, on: new Set(), filters, messagesOnly };
   palette = current;
   input.addEventListener("input", () => searchAgain(current));
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
-  document.body.append(el); place(el); draw(current); input.focus();
+  document.body.append(el);
+  if (!messagesOnly) place(el);
+  draw(current); input.focus();
+  // Chat search uses only the messages already held by this window, not task or setting reads.
+  if (messagesOnly) return;
   if (state.role === "host") {
     const setting = (section: string, keywords: string) => {
       if (palette !== current) return;
@@ -221,8 +226,7 @@ export function closeCommandPalette(restore = true) {
   const current = palette; if (!current) return;
   palette = null; current.el.remove();
   if (restore) {
-    const target = current.returnTo?.isConnected ? current.returnTo : document.querySelector<HTMLElement>(".command-launch");
-    target?.focus({ preventScroll: true });
+    if (!current.returnTo || !focusAgain(current.returnTo)) document.querySelector<HTMLElement>(".command-launch")?.focus({ preventScroll: true });
   }
 }
 
@@ -231,7 +235,7 @@ function draw(current: Palette, keepSelection = true) {
   const previousSelected = current.selected;
   const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
   const filters = filtersOf(current);
-  const filtering = isFiltering(filters);
+  const filtering = current.messagesOnly || isFiltering(filters);
   drawFilters(current, filters);
   // A filter is about messages, so only they are listed under one.
   const words = parseSearch(current.input.value).words;
@@ -370,4 +374,16 @@ export function commandPaletteButton(beforeActivate?: () => void) {
   b.title = one ? `Search (${one} or ⌘K)` : "Search (⌘K)";
   // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
   return focusKeyed(b, "side-search", "guest-projects");
+}
+
+/** Discuss's visible search entry opens the existing message search, with its filters and jumps. */
+export function chatSearchButton() {
+  const b = button([icon(Search, 14), h("span", {}, "Search chats…")], () => {
+    b.focus({ preventScroll: true });
+    openCommandPalette(undefined, true);
+  }, "chat-search");
+  b.setAttribute("aria-label", "Search chats");
+  b.setAttribute("aria-haspopup", "dialog");
+  b.title = "Search messages across all chats";
+  return focusKeyed(b, "chat-search", "side-search", "guest-projects");
 }

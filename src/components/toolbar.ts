@@ -27,6 +27,7 @@ import { memoryViewSwitch } from "./memoryView";
 import { searchInbox } from "./inboxView";
 import { spelled } from "../spelledName";
 import { ownName } from "../people";
+import { chatSearchButton } from "../commandPalette";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
  *  them on Ship and Use, and after them the people in the project, with a plus to invite another,
@@ -211,10 +212,12 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
+  const bar = h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
+  bar.querySelector(".discuss-views")!.after(chatSearchButton());
+  return bar;
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
