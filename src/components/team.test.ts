@@ -368,3 +368,41 @@ it("each project's line waits for its own Undo, whatever finishes elsewhere, and
   await settle();
   expect(buttons(two[1])).toEqual([["Undo", false], ["Done", false]]);
 });
+
+it("says Undoing… or Preparing… only of what was pressed, while its projects are read again", async () => {
+  const { teamLine } = await import("./team");
+  const x = { ...d, id: "x1", name: "Xena" };
+  app.state.projects = [yoke, x];
+  const moved = { ...action, id: "x-move", project: "x1", summary: "Prepared Xena's own swarm." };
+  const undone = { ...moved, id: "x-old", undone: true };
+  let open: unknown = null;
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "last_project_action") return open;
+    if (cmd === "team_shared_choice") return open ? null : undone;
+    if (cmd === "give_own_team") return (open = moved);
+    if (cmd === "undo_project_action") return ((open = null), undone);
+    return null;
+  }) as never);
+  let read = () => {};
+  const labels = () => [...teamLine(x as never)!.querySelectorAll("button")].map((b) => [b.textContent, b.disabled]);
+  const press = (label: string) => [...teamLine(x as never)!.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+  teamLine(x as never);
+  await settle();
+  app.loadProjects.mockImplementationOnce(() => new Promise((ok) => (read = () => ok(undefined))));
+  press("Give it its own swarm");
+  expect(labels()).toEqual([["Preparing…", true]]);
+  await settle();
+  expect(labels()).toEqual([["Undo", true], ["Done", true]]);
+  read();
+  await settle();
+  await settle();
+  app.loadProjects.mockImplementationOnce(() => new Promise((ok) => (read = () => ok(undefined))));
+  press("Undo");
+  expect(labels()).toEqual([["Undoing…", true], ["Done", true]]);
+  await settle();
+  expect(labels()).toEqual([["Give it its own swarm", true]]);
+  read();
+  await settle();
+  await settle();
+  expect(labels()).toEqual([["Give it its own swarm", false]]);
+});

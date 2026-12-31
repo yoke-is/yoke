@@ -14,8 +14,9 @@ const done = new Map<string, ProjectAction>();
 /** The undone separation for each project that shares its previous swarm by choice. */
 const shared = new Map<string, ProjectAction>();
 const read = new Set<string>();
-/** The projects with an Undo or a separation under way. */
-const working = new Set<string>();
+/** The projects with an Undo or a separation under way: the action whose Undo was pressed, or `SEPARATING`. */
+const working = new Map<string, string>();
+const SEPARATING = "separate";
 let problem: { id: string; message: string } | null = null;
 const RETRY_MS = 30_000;
 
@@ -74,7 +75,7 @@ async function dismiss(p: Project, a: ProjectAction) {
 
 async function undo(p: Project, a: ProjectAction) {
   if (working.has(p.id)) return;
-  working.add(p.id);
+  working.set(p.id, a.id);
   problem = null;
   render();
   try {
@@ -94,7 +95,7 @@ async function undo(p: Project, a: ProjectAction) {
 
 async function separate(p: Project) {
   if (working.has(p.id)) return;
-  working.add(p.id);
+  working.set(p.id, SEPARATING);
   problem = null;
   render();
   try {
@@ -133,14 +134,14 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
-      withContext(busy(button(working.has(p.id) ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
+      withContext(busy(button(working.get(p.id) === a.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
       withContext(busy(button("Done", () => void dismiss(p, a), "link"), p), controlContext(`Close this Undo: ${a.summary}`, p)),
       err,
     );
   }
   const chose = shared.get(p.id);
   if (chose && !withoutAgents(p)) {
-    const label = working.has(p.id) ? "Preparing…" : "Give it its own swarm";
+    const label = working.get(p.id) === SEPARATING ? "Preparing…" : "Give it its own swarm";
     return h(
       "div",
       { class: "team-line" },
