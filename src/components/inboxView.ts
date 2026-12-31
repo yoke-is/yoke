@@ -797,8 +797,9 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
+      focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`);
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
-      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`));
+      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
     }));
   const attrs = { class: "inbox-section", "aria-label": title };
   return title === NEEDS_YOU_TITLE ? needsDisclosure("inbox", title, attrs, heading, list) : h("section", attrs, heading, list);
