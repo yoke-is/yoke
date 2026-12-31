@@ -6396,7 +6396,10 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         }
         wait_for("it to be ended", &|| life() == Some(Life::Stopped));
         let a = saved().unwrap();
-        assert!(!super::tree::running(a.pid.unwrap()), "{during:?}");
+        // Its stop can be saved just before it is reaped. Reaped between the two readings `running`
+        // takes, it seems to run, but not when asked again, as one left running does.
+        let runs = || super::tree::running(a.pid.unwrap());
+        assert!(!(runs() && runs()), "{during:?}");
         assert_eq!(told(), 1, "{during:?}");
         assert_eq!(a.session, None, "a message could wake it");
     }
