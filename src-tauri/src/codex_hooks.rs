@@ -285,8 +285,15 @@ pub(crate) mod tests {
         assert_eq!(removed.kind, ActionKind::CodexHooks);
         // The window hears of both, so neither waits for a restart to show, and of each one closed.
         assert_eq!(told.lock().unwrap().len(), 2);
-        rig.bridge.store().dismiss(&removed.id).unwrap();
+        let store = rig.bridge.store();
+        store.dismiss(&removed.id).unwrap();
         assert_eq!(*told.lock().unwrap(), ["yoke", "yoke", "yoke"]);
+        store.mark_undone(&moved.id).unwrap();
+        assert_eq!(told.lock().unwrap().len(), 4);
+        assert!(store.mark_undone(&moved.id).is_err());
+        assert_eq!(told.lock().unwrap().len(), 4);
+        store.reopen(&moved.id).unwrap();
+        assert_eq!(told.lock().unwrap().len(), 5);
         assert_eq!(open().unwrap().id, moved.id);
     }
 

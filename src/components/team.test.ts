@@ -308,3 +308,37 @@ it("takes away a line whose action Yoke closed while the window was reading it",
   await settle();
   expect(teamLine(z as never)).toBeNull();
 });
+
+it.each([["is done", true], ["fails", false]])("names what was pressed until its Undo %s, then what the log holds", async (_how, works) => {
+  const { teamLine, watchActions } = await import("./team");
+  const id = works ? "u1" : "u2";
+  const u = { ...d, id, name: "Uma" };
+  app.state.projects = [yoke, u];
+  const removed = { ...action, id: `${id}-file`, project: id, kind: "codex_hooks", summary: "Removed a file." };
+  const moved = { ...action, id: `${id}-move`, project: id, summary: "Prepared Uma's own swarm." };
+  let open: unknown = removed;
+  let finish = () => {};
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "last_project_action") return open;
+    if (cmd !== "undo_project_action") return null;
+    open = moved;
+    await new Promise<void>((ok) => (finish = ok));
+    if (works) return { ...removed, undone: true };
+    open = removed;
+    throw { kind: "invalid", message: "Another file is there now." };
+  }) as never);
+  watchActions();
+  const told = events.listen.mock.calls.filter(([name]) => name === "project-action").at(-1)![1] as (e: { payload: string }) => void;
+  teamLine(u as never);
+  await settle();
+  [...teamLine(u as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  told({ payload: id });
+  await settle();
+  expect(teamLine(u as never)!.textContent).toContain("Removed a file.");
+  expect(teamLine(u as never)!.textContent).toContain("Undoing…");
+  finish();
+  await settle();
+  await settle();
+  expect(teamLine(u as never)!.textContent).toContain(works ? "Prepared Uma's own swarm." : "Removed a file.");
+  expect(teamLine(u as never)!.textContent).not.toContain("Undoing…");
+});

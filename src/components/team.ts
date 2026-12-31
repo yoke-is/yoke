@@ -50,6 +50,9 @@ export async function noteLatest(id: string) {
  *  only once by itself. A read already on its way is dropped, as it may hold what has since closed. */
 export function watchActions() {
   void listen<string>("project-action", ({ payload }) => {
+    // Its own Undo or move is under way, which reads the log once it ends: until then the line keeps
+    // naming what was pressed.
+    if (working === payload) return;
     touch(payload);
     void noteLatest(payload);
   });
@@ -79,11 +82,11 @@ async function undo(p: Project, a: ProjectAction) {
     if (undone?.kind === "own_team") shared.set(p.id, undone);
     touch(p.id);
     await loadProjects();
-    void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
     working = null;
+    void noteLatest(p.id);
     render();
   }
 }
@@ -99,11 +102,11 @@ async function separate(p: Project) {
     done.set(p.id, a);
     touch(p.id);
     await loadProjects();
-    void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
     working = null;
+    void noteLatest(p.id);
     render();
   }
 }
