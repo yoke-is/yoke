@@ -2872,6 +2872,7 @@ mod task_intake_tests {
 
     #[test]
     fn a_task_whose_item_couldnt_be_kept_says_where_its_steps_are() {
+        const FALLBACK: &str = include_str!("../../test-fixtures/hands-review-fallback.json");
         let _sweep = lock_task_sweeps();
         let (rig, project) = sign_in_task();
         let now = Instant::now();
@@ -2896,10 +2897,7 @@ mod task_intake_tests {
         actual["task_problems"][0]["project"] = "p".into();
         assert_eq!(
             actual,
-            serde_json::from_str::<serde_json::Value>(include_str!(
-                "../../test-fixtures/hands-review-fallback.json"
-            ))
-            .unwrap()
+            serde_json::from_str::<serde_json::Value>(FALLBACK).unwrap()
         );
         rig.bridge.set_ai_enabled(false).unwrap();
         let disabled =
