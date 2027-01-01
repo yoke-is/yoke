@@ -100,6 +100,7 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
 /** The same above the project's chat; null while its agents run and have their work, or can't be read. */
 export function chatRestart(p: Project): HTMLElement | null {
   const r = restartOf(state.status.get(p.id));
-  const note = r ? restartNote(p, r, undefined, "chat") : repairNote(p, "chat") ?? heldNote(p, "chat");
-  return note && h("div", { class: "restart-chat" }, note);
+  // Work that waits to be handed out needs the person, whatever else is said.
+  const notes = r ? [restartNote(p, r, undefined, "chat")] : [repairNote(p, "chat"), heldNote(p, "chat")].filter((n) => n !== null);
+  return notes.length ? h("div", { class: "restart-chat" }, ...notes) : null;
 }

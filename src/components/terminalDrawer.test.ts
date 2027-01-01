@@ -572,6 +572,15 @@ describe("terminal drawer", () => {
       expect(asked("terminal_close")).toEqual([]);
     });
 
+    it("isn't one of the project's shells: the terminal icon still opens one, with its usual name", async () => {
+      td.openRepairTab(here as never);
+      await flush();
+      td.toggleTerminal(here as never);
+      await flush();
+      expect(names()).toEqual(["Fix with Claude", "Yoke"]);
+      expect(opened()).toHaveLength(1);
+    });
+
     it("never gets a command pasted into it", async () => {
       td.openRepairTab(here as never);
       await flush();

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, render, showNotice, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
+import { agentsUp } from "../kitchenRestartLogic";
 import { isRemote, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 
@@ -57,16 +58,18 @@ export function fixButton(p: Project, place: string, main: boolean): HTMLButtonE
 
 const OPEN = "Fix with Claude is open. Yoke won't start these agents until you say yes there, or close it.";
 const OPEN_IN_TERMINAL = "Fix with Claude is open in Terminal. Yoke won't start these agents until you say yes in Yoke, or close it.";
-export const BACK = "Your agents are running again.";
+const BACK = "Your agents are running again.";
+/** They run, but their Concierge can't take work yet: neither of the others would be true. */
+const NOT_READY = "Fix with Claude is open. These agents are running, but their Concierge isn't ready.";
 
 /** What the agents panel and the chat (`place`) say while a session is open for `p`; null otherwise.
  *  That the agents are back goes by their own status, never by what the session says. */
 export function repairNote(p: Project, place: string): HTMLElement | null {
   const s = repairOf(p);
   if (!s) return null;
-  const st = state.status.get(p.id);
-  const back = !!st && st !== "loading" && !("kind" in st);
-  const says = back ? BACK : s.place === "terminal" ? OPEN_IN_TERMINAL : OPEN;
+  const up = agentsUp(state.status.get(p.id));
+  const back = up === "yes";
+  const says = back ? BACK : up === "not_ready" ? NOT_READY : s.place === "terminal" ? OPEN_IN_TERMINAL : OPEN;
   const act = (label: string, main: boolean, run: () => void) =>
     withContext(focusKeyed(button(label, run, main ? "btn primary" : "btn"), `repair-${label}:${place}:${p.id}`), controlContext(`${label}: Fix with Claude for ${p.name}'s agents`, p));
   return h("div", { class: "note restart-off repair-open" },

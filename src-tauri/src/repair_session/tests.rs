@@ -452,7 +452,7 @@ curl -s -d '{"messages":[],"tools":[{"name":"Bash"}]}' "$ANTHROPIC_BASE_URL/v1/m
 
 // ---- With this Mac's real Claude Code ----------------------------------------------------
 //
-// `scripts/cargo-slot.sh test --lib -- --ignored real_claude_code`. A stand-in on this Mac takes the
+// `cd src-tauri && ../scripts/cargo-slot.sh test --lib -- --ignored real_claude_code`. A stand-in on this Mac takes the
 // model's place and the home folder is made up, so nobody is signed in and nothing leaves the Mac.
 
 fn real() -> PathBuf {

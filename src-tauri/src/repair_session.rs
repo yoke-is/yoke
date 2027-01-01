@@ -439,11 +439,10 @@ impl Sessions {
         let unstopped = self.stop.unstopped_since();
         const STOPPED: &str = "Everything is stopped. Resume first.";
         const UNSAFE: &str = "Yoke couldn't check that Claude Code keeps to the limits of Fix with Claude on this Mac, so it didn't open it.";
-        const FAILED: &str = "Yoke couldn't open Fix with Claude";
         if !unstopped() {
             return Err(STOPPED.into());
         }
-        let project = (self.b.store().get_project(id)).map_err(|e| format!("{FAILED}: {e}"))?;
+        let project = (self.b.store().get_project(id)).map_err(failed)?;
         let claim = Claim::take(&self.b, &project.kitchen)
             .ok_or("Fix with Claude is already open for these agents.")?;
         let up = matches!(
@@ -458,11 +457,10 @@ impl Sessions {
         let tools = Tools::open(b, stop, Arc::clone(&self.repairs), id).map_err(refused)?;
         let tools = Arc::new(tools);
         let facts = agents_start::facts(&self.b, id, env!("CARGO_PKG_VERSION"));
-        let files = crate::repair_context::write(&self.home, &facts)
-            .map_err(|e| format!("{FAILED}: {e}"))?;
+        let files = crate::repair_context::write(&self.home, &facts).map_err(failed)?;
         let called = Arc::clone(&tools);
         let answer: Answer = Arc::new(move |name, arguments| called.call(name, arguments));
-        let served = serve(&files.folder, answer).map_err(|e| format!("{FAILED}: {e}"))?;
+        let served = serve(&files.folder, answer).map_err(failed)?;
         let session = crate::store::new_id();
         let tag = format!("repair-{session}");
         let launch = Launch::new(&claude, &files.folder, &self.home, &tag);
@@ -488,7 +486,7 @@ impl Sessions {
                 });
                 let terminal = (self.terminals)
                     .open_exact(&window, &launch, cols, rows, sink)
-                    .map_err(|e| format!("{FAILED}: {e}"))?;
+                    .map_err(failed)?;
                 let pid = self.terminals.pid(terminal).map(|p| p as i32);
                 (window, Place::Drawer { terminal }, pid)
             }
@@ -498,7 +496,7 @@ impl Sessions {
                     .and_then(|()| (self.opener)(&file))
                     .map_err(|e| {
                         let _ = std::fs::remove_file(&file);
-                        format!("{FAILED}: {e}")
+                        failed(e)
                     })?;
                 (String::new(), Place::Terminal, None)
             }
@@ -644,6 +642,12 @@ fn said_pid(folder: &Path) -> Option<i32> {
     said.trim().parse().ok().filter(|pid| *pid > 1)
 }
 
+/// What the person reads when it couldn't open; `why` is for the log alone.
+fn failed(why: impl std::fmt::Display) -> String {
+    crate::applog::write(&format!("Fix with Claude couldn't open: {why}"));
+    "Yoke couldn't open Fix with Claude. Try again, or file a ticket.".into()
+}
+
 /// Why the tools wouldn't open, in words.
 fn refused(code: &'static str) -> String {
     match code {
@@ -652,7 +656,7 @@ fn refused(code: &'static str) -> String {
             "Yoke can't be sure which agents are this project's, so it didn't open Fix with Claude."
                 .into()
         }
-        _ => format!("Yoke couldn't open Fix with Claude ({code})."),
+        _ => failed(code),
     }
 }
 

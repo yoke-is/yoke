@@ -120,7 +120,7 @@ function newTab(p: Project): Tab {
   });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
-  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, repair: null, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
+  const tab: Tab = { project: p.id, title: tabTitle(p, shells()), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, repair: null, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
   term.onData((data) => {
     if (drawer.note) setNote("");
     if (tab.id === null || tab.ended) return;
@@ -245,9 +245,13 @@ function repairBar(tab: Tab): HTMLElement | null {
     h("span", {}, "If Claude asks whether you trust this folder, choose Yes: Yoke made it for this. Closing Yoke ends this session."), move);
 }
 
+/** The tabs as the person's shells: Fix with Claude is no project's shell, so it neither numbers them
+ *  nor answers the composer's terminal icon. */
+const shells = () => drawer.tabs.map((t) => ({ project: t.repair ? "" : t.project }));
+
 /** What the composer's terminal icon does for project `p`. */
 export function toggleTerminal(p: Project) {
-  const a = iconAction(drawer.open, drawer.tabs, drawer.active, p.id);
+  const a = iconAction(drawer.open, shells(), drawer.active, p.id);
   if (a.kind === "hide") {
     drawer.open = false;
     render();
