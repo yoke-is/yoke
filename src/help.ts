@@ -2,7 +2,7 @@
 // the project's Concierge, whose preamble then asks it to answer as Help and to end with a ticket block when
 // the Yoke team should look (src-tauri/src/preamble.rs). The app hides that block and asks the user to file it.
 import type { Project } from "./logic";
-import type { Turn } from "./thread";
+import { leadingMention, type Turn } from "./thread";
 
 export const HELP = "Help";
 export const GREETING = "How can I help?";
@@ -63,6 +63,22 @@ export function provideGuestDm(find: (p: Project) => (() => void) | null): void 
 /** Opens Send DM for someone invited to `p`; null when they aren't, or have no one to write to there. */
 export const guestDmIn = (p: Project): (() => void) | null => guestDm?.(p) ?? null;
 
+/** Whether `text` starts by naming Help, by the rule that sends it there. */
+export const leadsWithHelp = (text: string) => leadingMention(text)?.[1].toLowerCase() === "help";
+
+/** Files a support ticket about a selection: its context block, and the picture as the viewer shows it. */
+export type BugReport = (p: Project, selection: { context: string; picture: string }) => void;
+let reportBug: BugReport | null = null;
+
+/** Called by the piece that files the ticket in one press: until then a selection offers no Get support button. */
+export function provideBugReport(action: BugReport | null): void {
+  reportBug = action;
+}
+export const bugReport = () => reportBug;
+
+/** `text` addressed to Help, unless it starts by naming someone. */
+export const toHelp = (text: string) => (/^\s*@/.test(text) ? text : `@help ${text.trimStart()}`);
+
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 
@@ -82,6 +98,9 @@ export function ticketIn(text: string): Ticket | null {
   return subject && summary ? { subject, summary } : null;
 }
 
+/** Whether Help offered a ticket in `t`, filed since or not. */
+export const offeredTicket = (t: Turn) => isHelpTurn(t) && t.replies.some((r) => r.isFinal && !!ticketIn(r.text));
+
 /** The reply as shown: without its ticket block. */
 export const withoutTicket = (text: string) => text.replace(BLOCK, "").replace(/\n{3,}/g, "\n\n").trim();
 
@@ -97,8 +116,7 @@ export function pendingTicket(t: Turn): Ticket | null {
  * Only that one: once Help has answered, the next goes to the Concierge unless it starts with @help.
  */
 export function continueHelp(text: string, thread: Turn[]): string {
-  const open = thread.at(-1)?.bot === "help";
-  return open && !/^\s*@/.test(text) ? `@help ${text.trimStart()}` : text;
+  return thread.at(-1)?.bot === "help" ? toHelp(text) : text;
 }
 
 /** Help needs the project's Concierge: a host whose kitchen reports a sous. */

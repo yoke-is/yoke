@@ -1,5 +1,5 @@
-// Headless check of the agents panel's header: it reads collapse, the heading, the agent-to-agent
-// chat log (with no count of what's new), Add agents for whoever may add them, then the total of
+// Headless check of the agents panel's header: it reads collapse, the heading, the agents'
+// latest pictures, Add agents for whoever may add them, then the total of
 // the agents listed, which matches the rows' own marks. Collapse folds the panel away for this
 // window, a reload keeps it folded, and the app bar's button opens it again. The Concierge's live
 // view shows the host's autonomy, which opens Settings → Autonomy. A long project name shortens
@@ -45,9 +45,9 @@ try {
   const host = await open('?update=none');
   const order = await header(host.page);
   console.log('host header:', order);
-  assert.deepEqual(order.slice(0, 3), ['Collapse the agents panel', 'H2', 'Add agents to Yoke']);
-  assert.match(order[3], /working/, 'the total comes last');
-  assert.equal(order.length, 4);
+  assert.deepEqual(order.slice(0, 4), ['Collapse the agents panel', 'H2', 'Latest pictures from the agents', 'Add agents to Yoke']);
+  assert.match(order[4], /working/, 'the total comes last');
+  assert.equal(order.length, 5);
   assert.equal(await host.page.locator('aside.panel > .panel-head .unread-badge').count(), 0, 'no count of what is new on the log');
   assert.deepEqual(await total(host.page), await rowMarks(host.page), 'the total counts the rows as drawn');
   assert.equal(await host.page.locator('aside.panel .owner-head button[aria-label^="Add agents"]').count(), 0, 'no person row has Add agents');

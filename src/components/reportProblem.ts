@@ -1,5 +1,5 @@
 // "Report a problem": a ticket to yoke.is/support. The diagnostics box shows the exact text that will be
-// sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
+// sent (version, OS and the recent log, with all but what is known to be safe hidden), and unticking it sends none of it.
 import { call, render } from "../app";
 import { button, focusAgain, h } from "../dom";
 import { GUEST_DM } from "../help";
@@ -89,8 +89,8 @@ function build(sendDm: (() => void) | null): HTMLElement {
       h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
     ),
   );
-  // A click outside closes only a form with nothing typed yet.
-  scrim.addEventListener("click", (e) => e.target === scrim && !subject.value.trim() && !message.value.trim() && close());
+  // A click outside closes only a form with nothing typed yet, or one that was sent.
+  scrim.addEventListener("click", (e) => e.target === scrim && (state?.url || (!subject.value.trim() && !message.value.trim())) && close());
   const form = scrim.querySelector("form")!;
   // Leaving for a message would drop what is typed here.
   form.addEventListener("input", () => dm && (dm.hidden = !!(subject.value.trim() || message.value.trim())));
@@ -101,6 +101,7 @@ function build(sendDm: (() => void) | null): HTMLElement {
 function draw() {
   if (!state) return;
   const { el, preview, sending, url, error } = state;
+  if (url) return drawSent(el, url);
   const include = el.querySelector<HTMLInputElement>("input[name=include]")!;
   const pre = el.querySelector("pre")!;
   // Besides the form, this box is everything sent: the version always, the rest only when ticked.
@@ -110,12 +111,24 @@ function draw() {
   }
   pre.textContent = !preview ? "Collecting…" : preview === "failed" ? "(no diagnostics)" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
   // Sending waits for the preview, so what goes is what the box showed.
-  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending || !!url;
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending;
   const status = el.querySelector(".status")!;
   status.className = `status${error ? " error" : ""}`;
-  status.replaceChildren(
-    url ? h("span", {}, "Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".") : error || (sending ? "Sending…" : ""),
-  );
+  status.replaceChildren(error || (sending ? "Sending…" : ""));
+}
+
+/** Once sent, the dialog is only that news and its X. The status line stays mounted, so a screen reader
+ *  hears it change, and takes focus from the form: on the X, a held Enter would close the dialog. */
+function drawSent(el: HTMLElement, url: string) {
+  const form = el.querySelector("form")!;
+  if (form.classList.contains("sent")) return;
+  form.classList.add("sent");
+  const status = form.querySelector<HTMLElement>(".status")!;
+  for (const part of [...form.children]) if (part !== status && !part.matches(".dialog-x")) part.remove();
+  status.className = "status";
+  status.tabIndex = -1;
+  status.replaceChildren("Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".");
+  status.focus();
 }
 
 async function send(email: string, subject: string, message: string, include: boolean) {

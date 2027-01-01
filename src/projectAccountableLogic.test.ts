@@ -8,6 +8,13 @@ describe("a project's Accountable person", () => {
     expect(currentKey(now)).toBe(choiceKey("Dan"));
   });
 
+  it("reads as its owner spells it, and is matched as recorded", () => {
+    const now = readProjectAccountable({ name: "drodio", chosen: false })!;
+    expect(accountableLine(now)).toBe("DROdio (project owner, by default)");
+    expect(accountableLine({ ...now, chosen: true })).toBe("DROdio");
+    expect(now.name).toBe("drodio");
+  });
+
   it("is whoever was named, matched to their choice by member id", () => {
     const now = readProjectAccountable({ name: "Sam", id: "m1", chosen: true })!;
     expect(accountableLine(now)).toBe("Sam");

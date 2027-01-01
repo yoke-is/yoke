@@ -211,7 +211,8 @@ struct Outgoing<'a> {
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
     /// Those of `posts` that go as a request to one of the host's agents here. One to several
-    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    /// agents doesn't, since a request names one, nor Yoke's setup message or a message to people,
+    /// which wait on no agent.
     requests: HashSet<&'a str>,
     /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
     /// starts where the thread stood at the move, so those from before it aren't looked at.
@@ -1315,6 +1316,18 @@ fn corrected_post(text: &str) -> Option<&str> {
     Some(of)
 }
 
+/// For a reviewer's edit, how a delete's line names it, and how one names what it corrects.
+pub(crate) fn edit_lines(e: &Event) -> Option<(String, String)> {
+    match e {
+        Event::Reply { id, file, text, .. } => {
+            let of = corrected_reply(text)?;
+            Some((answer_line(id, file), answer_line(id, of)))
+        }
+        Event::Posted { id, text, .. } => Some((id.clone(), corrected_post(text)?.to_string())),
+        _ => None,
+    }
+}
+
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
@@ -1432,13 +1445,19 @@ fn members(server: &dyn Server) -> Result<Members, String> {
     let said = server.ask("GET", "/members", None).map_err(String::from)?;
     Ok(Members {
         host: said["host"].as_str().unwrap_or_default().to_string(),
-        names: said["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-            .collect(),
+        names: names(&said),
     })
+}
+
+/// Each person's name by id, from what `GET /members` answers: those in the project, and those who
+/// have left where the server still has their name.
+pub(crate) fn names(said: &Value) -> BTreeMap<String, String> {
+    ["former", "members"]
+        .into_iter()
+        .filter_map(|list| said[list].as_array())
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
+        .collect()
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date

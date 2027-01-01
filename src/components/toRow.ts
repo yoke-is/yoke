@@ -2,18 +2,15 @@
 // person's projects, and themselves; for someone invited to a project, only the people in it. Picking one
 // opens that conversation in its place.
 import { render, select, setMode, state } from "../app";
-import { threadTurns } from "../chat";
-import { closeDm, dmLists, dmName, openDm, UNNAMED } from "../dm";
+import { closeDm, openDm } from "../dm";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { isGuestIn, joinedIn } from "../role";
-import { admittedMembers } from "../room";
+import { isGuestIn } from "../role";
 import { choosesTo, FINDING, founderWords, onlyProject, sendDmAt, startSendDm, TO_SELF, toPerson, toTeam } from "../sendDm";
 import { founderOf } from "../supportDmLogic";
 import { openSupportTo, supportAccount, supportTeammates, writeToSelf } from "../supportDm";
-import { HOST, type Author } from "../thread";
-import { factsIn } from "./personPanel";
-import { messageTarget } from "./personPill";
+import { spelled } from "../spelledName";
+import { dmPeople } from "../sketchDm";
 
 interface Choice {
   key: string;
@@ -23,23 +20,6 @@ interface Choice {
 interface Group {
   label: string;
   choices: Choice[];
-}
-
-/** Who this person may write to in `p`, by member id: whoever their Message button would write to.
- *  An invited person's Yoke knows the others by their messages and conversations; one it has no name
- *  for can't be told from another in a list, so they aren't in it. */
-function peopleIn(p: Project): string[] {
-  const j = joinedIn(p.id);
-  if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in || j.other_account)) return [];
-  const guest = (id: string): Author => ({ id, name: "", role: "guest" });
-  const who: Author[] = isGuestIn(p.id)
-    ? [
-      HOST,
-      ...(dmLists.get(p.id)?.conversations ?? []).map((c) => guest(c.with)),
-      ...threadTurns(p.id).flatMap((t) => (t.author?.role === "guest" && t.author.id ? [t.author] : [])),
-    ]
-    : admittedMembers(p).map((m) => guest(m.id));
-  return [...new Set(who.flatMap((w) => messageTarget(p, w, factsIn(p, w).note) ?? []))].filter((id) => dmName(p.id, id) !== UNNAMED);
 }
 
 function openPerson(p: Project, member: string): void {
@@ -52,7 +32,7 @@ function openPerson(p: Project, member: string): void {
 /** Send DM for someone invited to `p`: whoever runs it to start with, or the first person there they may
  *  write to. Null when there is no one, or they weren't invited to it. */
 export function guestDm(p: Project): (() => void) | null {
-  const first = isGuestIn(p.id) ? peopleIn(p)[0] : undefined;
+  const first = isGuestIn(p.id) ? dmPeople(p)[0]?.id : undefined;
   return first === undefined ? null : () => {
     startSendDm("", p.id);
     openPerson(p, first);
@@ -66,14 +46,14 @@ function groups(): Group[] {
   const only = onlyProject();
   const team = supportTeammates();
   const founder = founderOf(team);
-  const people = state.projects.filter((p) => !only || p.id === only).flatMap((p) => peopleIn(p).map((id) => ({
+  const people = state.projects.filter((p) => !only || p.id === only).flatMap((p) => dmPeople(p).map(({ id, name }) => ({
     key: toPerson(p.id, id),
-    label: `${dmName(p.id, id)} · ${p.name}`,
+    label: `${name} · ${p.name}`,
     open: () => openPerson(p, id),
   }))).sort((a, b) => a.label.localeCompare(b.label));
   if (only) return people.length ? [{ label: "People in this project", choices: people }] : [];
   return [
-    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: m.name, open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
+    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: spelled(m.name), open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
     { label: "People in your projects", choices: people },
     { label: "Only on this Mac", choices: supportAccount() ? [{ key: TO_SELF, label: "Yourself", open: () => { closeDm(); writeToSelf(); } }] : [] },
   ].filter((g) => g.choices.length);

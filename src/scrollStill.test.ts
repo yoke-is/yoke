@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { whenStill } from "./scrollStill";
+import { nextFrameUnlessScrolled, whenStill } from "./scrollStill";
 
 let frames: (() => void)[] = [];
 beforeEach(() => {
@@ -48,4 +48,17 @@ it("does nothing once the page is gone while it waited for the frame", () => {
   expect(() => frames[0]()).not.toThrow();
   expect(vi.getTimerCount()).toBe(0);
   expect(then).not.toHaveBeenCalled();
+});
+
+it("goes on at the next frame, once, unless the reader scrolled before it", () => {
+  const el = document.body.firstElementChild as HTMLElement;
+  const then = vi.fn();
+  nextFrameUnlessScrolled(el, then);
+  expect(then).not.toHaveBeenCalled();
+  frames.pop()!();
+  expect(then).toHaveBeenCalledOnce();
+  nextFrameUnlessScrolled(el, then);
+  el.dispatchEvent(new Event("wheel"));
+  frames.pop()!();
+  expect(then).toHaveBeenCalledOnce();
 });
