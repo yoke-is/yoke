@@ -1332,7 +1332,11 @@ export class Room extends DurableObject<RoomEnv> {
       response.headers.set("cache-control", "no-store");
       return response;
     }
-    if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
+    if (pathname === "/profile-changed" && method === "POST") {
+      const answer = await this.profileChanged(request);
+      // Deleted while Clerk was being asked.
+      return this.exists() ? answer : error("no_room", 404);
+    }
     if (pathname === "/keys" || pathname === "/chain" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
@@ -2686,8 +2690,7 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      if (await this.person(token.user, token.issuer, true)) return new Response(null, { status: 204 });
-      return this.exists() ? error("not_member", 403) : error("no_room", 404);
+      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
