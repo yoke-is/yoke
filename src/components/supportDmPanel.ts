@@ -1,6 +1,7 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
 // the messages, and a box to write the next. yoke.is keeps it and can read it, which the privacy page
 // (yoke.is/docs/privacy) says, not the panel.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
@@ -126,12 +127,12 @@ function make(key: string, prefill: string): Drawn {
   };
   d.send = button("Send", go, "btn primary support-dm-send");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       go();
     }
   });
-  const form = h("div", { class: "dm-compose support-dm-compose" }, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose support-dm-compose" }, box, sendKeyHint(), h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;
@@ -167,9 +168,11 @@ export function supportDmPanel(): HTMLElement | null {
   const with_ = c?.as === "user" ? c.with : c ? null : o.to;
   const founder = !!with_?.handle && founderOf([{ handle: with_.handle, name: with_.name }]) !== null;
   // The same panel, with what is typed in it, only while it is the same conversation: the founder's
-  // once the team list came, or made by the site on the first send to that member.
+  // once the team list came, made by the site on the first send to that member, or in place of one it
+  // deleted.
   const mine = (k: string) => `${supportAccount()}:${k}`;
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && founder
+    || (o.replaced !== undefined && drawn.key === mine(`c${o.replaced}`))
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) {
     if (drawn) keepWords(drawn);
@@ -203,7 +206,9 @@ export function supportDmPanel(): HTMLElement | null {
     const of = JSON.stringify([m, name]);
     lines.set(of, d.lines.get(of) ?? line(m, name));
   }
-  if (!messages.length && name) lines.set(name, d.lines.get(name) ?? h("li", { class: "note" }, `No messages with ${name} yet.`));
+  // Someone who wrote to a member did so in this conversation: with nothing in it, yoke.is deleted it.
+  const none = c?.as === "member" ? `yoke.is no longer keeps your messages with ${name}.` : `No messages with ${name} yet.`;
+  if (!messages.length && name) lines.set(none, d.lines.get(none) ?? h("li", { class: "note" }, none));
   d.lines = lines;
   for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
   [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });

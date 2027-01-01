@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: null as unknown, shared: true }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
@@ -20,6 +20,7 @@ vi.mock("../profile", () => ({ ownPhoto: () => own.photo }));
 const { installPersonCard, redrawPersonCard, CARD_OPEN_MS, CARD_LEAVE_MS } = await import("./personCard");
 const { personPill } = await import("./personPill");
 const { memberAvatar } = await import("../photos");
+const { keepingFocus } = await import("../dom");
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
 const sam = { id: "g1", name: "Sam", role: "guest" as const };
@@ -36,7 +37,10 @@ vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function
 
 const card = () => document.querySelector<HTMLElement>(".person-card");
 const send = (el: Element, type: string, init: PointerEventInit = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", ...init }));
-const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", init);
+let x = 0;
+const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", { clientX: ++x, ...init });
+/** `el` comes under a pointer that lies still. */
+const under = (el: Element) => send(el, "pointerover", { clientX: x });
 const key = (el: Element, k: string, init: KeyboardEventInit = {}) => {
   const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
   el.dispatchEvent(e);
@@ -50,6 +54,7 @@ function line(who: { id?: string; name: string; role: "host" | "guest" }, top = 
   const face = memberAvatar("SL", "Sam Lee", null, null);
   const words = document.createElement("div");
   const el = document.createElement("div");
+  el.className = "msg";
   el.dataset.msg = `m${top}`;
   const head = document.createElement("div");
   head.className = "who";
@@ -127,6 +132,24 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
     over(words);
     over(pill, { buttons: 1 });
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("waits for the pointer to move when the name came under it, unless it was only drawn again", () => {
+    const { pill, words } = line(sam);
+    over(words);
+    under(pill);
+    rest();
+    expect(card()).toBeNull();
+    send(pill, "pointermove", { clientX: ++x });
+    const again = line(sam).pill;
+    under(again);
+    rest();
+    under(again);
+    rest();
+    expect(card()).not.toBeNull();
+    under(line(ana, 300).pill);
     rest();
     expect(card()).toBeNull();
   });
@@ -330,6 +353,139 @@ describe("a person's card", () => {
     // Nowhere left: the card goes.
     at(box, 0, 90, 1000, 610);
     box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(card()).toBeNull();
+  });
+
+  /** A message's actions, with its More menu. */
+  function toolsOn(el: HTMLElement, ...box: [number, number, number, number]) {
+    const tools = document.createElement("div");
+    tools.className = "who-tools";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    tools.append(more);
+    el.querySelector(".who")!.append(tools);
+    at(tools, ...box);
+    return more;
+  }
+
+  it("opens below the name when the message's own actions are above it", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it("opens above the message's own actions when the message box is close below", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("211px");
+  });
+
+  it("moves off the message's own actions when they come under it, though the pointer is on it", () => {
+    const { el, pill } = line(sam);
+    const tools = toolsOn(el, 600, 377, 160, 22).parentElement!;
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+    over(card()!);
+    at(tools, 400, 377, 160, 22);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it("opens over the message's own actions when nowhere else is free, and never over the message box", () => {
+    const { el, pill, words } = line(sam);
+    // A mention under the name, two lines below the actions.
+    words.append(pill);
+    at(pill, 300, 428, 80, 20);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("262px");
+    // With the pointer on it, it stays where it is as the message moves, until the message box reaches it.
+    over(card()!);
+    at(pill, 300, 418, 80, 20);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("262px");
+    at(box, 200, 415, 800, 285);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("211px");
+    leave();
+    // At the top of the screen there is only the message box to cover.
+    at(pill, 300, 100, 80, 20);
+    at(el.querySelector(".who-tools")!, 400, 49, 160, 22);
+    at(box, 200, 152, 800, 220);
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("stays above the name when only another message's actions are there", () => {
+    const { pill } = line(sam);
+    toolsOn(line(ana, 300).el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+  });
+
+  it("doesn't open while a message's More is open, and opens once it is closed", () => {
+    const { pill, words } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    more.open = true;
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+    more.open = false;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("minds the actions of a row that has no group for them, as an opened line between agents", () => {
+    const { el, pill, words } = line(sam);
+    const copy = document.createElement("button");
+    copy.className = "copy";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    const body = document.createElement("div");
+    const bar = document.createElement("div");
+    bar.className = "who";
+    bar.append(copy, more);
+    body.append(bar);
+    el.append(body);
+    at(copy, 420, 360, 24, 24);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+    leave();
+    more.open = true;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("goes when a message's More opens", () => {
+    const { pill } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+    more.open = true;
+    more.dispatchEvent(new Event("toggle"));
     expect(card()).toBeNull();
   });
 
@@ -577,6 +733,150 @@ describe("a person's card across redraws", () => {
     draw("m1", 300);
     redrawPersonCard();
     expect(card()).toBeNull();
+  });
+
+  it.each(["chat", "thread panel"].flatMap((where) => ["with their card", "after Escape", "after a click"].map((how) => [where, how])))("keeps the keyboard on their second name in the %s when its message is drawn again in both places, %s", (where, how) => {
+    const thread = document.createElement("aside");
+    thread.className = "thread-panel";
+    document.body.append(thread);
+    const draw = () => {
+      const [inChat, inThread] = [line(sam, 300), line(sam, 500)];
+      for (const [i, l] of [inChat, inThread].entries()) {
+        l.el.dataset.msg = "m1";
+        l.words.append(l.pill = personPill(p, sam));
+        at(l.pill, 300, 330 + 200 * i, 80, 20);
+      }
+      thread.append(inThread.el);
+      return { chat: inChat, "thread panel": inThread } as Record<string, ReturnType<typeof line>>;
+    };
+    let now = draw();
+    tabTo(now[where].pill);
+    rest();
+    if (how === "after Escape") key(now[where].pill, "Escape");
+    if (how === "after a click") {
+      for (const type of ["pointerdown", "pointerup"]) send(now[where].pill, type);
+      over(document.body);
+      over(now[where].pill);
+      rest();
+    }
+    const was = card();
+    expect(was === null).toBe(how === "after Escape");
+    const silent = (e: Event) => e.stopImmediatePropagation();
+    for (let i = 0; i < 3; i++) {
+      keepingFocus(() => {
+        for (const l of Object.values(now)) l.el.remove();
+        now = draw();
+        redrawPersonCard();
+      });
+      expect(document.activeElement).toBe(now[where].pill);
+      // A window in the back hears of no focus until it is in front again.
+      window.addEventListener("focusin", silent, true);
+      rest(5000);
+      expect(card()).toBe(was);
+    }
+    window.removeEventListener("focusin", silent, true);
+    if (!was) return;
+    key(now[where].pill, "Tab");
+    expect(document.activeElement).toBe(card()!.querySelector("button"));
+    key(document.activeElement!, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(now[where].pill);
+  });
+
+  it.each([["closes the card it left", false], ["opens the next one", true]])("gives the name its focus back while the pointer's wait goes on, which %s", (_, next) => {
+    const [was, other] = [line(sam), line(ana, 200)];
+    tabTo(was.pill);
+    key(was.pill, "Escape");
+    over(document.body);
+    over(was.pill);
+    rest();
+    over(next ? other.pill : document.body);
+    was.el.remove();
+    const now = line(sam).pill;
+    now.matches = () => true;
+    redrawPersonCard();
+    expect(document.activeElement).toBe(now);
+    rest();
+    expect(card()?.querySelector(".person-card-name")!.textContent).toBe(next ? "Ana Diaz" : undefined);
+  });
+
+  it("opens for the keyboard though the message is drawn again first", () => {
+    const { el, pill } = line(sam);
+    tabTo(pill);
+    el.remove();
+    line(sam);
+    redrawPersonCard();
+    rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("leaves focus alone that has moved on from the name, though the redraw takes that off the page a moment", () => {
+    const was = line(sam);
+    const box = document.createElement("input");
+    document.body.append(box);
+    // Focus from a click, so the card is the pointer's and stays when focus moves on.
+    was.pill.matches = ((s: string) => s !== ":focus-visible" && HTMLElement.prototype.matches.call(was.pill, s)) as never;
+    was.pill.focus();
+    over(was.pill);
+    rest();
+    box.focus();
+    expect(card()).not.toBeNull();
+    let again!: ReturnType<typeof line>;
+    const took = vi.fn();
+    keepingFocus(() => {
+      was.el.remove();
+      box.remove();
+      again = line(sam);
+      again.pill.addEventListener("focus", took);
+      document.body.append(box);
+      redrawPersonCard();
+    });
+    expect(card()).not.toBeNull();
+    expect(took).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("takes no focus that has gone elsewhere unheard, as in a window in the back", () => {
+    const was = line(sam);
+    const box = document.createElement("input");
+    document.body.append(box);
+    tabTo(was.pill);
+    rest();
+    const silent = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener("focusin", silent, true);
+    box.focus();
+    window.removeEventListener("focusin", silent, true);
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(card()).not.toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("gives the name no focus back that a click on plain text took from it", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    send(was.words, "pointerdown");
+    was.pill.blur();
+    over(document.body);
+    over(was.pill);
+    rest();
+    expect(card()).not.toBeNull();
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("scrolls nothing to the name it gives the focus to", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    was.el.remove();
+    const now = line(sam);
+    const focus = vi.spyOn(now.pill, "focus");
+    redrawPersonCard();
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
   });
 
   it("stays beside the picture when it was opened from the picture", () => {

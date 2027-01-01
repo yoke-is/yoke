@@ -6,7 +6,9 @@
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
 //! An admitted Owner reads the project's Memory finds the same way: the host's app answers
-//! with what its own Memory has found, to that Owner only. So do the agents' latest pictures.
+//! with what its own Memory has found, to that Owner only. So do the agents' latest pictures. A
+//! Viewer joins and leaves public channels this way too, as the relay carries no message of theirs
+//! to the host.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -51,6 +53,10 @@ pub enum Ask {
         mime: String,
         #[serde(default)]
         url: Option<String>,
+        /// The item it follows up. Left out when unused: an older host refuses a field it
+        /// doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follows: Option<String>,
     },
     /// Rename an item, set its labels, and with `words` replace a text item's words with the bytes that follow.
     Edit {
@@ -87,12 +93,22 @@ pub enum Ask {
     QueueUndo {
         number: u64,
     },
+    /// Put the asker in public channel `channel`, or take them out. A Viewer's window asks this
+    /// way; anyone else's sends `OwnerAsk::JoinChannel` or `LeaveChannel`, as older hosts know those.
+    Channel {
+        channel: String,
+        join: bool,
+    },
     /// The agents' latest pictures: an admitted Owner's only. `have` is the stamp of each one the
     /// asker's window holds, by agent.
     Pictures {
         #[serde(default)]
         have: BTreeMap<String, String>,
     },
+    /// The asker has the project in front of them now. It says nothing else: not where in it.
+    CheckIn {},
+    /// How long ago each person checked in: an admitted Owner's only.
+    CheckIns {},
 }
 
 impl Ask {
@@ -114,6 +130,8 @@ pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or
 pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
 /// Why a guest who isn't an admitted Owner can't see the agents' latest pictures.
 pub const OWNERS_PICTURES: &str = "Only an Admin the owner let in can see the agents' pictures";
+/// Why a guest who isn't an admitted Owner can't see who checked in.
+pub const OWNERS_CHECK_INS: &str = "Only an Admin the owner let in can see who checked in";
 /// Why the host's app can't answer with them yet.
 pub const PICTURES_UNREADY: &str =
     "The owner's Yoke can't read the agents' pictures right now. Trying again.";
@@ -147,24 +165,36 @@ pub enum Reply {
     Queue {
         view: crate::merge_queue::View,
     },
+    /// Whether the asker is in public channel `channel` now.
+    Channel {
+        channel: String,
+        joined: bool,
+    },
     /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
     /// can take more than a header may.
     Pictures {},
+    CheckedIn {},
+    CheckIns {
+        ages: crate::room::CheckInAges,
+    },
 }
 
 impl Reply {
     /// The reply as a guest receives it: without whether an item is still the host's own or its
     /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
-    /// agents use, or who in the room added it (`room_adder`), which only the host's checks use.
+    /// agents use, who in the room added it (`room_adder`), which only the host's checks use, or
+    /// whether it is a draft and which file on the host's Mac it copies (`draft`, `copied_from`).
     pub fn for_guests(mut self) -> Self {
+        let hide = |item: &mut crate::library::Item| {
+            (item.host_added, item.titled, item.room_adder) = (false, false, None);
+            (item.draft, item.copied_from) = (false, None);
+        };
         match &mut self {
             Reply::Items { items } => {
-                for item in items {
-                    (item.host_added, item.titled, item.room_adder) = (false, false, None);
-                }
+                items.iter_mut().for_each(hide);
             }
             Reply::Added { item } | Reply::Changed { item } => {
-                (item.host_added, item.titled, item.room_adder) = (false, false, None);
+                hide(item);
             }
             Reply::Memory { moments } => {
                 for moment in moments {
@@ -247,6 +277,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
         title: new.title,
         mime: new.mime,
         url: new.url,
+        follows: new.follows,
     };
     Ok((ask, payload))
 }
@@ -254,10 +285,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 /// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
 /// words the Library uses for the same trouble would name the wrong thing.
 pub fn pictures_refusal(error: String) -> String {
-    let old = error
-        .get(..NOT_AN_ASK.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK));
-    if old || error == crate::guest::LIBRARY_HOST_UPDATE {
+    if unread_ask(&error) || error == crate::guest::LIBRARY_HOST_UPDATE {
         PICTURES_HOST_UPDATE.into()
     } else if error == crate::guest::LIBRARY_OFFLINE {
         PICTURES_OFFLINE.into()
@@ -309,7 +337,8 @@ pub fn memory_refusal(error: String) -> String {
     error
 }
 
-fn unread_ask(error: &str) -> bool {
+/// Whether the host's app answered `error` because it can't read the ask: it predates it.
+pub fn unread_ask(error: &str) -> bool {
     error
         .get(..NOT_AN_ASK.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
@@ -325,6 +354,18 @@ pub const MEMORY_HOST_UPDATE: &str =
 /// What an Owner's or Team lead's window says when the host's Yoke predates labels.
 pub const LABELS_HOST_UPDATE: &str =
     "The owner's Yoke needs an update before an item's labels can change.";
+
+/// What an invited person's window says when the host's Yoke predates follow-ups.
+pub const FOLLOWS_HOST_UPDATE: &str =
+    "The owner's Yoke needs an update before a note can link to an earlier one. Add it without the link, or ask them to update.";
+
+/// The host's refusal of a follow-up, in words that say what to do.
+pub fn follows_refusal(error: String) -> String {
+    if unread_ask(&error) {
+        return FOLLOWS_HOST_UPDATE.into();
+    }
+    error
+}
 
 /// The host's refusal of an edit that sets labels, in words that say what to do.
 pub fn labels_refusal(error: String) -> String {
@@ -556,6 +597,12 @@ const BURST_BYTES: f64 = 4.0 * crate::library::MAX_BYTES as f64;
 const REFILL_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
 /// What a list costs.
 pub const LIST_COST: u64 = 64 * 1024;
+/// What joining or leaving a channel costs, from a budget of its own: twenty at once, then one
+/// about every 2.5 seconds, as each asks the relay who is in the project and adds to two logs.
+pub const CHANNEL_COST: u64 = 4 * crate::library::MAX_BYTES as u64 / 20;
+/// Why a join or a leave is turned down while that budget refills.
+pub const TOO_MANY_JOINS: &str =
+    "That's a lot of joining and leaving at once; try again in a little while";
 /// Why a guest's ask is turned down while their budget refills.
 pub const TOO_MUCH: &str = "That's a lot from the Library at once; try again in a little while";
 
@@ -650,7 +697,7 @@ mod tests {
     fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {
         let dir = tempfile::tempdir().unwrap();
         let lib = crate::library::Library::of(dir.path(), "P1").unwrap();
-        let item = lib
+        let mut item = lib
             .add(
                 crate::library::NewItem {
                     kind: Some(crate::library::Kind::Url),
@@ -664,6 +711,8 @@ mod tests {
             )
             .unwrap();
         assert!(item.host_added && item.titled);
+        item.draft = true;
+        item.copied_from = Some("/Users/pat/plan.png".into());
         for reply in [
             Reply::Items {
                 items: vec![item.clone()],
@@ -674,6 +723,10 @@ mod tests {
             let sent = serde_json::to_string(&reply.for_guests()).unwrap();
             assert!(
                 !sent.contains("host_added") && !sent.contains("titled"),
+                "{sent}"
+            );
+            assert!(
+                !sent.contains("draft") && !sent.contains("/Users/pat"),
                 "{sent}"
             );
             assert!(sent.contains("https://example.com"), "{sent}");
@@ -844,8 +897,11 @@ mod tests {
             room_adder: None,
             lead_edit: false,
             card: None,
+            follows: None,
             labels: vec![],
             sketch: false,
+            draft: false,
+            copied_from: None,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
@@ -865,6 +921,17 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn a_check_in_says_nothing_but_that_and_can_say_nothing_else() {
+        let sent = |ask: &Ask| serde_json::to_string(ask).unwrap();
+        assert_eq!(sent(&Ask::CheckIn {}), r#"{"op":"check_in"}"#);
+        assert_eq!(sent(&Ask::CheckIns {}), r#"{"op":"check_ins"}"#);
+        for more in [r#""channel":"c1""#, r#""draft":"hi""#, r#""at":1"#] {
+            let ask = format!(r#"{{"op":"check_in",{more}}}"#);
+            assert!(serde_json::from_str::<Ask>(&ask).is_err(), "{ask}");
+        }
     }
 
     #[test]
@@ -889,6 +956,26 @@ mod tests {
         let old = format!("{NOT_AN_ASK}: unknown field `labels`");
         assert_eq!(labels_refusal(old), LABELS_HOST_UPDATE);
         assert_eq!(labels_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
+        let old = format!("{NOT_AN_ASK}: unknown field `follows`");
+        assert_eq!(follows_refusal(old), FOLLOWS_HOST_UPDATE);
+        assert_eq!(follows_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
+    }
+
+    /// A host from before follow-ups refuses a field it doesn't know, so every other add must go
+    /// without it.
+    #[test]
+    fn only_a_follow_up_names_an_earlier_item_to_the_host() {
+        let ask = |follows: Option<&str>| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                follows: follows.map(Into::into),
+                ..Default::default()
+            };
+            serde_json::to_value(add_ask(new).unwrap().0).unwrap()
+        };
+        assert_eq!(ask(None).get("follows"), None);
+        assert_eq!(ask(Some("i1"))["follows"], "i1");
     }
 
     #[test]

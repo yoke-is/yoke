@@ -61,7 +61,7 @@ try {
   await ready();
   assert.equal(await at(), 'deploy-add-product', 'focus the person moved stays there');
 
-  // A dialog opened over the tab during the read, which itself focuses nothing, and closed either
+  // A dialog opened over the tab during the read, which takes focus itself, and closed either
   // once the read ends or before.
   const dialog = page.locator('.dialog');
   const close = async () => {
@@ -72,15 +72,18 @@ try {
     await press();
     await page.evaluate(async () => (await import('/src/components/dialogs.ts')).openDialog('invite', (await import('/src/app.ts')).state.selected));
     await dialog.waitFor();
-    assert.equal(await at(), 'page', 'the dialog takes no focus');
+    const inDialog = () => dialog.evaluate((el) => el === document.activeElement);
+    assert.equal(await inDialog(), true, 'the dialog has focus');
     if (first === 'dialog') {
       await close();
       assert.equal(await refresh.isDisabled(), true, 'the read is still running');
     }
     await letGo();
     await ready();
-    assert.equal(await at(), 'page', `Refresh doesn't take focus: the ${first} ended first`);
-    if (first === 'read') await close();
+    if (first === 'read') {
+      assert.equal(await inDialog(), true, "Refresh doesn't take focus from the dialog");
+      await close();
+    } else assert.equal(await at(), 'page', "Refresh doesn't take focus once the dialog has closed");
   }
 
   // Another project, whose Refresh carries the same key and can be pressed.

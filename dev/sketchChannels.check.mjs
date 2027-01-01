@@ -1,6 +1,6 @@
 // Headless check, in Chromium and WebKit, that an open sketch and a channel list above a narrow
 // thread share a short window: every channel's waiting mark stays in view, and the sketch keeps
-// room enough for Keep draft to take a click, with four channels and a reply quote open too.
+// room to draw and for Keep draft to take a click, with four channels and a reply quote open too.
 //   python3 scripts/check-ui.py --timeout 600 -- node dev/sketchChannels.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -29,6 +29,7 @@ async function sketching(browser, width, height, how) {
     await page.locator('[aria-label="Draw on a canvas"]').click();
   }
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
   await page.waitForTimeout(800);
   return { page, errors };
 }
@@ -56,17 +57,36 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(errors, []);
       await page.close();
     }
-    // An annotated image and its reply quote, in the image's thread: the sketch keeps a slot to draw
-    // in below a few lines of the thread.
-    for (const height of [560, 639, 640, 700, 860]) {
+    // An annotated image and its reply quote, in the image's thread: a person can pick a tool and draw
+    // below a few lines of the thread, down to the smallest window.
+    for (const height of [520, 560, 639, 640, 700, 860]) {
       const label = `${name} 760x${height}`;
       const { page, errors } = await sketching(browser, 760, height, 'annotate');
       const slot = await page.locator('.sketch-slot').evaluate((el) => el.getBoundingClientRect().height);
       assert.ok(slot >= 60, `${label}: the sketch's slot keeps room to draw, got ${slot}px`);
+      const hint = await page.locator('.thread-panel .send-key-hint').evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, box: el.parentElement.querySelector('.vc-box').getBoundingClientRect().bottom }; });
+      assert.ok(hint.bottom > hint.top && hint.top >= hint.box - 0.5 && hint.bottom <= height, `${label}: the line naming the send key shows whole under the box: ${JSON.stringify(hint)}`);
       await page.locator('.sketch-slot').evaluate((el) => { el.scrollTop = 0; });
       assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Keep draft takes a click`);
-      assert.ok(await page.locator('.thread-list').evaluate((el) => el.clientHeight >= 60), `${label}: the thread keeps a few lines`);
-      if (height === 640) await page.screenshot({ path: `${out}/${name}-sketch-channels-640${tag}.png` });
+      const few = height > 540 ? 60 : 24;
+      assert.ok(await page.locator('.thread-list').evaluate((el, few) => el.clientHeight >= few, few), `${label}: the thread keeps a few lines`);
+      assert.ok(await reachable(page, '.thread-panel .reply-quote button.reply-cancel', '.ref-slot'), `${label}: the quote's Cancel takes a click`);
+      if (height <= 560 || height === 640) await page.screenshot({ path: `${out}/${name}-sketch-channels-${height}${tag}.png` });
+      const tool = '.inline-sketch label:has([data-testid="toolbar-rectangle"])';
+      assert.ok(await reachable(page, tool, '.sketch-slot'), `${label}: a drawing tool takes a click`);
+      await page.locator(tool).click();
+      // Where the canvas itself is on top, between its floating bars.
+      const start = await page.locator('.inline-sketch-editor canvas.interactive').evaluate((el) => {
+        const r = el.getBoundingClientRect(), x = r.x + r.width / 2, open = (y) => document.elementFromPoint(x, y) === el;
+        for (let y = Math.ceil(r.top); y < r.bottom; y++) if (open(y) && open(y + 4) && open(y + 8)) return { x, y: y + 4 };
+        return null;
+      });
+      assert.ok(start, `${label}: the canvas shows room to draw`);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 60, start.y + 30, { steps: 10 });
+      await page.mouse.up();
+      await page.locator('.inline-sketch [aria-label="Undo"]:enabled').waitFor({ timeout: 5000 }).catch(() => assert.fail(`${label}: a rectangle is drawn`));
       assert.deepEqual(errors, []);
       await page.close();
     }
