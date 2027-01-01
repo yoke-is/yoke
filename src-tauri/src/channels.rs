@@ -668,6 +668,8 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
         let unkept = saved.settled.is_none() && had.is_none();
         let mut lines: Vec<_> = log.iter().filter(|l| l["channel"] == c.id).collect();
         lines.retain(|l| l["action"] == "channel_add" || l.get("people").is_some());
+        // One the project's server may not have made tells nothing (`log_unsure`).
+        lines.retain(|l| l.get("unsure").is_none());
         // One that was open before it was private has an earlier time.
         let null = Some(&serde_json::Value::Null);
         let open = had.is_some_and(|p| p.since > Some(0))
@@ -2313,7 +2315,9 @@ pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Opti
 fn made_private(dir: &Path, project: &str, channel: &str) -> Option<u64> {
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl"))).ok()?;
     let mut lines = (log.lines().rev()).filter_map(|l| serde_json::from_str(l).ok());
-    let made = |l: &serde_json::Value| l["before"].is_null() && l["people"].is_array();
+    // Not by what the project's server may not have made (`log_unsure`).
+    let sure = |l: &serde_json::Value| l.get("unsure").is_none();
+    let made = |l: &serde_json::Value| sure(l) && l["before"].is_null() && l["people"].is_array();
     lines.find(|l: &serde_json::Value| l["channel"] == channel && made(l))?["at"].as_u64()
 }
 
@@ -2984,6 +2988,59 @@ mod tests {
             assert_eq!(v.unsure, std::slice::from_ref(&plans));
             assert_eq!(only_spell(d.path(), "p1", id, false), None);
         }
+    }
+
+    #[test]
+    fn a_change_the_projects_server_may_not_have_made_leaves_a_channels_record_as_it_is() {
+        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        // Who the channel is for now, and who it was asked to be for.
+        for (now, asked) in [(None, ids(&["m2"])), (ids(&["m2", "m3"]), None)] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            let (c, _) = add(d, "p1", "Plans", None, None, "Ana").unwrap();
+            let turn = |people| set_people(d, "p1", &c.id, people, "Ana").unwrap();
+            turn(ids(&["m1"]));
+            place(d, "p1", "a", &c.id).unwrap();
+            let line = crate::chat::Event::Cancelled {
+                id: "a".into(),
+                at: 1,
+                deleted: false,
+            };
+            let threads = crate::chat::Threads::new(d);
+            let lines = std::slice::from_ref(&line);
+            threads.add_from_server("p1", lines).unwrap();
+            turn(None);
+            if now.is_some() {
+                turn(now.clone());
+            }
+            let record = || load(d, "p1").unwrap().private[&c.id].clone();
+            let was = record();
+            let c = load(d, "p1").unwrap().channels.remove(0);
+            let wanted = Channel {
+                people: asked,
+                ..c.clone()
+            };
+            log_unsure(d, "p1", &wanted, Asked::People(now.as_deref()), "Ana");
+            // Put back on the server as it is, which doesn't say who it was for before.
+            log_add_again(d, "p1", &c);
+            let (v, w) = (view(d, "p1").unwrap(), written(d, "p1").unwrap());
+            let readers = private_at(&v, &w, 0, &line).unwrap().readers();
+            assert_eq!(readers, BTreeSet::from(["m1"]), "for {now:?}");
+            assert_eq!(record(), was, "for {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_removal_the_projects_server_may_not_have_made_doesnt_date_a_private_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let people = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d, "p1", "Plans", None, people, "Ana").unwrap();
+        let held = crate::chat::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(always_private(d, "p1", &c.id, Some(held)));
+        log_unsure(d, "p1", &c, Asked::Remove, "Ana");
+        assert!(always_private(d, "p1", &c.id, Some(held)));
     }
 
     #[test]
