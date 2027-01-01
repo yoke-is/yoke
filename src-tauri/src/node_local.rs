@@ -1259,8 +1259,10 @@ fn said_of(body: &Map<String, Value>) -> Option<Said> {
     Some(match (of("state"), of("outcome")) {
         ("working", _) => Said::Working,
         ("done", "completed") if !text.is_empty() => Said::Answer(text.into()),
-        ("ended", _) if body.get("known") == Some(&Value::Bool(false)) => Said::NeverHad,
-        // An older node doesn't say whether it had one.
+        // An older node doesn't say whether it had one. Sent again, it runs once.
+        ("ended", _) if text.is_empty() && body.get("known") != Some(&Value::Bool(true)) => {
+            Said::NeverHad
+        }
         ("done", "completed") | ("ended", _) if text.is_empty() => Said::Nothing,
         ("done", "interrupted") => Said::Failed("it was stopped before it finished.".into()),
         // Why it broke can name what is on its owner's Mac: that stays there.
@@ -2444,7 +2446,7 @@ mod tests {
         assert_eq!(said(json!({"state": "working"})), Some(Said::Working));
         assert_eq!(done("completed", " hi "), Some(Said::Answer("hi".into())));
         assert_eq!(done("completed", ""), Some(Said::Nothing));
-        assert_eq!(said(json!({"state": "ended"})), Some(Said::Nothing));
+        assert_eq!(said(json!({"state": "ended"})), Some(Said::NeverHad));
         for (known, is) in [(true, Said::Nothing), (false, Said::NeverHad)] {
             assert_eq!(said(json!({"state": "ended", "known": known})), Some(is));
         }
