@@ -126,8 +126,6 @@ pub struct Server {
     pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
-    /// The levels the person confirmed starting agents at.
-    pub confirmed: super::confirm::Levels,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The starts under way, each with the Stop that came since it was asked for, if any: Resume
@@ -234,7 +232,6 @@ impl Server {
             refollow: false,
             follow,
             pending_pair: None,
-            confirmed: Default::default(),
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
@@ -563,8 +560,6 @@ impl Server {
                 b["node"] = VERSION.into();
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
-                // A node before this asked nobody, so the app sends that one no start that must ask.
-                b["confirms_starts"] = true.into();
                 b["development"] = super::confirm::DEVELOPMENT.into();
                 reply(Message::ok(id, b))
             }

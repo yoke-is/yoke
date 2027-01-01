@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import { blankWhileRecording } from "./blankWhileRecording";
 import { type RecordingCamera, recordingCamera } from "./recordingCamera";
 import { type RecordingOutline, recordingOutline, withRoom } from "./recordingOutline";
+import { needsScreen, screenSettingsButton } from "../screenAccess";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export interface PageRect { left: number; top: number; right: number; bottom: number }
@@ -34,7 +35,7 @@ export function clockText(seconds: number): string {
  *  it is; any other failure gets a plain line, never the raw error. */
 export function startRefusal(e: unknown): string {
   const { kind, message } = (e ?? {}) as { kind?: string; message?: string };
-  if (kind === "screen-denied") return "Yoke needs Screen Recording to record a video. Turn it on in System Settings, then try again.";
+  if (kind === "screen-denied") return needsScreen("record a video");
   if (kind === "stopped") return "Resume Yoke to record a video.";
   if (kind === "invalid" && message) return message;
   return "Couldn't start the video. Try again.";
@@ -75,6 +76,13 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
     camera?.close();
     outline?.close();
     showAgain();
+    if ((e as { kind?: string } | null)?.kind === "screen-denied") {
+      // Stays until closed, unlike `say`: there is something to press.
+      mine.live = false;
+      bar.classList.remove("live");
+      bar.replaceChildren(h("span", {}, startRefusal(e)), screenSettingsButton(call), close);
+      return;
+    }
     bar.remove();
     current = null;
     say(startRefusal(e));
