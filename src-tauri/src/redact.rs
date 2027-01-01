@@ -691,8 +691,8 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
 }
 
 /// `env`'s settings on a line of their own, for one that starts after a written-out line break: its
-/// value ends at the next break, real or written out with no more backslashes than that one. With
-/// more, as in an escaped Windows path, they are backslashes in the value.
+/// value ends at the next break, real or written out. Backslashes in the value, as in a Windows
+/// path, are written with twice as many as that first break has: what they leave over is a break's.
 fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
     static SETTING: LazyLock<Regex> = LazyLock::new(|| {
         // The pattern takes only the value's first character, so no part of a line is read again for
@@ -708,8 +708,12 @@ fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         let depth = caps["b"].len();
         let end = END
             .find_iter(&text[start..])
-            .find(|e| e.len() <= depth + 1)
-            .map_or(text.len(), |e| start + e.start());
+            .find_map(|e| match (e.len() - 1) % (2 * depth) {
+                0 if e.len() > 1 => None,
+                over if over > depth => None,
+                over => Some(start + e.end() - 1 - over),
+            })
+            .unwrap_or(text.len());
         at = start;
         let value = text[start..end].trim_end();
         if !value.is_empty() {
@@ -2074,6 +2078,13 @@ pub(crate) mod tests {
             assert_eq!(
                 hide(&format!(r"so\nBUILD_DIR = {path}\nok")),
                 format!(r"so\nBUILD_DIR = {hidden}\nok")
+            );
+            // A value's own last backslash, written as two, comes before the break's.
+            let path = r"C:\\build\\";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"so\nOUT_DIR = {path}\nDone\nok")),
+                format!(r"so\nOUT_DIR = {hidden}\nDone\nok")
             );
             // One with no value takes nothing of the next line, and the next one is still found.
             let one = placeholder(Kind::Env, 1);
