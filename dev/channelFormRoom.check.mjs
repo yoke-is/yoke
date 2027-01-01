@@ -70,6 +70,14 @@ await Promise.all([chromium, webkit].map(async (engine) => {
       await page.mouse.wheel(0, 600);
       await page.waitForTimeout(500);
       assert.ok(await inList('.channel-form .primary'), `${at}: the wheel brings Add into view`);
+      const put = () => page.locator('.channels').evaluate((l) => [l.scrollTop, l.scrollLeft].map(Math.round));
+      const atAdd = await put();
+      for (const focused of ['the name', 'Add']) {
+        if (focused === 'Add') await page.locator('.channel-form .primary').evaluate((b) => b.focus({ preventScroll: true }));
+        await page.evaluate(async () => { (await import('/src/app.ts')).render(); });
+        await page.waitForTimeout(500);
+        assert.deepEqual(await put(), atAdd, `${at}: a redraw with ${focused} focused leaves the form where it was scrolled to`);
+      }
 
       await name.press('Escape');
       await page.locator('.channel-form').waitFor({ state: 'detached' });
