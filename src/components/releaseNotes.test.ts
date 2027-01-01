@@ -80,6 +80,13 @@ describe("What's new with demos", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it("keeps a pull request's number and link as written in struck-through words too", () => {
+    const url = "https://github.com/yoke-is/yoke/pull/12";
+    const el = shown(`### Inbox\n- ~~Open PR #12 and [PR #7](${url})~~ is gone`);
+    expect(el.querySelector(".pr-pill")).toBeNull();
+    expect(el.querySelector("del")?.textContent).toBe("Open PR #12 and PR #7");
+  });
+
   it("draws a pull request's long address short, still without a pill", () => {
     const url = "https://github.com/yoke-is/yoke-website/pull/1234";
     const el = shown(`### Inbox\n- Fixed in ${url}`);

@@ -472,7 +472,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
       name.value = nextCookName(taken);
       say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
-      if (r.state === "waiting") {
+      if (r.state !== "added") {
         const v = await call<GuestView | null>("guest_view", { id: p.id }).catch(() => null);
         const room = joinedIn(p.id);
         if (v && room) room.hires = v.hires;
@@ -484,7 +484,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
       busy = add.disabled = false;
     }
   });
-  // The new agents the host kept for their Approve, kept current while the dialog is open: the
+  // The new agents the host kept until they start, kept current while the dialog is open: the
   // host may answer at any time.
   const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
@@ -495,7 +495,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
         if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
       };
-      const waits = x.state === "waiting" || x.state === "room";
+      const waits = x.state === "waiting" || x.state === "starting" || x.state === "room";
       return h(
         "li",
         {},

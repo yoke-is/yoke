@@ -84,6 +84,7 @@ pub mod jobs;
 pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
+mod kitchen_builds;
 pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
@@ -11276,8 +11277,13 @@ pub fn run() {
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
-        // one-shot: looks up the tools once
-        std::thread::spawn(move || b.resolve_tools());
+        // one-shot: looks up the tools once, and gets the Kitchen this Yoke names
+        std::thread::spawn(move || {
+            b.resolve_tools();
+            if let Err(e) = setup::update_kitchen(&b) {
+                applog::write(&format!("Getting this Yoke's Kitchen: {e}"));
+            }
+        });
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
@@ -11906,6 +11912,9 @@ pub fn run() {
             stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
             // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
             let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            if let Err(e) = build_cleanup::log_quit(cleaned.store().dir()) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
             match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
                 Ok(left) if !left.is_empty() => {
                     // one-shot: ends once each is told, or an hour on
