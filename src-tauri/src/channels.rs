@@ -65,10 +65,6 @@ const MAX_SHARED_THREADS: usize = 200;
 /// The time a message was written in private, when which one isn't known: nobody's but the host's.
 pub const UNKNOWN: usize = usize::MAX;
 
-/// When Yoke 0.1.36 came out, the first to keep what was written in private, in ms since the epoch.
-/// A channel added before then was added by a Yoke that kept nothing of it.
-const KEPT_SINCE: u64 = 1_798_204_528_000;
-
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -166,10 +162,6 @@ struct Saved {
     /// the epoch. None in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settled: Option<u64>,
-    /// Whether the channels added before `KEPT_SINCE` that a later Yoke kept a record for were
-    /// settled too. False in a file from Yoke 0.1.57 or earlier.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    settled_kept: bool,
 }
 
 /// What of a channel was written while it was for chosen people, by place in the project's
@@ -323,12 +315,6 @@ impl Private {
         let allowed = self.ended.iter().filter(|e| e.allowed_for()).count();
         let made = self.ended.iter().any(|e| e.unsure.is_some());
         has >= least && logged.map_or_else(|| has >= keyed(), |t| made || has - allowed >= t)
-    }
-
-    /// Whether `recover` left what was said there by then to nobody but the host.
-    fn hosts_alone(&self) -> bool {
-        let nobody = |e: &Ended| e.people.as_ref().is_some_and(Vec::is_empty);
-        self.ended.iter().any(|e| e.unsure.is_some() && nobody(e))
     }
 
     /// The one time it was private, if there was only one.
@@ -565,7 +551,7 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
     let mut before = load(dir, project)?;
     let mut saved = saved.clone();
     let found = recover(dir, project, &mut before)?;
-    (saved.settled, saved.settled_kept) = (before.settled, before.settled_kept);
+    saved.settled = before.settled;
     for id in found {
         (saved.private).insert(id.clone(), before.private[&id].clone());
     }
@@ -630,8 +616,6 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
 /// those in it each time, by the log, or when that can't tell for nobody but the host. Which.
 /// The log alone doesn't say who a channel was for before this was kept at all (`settled`): it can
 /// lack a change, so one with no record, by then private or with a key, is nobody's but the host's.
-/// So, once (`settled_kept`), is one added before `KEPT_SINCE` that has a record: who its first time
-/// was for was only taken from who it was for at the update.
 fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> {
     let line = |l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_default();
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl")));
@@ -651,10 +635,7 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
                 || (here()).any(|(m, _)| made(m).is_some_and(|at| (from..to).contains(&at)))
         };
         let had = saved.private.get(&c.id);
-        let unkept = match had {
-            Some(p) => !saved.settled_kept && c.at < KEPT_SINCE && !p.hosts_alone(),
-            None => saved.settled.is_none(),
-        };
+        let unkept = saved.settled.is_none() && had.is_none();
         let mut lines: Vec<_> = log.iter().filter(|l| l["channel"] == c.id).collect();
         lines.retain(|l| l["action"] == "channel_add" || l.get("people").is_some());
         // One that was open before it was private has an earlier time.
@@ -665,8 +646,7 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
         let logged = logged_times(&lines, c, used).filter(|_| whole);
         let times = logged.as_ref().map(|(times, _)| times.len());
         let keyed = || (keys.as_ref().ok()).map(|k| k.get(&c.id).map_or(least, |n| least.max(*n)));
-        let covers = |p: &Private| p.covers(least, times, || keyed().unwrap_or(0));
-        if !unkept && had.is_some_and(covers) {
+        if had.is_some_and(|p| p.covers(least, times, || keyed().unwrap_or(0))) {
             continue;
         }
         let Some(keyed) = keyed() else {
@@ -680,21 +660,18 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
         let times = (logged.filter(|(_, most)| keyed <= *most)).map(|(times, _)| times);
         // One on the project's server isn't opened there, and may have no line in this log.
         let there = c.people.is_none() && saved.on_server.contains_key(&c.id);
-        if times.is_none() && keyed == 0 && there && had.is_none() {
+        if times.is_none() && keyed == 0 && there {
             continue;
         }
-        // Past every time the record had, so what was noted as of one isn't taken for a later one's.
-        let past = had.filter(|_| unkept).map_or(0, |p| p.ended.len() + 1);
-        let past = keyed.max(past);
         let mut p = Private::default();
         match times.as_deref() {
-            Some([]) if !unkept || past == 0 => continue,
+            Some([]) if !unkept || keyed == 0 => continue,
             Some([_]) if c.people.is_some() && !unkept => p.past(keyed.saturating_sub(1)),
             _ => {
                 let times = || times.iter().flatten();
                 let mut people = times().next().cloned().unwrap_or_default();
                 times().for_each(|t| people.retain(|m| t.contains(m) && !unkept));
-                p.past(past);
+                p.past(keyed);
                 p.ended.push(Ended {
                     people: Some(people),
                     coming: here().map(|(m, _)| m.clone()).collect(),
@@ -710,7 +687,6 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
     }
     if !unread {
         saved.settled.get_or_insert_with(crate::chat::now_ms);
-        saved.settled_kept = true;
     }
     Ok(found)
 }
@@ -924,7 +900,7 @@ impl Written {
 /// with: what was private stays in it, so a later one never lacks any.
 pub fn written(dir: &Path, project: &str) -> Result<Written> {
     let mut saved = load(dir, project)?;
-    let settled = |saved: &Saved| saved.settled_kept || saved.channels.is_empty();
+    let settled = |saved: &Saved| saved.settled.is_some() || saved.channels.is_empty();
     let was = settled(&saved);
     if recover(dir, project, &mut saved)?.is_empty() && saved.opened().is_empty() && was {
         return Ok(Written(saved.private, saved.names));
@@ -2407,65 +2383,6 @@ mod tests {
         assert_eq!(now.people(0), nobody);
         assert_eq!(now.people(now.spanned(5).unwrap()), ["m2"]);
         assert_eq!(now.people(now.wrote("x").unwrap()), nobody);
-    }
-
-    /// Project p1's channel, added at 1 for m1, with `private` as its record and message OLD in it.
-    fn from_0_1_34(dir: &Path, private: Private) -> String {
-        let people = Some(vec!["m1".to_string()]);
-        let (c, _) = add(dir, "p1", "Plans", None, people, "Ana").unwrap();
-        place(dir, "p1", "OLD", &c.id).unwrap();
-        let path = file(dir, "p1").unwrap();
-        let mut saved: Saved = read_json(&path).unwrap().unwrap();
-        saved.channels[0].at = 1;
-        saved.private.insert(c.id.clone(), private);
-        saved.threads.insert("OLD".into(), "Launch".into());
-        saved.settled_kept = false;
-        write_json(&path, &saved).unwrap();
-        c.id
-    }
-
-    #[test]
-    fn a_name_noted_as_of_a_time_of_a_record_made_anew_is_nobodys_but_the_hosts() {
-        let d = tempfile::tempdir().unwrap();
-        // With no room there are no keys to count its times by.
-        let id = from_0_1_34(
-            d.path(),
-            Private {
-                since: Some(5),
-                ended: vec![Ended {
-                    people: Some(Vec::new()),
-                    ..Ended::default()
-                }],
-                people: vec!["m1".into()],
-                ..Private::default()
-            },
-        );
-        let w = written(d.path(), "p1").unwrap();
-        let (_, under) = w.1["OLD"][0].clone();
-        assert!(w.0[&id].people(under.unwrap().0).is_empty(), "{under:?}");
-    }
-
-    #[test]
-    fn what_was_said_since_0_1_57_settled_a_channel_stays_its_peoples() {
-        let d = tempfile::tempdir().unwrap();
-        let id = from_0_1_34(
-            d.path(),
-            Private {
-                since: Some(0),
-                ended: vec![Ended {
-                    people: Some(Vec::new()),
-                    coming: ["OLD".to_string()].into(),
-                    unsure: Some(1),
-                    ..Ended::default()
-                }],
-                people: vec!["m1".into()],
-                ..Private::default()
-            },
-        );
-        place(d.path(), "p1", "NEW", &id).unwrap();
-        written(d.path(), "p1").unwrap();
-        let host_only = view(d.path(), "p1").unwrap().host_only;
-        assert_eq!(host_only.keys().collect::<Vec<_>>(), ["OLD"]);
     }
 
     #[test]
