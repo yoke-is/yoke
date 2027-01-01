@@ -48,6 +48,7 @@ for (const engine of [chromium, webkit]) {
     await library();
     check('the paste form open after a restart', await page.locator('.lib-paste').isVisible(), true);
     await show('Paste content');
+    check('the buttons after a restart', [await tab('Paste content').innerText(), await tab('Add a URL').innerText()], ['Paste content', 'Add a URL · not added yet']);
     if (out) await page.screenshot({ path: `${out}/${name}-library-${tag}.png` });
     check('pasted words after a restart', [await value('.lib-title'), await value('.lib-paste')], ['Monday', 'Notes from Monday']);
     await show('Add a URL');

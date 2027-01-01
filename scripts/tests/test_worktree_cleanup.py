@@ -156,7 +156,7 @@ class CleanupTest(unittest.TestCase):
                 remove.side_effect = lambda *a: (self.assertIn('"removing"', manifest.read_text()), cleanup.shutil.rmtree(a[0]))[1]
                 report = cleanup.clean(self.reader, True, manifest=manifest)
         self.assertEqual(report["free_bytes"], {"before": 100, "after": 175})
-        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines()]
+        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines() if line]
         self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
         self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
 
@@ -645,8 +645,8 @@ class ProjectTest(unittest.TestCase):
             return json.dumps(self.prs)
         raise AssertionError(args)
 
-    def worktree(self, name, message, merged=True, base="main"):
-        path = self.repo / "wt" / name
+    def worktree(self, name, message, merged=True, base="main", parent="wt"):
+        path = self.repo / parent / name
         self.git("worktree", "add", "-q", "-b", name, str(path), "main")
         self.git("commit", "-q", "--allow-empty", "-m", message, at=path)
         target = path / "src-tauri" / "target"
@@ -1502,6 +1502,20 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons()["done"], "dirty checkout")
         self.assertTrue((target / "big").exists())
 
+    def test_a_claim_after_a_line_a_crash_cut_off_is_still_put_back(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        def killed(_path):
+            raise KeyboardInterrupt
+        killed.avoids_symlink_attacks = True
+        manifest = self.home / "m.jsonl"
+        manifest.write_text('{"worktree": "/somewhere/else", "artif')
+        with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
+        target.rename(target.parent / ".yoke-cleanup-abc")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertTrue((target / "big").exists())
+
     def test_a_folder_only_named_like_a_claim_is_never_put_back_or_cleared(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
@@ -1857,6 +1871,8 @@ class ProjectTest(unittest.TestCase):
         (self.home / "link").symlink_to(path / "app")
         self.assertEqual(seen(self.home / "link"), "a project's folder is inside it")
         self.assertEqual(seen(path), "would-remove")
+        (self.home / "saved").symlink_to(path)
+        self.assertEqual(seen(self.home / "saved"), "would-remove")
         # Saved through a link in the worktree, it is somewhere else, and what it links to is in use.
         (path / "app").rmdir()
         project = self.home / "elsewhere"
@@ -1870,6 +1886,16 @@ class ProjectTest(unittest.TestCase):
         # Two folders on a disk that tells case apart.
         leads = {"leads": [("/v/fix", "/v/Fix/src-tauri/target")]}
         self.assertTrue(cleanup.used_elsewhere(leads, "/v/Fix/src-tauri/target"))
+
+    @unittest.skipUnless(hasattr(cleanup.fcntl, "F_GETPATH"), "only a Mac gives a folder its on-disk name")
+    def test_a_worktree_listed_in_another_case_does_not_count_as_using_itself(self):
+        (self.repo / "wt").mkdir()
+        if not (self.repo / "WT").is_dir():
+            self.skipTest("needs a disk that treats letter case as the same name")
+        path = self.worktree("done", "app-a1b", parent="WT")
+        self.assertIn(str(path), self.git("worktree", "list", "--porcelain"))
+        self.assertNotEqual(str(path), cleanup.one_name(path))
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
         bare = self.home / "b.git"
