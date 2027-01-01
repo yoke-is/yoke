@@ -39,7 +39,7 @@ import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } fro
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
-import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
+import { chatTaskPanel, chatTaskRequest, clearChatTask, inboxTaskPanel, inboxTaskRequest } from "./components/chatTaskPanel";
 import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
@@ -56,6 +56,7 @@ import { channelSettingsPanel, dropChannelSettings } from "./components/channels
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
+import { startCheckIns } from "./checkIns";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
@@ -239,7 +240,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const later = chosen?.on_mac ? chosen : undefined;
   const p = later ? undefined : chosen;
   const guest = guestHere();
-  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
+  const inboxTask = inboxTaskRequest();
+  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : inboxTask;
   if (!taskRequest) clearChatTask();
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
@@ -310,7 +312,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
-  const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const taskPanel = inboxTask ? inboxTaskPanel() : p && taskRequest && !side ? chatTaskPanel(p) : null;
   const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
@@ -440,6 +442,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startCheckIns();
   startDmPolling();
   provideTicket(roomForTicket);
   provideSelectionTicket(roomForTicket);
@@ -454,7 +457,6 @@ function start() {
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
-  if (!browserGuest) installDragToChat();
   openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
@@ -525,6 +527,8 @@ async function boot() {
     return;
   }
   registerSecretItemPublisher(itemSharePublisher);
+  // From the first run on: with no project open yet, a drag says why it takes no picture.
+  installDragToChat();
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();

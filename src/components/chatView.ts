@@ -12,7 +12,7 @@ import { openAgentChatLog } from "./agentChatLogPanel";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
-import { agents, autoRetire } from "../agents";
+import { agents } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
@@ -36,11 +36,11 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
+import { measureNarrowChat } from "../chatNarrow";
 import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
@@ -130,7 +130,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryCard, libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
+import { deliveryDetail, deliveryUnconfirmed, FROM_LIST, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -1513,12 +1513,11 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   return cut;
 }
 
-/** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
- *  is whole pixels, so an anchor read afresh each time would carry that rounding along. */
+/** The anchor kept from the last redraw until the reader moves (`rememberScroll` drops it then) or
+ *  its message goes. One read afresh would carry along the scroll position's rounding to whole
+ *  pixels, and any change of layout that hasn't been put right yet (`grew`). */
 function steadyAnchor(s: Scroller): Anchor | null {
-  const now = topVisible(s.el);
-  const was = s.anchor;
-  return now && was && now.id === was.id && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
+  return s.anchor && anchorIn(s.el, s.anchor) ? s.anchor : topVisible(s.el);
 }
 
 const anchorId = (m: HTMLElement) => m.dataset.anchor ?? m.dataset.msg!;
@@ -1640,6 +1639,7 @@ function putBack(s: Scroller, room = 0) {
   s.anchor = null;
   s.below = null;
   if (!restore || !s.el.isConnected) return;
+  if (!restore.kept && s.main) measureNarrowChat(s.main);
   const destination = restore.target === null ? null : s.el.querySelector(`[data-msg="${CSS.escape(restore.target)}"]`);
   if (destination) {
     destination.scrollIntoView({ block: "center" });
@@ -2012,7 +2012,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         run: () => void deleteMessage(p, sends()),
         // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
         noAgent: !t.label,
-        ...(t.toPeople && t.label && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        ...(t.toPeople && !t.noAgent && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
           cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
           allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
           run: () => void cancelMessage(p, t),
@@ -2387,7 +2387,8 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
   for (const e of events) {
     // This line is written once the ask has gone, with when that began: an interrupt made meanwhile is
     // already read, and came after it.
-    if (e.type === "asked_again" && e.id === t.id && e.at > stopped) stopped = 0;
+    // One the waiting list sent without a ticket may never have reached its agent.
+    if (e.type === "asked_again" && e.id === t.id && e.at > stopped && !(e.retry === FROM_LIST && !e.ticket)) stopped = 0;
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
     if (e.type === "interrupted") stopped = Math.max(stopped, e.at);
     // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.
@@ -2693,10 +2694,7 @@ export function tickClocks() {
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());
-    el.textContent = retireText(left, el.dataset.show === "ring");
-    // The ring beside the count drains with it, without a whole-window redraw.
-    const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
+    el.textContent = retireText(left);
   }
 }
 
