@@ -1076,7 +1076,8 @@ fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen,
         let k = s.kitchen();
         let dir = b.store().dir().to_path_buf();
         let mut waits = RETRY_AFTER.iter();
-        // One too slow may still come up, and is then owed its work; one refused never started.
+        // One too slow may still come up, and one held is up: both are owed their work. One refused
+        // never started.
         let mut release_due = true;
         eprintln!(
             "yoke: kitchen {} on {} is not open; starting it again",
@@ -1085,7 +1086,7 @@ fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen,
         let answer = loop {
             let (why, wait) = match (try_reopen(&b, &stop, &s), waits.next()) {
                 (Tried::Slow(why), Some(wait)) => (why, *wait),
-                (Tried::Slow(why), None) => break Some(Err(why)),
+                (Tried::Slow(why), None) | (Tried::Held(why), _) => break Some(Err(why)),
                 (Tried::Ended(answer), _) => {
                     release_due = answer.is_ok() || before.release_due;
                     break Some(answer);
@@ -1168,6 +1169,8 @@ enum Tried {
     Ended(Result<(), BridgeError>),
     /// It took too long. `resume-only` can be asked again: it replaces no agent.
     Slow(BridgeError),
+    /// Its lead is up, and can't take work until a person answers it or its limit resets.
+    Held(BridgeError),
     Stopped,
 }
 
@@ -1285,10 +1288,10 @@ fn tried(started: crate::agents_start::Started) -> Tried {
         )),
         Started::Refused { code, text } => {
             let why = failed(if text.is_empty() { code.clone() } else { text });
-            if code == "start_timed_out" {
-                Tried::Slow(why)
-            } else {
-                Tried::Ended(Err(why))
+            match code.as_str() {
+                "start_timed_out" => Tried::Slow(why),
+                "lead_blocked" | "lead_paused" => Tried::Held(why),
+                _ => Tried::Ended(Err(why)),
             }
         }
         Started::Unreachable { problem } | Started::Unknown { problem } => {
@@ -1757,7 +1760,12 @@ esac
 
     #[test]
     fn a_reopened_lead_that_checks_in_late_gets_the_work_that_waited() {
-        for (code, late) in [("start_timed_out", true), ("closed", false)] {
+        for (code, late) in [
+            ("start_timed_out", true),
+            ("lead_blocked", true),
+            ("lead_paused", true),
+            ("closed", false),
+        ] {
             let (f, k) = restarted_on_new("local");
             fs::write(
                 f.path("kitchen-hook"),
