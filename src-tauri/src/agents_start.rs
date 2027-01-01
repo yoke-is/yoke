@@ -658,17 +658,8 @@ echo "$(codex --version </dev/null 2>/dev/null | head -1)""#;
 /// The project's audit log says who did it, and how to undo it.
 pub(crate) fn log(b: &KitchenBridge, id: &str, action: &str, words: &str) {
     let dir = b.store().dir();
-    let host = crate::audit::Actor {
-        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
-        kind: "person".into(),
-        id: None,
-    };
-    let fact = crate::audit::Fact::new(
-        crate::yoked::log::now_secs(),
-        action,
-        words.to_string(),
-        host,
-    );
+    let host = crate::audit::Actor::host(dir);
+    let fact = crate::audit::Fact::now(action, words.to_string(), host);
     if let Err(e) = crate::audit::record(dir, id, &[fact]) {
         crate::applog::write(&format!("audit log for {id} not written: {e}"));
     }
@@ -1424,6 +1415,22 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 ["Started this project's agents again with their conversations; Stop everything stops them"]
             );
         }
+    }
+
+    #[test]
+    fn a_start_and_handing_out_its_work_are_logged_in_milliseconds() {
+        let f = Fake::on("local");
+        f.set("no-release");
+        assert_eq!(press(&f.b, &f.stop, &f.id), up());
+        f.unset("no-release");
+        assert!(hand_out(&f.b, &f.stop, &f.id).unwrap());
+        let log = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+        let times: Vec<_> = log.entries.iter().map(|e| (&*e.kind, e.at)).collect();
+        assert!(
+            matches!(times[..], [("start_agents", a), ("hand_out_work", b)]
+                if a > 1_700_000_000_000 && b > 1_700_000_000_000),
+            "{times:?}"
+        );
     }
 
     /// The status names the attempt until its work is handed out, once, whatever kept it from

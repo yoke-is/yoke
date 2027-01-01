@@ -794,6 +794,7 @@ impl<'a> Reach<'a> {
             );
             return front_desk::handed_on(
                 self.bridge,
+                self.thread,
                 self.project,
                 self.id,
                 slot,
@@ -2807,9 +2808,15 @@ mod tests {
 
     #[test]
     fn a_front_line_reply_that_is_only_a_mark_goes_to_the_lead() {
-        for mark in ["needs-answer", "room-conversation", "resolved msg-q1"] {
+        for mark in [
+            "<!-- yoke:needs-answer -->",
+            "<!-- yoke:room-conversation -->",
+            "<!-- yoke:resolved msg-q1 -->",
+            "<!--yoke:needs-answer-->",
+            "<!--  yoke:room-conversation -->",
+        ] {
             let mut w = World::on(LOCAL);
-            w.answers_first(Line::Answer, &format!("<!-- yoke:{mark} -->"));
+            w.answers_first(Line::Answer, mark);
             let handoff = w.record().unwrap().handoff;
             assert_eq!(handoff.map(|a| a.to.name).as_deref(), Some(LEAD), "{mark}");
             let replies = w.replies();

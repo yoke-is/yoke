@@ -115,15 +115,13 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}?restart=off`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const acts = page.locator('aside.panel .restart-acts');
-    const fix = acts.getByRole('button', { name: 'Troubleshoot in Claude Code' });
-    await fix.waitFor();
-    // Both at once: the panel may be drawn again between two reads.
-    const [a, b] = await acts.evaluate((row) => ['File a ticket', 'Troubleshoot in Claude Code'].map((name) => {
-      const button = [...row.querySelectorAll('button')].find((x) => x.textContent === name);
-      const { x, y, width } = button.getBoundingClientRect();
-      return { x, y, width, color: getComputedStyle(button).backgroundColor };
-    }));
-    assert.equal(a.color, 'rgb(255, 178, 0)', 'File a ticket is amber');
+    const [ticket, fix] = [acts.getByRole('button', { name: 'File a ticket' }), acts.getByRole('button', { name: 'Troubleshoot in Claude Code' })];
+    // Measured in one step, once both are there: a poll's redraw replaces the buttons between two.
+    const { color, a, b } = await (await page.waitForFunction(() => {
+      const [ticket, fix] = ['File a ticket', 'Troubleshoot in Claude Code'].map((name) => [...document.querySelectorAll('aside.panel .restart-acts button')].find((el) => el.textContent === name && el.checkVisibility()));
+      return ticket && fix && { color: getComputedStyle(ticket).backgroundColor, a: ticket.getBoundingClientRect().toJSON(), b: fix.getBoundingClientRect().toJSON() };
+    }, null, { timeout: 10_000 })).jsonValue();
+    assert.equal(color, 'rgb(255, 178, 0)', 'File a ticket is amber');
     assert.ok(Math.abs(a.y - b.y) < 2 && b.x >= a.x + a.width, `Troubleshoot is to its right: ${JSON.stringify([a, b])}`);
     await fix.click();
     const trouble = page.getByRole('dialog', { name: 'Troubleshoot' });
