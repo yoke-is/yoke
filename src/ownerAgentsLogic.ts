@@ -1,5 +1,6 @@
 // Owners' own agents, which run on their Macs, as the agents panel lists them under each person.
 import { countMarks, type MarkCounts } from "./agentCountsLogic";
+import { arciLabeller } from "./arciPeople";
 import { spelled } from "./spelledName";
 import { mentionKey, type Mentionable } from "./thread";
 
@@ -22,6 +23,9 @@ export interface SharedOwnerAgent {
 export interface OwnerAgentGroup {
   member: string;
   name: string;
+  /** Whose agents these are. Two people of one name are told apart by the end of their id, as in
+   *  the Accountable picker. */
+  heading: string;
   agents: SharedOwnerAgent[];
 }
 
@@ -33,12 +37,19 @@ const NO_NAME = "Someone who joined";
 export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentGroup[] {
   const groups = new Map<string, OwnerAgentGroup>();
   for (const a of list) {
-    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, agents: [] };
+    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, heading: "", agents: [] };
     g.agents.push(a);
     groups.set(a.member, g);
   }
   const all = [...groups.values()];
-  for (const g of all) g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
+  const people = all.map((g) => ({ id: g.member, name: g.name }));
+  const label = arciLabeller(people, () => undefined);
+  all.forEach((g, i) => {
+    g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
+    const name = spelled(g.name);
+    const apart = label(people[i]).slice(name.length);
+    g.heading = `${g.name === NO_NAME ? "Agents of someone who joined" : `${name}'s agents`}${apart}`;
+  });
   return all.sort((x, y) => x.name.localeCompare(y.name));
 }
 

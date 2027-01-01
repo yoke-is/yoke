@@ -211,7 +211,8 @@ It starts its own Vite server on a free localhost port and passes the dev-mock U
 command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
 (`scripts/slot.sh`); waiting for one doesn't count toward `--timeout`.
 Its server and timed-out checker are stopped on success, failure,
-timeout or interruption. A port collision fails startup; it never adopts or stops an existing
+timeout or interruption. If source files change while a check runs, Vite reloads its page: a check that
+doesn't pass then ends in `INVALID RUN`, exit status 75, which names the files. Run it again. A port collision fails startup; it never adopts or stops an existing
 listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not
 signal a process group after reaping its leader, because a reused group could belong to someone
