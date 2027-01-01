@@ -59,6 +59,9 @@ pub(crate) const MIN_FREE_KIB: u64 = 1024 * 1024;
 /// The wait before `bring_back` asks again.
 const BUSY_AGAIN: Duration = Duration::from_secs(2);
 
+/// How long a kitchen that `open_again` opened before a Stop is looked for, to suspend it.
+const COMES_UP: Duration = Duration::from_secs(60);
+
 /// Why Yoke itself refused a start, beside Kitchen's own codes.
 const DISK_FULL: &str = "disk_full";
 
@@ -300,6 +303,16 @@ fn open_again(
         "yoke: kitchen {} on {} has no {RESUME_ONLY}; open --resume: {started:?}",
         k.name, k.host
     );
+    if matches!(started, Started::Up { .. } | Started::Unknown { .. }) {
+        // Stopped meanwhile: one that is slow to come up is still to be found running by `ended`.
+        let until = Instant::now() + COMES_UP;
+        while stop.is_stopped()
+            && Instant::now() < until
+            && !named(b, k, &id).is_ok_and(|t| t.kitchen.running)
+        {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     let started = ended(stop, k, &id, &key(b, k), started);
     if !matches!(started, Started::Up { .. }) {
         return started;
@@ -1232,6 +1245,7 @@ mod tests {
   open) root=$(dirname "$0"); rm -f "$root/says"
     while [ -e "$root/open-block" ]; do : > "$root/opening"; sleep 0.05; done
     [ -e "$root/open-fails" ] && { echo "Claude is not logged in" >&2; exit 1; }
+    if [ -e "$root/open-lags" ]; then (sleep 2; : > "$root/up") >/dev/null 2>&1 & exit 0; fi
     : > "$root/up"; [ -e "$root/open-late" ] && exit 1; exit 0 ;;
   start-delivery)
     root=$(dirname "$0"); [ -e "$root/no-release" ] && exit 1
@@ -1245,7 +1259,7 @@ mod tests {
     // `words` holds the text that goes with `says`. `paused` makes one start end as one that a suspend ended.
     // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
     // `open-block` does that to `open`, which `opening` says has begun; `open-fails` makes it start
-    // nothing, and `open-late` fail after it started them.
+    // nothing, `open-late` fail after it started them, and `open-lags` answer before they are up.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
     /// start goes on; `cut-late` delays the loss), and reaches nothing while `offline` exists.
@@ -1724,6 +1738,25 @@ echo "Connection to box closed by remote host." >&2; exit 255
             assert_eq!(starts(&f), [REOPENED, REOPENED], "{host}");
             assert_eq!(asked(), 1, "{host}");
         }
+    }
+
+    #[test]
+    fn agents_an_older_kitchen_brings_up_after_a_stop_and_its_answer_are_suspended() {
+        let f = Fake::on("local");
+        f.set("old-kitchen");
+        f.set("up");
+        stopped(&f);
+        let before = f.asked("suspend");
+        f.set("open-block");
+        f.set("open-lags");
+        f.stop.resume(&[]).unwrap();
+        until("the open is under way", || f.has("opening"));
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        f.unset("open-block");
+        f.stop.wait_for_reopens();
+        assert_eq!(f.asked("suspend"), before + 1);
+        assert!(!f.has("up"));
     }
 
     #[test]
