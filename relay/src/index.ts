@@ -24,6 +24,7 @@ import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
 import { senderAddress } from "./senderAddress";
 import { myProjects } from "./projects";
+import { proveAddress } from "./addressProof";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
 import { Identity } from "./identity";
@@ -248,6 +249,8 @@ const handler = {
 
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
     if (pathname === "/api/account/projects") return accountProjects(request, env);
+    if (pathname === "/api/account/addresses/code") return proveAddress(request, env, "code");
+    if (pathname === "/api/account/addresses/prove") return proveAddress(request, env, "prove");
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname === "/api/link") return link(request, env);

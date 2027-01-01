@@ -300,7 +300,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_send_address_code', 'web_prove_address', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) {
       const open = server, copy = records.find(saved => saved.room === open.id);
       if (cmd === 'guest_leave' && !open.view().removed) {
@@ -324,8 +324,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = { mode: 'guest', rooms: open ? [open] : [] }; break;
       }
       case 'web_invites': {
-        const { invites, failed, uncounted } = await listMine(person);
-        result = { invites, failed: !!failed, ...(uncounted && { uncounted }) }; break;
+        const { invites, failed, uncounted, provable } = await listMine(person);
+        result = { invites, failed: !!failed, ...(uncounted && { uncounted }), ...(provable && { provable }) }; break;
+      }
+      case 'web_send_address_code':
+      case 'web_prove_address': {
+        const address = String(args.address ?? '');
+        const said = cmd === 'web_prove_address' ? await api.proveAddress(address, String(args.code ?? '').trim()) : await api.sendCode(address);
+        // The list held was read before the address counted, so the next read asks the server.
+        if (said.proved) { asking = null; if (mine) mine.at = -Infinity; }
+        result = said; break;
       }
       case 'web_accept_invite': {
         const { invites, failed } = await listMine(person);

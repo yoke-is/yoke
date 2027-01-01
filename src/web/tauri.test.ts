@@ -594,12 +594,13 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = shared ?? await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, left: async (): Promise<void> => {}, socket: null as WebSocket | null, calls: [] as string[] };
+    const net = { token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, left: async (): Promise<void> => {}, proof: (_path: string) => new Response(null, { status: 404 }), socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => { await net.token(); return person; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => (net.socket = { send() {}, close() {} } as unknown as WebSocket),
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
+        if (url.startsWith('https://yoke.is/api/account/addresses/')) return net.proof(url);
         if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
         if (url === 'https://yoke.is/api/rooms') return Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
         if (url.endsWith('/import/finish')) {
@@ -637,6 +638,26 @@ describe('projects on the server', () => {
     f.net.list = async () => ({ projects: [], invites: [], uncounted: ['alice@acme.example'] });
     try {
       expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [], failed: false, uncounted: ['alice@acme.example'] });
+    } finally { f.end(); }
+  });
+
+  it('sends and checks a code for an address, then reads the invites again at once', async () => {
+    const f = await serverBridge();
+    const address = 'alice@acme.example';
+    let refused: string | null = null;
+    f.net.proof = path => (refused ? Response.json({ error: refused }, { status: 400 }) : Response.json(path.endsWith('/code') ? { sent: true } : { proved: true }));
+    f.net.list = async () => ({ projects: [], invites: [], uncounted: [address], provable: [address] });
+    try {
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [], failed: false, uncounted: [address], provable: [address] });
+      expect(await f.bridge.invoke('web_send_address_code', { address })).toEqual({ sent: true });
+      f.net.list = async () => ({ projects: [], invites: [garden] });
+      refused = 'wrong_code';
+      await expect(f.bridge.invoke('web_prove_address', { address, code: '111111' })).rejects.toMatchObject({ message: "That isn't the code Yoke sent. Check it and try again." });
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
+      refused = null;
+      expect(await f.bridge.invoke('web_prove_address', { address, code: ' 123456 ' })).toEqual({ proved: true });
+      expect(f.net.calls).toContain('POST /api/account/addresses/prove {"address":"alice@acme.example","code":"123456"}');
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [garden], failed: false });
     } finally { f.end(); }
   });
 

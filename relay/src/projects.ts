@@ -1,4 +1,4 @@
-import { ClerkUnavailable, profile, verifyToken } from "./clerk";
+import { ClerkUnavailable, inviteProfile, verifyToken } from "./clerk";
 import type { Env } from "./index";
 import type { Directory } from "./mail";
 import type { Room } from "./room";
@@ -24,7 +24,8 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
   // One room that can't answer costs its own line, and the answer says a line may be missing.
   // So may one for an invite to an address of theirs that doesn't count: those are named to them,
   // whether or not anyone invited them, so the answer tells nobody that an invite waits.
-  const missing: { incomplete?: true; uncounted?: string[] } = {};
+  // `provable` are those of them that a code emailed there would make count (`addressProof.ts`).
+  const missing: { incomplete?: true; uncounted?: string[]; provable?: string[] } = {};
   const ask = async <T>(asked: () => Promise<T>): Promise<T | "unknown"> => {
     try {
       const found = await asked();
@@ -38,10 +39,11 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
   };
   const place = (id: string) => ask<Awaited<ReturnType<Room["projectFor"]>>>(async () => room(id).projectFor(token.user, token.issuer));
   try {
-    const uncounted: string[] = [];
-    const person = await profile(env, token.user, token.issuer, uncounted);
+    const uncounted: string[] = [], provable: string[] = [];
+    const person = await inviteProfile(env, token.user, token.issuer, uncounted, provable);
     if (!person) return answer({ error: "not_member" }, 403);
     if (uncounted.length) missing.uncounted = uncounted;
+    if (provable.length) missing.provable = provable;
     const mine = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
     const [made, joined] = await Promise.all([mine.rooms(), mine.notedProjects()]);
     const projects = await Promise.all([

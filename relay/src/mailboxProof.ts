@@ -9,3 +9,8 @@ const RESERVED = /\+clerk_test.*@/isu;
 export function provesMailbox({ email_address, verification }: { email_address: string; verification?: { status?: string; strategy?: string } | null }): boolean {
   return verification?.status === "verified" && PROOFS.has(verification.strategy ?? "") && !RESERVED.test(email_address);
 }
+
+/** Whether a code emailed to an address would add anything: Clerk calls it verified, on another word than a mailbox proof. */
+export function needsCode(a: { email_address: string; verification?: { status?: string; strategy?: string } | null }): boolean {
+  return a.verification?.status === "verified" && !provesMailbox(a) && !RESERVED.test(a.email_address);
+}
