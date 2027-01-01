@@ -545,6 +545,60 @@ fn a_message_deleted_or_made_private_before_the_answer_is_written_holds_the_item
 }
 
 #[test]
+fn a_moved_thread_is_read_only_while_all_of_it_is_and_always_was_open_where_it_is() {
+    let desk = Desk::new();
+    let (dir, plans) = (desk.dir(), &desk.plans.id);
+    let some = || Some(vec!["m1".to_string()]);
+    let launch = desk.channel("Launch", None, "01PUBL1");
+    let pay = desk.channel("Pay", some(), "01PRIV1");
+    let general = crate::channels::GENERAL;
+    let reply = |id: &str, channel: &str| {
+        crate::channels::place(dir, plans, id, channel).unwrap();
+        let mut line = serde_json::to_value(sent(id, "And this", "host")).unwrap();
+        line["context"] = json!("[Quoted Yoke message]\n{\"id\":\"01OPEN1\"}");
+        desk.say(&[event(line)]);
+    };
+    reply("01LATE1", general);
+    let names = ["01OPEN1", "01LATE1", "01PUBL1", "01PRIV1", "01SAID1"];
+    let each = names.map(|m| task(&format!("t-{m}"), "Plan", &format!("msg-{m}")));
+    desk.tasks(&each);
+    let read = || {
+        let crosses = |m: &&str| desk.read(&format!("t-{m}")).contains("> Plan");
+        names.into_iter().filter(crosses).collect::<Vec<_>>()
+    };
+    let go = |root: &str, to: &str| desk.t.move_thread(plans, root, to, "Dana", &[]).is_ok();
+    let turn = |people| crate::channels::set_people(dir, plans, &launch, people, "Dana").unwrap();
+
+    // Neither into a private channel nor out of one, and the try changes nothing.
+    assert!(!go("01OPEN1", &pay) && !go("01PRIV1", general) && !go("01PRIV1", &launch));
+    assert_eq!(read(), ["01OPEN1", "01LATE1", "01PUBL1"]);
+    assert!(go("01OPEN1", &launch));
+    assert_eq!(read(), ["01OPEN1", "01LATE1", "01PUBL1"]);
+    // The channel it went to turns private: its replies, older and new, are its people's too.
+    turn(some());
+    reply("01SAID1", &launch);
+    assert_eq!(read(), [""; 0]);
+    assert!(!go("01OPEN1", general));
+    // Open again, what was said there before is everyone's as it was, and what was said then isn't.
+    turn(None);
+    assert!(!go("01OPEN1", general));
+    assert!(go("01PUBL1", general));
+    assert_eq!(read(), ["01OPEN1", "01LATE1", "01PUBL1"]);
+    // The room has keys of more private times than the record knows, or can't be read.
+    let room = crate::room::new_room(plans, "https://relay.invalid", "r1", "org", 0);
+    let mut room = serde_json::to_value(room).unwrap();
+    let key = json!({ "keys": [], "holders": [] });
+    room["channel_keys"] = json!({ &launch: key, format!("{launch}@2"): key });
+    let file = crate::room::path(dir, plans);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (kept, readable) in [(room.to_string(), true), ("{".into(), false)] {
+        fs::write(&file, kept).unwrap();
+        assert_eq!(crate::room::keyed(dir, plans).is_ok(), readable);
+        assert_eq!(read(), ["01PUBL1"]);
+    }
+}
+
+#[test]
 fn an_answer_goes_when_its_link_does_or_after_an_hour() {
     let desk = Desk::new();
     let answer = || desk.search("plan");
