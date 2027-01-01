@@ -38,7 +38,7 @@ A job doesn't start when its environment can't be made or the last one can't be 
 
 `gh variable delete YOKE_OWN_MAC`. New entries go to GitHub's Macs. An entry already waiting for our Mac keeps waiting: take it out of the queue and put it back. Do this whenever that Mac is off or offline, because there is no fallback.
 
-A job there gets 30 minutes; a healthy one takes about 9. After one runs out of time, new entries go to GitHub's Macs by themselves, until 100 later queue runs have been cancelled (hours, on a busy day). So turn it off or fix the Mac before then. GitHub shows that job as cancelled. Once the Mac is fixed, turn it on again with the time, so the old job no longer counts: `gh variable set YOKE_OWN_MAC --body "on $(date -u +%Y-%m-%dT%H:%MZ)"`.
+A job there gets 30 minutes; a healthy one took about 9 before it also ran the modules in `voice-leg-share.txt`. Measure it again when that Mac is next turned on, and raise the limit here, in `ci.yml` and in `own-mac-leg.sh` if it comes near 28. After one runs out of time, new entries go to GitHub's Macs by themselves, until 100 later queue runs have been cancelled (hours, on a busy day). So turn it off or fix the Mac before then. GitHub shows that job as cancelled. Once the Mac is fixed, turn it on again with the time, so the old job no longer counts: `gh variable set YOKE_OWN_MAC --body "on $(date -u +%Y-%m-%dT%H:%MZ)"`.
 
 After a restart, a Mac with FileVault stays offline until someone unlocks it and signs in as the runner's user.
 
