@@ -49,6 +49,7 @@ pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
+pub(crate) use people::to_people;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
@@ -139,7 +140,7 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
 }
 
 /// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
-/// delivery of one, a reaction to one, or Yoke's note about one. A new kind of event about a
+/// delivery of one, a reaction to one, or Yoke's note about one or that what it asked for shipped. A new kind of event about a
 /// message belongs here, so that `host_only` covers it.
 pub(crate) fn about_message(e: &Event) -> Option<&str> {
     match e {
@@ -150,7 +151,9 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Delivery { id, .. }
         | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
-        Event::Posted { file, .. } => send_note_about(file),
+        Event::Posted { file, .. } => {
+            send_note_about(file).or_else(|| shipped_post(file).map(|(id, _)| id))
+        }
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
         _ => None,
@@ -2430,6 +2433,46 @@ impl Threads {
         Ok(event)
     }
 
+    /// Yoke's post in the thread of `message`, which asked for the tasks `beads`, that they are
+    /// out. It is in the message's channel, which it is placed in before it is in the thread, as
+    /// `send_placed` does. One that answers what was written in private is for the same people,
+    /// though the channel is open, or for others, by now.
+    pub(crate) fn post_shipped(
+        &self,
+        app_dir: &Path,
+        thread: &str,
+        message: &str,
+        beads: &[&str],
+        text: String,
+    ) -> Result<()> {
+        use crate::channels;
+        let events = self.load(thread)?;
+        let view = channels::view(app_dir, thread)?;
+        let written = channels::written(app_dir, thread)?.through(&view, &events);
+        let mut lines = events.iter().enumerate();
+        let ask = lines.find(|(_, e)| channels::message_of(e) == Some(message));
+        let channel = ask.and_then(|(_, e)| channels::added_of(&view, e));
+        let spell = ask.and_then(|(at, e)| channels::private_at(&view, &written, at, e));
+        let id = channels::place_held(
+            app_dir,
+            thread,
+            channel.map(|c| c.id.as_str()),
+            spell.is_some(),
+            spell.map(|s| s.nth),
+        )?
+        .unwrap_or_else(crate::store::new_id);
+        let event = Event::Posted {
+            id,
+            at: now_ms(),
+            file: format!("{SHIPPED}{message}-{}.md", beads.join("+")),
+            text,
+            by_concierge: false,
+            answers: Some(message.to_string()),
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.append(thread, &[event])?)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread
@@ -4137,6 +4180,18 @@ fn send_note_about(file: &str) -> Option<&str> {
     (file.strip_prefix(UNCONFIRMED))
         .or_else(|| file.strip_prefix(REFUSED))?
         .strip_suffix(".md")
+}
+
+/// How the file name of Yoke's post that an ask is out starts.
+const SHIPPED: &str = "shipped-";
+
+/// The message such a post answers and the ids of the tasks it names, joined with "+"
+/// (`post_shipped`). None for any other post.
+pub(crate) fn shipped_post(file: &str) -> Option<(&str, &str)> {
+    let (message, beads) = (file.strip_prefix(SHIPPED)?)
+        .strip_suffix(".md")?
+        .split_once('-')?;
+    (!beads.is_empty() && check_name(message).is_ok()).then_some((message, beads))
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {

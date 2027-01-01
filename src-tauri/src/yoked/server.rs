@@ -136,6 +136,8 @@ pub struct Server {
     /// The agents stopped while they started that the node is still ending: a message doesn't take
     /// the place of one, since ending it needs its record.
     pub(super) ending: HashSet<String>,
+    /// By agent's tag, how often the node went on with its failed Stop, and when it next may.
+    pub(super) retries: HashMap<String, (u32, Instant)>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -236,6 +238,7 @@ impl Server {
             starting: HashMap::new(),
             waking: HashMap::new(),
             ending: HashSet::new(),
+            retries: HashMap::new(),
             replacing: None,
             agents,
             work,
