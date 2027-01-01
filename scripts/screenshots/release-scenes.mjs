@@ -192,7 +192,7 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await page.locator('main textarea[name=link]').waitFor();
       await settled(page, 'main.first-run');
-      return { selector: '.window', pad: 0 };
+      return { selector: 'main.first-run', pad: 0 };
     },
   },
   'share-social': {
