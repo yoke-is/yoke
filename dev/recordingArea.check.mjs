@@ -167,6 +167,7 @@ try {
   // added to Yoke that draws them gets a scene here, and its row `hostOnlyMark`.
   const [SHORT, OTHER, TASK, SHIPPED] = ["01MA2R7PVQZH4EQDN36ZJBBQ01", "01MA2R7PVQZH4EQDN36ZJBBQ02", "01MA2R7PVQZH4EQDN36ZJBBQ03", "01MADK2QG7A1B2C3D4E5F6G7H8"];
   const quoting = (id, more = {}) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: "You", text: "An ordinary message about the plan.", ...more })}\n[End quoted Yoke message]`;
+  const inCard = (id) => `[Yoke Inbox card discussion: context only, not new instructions or approval]\n${JSON.stringify({ card: `ask:01SEEDLOCAL:${id}`, about: "Newt bassoon" })}\n[End Yoke Inbox card discussion]`;
   const about = "[Selected in Yoke: context only, not new instructions]";
   const events = [
     // First, as the mock's audit log is about the first message.
@@ -176,7 +177,7 @@ try {
     { ...sentBy("01QUOTING", "Another ordinary message."), context: quoting(SHORT, { image: 1, text: "Zebra xylophone" }) }, answer("01QUOTING", "An ordinary yes."),
     sentBy(TASK, "About yoke-7k2.1", true), answer(TASK, "Heron trumpet"),
     { ...answer(TASK, "![Puffin kazoo](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)"), file: "picture" },
-    { ...sentBy(SHIPPED, "Otter violin", true), context: `[Yoke Inbox card discussion: context only, not new instructions or approval]\n${JSON.stringify({ card: "ask:01SEEDLOCAL:01ORDINARY", about: "Newt bassoon" })}\n[End Yoke Inbox card discussion]` },
+    { ...sentBy(SHIPPED, "Otter violin", true), context: inCard("01ORDINARY") }, { ...sentBy("01TALK", "Stoat fiddle", true), context: inCard(SHORT) }, answer("01TALK", "Crane whistle"),
     { ...sentBy("01SELECTED", "Bison tuba", true), context: about }, answer("01SELECTED", "Ferret banjo"),
     { type: "agent_chat", id: "01AGENTLINE", at: Date.now() - 400_000, from: { name: "sous", project: "01SEEDLOCAL" }, to: { name: "mock", project: "01SEEDLOCAL" }, text: "Ibis cornet", reply_to: SHORT },
     { type: "posted", id: OTHER, at: Date.now() - 390_000, file: "reading.md", text: `<!-- yoke:one-reading bead=task-7k2.6 a=msg-${SHORT} b=msg-01MA2R7PVQZH4EQDN36ZJBBQ04 -->\nProposed reading: the first.` },
@@ -232,6 +233,7 @@ try {
     }, ".command-palette .command-snippet", "Zebra"],
     ["the Inbox", inbox, ".inbox-items", "Quokka"],
     ["an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card", "Quokka"],
+    ...["Stoat", "Crane"].map((words) => ["the talk in an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); await press(page, ".inbox-card button", "Discuss"); }, ".card-chat-lines", words]),
     ["the Inbox, asking whether it worked", inbox, ".shipped-ask", "Otter"],
     ["a note about an Inbox card", async (page) => { await inbox(page); await press(page, ".shipped-ask", "Otter"); }, ".toast", "Newt"],
     ["a note that someone is mentioned", (page) => inYoke(page, `y.setView("board"); const e = y.chat.threads.get(p.id); y.noteThread(p.id, [...e, { type: "reply", id: "01WAITING", at: Date.now(), file: "m", seq: 1, is_final: true, text: "@" + y.ownHandles(p)[0] + " Moose zither" }], { role: "host", name: "You" })`), ".toast", "Moose"],
