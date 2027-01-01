@@ -13,6 +13,7 @@ function make(over: { start?: () => Promise<void> } = {}) {
   const sent: string[] = [];
   const kept: string[] = [];
   const at = { place: "p1" };
+  const used = vi.fn();
   const voice = {
     start: vi.fn((f: (h: Heard) => void) => {
       log.push("start");
@@ -25,9 +26,9 @@ function make(over: { start?: () => Promise<void> } = {}) {
     speak: vi.fn((t: string) => (log.push(`speak ${t}`), new Promise<void>((r) => (read = r)))),
     hush: vi.fn(async () => void log.push("hush")),
   };
-  const talk = createTalk({ voice, place: () => at.place, send: (p, t) => sent.push(p === "p1" ? t : `${p}: ${t}`), keep: (_p, t) => kept.push(t), changed: () => {} });
+  const talk = createTalk({ voice, place: () => at.place, send: (p, t) => sent.push(p === "p1" ? t : `${p}: ${t}`), keep: (_p, t) => kept.push(t), changed: () => {}, used });
   return {
-    talk, voice, log, sent, kept, at,
+    talk, voice, log, sent, kept, at, used,
     say: (t: string) => { heard = t; on({ kind: "words", text: t }); },
     end: (interrupted = false) => on({ kind: "ended", interrupted }),
     readDone: async () => { read?.(); await flush(); },
@@ -37,6 +38,55 @@ const wait = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); awai
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe("counting voice", () => {
+  it("counts each hold that opened the mic", async () => {
+    const t = make();
+    for (let i = 1; i <= 2; i++) {
+      t.talk.holdStart();
+      await wait(TAP_MS);
+      t.say("Ship it");
+      t.talk.holdEnd();
+      await flush();
+      expect(t.used).toHaveBeenCalledTimes(i);
+    }
+  });
+
+  it("counts Speak once each time it is turned on, however often it opens the mic", async () => {
+    const t = make();
+    t.talk.toggleSpeak();
+    await flush();
+    t.say("One");
+    await wait(PAUSE_MS);
+    t.talk.reply(["Done."]);
+    await flush();
+    await t.readDone();
+    expect(t.voice.start.mock.calls.length).toBeGreaterThan(1);
+    expect(t.used).toHaveBeenCalledTimes(1);
+    t.talk.toggleSpeak();
+    t.talk.toggleSpeak();
+    await flush();
+    expect(t.used).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts nothing when the mic was refused, or let go before it opened", async () => {
+    const refused = make({ start: () => Promise.reject({ code: "mic_denied" }) });
+    refused.talk.holdStart();
+    await flush();
+    refused.talk.holdEnd();
+    refused.talk.toggleSpeak();
+    await flush();
+    expect(refused.used).not.toHaveBeenCalled();
+    let open = () => {};
+    const slow = make({ start: () => new Promise((r) => (open = r)) });
+    slow.talk.holdStart();
+    await flush();
+    slow.talk.holdEnd();
+    open();
+    await flush();
+    expect(slow.used).not.toHaveBeenCalled();
+  });
+});
 
 describe("Push to Talk", () => {
   it("records while held and sends on letting go", async () => {

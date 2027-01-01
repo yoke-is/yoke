@@ -4,7 +4,6 @@
 use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
-use crate::yoked::log::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -271,14 +270,10 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Unknown => "nothing said how it ended, so it may have changed",
     };
     let dir = b.store().dir();
-    let host = crate::audit::Actor {
-        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
-        kind: "person".into(),
-        id: None,
-    };
     let action =
         format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
-    let fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
+    let host = crate::audit::Actor::host(dir);
+    let fact = crate::audit::Fact::now("concierge_model", action, host);
     let shared = sharing(b.store(), project).unwrap_or_default();
     for p in shared.iter().chain([project]) {
         if let Err(e) = crate::audit::record(dir, &p.id, std::slice::from_ref(&fact)) {
@@ -539,7 +534,16 @@ mod tests {
     const ASKS: &str = r#"{"reason":"needs approval"}"#;
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
-        let wait = Duration::from_millis(1500);
+        try_for(rig, p, id, Duration::from_millis(1500))
+    }
+
+    /// For a change that takes several looks to settle: each starts scripts, which can use up
+    /// [`try_switch`]'s wait on a busy Mac.
+    fn settle(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
+        try_for(rig, p, id, WAIT)
+    }
+
+    fn try_for(rig: &Rig, p: &Project, id: &str, wait: Duration) -> Result<Switch> {
         let stop = Stop::load(rig.bridge.store().dir());
         switch_within(&rig.bridge, &stop, p, id, wait, Duration::from_millis(20))
     }
@@ -617,6 +621,9 @@ mod tests {
                 "Asked the Concierge to restart and change its model from opus to default: done",
             ]
         );
+        let log = crate::audit::read(s.dir(), &p.id).unwrap();
+        let times: Vec<_> = log.entries.iter().map(|e| e.at).collect();
+        assert!(times.iter().all(|at| *at > 1_700_000_000_000), "{times:?}");
     }
 
     #[test]
@@ -649,8 +656,19 @@ mod tests {
         cases(&rig,
             "  lead-model) echo '{}' ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; echo garbled > \"$d/lead.json\" ;;",
         );
-        says(&rig, "null", true, "null");
-        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        // That takes two looks, so the wait grows until both fit in it, however busy the Mac.
+        let mut wait = Duration::from_millis(1500);
+        let said = loop {
+            says(&rig, "null", true, "null");
+            let before = ran(&rig, "status").len();
+            let said = try_for(&rig, &p, "opus", wait);
+            if ran(&rig, "status").len() > before + 1 || wait > WAIT {
+                break said;
+            }
+            choose(rig.bridge.store(), &p, "default").unwrap();
+            wait *= 2;
+        };
+        let e = said.unwrap_err();
         assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
     }
@@ -902,9 +920,9 @@ mod tests {
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ -e \"$d/read\" ] || {{ : > \"$d/read\"; {dropped}; }}; cat \"$d/lead.json\" ;;"
         ));
         says(&rig, r#""opus""#, false, "null");
-        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
         says(&rig, r#""opus""#, false, "null");
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert_eq!(
             chosen(rig.bridge.store(), &p).unwrap(),
@@ -913,7 +931,7 @@ mod tests {
         assert!(ran(&rig, "recover-change").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
         says_ready(&rig, r#""opus""#, false, ASKS, true);
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert!(ran(&rig, "recover-change").is_empty());
         says(&rig, r#""opus""#, false, "null");
@@ -925,7 +943,7 @@ mod tests {
         let lead = rig.dir.path().join("lead.json");
         std::fs::copy(&lead, rig.dir.path().join("then.json")).unwrap();
         says(&rig, r#""opus""#, true, "null");
-        let e = try_switch(&rig, &p, "default").unwrap_err();
+        let e = settle(&rig, &p, "default").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
         says(&rig, r#""opus""#, true, "null");
         assert_eq!(try_switch(&rig, &p, "default"), Ok(Switch::Pending));

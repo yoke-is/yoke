@@ -32,6 +32,9 @@ grep -q "^Authority=Developer ID Application: .*($team)\$" <<<"$info" || fail "a
 grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "app TeamIdentifier is not $team"
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app is not signed with the hardened runtime"
 ok "app signed by team $team with the hardened runtime"
+# What the node asks of the app before it starts an agent for it (yoked/caller.rs).
+codesign --verify -R="identifier \"is.yoke.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$app" || fail "the node wouldn't take agents from this app: it doesn't meet the requirement in yoked/caller.rs"
+ok "the node takes agents from this app"
 
 "$(dirname "$0")/check-entitlements.sh" "$app" || fail "entitlements of $app"
 ok "the only entitlements are audio-input and camera"
@@ -44,6 +47,11 @@ for binary in tmux yoke-session yoked; do
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$binary_info" || fail "$binary is not signed with the hardened runtime"
   ok "$binary signed by team $team with the hardened runtime"
 done
+# What a development build of the node says instead of asking for Touch ID (yoked/confirm.rs).
+rc=0
+grep -qaF 'This development build of Yoke never asks for Touch ID or a password.' "$app/Contents/MacOS/yoked" || rc=$?
+[ "$rc" = 1 ] || fail "yoked is a development build, which never asks for Touch ID, or can't be read"
+ok "yoked is a release build, which asks for Touch ID"
 
 if [ -n "$dmg" ]; then
   codesign --verify --verbose=2 "$dmg" || fail "codesign --verify on $dmg"

@@ -46,7 +46,7 @@ export const hooliMoments = (): Moment[] => [
   m("m11", 2.2, "decision", "Lena Ortiz", "Turn the freshness flag on for 5% of queries tonight (srch-42)"),
   m("m12", 2, "next_steps", "review", "Re-review srch-42 after the 5% rollout's first hour", "Lena Ortiz", "hooli-m11"),
   m("m13", 1, "memory", "Concierge", "At 5%, error rates stayed flat for the first hour", null, "hooli-m13"),
-  m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions for srch-52 this week"),
+  m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions this week"),
   m("m15", 0.3, "decision", "Dev Okafor", "Lunch order goes in at noon"),
   m("m16", 4.2, "gotcha", "Marcus Webb", "Crawler retries ignore the per-site rate limit"),
   m("m17", 1.5, "coding_rule", "Lena Ortiz", "Every ranking change ships behind a flag, off by default"),
