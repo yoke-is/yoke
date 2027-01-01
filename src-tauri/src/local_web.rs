@@ -464,6 +464,7 @@ mod tests {
             ticket: None,
             group_id: group.map(str::to_string),
             unwatched: false,
+            source: None,
         }
     }
     fn reply(id: &str, text: &str) -> Event {

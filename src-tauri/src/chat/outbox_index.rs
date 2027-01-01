@@ -187,6 +187,7 @@ mod tests {
                 ticket: None,
                 group_id: None,
                 unwatched: false,
+                source: None,
             };
             assert_eq!(private_to_host(&event), private, "{event:?}");
             index.add(0, event);

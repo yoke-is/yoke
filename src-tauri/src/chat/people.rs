@@ -418,6 +418,7 @@ impl Threads {
             ticket: None,
             group_id: None,
             unwatched: true,
+            source: None,
         };
         self.note(&to.id, std::slice::from_ref(&e))?;
         Ok(e)
@@ -1041,7 +1042,14 @@ mod tests {
         let s = shared();
         let setup = s
             .threads
-            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .send_setup_from_host(
+                &s.rig.bridge,
+                &s.project.id,
+                &s.project,
+                "It's on.",
+                None,
+                None,
+            )
             .unwrap();
         assert!(!to_people(&setup));
         (s.threads)
@@ -1119,7 +1127,14 @@ mod tests {
         assert!(to_people(&e), "{e:?}");
         // Yoke's own setup message is for an agent, so it says there is none.
         let setup = (s.threads)
-            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .send_setup_from_host(
+                &s.rig.bridge,
+                &s.project.id,
+                &s.project,
+                "It's on.",
+                None,
+                None,
+            )
             .unwrap_err();
         assert!(setup.to_string().contains("no agents yet"), "{setup}");
 

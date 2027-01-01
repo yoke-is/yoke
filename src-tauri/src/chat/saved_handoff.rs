@@ -169,6 +169,7 @@ impl Threads {
             ticket: None,
             group_id: None,
             unwatched: false,
+            source: None,
         };
         let turn = self.take_turn(thread, &id)?;
         let Some(_turn) = turn else {
@@ -3421,6 +3422,7 @@ mod tests {
             ticket: None,
             group_id: None,
             unwatched: false,
+            source: None,
         };
         let saved = deliver::delivery(&w.id, 1, Delivered::Saved, None);
         w.threads.note(&w.project.id, &[sent, saved]).unwrap();

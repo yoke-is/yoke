@@ -3493,6 +3493,7 @@ mod tests {
 
     fn says(t: &Threads, source: &Project, id: &str, unwatched: bool, role: Role) {
         let sent = Event::Sent {
+            source: None,
             id: id.into(),
             at: now_ms(),
             text: "go on".into(),

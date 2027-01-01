@@ -190,7 +190,7 @@ describe("selection popover", () => {
     (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
-    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
+    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false, undefined, false, false, "drag-popover");
     await new Promise((r) => setTimeout(r, 0));
     expect(counted, "Yoke asked that by itself").toEqual([]);
     await composerSend!("And who wrote it?");

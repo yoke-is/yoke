@@ -90,11 +90,15 @@ export interface Prefs {
   set(key: string, value: string): void;
 }
 
+/** How a send was started, for the record of what sent each message: Enter in the box, Return
+ *  outside it, the Send button, the spoken send command, the countdown, or a push-to-talk release. */
+export type SendHow = "enter" | "return" | "send-button" | "voice-command" | "countdown" | "push-to-talk";
+
 export interface ControllerOptions {
   backend: VoiceBackend;
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
-  send: (text: string) => void | Promise<void>;
+  send: (text: string, how?: SendHow) => void | Promise<void>;
   /** Whether the next Send can go without words; excludes items already being sent. */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
@@ -269,6 +273,7 @@ export class VoiceController {
    *  succeed, then sends the current draft. */
   private sending = false;
   private sendQueued = false;
+  private queuedHow: SendHow | undefined;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
   private handingOff = false;
   /** Bumped by each hand-off; a send that settles in a later one doesn't touch the draft. */
@@ -509,8 +514,8 @@ export class VoiceController {
     if (this.updateCountdown()) this.changed();
   }
 
-  sendNow(): void {
-    void this.doSend();
+  sendNow(how?: SendHow): void {
+    void this.doSend(how);
   }
 
   private preparingReply = false;
@@ -740,7 +745,7 @@ export class VoiceController {
         this.log("arm-skipped-short");
         return;
       }
-      void this.doSend();
+      void this.doSend("voice-command");
       return;
     }
     if (this.lastGestureAt !== null && now - this.lastGestureAt >= TYPING_SETTLE_MS) {
@@ -759,7 +764,7 @@ export class VoiceController {
       return;
     }
     if (d.action === "fire") {
-      void this.doSend();
+      void this.doSend("countdown");
       return;
     }
     if (this.updateCountdown()) this.changed();
@@ -1029,7 +1034,7 @@ export class VoiceController {
       this.log("ptt-skipped-handed-back");
       return;
     }
-    await this.doSend();
+    await this.doSend("push-to-talk");
   }
 
   /** Resolves on the next `final` event, or after FINAL_WAIT_MS if it never comes. */
@@ -1049,11 +1054,12 @@ export class VoiceController {
   }
 
   /** `queued`: one asked for while another was being sent, whose turn it is now. */
-  private async doSend(queued = false): Promise<void> {
+  private async doSend(how?: SendHow, queued = false): Promise<void> {
     if (this.handingOff) return this.dropSend();
     if (this.sending) {
       if (this.s.draft.trim() || this.o.canSendEmpty?.()) {
         this.sendQueued = true;
+        this.queuedHow = how;
         this.o.onSend?.();
       }
       return;
@@ -1082,7 +1088,7 @@ export class VoiceController {
     this.changed();
     if (!queued) this.o.onSend?.(); // Now the box has its size without the words.
     try {
-      await this.o.send(text);
+      await this.o.send(text, how);
       if (era === this.handOffs && this.s.problem?.kind === "send") {
         this.s.problem = null;
         this.changed();
@@ -1109,7 +1115,7 @@ export class VoiceController {
       this.sending = false;
       if (this.sendQueued) {
         this.sendQueued = false;
-        void this.doSend(true);
+        void this.doSend(this.queuedHow, true);
       }
     }
   }

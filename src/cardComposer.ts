@@ -49,7 +49,7 @@ export function cardComposer(opts: {
     thread: () => opts.project,
     onlyOnScreen: true,
     standsBy: true,
-    send: opts.send,
+    send: (words) => opts.send(words),
     marks: opts.mentions?.marks,
     agentIcon: opts.mentions?.agentIcon,
   });

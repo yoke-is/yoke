@@ -7149,6 +7149,7 @@ pub(crate) mod tests {
             text: "Done.".into(),
         };
         let sent = Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -7216,6 +7217,7 @@ pub(crate) mod tests {
         g.j.events.insert(
             0,
             Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -7289,6 +7291,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let sent = |author: Author| Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -7733,6 +7736,7 @@ pub(crate) mod tests {
             let mut t = self.0.lock().unwrap();
             let id = message.unwrap_or_else(|| format!("T{}", t.len()));
             let e = Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -15300,6 +15304,7 @@ pub(crate) mod tests {
     /// A host message `id` saying `text`, as the thread records it.
     pub(crate) fn said(id: &str, text: &str) -> Event {
         Event::Sent {
+            source: None,
             id: id.into(),
             at: 1,
             text: text.into(),

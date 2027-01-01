@@ -257,6 +257,7 @@ impl Threads {
             ticket: None,
             group_id: None,
             unwatched: true,
+            source: None,
         };
         self.note(thread, std::slice::from_ref(&e))?;
         self.time_sent(bridge, thread, &e, began, true);
@@ -300,6 +301,7 @@ impl Threads {
         intake: bool,
         unwatched: bool,
         id: Option<String>,
+        source: Option<String>,
     ) -> Result<Event> {
         let began = now_ms();
         if text.trim().is_empty() {
@@ -368,6 +370,7 @@ impl Threads {
             ticket: None,
             group_id,
             unwatched,
+            source,
         };
         // An invited sender is told whether it may have gone, and before its swarm is asked it hasn't.
         let unasked = |e: BridgeError| match (author.role, e) {
@@ -1214,6 +1217,7 @@ mod tests {
             ticket: None,
             group_id: None,
             unwatched: false,
+            source: None,
         });
         let t = restarted(&s.rig);
         t.poll(&s.rig.bridge, &s.project.id).unwrap();
@@ -1783,6 +1787,7 @@ exit $rc"#,
             ticket: None,
             group_id: None,
             unwatched: false,
+            source: None,
         };
         let told = front_desk::away_note(&[], "desk", "Desk").unwrap();
         let mut events = vec![
@@ -1810,6 +1815,7 @@ exit $rc"#,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
+                source: None,
             },
             Event::Delivery {
                 id: "m1".into(),

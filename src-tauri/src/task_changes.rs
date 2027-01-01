@@ -670,6 +670,7 @@ mod tests {
         let mut host = Host::informing_ana(&[]);
         host.members[0].role = RoomRole::Collaborator;
         let sent = |id: &str, author| Event::Sent {
+            source: None,
             id: id.into(),
             at: 1,
             text: "Make it blue.".into(),
@@ -716,6 +717,7 @@ mod tests {
         host.members
             .push(member("m2", "Bo", true, RoomRole::Collaborator));
         let sent = |id: &str, author| Event::Sent {
+            source: None,
             id: id.into(),
             at: 1,
             text: "Make it blue.".into(),
@@ -769,6 +771,7 @@ mod tests {
     fn a_task_whose_comments_cant_be_read_is_noted_once_they_can() {
         let mut host = Host::informing_ana(&[]);
         host.events = vec![Event::Sent {
+            source: None,
             id: "01ANA".into(),
             at: 1,
             text: "Make it blue.".into(),
@@ -817,6 +820,7 @@ mod tests {
         let mut host = Host::informing_ana(&[]);
         host.per_look = 1;
         host.events = vec![Event::Sent {
+            source: None,
             id: "01ANA".into(),
             at: 1,
             text: "Make it blue.".into(),

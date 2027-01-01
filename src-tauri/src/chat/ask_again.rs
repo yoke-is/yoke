@@ -1278,6 +1278,7 @@ mod tests {
     /// The host's message m1 in the thread, delivered as t0.
     fn private_message(s: &Swarm, text: String) {
         s.add(Event::Sent {
+            source: None,
             id: "m1".into(),
             at: s.sent,
             text,
@@ -1582,6 +1583,7 @@ mod tests {
             ticket: Some("t0".into()),
             group_id: None,
             unwatched: false,
+            source: None,
         });
         assert!(ask(&s).is_err());
         assert!(tickets(&s).is_empty());
@@ -2265,6 +2267,7 @@ printf '%s\n' "$s" | {real} "$@"
             ticket: Some("t0".into()),
             group_id: None,
             unwatched: false,
+            source: None,
         });
     }
 
@@ -2427,6 +2430,7 @@ printf '%s\n' "$s" | {real} "$@"
             ticket: Some("t2".into()),
             group_id: None,
             unwatched: false,
+            source: None,
         });
         assert_eq!(retries(&s, 70, 100), Vec::<u64>::new());
         reply(&s, "m2", 100, true);
@@ -2562,6 +2566,7 @@ printf '%s\n' "$s" | {real} "$@"
             ticket: ticket.map(str::to_owned),
             group_id: None,
             unwatched: false,
+            source: None,
         };
         let came = |id: &str, second: u64, attempt, state, ticket: Option<&str>| Event::Delivery {
             id: id.into(),
@@ -2608,6 +2613,7 @@ printf '%s\n' "$s" | {real} "$@"
                 ticket: None,
                 group_id: None,
                 unwatched: false,
+                source: None,
             });
             s.add(Event::Delivery {
                 id: id.into(),
@@ -2642,6 +2648,7 @@ printf '%s\n' "$s" | {real} "$@"
             ticket: ticket.map(str::to_owned),
             group_id: None,
             unwatched: false,
+            source: None,
         });
     }
 
@@ -3112,6 +3119,7 @@ printf '%s\n' "$s" | {real} "$@"
             ticket: Some("t0".into()),
             group_id: None,
             unwatched: false,
+            source: None,
         };
         assert!(open_messages(std::slice::from_ref(&sent), now).is_empty());
         let again = Event::AskedAgain {
@@ -3285,6 +3293,7 @@ printf '%s\n' "$s" | {real} "$@"
         let react = |text: &str, image: &str| {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
+                source: None,
                 id: "m1".into(),
                 at: s.sent,
                 text: text.into(),

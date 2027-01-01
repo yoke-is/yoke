@@ -3915,8 +3915,11 @@ async fn chat_send(
     unwatched: Option<bool>,
     channel: Option<String>,
     message: Option<String>,
+    source: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
+    // Which window path sent it, recorded on the host's own `Sent` line only.
+    let source = chat::send_source(source);
     let invalid = |why: &str| UiError {
         kind: "invalid".into(),
         message: why.into(),
@@ -3981,12 +3984,12 @@ async fn chat_send(
             }
             // Yoke's own setup message for a switch the host turned, to the lead.
             if unwatched {
-                return t.send_setup_from_host(b, &id, &to, &text, message);
+                return t.send_setup_from_host(b, &id, &to, &text, message, source.clone());
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
             let cook = cook.as_deref().filter(|c| *c != "sous");
-            t.send_from_host(
+            t.send_from_host_by(
                 b,
                 &id,
                 &to,
@@ -3997,6 +4000,7 @@ async fn chat_send(
                 &sketches.unwrap_or_default(),
                 intake,
                 message,
+                source.clone(),
             )
         };
         let dir = b.store().dir();
@@ -13737,6 +13741,7 @@ mod tests {
         screen: &[String],
     ) -> (Vec<String>, bool) {
         let chat = vec![crate::chat::Event::Sent {
+            source: None,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
@@ -14228,6 +14233,7 @@ mod tests {
         let missing_after = |found: &[String]| {
             let dir = tempfile::tempdir().unwrap();
             let events = [crate::chat::Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -14271,6 +14277,7 @@ mod tests {
         let s = store.path();
         let ana = root(s, Some("user_ana")).unwrap();
         let events = vec![crate::chat::Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

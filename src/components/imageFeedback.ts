@@ -55,13 +55,13 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
     // Read, so the message's other copy on the page is drawn again when the send starts and ends.
     const waits = read(() => sending.has(image));
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
-    const reply = async (text: string, what: string) => {
+    const reply = async (text: string, what: "reaction" | "choice" | "change") => {
       if (sending.has(image)) return;
       sending.set(image, [...buttons]);
       buttons.forEach((b) => b.setAttribute("aria-disabled", "true"));
       let sent = false;
       try {
-        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true)) === true;
+        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true, undefined, false, false, `image-${what}`)) === true;
         if (sent) used("message_sent");
       } catch (e) {
         console.error(`${what} failed`, e);

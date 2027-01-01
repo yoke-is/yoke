@@ -105,7 +105,7 @@ export async function openNewChat(p: Project): Promise<void> {
     if (first.kind !== "person") {
       const of = JSON.stringify([first.id, words]);
       if (press.of !== of) press = { of, id: newMessageId() };
-      if (await sendMessage(p, words, undefined, false, words, [], first.id, press.id, false, true)) {
+      if (await sendMessage(p, words, undefined, false, words, [], first.id, press.id, false, true, "new-chat")) {
         used("message_sent");
         showChannel(p.id, first.id);
         return null;

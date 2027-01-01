@@ -58,6 +58,7 @@ describe("an image's feedback toolbar", () => {
     expect(text).toBe("👍");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
+    expect(sendMessage.mock.calls[0]).toHaveProperty("10", "image-reaction");
   });
 
   it("counts a choice that was sent, and none that wasn't", async () => {
@@ -232,6 +233,7 @@ describe("an image's feedback toolbar", () => {
     expect(recipient).toBe("Option B");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, option: "B", text: "[Option B, image 2: Dark header]" });
+    expect(sendMessage.mock.calls[0]).toHaveProperty("10", "image-choice");
   });
 
   it("holds Choose and the reactions for one send across a redraw, and keeps the keyboard on Choose", async () => {

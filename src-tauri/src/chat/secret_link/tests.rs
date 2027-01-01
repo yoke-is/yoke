@@ -65,6 +65,7 @@ fn sent(id: &str, at: u64, text: &str, author: Author) -> Event {
         ticket: None,
         group_id: None,
         unwatched: false,
+        source: None,
     }
 }
 

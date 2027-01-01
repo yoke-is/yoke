@@ -166,6 +166,7 @@ it("Undo closes the task again with the reason reopening cleared, and asks afres
   expect(task).toMatchObject({ status: "closed", close_reason: "Merged in #12" });
   expect(chat.tell).toHaveBeenCalledTimes(2);
   expect(chat.tell.mock.calls[1][1]).toContain("Dan commented on t-1 “Blue button”:\n\nTook back “Not yet”.");
+  expect(chat.tell.mock.calls.map((c) => (c as unknown[])[3])).toEqual(["inbox-shipped", "inbox-shipped"]);
   list();
   await out();
   expect(text()).toContain("Did it work?");

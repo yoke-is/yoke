@@ -288,7 +288,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       const said = turns(events).find((t) => t.id === id)?.replies.findIndex((r) => r.text === text) ?? -1;
       const ref = said >= 0 && sourceAt(events, `${id}#${said}`);
       const quote = isHostOnly(source) ? encodeReply(ref || { id, source: `message|${id}`, from: who, text: firstLine(text, 400) }) : undefined;
-      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
+      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel, undefined, false, false, "inbox-card-approval");
       if (!ok) note = "The approval wasn't sent. Try again, or answer in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
@@ -299,7 +299,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       ok = true;
       untold.set(key, actor);
       // With no agents in the project there is nobody else to tell.
-      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
+      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED), false, "inbox-card-approved").catch(() => false);
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
     }
@@ -330,7 +330,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   t.problem = "";
   render();
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
+  const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel, "inbox-card-reply").catch(() => false);
   t.sending = false;
   if (ok) {
     used("message_sent");
@@ -366,7 +366,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   render();
   const post = moveOf(source, lines);
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, post.text, post.context, channel)
+  const ok = channel !== null && await sendToLead(p, post.text, post.context, channel, "inbox-card-moved")
     .catch(() => false);
   moving.delete(key);
   t.sending = false;

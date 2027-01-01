@@ -202,7 +202,7 @@ const notYet = (r: Row) => run(r, async () => {
   const others = ask.tasks.filter((id) => id !== ask.last.id);
   const ticket = `${commentTicket(task, r.by, text)}\n\n${task.id} is open again. It came from msg-${ask.message}${others.length ? `, as did ${others.join(", ")}: if the note is about one of those, reopen that one instead` : ""}.`;
   const p = state.projects.find((x) => x.id === ask.project);
-  const told = !!p && (await tellConcierge(p, ticket).catch(() => false));
+  const told = !!p && (await tellConcierge(p, ticket, false, "inbox-shipped").catch(() => false));
   return told ? "" : "The task is open again with your note, but the Concierge wasn't told.";
 });
 
@@ -220,7 +220,7 @@ const undoNotYet = (r: Row) => run(r, async () => {
   const undone = "Took back “Not yet”. The task is closed again.";
   const said = await write(r.ask, { kind: "comment", text: undone }).then(() => true, () => false);
   const p = state.projects.find((x) => x.id === r.ask.project);
-  const told = !!p && (await tellConcierge(p, commentTicket(r.ask.last, r.by, undone)).catch(() => false));
+  const told = !!p && (await tellConcierge(p, commentTicket(r.ask.last, r.by, undone), false, "inbox-shipped").catch(() => false));
   return [said ? "" : "The task's comments may not say so.", told ? "" : "The Concierge wasn't told, so an agent may still start on it."].filter(Boolean).join(" ");
 });
 
