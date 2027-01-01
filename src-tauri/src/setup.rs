@@ -443,6 +443,13 @@ fn open_in(
                     )));
                 }
                 let _ = std::fs::remove_dir(dir);
+            } else if slow {
+                // No project was made, so its status can't be checked. Adding the folder again
+                // attaches the swarm if it came up.
+                return Err(crate::bridge::BridgeError::Refused(format!(
+                    "This project's swarm took too long to confirm and {}. Wait a minute, then choose this folder again under Use an existing folder.",
+                    crate::bridge::MAY_STILL_FINISH
+                )));
             }
             if matches!(e, crate::bridge::BridgeError::Refused(_)) {
                 return Err(e);
@@ -765,8 +772,7 @@ fn saved_by_newer(b: &KitchenBridge, host: &str, said: &str) -> Option<crate::br
 /// Resolve only a swarm in this project's folder, on the selected Mac.
 pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult<KitchenInfo> {
     if host == LOCAL {
-        return ensure_kitchen(b, folder)
-            .map_err(|e| saved_by_newer(b, host, &e.to_string()).unwrap_or(e));
+        return ensure_kitchen(b, folder);
     }
     let folder = if folder == "/" {
         folder
@@ -796,6 +802,11 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         b.run(host, Some(canonical), &argv, open_wait())
             .map_err(|e| match e {
                 crate::bridge::BridgeError::Timeout(_) => slow_start(),
+                crate::bridge::BridgeError::Unreachable(why)
+                    if crate::bridge::may_have_run(host, &why) =>
+                {
+                    slow_start()
+                }
                 e => e,
             })
     })?;
@@ -822,9 +833,22 @@ fn slow_start() -> crate::bridge::BridgeError {
 }
 
 /// The swarm just started, once `look` finds it. Its start went through, so one that can't be found
-/// may still come up.
-fn once_started(look: impl FnMut() -> BResult<Option<KitchenInfo>>) -> BResult<KitchenInfo> {
+/// may still come up. A look that fails is tried again in the same time: each can be slow to fail.
+fn once_started(mut look: impl FnMut() -> BResult<Option<KitchenInfo>>) -> BResult<KitchenInfo> {
+    let until = std::time::Instant::now() + LISTED_TRIES * LISTED_PAUSE;
+    let mut failed = None;
+    let look = || match look() {
+        Err(e) if std::time::Instant::now() < until => {
+            failed = Some(e);
+            Ok(None)
+        }
+        found => found,
+    };
     until_listed(LISTED_TRIES, LISTED_PAUSE, look)
+        .and_then(|found| match (found, failed) {
+            (None, Some(e)) => Err(e),
+            (found, _) => Ok(found),
+        })
         .unwrap_or_else(|e| {
             eprintln!("yoke: listing a swarm just started: {e}");
             None
@@ -834,21 +858,29 @@ fn once_started(look: impl FnMut() -> BResult<Option<KitchenInfo>>) -> BResult<K
 
 /// Why a `kitchen open` that printed `stderr` failed, as a refusal: the window hides a failed
 /// command's words that name a tool, as "SSH" does. The project's `on-open.sh` prints there too,
-/// and that can hold anything, so only Kitchen's own line of it is shown or logged.
-/// One that names a `kitchen` command is only logged: the person starts agents from Yoke.
+/// and that can hold anything, so only Kitchen's own line of it is shown or logged, and is looked
+/// for before the words of a start that ran out of time. One that sends the person to a terminal
+/// is only logged: they start agents from Yoke.
 fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
-    if stderr.contains(crate::bridge::MAY_STILL_FINISH) {
+    let last = |tag: &str| (stderr.lines().rev()).find_map(|line| line.strip_prefix(tag));
+    // Kitchen refuses arguments it doesn't know before any script runs, with its usage after.
+    let usage = || {
+        let why = last("ERR_USAGE ")?;
+        let why = why.split("  ").next().unwrap_or(why);
+        Some(why.strip_prefix("error: ").unwrap_or(why).trim_end())
+    };
+    let reason = last("ERR_KITCHEN ").or_else(usage);
+    if reason.is_none() && stderr.contains(crate::bridge::MAY_STILL_FINISH) {
         return slow_start();
     }
     let elsewhere = host != LOCAL;
     let place = if elsewhere { " on its Mac" } else { "" };
     let could_not = format!("Could not start this project's swarm{place}");
     let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
-    let reason = (stderr.lines().rev()).find_map(|line| line.strip_prefix("ERR_KITCHEN "));
-    if let Some(why) = reason.filter(|why| why.contains("kitchen ")) {
+    if let Some(why) = reason.filter(|why| for_a_terminal(why)) {
         eprintln!("yoke: {could_not}: {why}");
     }
-    let shown = reason.filter(|why| !why.contains("kitchen "));
+    let shown = reason.filter(|why| !for_a_terminal(why));
     crate::bridge::BridgeError::Refused(if let Some(why) = shown {
         format!("{could_not}: {why}")
     } else if elsewhere && no_desktop.iter().any(|said| stderr.contains(said)) {
@@ -856,6 +888,36 @@ fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
     } else {
         format!("{could_not}. Check its folder and setup, then retry.")
     })
+}
+
+/// Whether Kitchen's reason sends the person to a command or a log file. "kitchen" alone doesn't:
+/// "the kitchen was not opened" is a reason.
+fn for_a_terminal(why: &str) -> bool {
+    const COMMANDS: [&str; 13] = [
+        "attach",
+        "close",
+        "hire",
+        "lead-backend",
+        "lead-model",
+        "ls",
+        "open",
+        "reports",
+        "roles",
+        "start-over",
+        "status",
+        "ticket",
+        "update",
+    ];
+    let word = |rest: &str| {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        rest[..end.unwrap_or(rest.len())].to_string()
+    };
+    why.contains("claude auth ")
+        || why.contains("supervisor.log")
+        || why.split("kitchen ").skip(1).any(|rest| {
+            let next = word(rest);
+            next.starts_with('-') || COMMANDS.contains(&next.as_str())
+        })
 }
 
 /// How long a start may take to confirm.
@@ -911,7 +973,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     crate::accounts::trust_folders(b.store(), &[folder.to_string()]);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
-    open_here(&kitchen, folder, &tools)?;
+    open_here(b, &kitchen, folder, &tools)?;
     once_started(|| Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))).and_then(|k| {
         attach_listed(b, LOCAL, &[k], |_| true)?
             .ok_or_else(|| failed("The swarm's identity could not be saved.".into()))
@@ -919,7 +981,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
 }
 
 /// Start the swarm of `folder` on this Mac.
-fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
+fn open_here(b: &KitchenBridge, kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
     let out = open_swarm(|args| {
         try_run(kitchen, args, Path::new(folder), tools, open_wait()).map_err(|e| match e {
             crate::exec::ExecError::Timeout { .. } => slow_start(),
@@ -927,7 +989,8 @@ fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
         })
     })?;
     if !out.success() {
-        return Err(not_started(LOCAL, &out.stderr));
+        return Err(saved_by_newer(b, LOCAL, &out.stderr)
+            .unwrap_or_else(|| not_started(LOCAL, &out.stderr)));
     }
     Ok(())
 }
@@ -975,7 +1038,7 @@ fn repo_root(d: &Path) -> bool {
 
 /// `kitchen open --no-wait` returns before the new kitchen is registered.
 const LISTED_TRIES: u32 = 20;
-const LISTED_PAUSE: Duration = Duration::from_millis(500);
+const LISTED_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
 
 /// `look` until it finds something, at most `tries` times `pause` apart.
 fn until_listed<T>(
@@ -2087,7 +2150,7 @@ mod tests {
             let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
             refusing(&rig, says, "exit 99", &folder);
             let kitchen = rig.dir.path().join("kitchen");
-            assert!(open_here(&kitchen, &folder, &[]).is_err());
+            assert!(open_here(&rig.bridge, &kitchen, &folder, &[]).is_err());
             let saved = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap();
             assert!(!saved.running);
             assert_eq!(saved.id, "i7");
@@ -2113,7 +2176,7 @@ mod tests {
     /// What a start says on this Mac, and on another one by itself and while adding a project.
     fn says(rig: &crate::bridge::tests::Rig, folder: &str) -> [crate::bridge::BridgeError; 3] {
         [
-            open_here(&rig.dir.path().join("kitchen"), folder, &[]).unwrap_err(),
+            open_here(&rig.bridge, &rig.dir.path().join("kitchen"), folder, &[]).unwrap_err(),
             ensure_kitchen_on(&rig.bridge, "box", folder).unwrap_err(),
             open_named_on(&rig.bridge, "box", folder, "Far").unwrap_err(),
         ]
@@ -2153,8 +2216,15 @@ mod tests {
 
     #[test]
     fn a_swarm_not_confirmed_in_time_isnt_said_to_have_failed() {
-        let slow = crate::bridge::BridgeError::Refused("This project's swarm took too long to confirm and may still finish. Check its status before retrying.".into());
-        let all = [slow.clone(), slow.clone(), slow];
+        let slow = |then: &str| {
+            crate::bridge::BridgeError::Refused(format!(
+                "This project's swarm took too long to confirm and may still finish. {then}"
+            ))
+        };
+        let check = slow("Check its status before retrying.");
+        // Adding a folder that failed leaves no project to check.
+        let again = "Wait a minute, then choose this folder again under Use an existing folder.";
+        let all = [check.clone(), check, slow(again)];
         let (rig, folder) = opening(
             "echo 'Starting agents took too long to confirm and may still finish.' >&2; exit 1",
         );
@@ -2165,6 +2235,115 @@ mod tests {
         let said = says(&rig, &folder);
         OPEN_WAIT.set(None);
         assert_eq!(said, all);
+        // Nor is one whose connection was lost after it was made.
+        let (rig, folder) = opening(": > \"$(dirname \"$0\")/drop\"; echo TOKEN=x >&2");
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("real-ssh"));
+        std::fs::rename(&ssh, &real).unwrap();
+        let root = rig.dir.path().display();
+        std::fs::write(
+            &ssh,
+            format!("#!/bin/sh\n'{root}/real-ssh' \"$@\"\nrc=$?\n[ -e '{root}/drop' ] || exit $rc\nrm '{root}/drop'\necho 'Connection to box closed by remote host.' >&2\nexit 255\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::metadata(&real).unwrap().permissions()).unwrap();
+        let there = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
+        let add = open_named_on(&rig.bridge, "box", &folder, "Far").unwrap_err();
+        assert_eq!([there, add], all[1..]);
+    }
+
+    #[test]
+    fn a_start_ssh_never_delivered_isnt_said_to_be_slow() {
+        for (why, ran) in [
+            ("box: Connection to box closed by remote host.", true),
+            ("box: client_loop: send disconnect: Broken pipe", true),
+            (
+                "box: ssh: connect to host box port 22: Connection refused",
+                false,
+            ),
+            ("box: could not start: No such file or directory", false),
+        ] {
+            assert_eq!(crate::bridge::may_have_run("box", why), ran, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_doesnt_start_gives_kitchens_own_reason() {
+        let refused = |why: &str| {
+            let said = |place: &str| {
+                let why = match why {
+                    "" => ". Check its folder and setup, then retry.".to_string(),
+                    why => format!(": {why}"),
+                };
+                crate::bridge::BridgeError::Refused(format!(
+                    "Could not start this project's swarm{place}{why}"
+                ))
+            };
+            [said(""), said(" on its Mac"), said(" on its Mac")]
+        };
+        let usage = "ERR_USAGE error: unexpected argument '--no-wait' found  Usage: kitchen open [OPTIONS] [NAME]  For more information, try '--help'.";
+        for (printed, why) in [
+            // Older than an argument Yoke gives it.
+            (vec![usage], "unexpected argument '--no-wait' found"),
+            // The last of two, whatever the project's script says about its own work.
+            (
+                vec![
+                    "ERR_KITCHEN first",
+                    "the build may still finish",
+                    "ERR_KITCHEN no room",
+                ],
+                "no room",
+            ),
+            (
+                vec!["ERR_KITCHEN the kitchen was not opened or changed"],
+                "the kitchen was not opened or changed",
+            ),
+            (
+                vec!["ERR_KITCHEN cannot read Claude login status; check claude auth status"],
+                "",
+            ),
+            (
+                vec!["ERR_KITCHEN supervisor exited (exit status: 1); see /k/supervisor.log"],
+                "",
+            ),
+            (
+                vec!["ERR_KITCHEN unknown kitchen id: i7; kitchen ls lists them"],
+                "",
+            ),
+        ] {
+            let printed: Vec<_> = printed.into_iter().map(crate::quote::sh_quote).collect();
+            let (rig, folder) =
+                opening(&format!("printf '%s\\n' {} >&2; exit 1", printed.join(" ")));
+            assert_eq!(says(&rig, &folder), refused(why), "{printed:?}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_just_started_is_looked_for_again_after_a_look_that_failed() {
+        let busy = || crate::bridge::BridgeError::Failed("busy".into());
+        let mut looks = 0;
+        let found = once_started(|| {
+            looks += 1;
+            match looks {
+                1 => Err(busy()),
+                2 => Ok(None),
+                _ => Ok(Some(KitchenInfo {
+                    id: "i7".into(),
+                    name: "app".into(),
+                    cwd: None,
+                    running: true,
+                })),
+            }
+        });
+        assert_eq!((found.unwrap().id.as_str(), looks), ("i7", 3));
+        // Looks that are slow to fail don't add up.
+        let mut looks = 0;
+        let found = once_started(|| {
+            looks += 1;
+            std::thread::sleep(LISTED_TRIES * LISTED_PAUSE);
+            Err(busy())
+        });
+        assert!(found.unwrap_err().to_string().contains("may still finish"));
+        assert_eq!(looks, 1);
     }
 
     #[test]
@@ -2185,7 +2364,8 @@ mod tests {
         }
         // The person is at this Mac already.
         let (rig, folder) = opening("echo 'Bootstrap failed: 5' >&2; exit 1");
-        let here = open_here(&rig.dir.path().join("kitchen"), &folder, &[]).unwrap_err();
+        let here =
+            open_here(&rig.bridge, &rig.dir.path().join("kitchen"), &folder, &[]).unwrap_err();
         assert_eq!(
             here.to_string(),
             "Could not start this project's swarm. Check its folder and setup, then retry."
@@ -2284,30 +2464,52 @@ mod tests {
         }
     }
 
-    /// In a home of its own: a start on this Mac trusts the folder in `~/.claude.json`.
+    /// Runs the test `name` again in a home of its own, as a start on this Mac trusts the folder in
+    /// `~/.claude.json`. False in that second run, which does the checks.
+    fn ran_in_its_own_home(name: &str) -> bool {
+        const HOME: &str = "YOKE_TEST_OWN_HOME";
+        if std::env::var_os(HOME).is_some() {
+            return false;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        for tool in ["claude", "tmux"] {
+            std::fs::write(home.path().join(".local/bin").join(tool), "").unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("setup::tests::{name}"), "--nocapture"])
+            .env("HOME", home.path())
+            .env(HOME, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        true
+    }
+
+    #[test]
+    fn a_swarm_started_on_this_mac_that_cant_be_listed_may_still_finish() {
+        if ran_in_its_own_home("a_swarm_started_on_this_mac_that_cant_be_listed_may_still_finish") {
+            return;
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+        rig.kitchen_cases(
+            "  open) : > \"$(dirname \"$0\")/up\" ;;\n  ls) [ ! -e \"$(dirname \"$0\")/up\" ] || exit 1; echo '{\"kitchens\":[]}' ;;",
+        );
+        let e = ensure_kitchen_on(&rig.bridge, LOCAL, &folder).unwrap_err();
+        assert_eq!(e, slow_start());
+        assert_eq!(opens(&rig).len(), 1);
+    }
+
     #[test]
     fn agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told() {
-        const HERE: &str =
-            "setup::tests::agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told";
-        const HOME: &str = "YOKE_TEST_NEWER_HOME";
-        if std::env::var_os(HOME).is_none() {
-            let home = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
-            for tool in ["claude", "tmux"] {
-                std::fs::write(home.path().join(".local/bin").join(tool), "").unwrap();
-            }
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", HERE, "--nocapture"])
-                .env("HOME", home.path())
-                .env(HOME, "1")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && said.contains("1 passed"),
-                "{said}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+        if ran_in_its_own_home("agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told")
+        {
             return;
         }
         // What Kitchen 0.1.0-39 printed and logged for agents saved in format 16.
@@ -2358,13 +2560,17 @@ mod tests {
         let kitchen = rig.dir.path().join("kitchen");
         let lost = "echo 'ERR_KITCHEN its transcript file is missing' >&2; exit 1";
         refusing(&rig, REFUSALS[0], lost, &folder);
-        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        let e = open_here(&rig.bridge, &kitchen, &folder, &[])
+            .unwrap_err()
+            .to_string();
         assert!(!e.contains("kitchen open"), "{e}");
         assert_eq!(opens(&rig).len(), 1);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
         refusing(&rig, rex, ":", &folder);
-        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        let e = open_here(&rig.bridge, &kitchen, &folder, &[])
+            .unwrap_err()
+            .to_string();
         assert!(!e.contains("kitchen open"), "{e}");
         assert_eq!(opens(&rig).len(), 2);
     }
