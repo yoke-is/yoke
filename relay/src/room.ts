@@ -1585,7 +1585,7 @@ export class Room extends DurableObject<RoomEnv> {
   private get log(): ProjectLog {
     // Erased with its creator's account, it is never made again, even by a request already under way.
     if (this.meta("shares_closed")) throw new Refused(ERASED, 404);
-    return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, this.meta("owner")!, (event) => this.tell(event)));
+    return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, () => this.meta("owner")!, (event) => this.tell(event)));
   }
 
   /** The log of a project that has used it, or undefined: asking must not make one in every room. */
@@ -1938,7 +1938,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (kept.id !== invite.id) return json(kept, 201);
     const app = webAppForRelay(origin);
     let emailed = false;
-    if (app && this.env.RESEND_API_KEY && (await this.countSend(caller.user, invite.created)) && this.stillOwner(caller.user)) {
+    if (app && this.env.RESEND_API_KEY && (await this.countSend(caller.user, invite.created))) {
       const mail = addressInviteMail({ inviter: caller.person.name, project: this.meta("name") ?? "", role: invite.role, to: address, app });
       emailed = (await sendInviteEmail(this.env, { to: address, replyTo: caller.person.email, ...mail })).ok;
     }
@@ -2445,17 +2445,21 @@ export class Room extends DurableObject<RoomEnv> {
     return error(why[written], 409);
   }
 
-  /** Counts an email `user` sends from this room at `now`, unless it is over the room's limits or theirs. */
+  /** Counts an email the Owner, `user`, sends from this room at `now`, unless it is over the room's limits
+   *  or theirs, or they are the Owner no more once it is counted. */
   private async countSend(user: string, now: number): Promise<boolean> {
     const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
     if (!sends) return false;
     // Counted before the next await, so requests running at once can't all pass the room's limits.
     this.setMeta("email_sends", JSON.stringify([...sends, now]));
-    if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY)) return true;
+    const list = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user));
+    const counted = await list.countInviteEmail(now, PERSON_SENDS_PER_DAY);
+    if (counted && this.stillOwner(user)) return true;
     const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
     const at = mine.lastIndexOf(now);
     if (at >= 0) mine.splice(at, 1);
     this.setMeta("email_sends", JSON.stringify(mine));
+    if (counted) await list.uncountInviteEmail(now);
     return false;
   }
 
@@ -2485,8 +2489,7 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite) return error("invite_used_or_unknown", 403);
     const now = Date.now();
-    if (!(await this.countSend(user, now))) return error("rate_limited", 429);
-    if (!this.stillOwner(user)) return error("host_only", 403);
+    if (!(await this.countSend(user, now))) return this.stillOwner(user) ? error("rate_limited", 429) : error("host_only", 403);
     const mail = inviteMail({
       inviter: person.name,
       project: typeof body?.project === "string" ? body.project : "",

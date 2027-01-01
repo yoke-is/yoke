@@ -27,7 +27,7 @@ const rid = () => `req${String(++n).padStart(16, "0")}`;
 
 /** A fresh project log, in a Durable Object's storage, for `run`. */
 function withLog<T>(run: (log: ProjectLog, sql: SqlStorage) => T | Promise<T>): Promise<T> {
-  return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => run(new ProjectLog(state.storage, {}, HOST, () => {}), state.storage.sql));
+  return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => run(new ProjectLog(state.storage, {}, () => HOST, () => {}), state.storage.sql));
 }
 
 /** The project's people, its two agents (each named by a write or a channel), and its General chat. */
@@ -396,7 +396,7 @@ it("never sends a private channel, comments, the fields a board keeps to itself,
     // A live event in the private channel isn't sent; one in General is.
     const live = (channel: string) => {
       let told: Parameters<StreamView["live"]>[1] | undefined;
-      const tell = new ProjectLog((log as unknown as { storage: DurableObjectStorage }).storage, {}, HOST, (e) => (told = e));
+      const tell = new ProjectLog((log as unknown as { storage: DurableObjectStorage }).storage, {}, () => HOST, (e) => (told = e));
       const id = rid();
       tell.once({ user: "user_dana" }, id, () => tell.post({ user: "user_dana" }, id, { channel, text: "now" }, () => true));
       return view.live(ctx("none"), told!);

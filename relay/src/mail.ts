@@ -136,6 +136,11 @@ export class Directory extends DurableObject<MailEnv> {
     return true;
   }
 
+  /** Takes back one email counted at `now` that was never sent. */
+  async uncountInviteEmail(now: number): Promise<void> {
+    this.sql.exec("DELETE FROM invite_emails WHERE rowid = (SELECT rowid FROM invite_emails WHERE at = ? LIMIT 1)", now);
+  }
+
   async enroll(owner: string, mac: Omit<MacRecord, "created" | "revoked">): Promise<{ id: string } | { error: string; status: number }> {
     const prior = this.sql.exec<MacRecord>("SELECT * FROM macs WHERE id = ?", mac.id).toArray()[0];
     if (prior) return prior.revoked ? { error: "mac_revoked", status: 409 } : { id: prior.id };

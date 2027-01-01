@@ -89,7 +89,8 @@ describe("the Owner has no member row", () => {
 
   it("whatever asks for one, or for them to be taken out", async () => {
     const p = await project();
-    const before = await rows(p, "SELECT * FROM people");
+    await rows(p, "INSERT INTO device_chain VALUES (?, 'device', 'statement', 'signature', 'signer', NULL, 0, 1)", p.host.user);
+    const before = [await rows(p, "SELECT * FROM people"), await rows(p, "SELECT * FROM device_chain")];
     await runInDurableObject(p.stub, async (room: Room) => {
       const inside = room as unknown as { letIn(...a: unknown[]): Promise<Response>; takeOut(...a: unknown[]): unknown };
       const answer = await inside.letIn(p.host.user, { name: "New", email: "new@example.com" }, { id: "x", role: "viewer" }, "reusable");
@@ -97,7 +98,7 @@ describe("the Owner has no member row", () => {
       expect(inside.takeOut(p.host.user, 4003, "revoked")).toBeNull();
     });
     expect(await memberRow(p, p.host)).toEqual([]);
-    expect(await rows(p, "SELECT * FROM people")).toEqual(before);
+    expect([await rows(p, "SELECT * FROM people"), await rows(p, "SELECT * FROM device_chain")]).toEqual(before);
   });
 
   it("and can't be removed or admitted, on either API", async () => {
@@ -219,6 +220,9 @@ describe("someone else became the Owner while a request of the old one's waited"
     }).then((r) => r.json());
     expect(await atList("countInviteEmail", ask, () => swap(f.p, f.sam))).toMatchObject(answer);
     expect(sent).toEqual([]);
+    // Nothing went, so it counts against neither the project nor the person.
+    expect(await rows(f.p, "SELECT v FROM meta WHERE k = 'email_sends'")).toEqual([{ v: "[]" }]);
+    expect(await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(f.p.host.user)), (_, s) => s.storage.sql.exec("SELECT at FROM invite_emails").toArray())).toEqual([]);
   });
 
   it("makes no video link once its space is claimed, and gives the space back", async () => {
@@ -298,6 +302,17 @@ it("doesn't call a project erased because someone who no longer owns it deleted 
   // The new Owner's own deletion still erases it.
   await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(sam.user)), (_, s) => s.storage.put("account_deleted", true));
   expect((await p.api(sam, "GET", "/tasks")).body).toEqual({ error: "project_erased" });
+});
+
+it("lets the new Owner read every private channel, and the old one only those they are in", async () => {
+  const p = await project();
+  const [sam, bo] = [await p.member("sam"), await p.member("bo", "owner")];
+  const made = await p.api(bo, "POST", "/channels", { name: "Plans", people: [bo.user] });
+  expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+  const sees = async (who: Someone) => JSON.stringify((await p.api(who, "GET", "/channels")).body).includes("Plans");
+  expect([await sees(p.host), await sees(sam)]).toEqual([true, false]);
+  await swap(p, sam);
+  expect([await sees(p.host), await sees(sam)]).toEqual([false, true]);
 });
 
 it("refuses what only the Owner may do to an Admin, whose stored role is `owner`", async () => {

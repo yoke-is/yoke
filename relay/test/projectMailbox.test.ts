@@ -120,12 +120,12 @@ it("gives a project log made before requests kept their take time somewhere to k
     state.storage.sql.exec("CREATE TABLE requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT)");
     state.storage.sql.exec("INSERT INTO requests (id, seq, channel, by, member, agent, at, state) VALUES ('r', 1, 'general', 'ada', 'bo', 'moss', 0, 'taken')");
     const before = Date.now();
-    const log = new ProjectLog(state.storage, {}, "host", () => {});
+    const log = new ProjectLog(state.storage, {}, () => "host", () => {});
     // When it was taken wasn't kept, so it has the whole wait from now rather than ending at once.
     const { taken } = state.storage.sql.exec<{ taken: number }>("SELECT taken FROM requests").one();
     expect(taken).toBeGreaterThanOrEqual(before);
     expect(log.due()).toBe(taken + 7 * DAY);
-    new ProjectLog(state.storage, {}, "host", () => {});
+    new ProjectLog(state.storage, {}, () => "host", () => {});
     expect(state.storage.sql.exec("SELECT taken FROM requests").one()).toEqual({ taken });
   }));
 
