@@ -137,6 +137,7 @@ async function copyBefore(task, dir, prompts) {
   git(work, "config", "user.email", "benchmark@localhost");
   git(work, "config", "commit.gpgsign", "false");
   git(work, "config", "core.hooksPath", "/dev/null");
+  git(work, "config", "maintenance.auto", "false"); // It goes on in the background, and could still be writing when the copy is removed.
   save(work, "Start");
   const { code, err } = await sh("npm ci --no-audit --no-fund --prefer-offline", { cwd: work, minutes: 10 });
   if (code !== 0) throw new Error(`npm ci failed: ${err.trim().split("\n").at(-1)}`);

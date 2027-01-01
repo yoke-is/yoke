@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardFilters, boardView, openBead, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
+import { keepingFocus } from "./dom";
+import type { DiscussionLine } from "./epicDiscussionLogic";
 import type { Project } from "./logic";
 import { beads, cardBox, room, typeInCard } from "./boardTestFixtures";
 
@@ -141,6 +143,28 @@ it("keeps a message half written on the open card when the new item opens over i
   await vi.waitFor(() => expect(cardBox(b.el)?.value).toBe(""));
   openBead("demo-1");
   await vi.waitFor(() => expect(cardBox(b.el)?.value).toBe("Half a message"));
+});
+
+it("keeps the focus and the caret when a message about the open card redraws the Board inside the window's redraw", async () => {
+  const lines: DiscussionLine[] = [];
+  const b = await board(async () => "yoke-new1", proj, { mentions: () => [], show: vi.fn(), discussion: () => [...lines], discuss: async () => null });
+  openBead("demo-1");
+  await vi.waitFor(() => expect(b.el.querySelector(".drawer .card-discussion")).not.toBeNull());
+  b.press("task");
+  b.type("Water the");
+  const before = b.field();
+  before.setSelectionRange(5, 5);
+  lines.push({ key: "m1", turn: "m1", who: "otter", at: 1, text: "Working on it", reply: false });
+  // As the window redraws: the Board first, then the filter row goes in a new bar.
+  keepingFocus(() => {
+    boardView(proj, b.call as never);
+    const bar = document.createElement("div");
+    bar.append(b.bar);
+    document.body.prepend(bar);
+  });
+  expect(b.field()).not.toBe(before);
+  expect(document.activeElement).toBe(b.field());
+  expect([b.field().value, b.field().selectionStart]).toEqual(["Water the", 5]);
 });
 
 it("offers no button where Yoke can't add: tasks kept in Linear or Postgres, or a guest's copy of a host's Board", async () => {

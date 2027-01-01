@@ -97,7 +97,6 @@ async function run(engine, name) {
     await page.goto(`${app}/oauth/callback?code=code&state=pictures`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=pictures&r=collaborator&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.getByText(`Look at shot ${COUNT - 1}`).first().waitFor({ timeout: 30_000 });
     // Opened again, as on any other day: while the chat was still coming in, each picture passed the view.
     await page.reload();

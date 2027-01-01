@@ -211,6 +211,16 @@ async function check(name, type, viewport, host, visitor) {
     await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
     await fits(); await shot('5-task');
+    // A task someone else adds redraws the panel: a title half typed there isn't saved until it is done.
+    const title = page.locator('.drawer .title-edit'), saves = [];
+    page.on('request', r => r.method() === 'PATCH' && saves.push(r.postDataJSON().title));
+    await title.evaluate(e => { e.focus(); e.setSelectionRange(e.value.length, e.value.length); window.typedIn = e; });
+    await page.keyboard.type(' whi');
+    await api(host, 'POST', `${p.at}/tasks`, { title: 'Rake the leaves' });
+    await until('the redraw', () => page.evaluate(() => !window.typedIn.isConnected));
+    await page.keyboard.type('te'); await page.keyboard.press('Enter');
+    await until('the whole title', async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.some(t => t.title === 'Paint the fence white'));
+    assert.deepEqual(saves, ['Paint the fence white']);
 
     // Agents on two Macs: one takes a task, its Mac goes, the other takes it over, and it is stopped and allowed again.
     await page.locator('.drawer button.close').click();

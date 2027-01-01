@@ -32,7 +32,7 @@ describe("board context", () => {
     });
   });
   it("describes an epic with its progress", () => {
-    expect(epicContext({ id: "y-1", title: "Voice" }, 1, 4, 1)).toEqual({ kind: "epic", id: "y-1", title: "Voice", done: 1, total: 4, blocked: 1 });
+    expect(epicContext({ id: "y-1", title: "Voice" }, { done: 1, total: 4, blocked: 1 })).toEqual({ kind: "epic", id: "y-1", title: "Voice", done: 1, total: 4, blocked: 1 });
   });
 });
 

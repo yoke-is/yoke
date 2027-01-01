@@ -77,9 +77,9 @@ describe("a message to an Owner's own agent", () => {
     };
     const asked = line("me", 1, "@finch check the page");
     const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
-    const has = line("note", 3, "finch has this and will answer here.");
+    const has = line("note", 3, "Dana's Mac has this for finch. The answer comes here.");
     expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
-    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has)).toEqual(["Dana's Mac has this for finch. The answer comes here."]);
     expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
   });
 });
@@ -132,6 +132,25 @@ describe("cancelling a message still being worked on", () => {
     const view = chatView(p as never);
     expect(view.querySelector(".working .dots")).not.toBeNull();
     expect(view.querySelector(".working .cancel")).toBeNull();
+  });
+});
+
+describe("an answer the host alone sees", () => {
+  it("says so once the channels are read, under that answer and not under one from before", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const q = { ...p, id: "host-only" };
+    app.state.projects = [q];
+    app.state.role = "host";
+    const reply = (at: number, text: string) => ({ type: "reply", id: "m1", at, file: `${at}.md`, seq: null, is_final: true, text }) as const;
+    chat.threads.set(q.id, [{ type: "sent", id: "m1", at: 1, text: "The plan", to: q.id, label: "Concierge" }, reply(10, "Early"), reply(60, "Late")]);
+    const channels = { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, host_only: { m1: 50 } };
+    app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? channels : null)) as never);
+    expect(chatView(q as never).querySelector(".host-only")).toBeNull();
+    await new Promise((r) => setTimeout(r, 0));
+    const notes = [...chatView(q as never).querySelectorAll(".host-only")];
+    expect(notes.map((n) => n.textContent)).toEqual(["Only you can see this answer: an older Yoke didn't keep who its message was for."]);
+    expect(notes[0].previousElementSibling?.querySelector(".reply-body")?.textContent).toBe("Late");
   });
 });
 

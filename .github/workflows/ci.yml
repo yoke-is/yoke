@@ -53,16 +53,24 @@ jobs:
       web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/health-notice.test.sh
           bash scripts/tests/app-bar-fit-gate.test.sh
+          bash scripts/tests/voice-tests.test.sh
           bash scripts/tests/own-mac-leg.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
@@ -179,9 +187,9 @@ jobs:
           fi
           # The legs build-and-test runs, from what needs-macos.sh printed. dev-tools also builds the
           # command-line checks, which the app bundle leaves out; update-e2e (test builds only) is
-          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code;
-          # the tests that need model files are ignored. "scripts" is the default leg's script tests
-          # with no Rust.
+          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code
+          # (scripts/ci/voice-tests.sh); the tests that need model files are ignored. "scripts" is the
+          # default leg's script tests with no Rust.
           case "$macos" in
             full)
               macos=true
@@ -416,6 +424,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
           components: rustfmt
@@ -485,7 +499,8 @@ jobs:
     # tests stays on GitHub's Macs, because it mounts disk images.
     runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
     # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
-    timeout-minutes: 65
+    # On our own Mac the job takes about 9, and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
+    timeout-minutes: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && 30 || 65 }}
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -555,6 +570,7 @@ jobs:
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
           bash scripts/tests/no-loud-roborev-review.test.sh
+          bash scripts/tests/no-outside-refs.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
@@ -573,9 +589,11 @@ jobs:
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/voice-tests.test.sh
           bash scripts/tests/own-mac-leg.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
@@ -633,14 +651,29 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
       - name: Rust tests
+        if: matrix.ui && matrix.rust
+        working-directory: src-tauri
+        run: cargo test --locked ${{ matrix.features }}
+      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has,
+      # and one whose answer depends on the build.
+      # ci-gate compares the two legs' lists, so a test that ran in neither fails the run,
+      # except one our own Mac left out (scripts/ci/own-mac.md).
+      - name: Rust tests only the voice build has
+        if: matrix.rust && !matrix.ui
+        working-directory: src-tauri
+        run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}
+      - name: List this build's Rust tests
         if: matrix.rust
         working-directory: src-tauri
-        # Our own Mac runs a job in a sandbox, which a few tests can't run in. scripts/ci/own-mac.md says
-        # where those run instead.
-        run: |
-          skip=
-          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then skip=$(sed 's/^/--skip /' ../scripts/ci/own-mac-skip.txt); fi
-          cargo test --locked ${{ matrix.features }} -- $skip
+        run: ../scripts/ci/voice-tests.sh list "$RUNNER_TEMP/rust-tests" ${{ matrix.features }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.rust
+        with:
+          name: rust-tests-${{ matrix.name }}
+          path: ${{ runner.temp }}/rust-tests
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
       # A filter that matches nothing passes too, so the count is checked.
       # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
@@ -691,6 +724,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
@@ -736,3 +775,13 @@ jobs:
           else
             [ "$WEB_PROJECT" = skipped ] || { echo "the web project check should have been skipped"; exit 1; }
           fi
+      # After the results above, so a leg that failed is named first.
+      - name: Fetch the Rust legs' test lists
+        if: contains(needs.changes.outputs.macos_legs, '"rust":true')
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rust-tests-*
+          path: rust-tests
+      - name: Every test of the voice build ran in one of the Rust legs
+        if: contains(needs.changes.outputs.macos_legs, '"rust":true')
+        run: scripts/ci/voice-tests.sh check 'rust-tests/rust-tests-default features' rust-tests/rust-tests-voice
