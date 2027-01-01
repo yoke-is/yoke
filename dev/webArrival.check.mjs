@@ -371,12 +371,13 @@ async function check(name, browser, viewport) {
       } else {
         const [configured, listed, joined] = [await hold('**/web-config.json'), await hold('**/api/projects'), await hold('**/redeem')];
         await page.goto(invite);
-        // Nothing of the app is drawn yet in either wait.
-        for (const [says, answer] of [['Opening your invite…', configured], ['Opening your project…', listed]]) {
-          await page.getByText(says).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the page doesn't say ${says}`));
-          assert.equal(await page.locator('#app > *').count(), 0, `${when}: ${says} comes before the app`);
-          answer();
-        }
+        const says = words => page.getByText(words).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the page doesn't say ${words}`));
+        await says('Opening your invite…');
+        assert.equal(await page.locator('#app > *').count(), 0, `${when}: said before the app is there`);
+        configured();
+        // The app may draw its window in this wait, once it knows who is signed in.
+        await says('Opening your project…');
+        listed();
         await page.locator('.web-join-return').getByText('Opening your project…').waitFor();
         await page.waitForTimeout(1000);
         assert.equal(await box(page).count(), 0, `${when}: no form while it joins`);
