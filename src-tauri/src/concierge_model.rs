@@ -4,7 +4,6 @@
 use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
-use crate::yoked::log::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -271,14 +270,10 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Unknown => "nothing said how it ended, so it may have changed",
     };
     let dir = b.store().dir();
-    let host = crate::audit::Actor {
-        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
-        kind: "person".into(),
-        id: None,
-    };
     let action =
         format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
-    let fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
+    let host = crate::audit::Actor::host(dir);
+    let fact = crate::audit::Fact::now("concierge_model", action, host);
     let shared = sharing(b.store(), project).unwrap_or_default();
     for p in shared.iter().chain([project]) {
         if let Err(e) = crate::audit::record(dir, &p.id, std::slice::from_ref(&fact)) {
@@ -581,6 +576,9 @@ mod tests {
                 "Asked the Concierge to restart and change its model from opus to default: done",
             ]
         );
+        let log = crate::audit::read(s.dir(), &p.id).unwrap();
+        let times: Vec<_> = log.entries.iter().map(|e| e.at).collect();
+        assert!(times.iter().all(|at| *at > 1_700_000_000_000), "{times:?}");
     }
 
     #[test]

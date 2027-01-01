@@ -134,9 +134,9 @@ async function states(browser, engine, size) {
   const panel = page.locator('.drawer');
   const row = panel.locator('.task-state');
   const boxInView = async (when) => { const at = await read(page); assert.ok(at.compose.bottom <= at.window.height + 0.5 && at.send.top >= 0 && at.chat.height >= 90, `${name}: the box and chat are in view ${when}`); return at; };
-  // Blocked, in an epic: the button stands for the status, and nothing about the block is inline.
+  // Blocked, in an epic: the button is beside the status, and nothing about the block is inline.
   const button = row.getByRole('button', { name: 'Blocked', exact: true });
-  assert.deepEqual([await button.count(), await row.locator('.task-status-word').count(), await panel.locator('.unblock').count()], [1, 0, 0], name);
+  assert.deepEqual([await button.count(), await row.locator('.task-status select').inputValue(), await panel.locator('.unblock').count()], [1, 'blocked', 0], name);
   assert.equal(await button.evaluate((b) => getComputedStyle(b).borderTopColor === getComputedStyle(b).color), true, `${name}: its stroke and words are the same red`);
   assert.match(await row.locator('.task-from').innerText(), /^From\s*epic-7k2/, name);
   await button.focus();
@@ -181,7 +181,7 @@ async function states(browser, engine, size) {
   await button.click();
   await dialog.locator('.blockers .pill-id').click();
   await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id && !document.querySelector('dialog[open]'), CARDS.task);
-  assert.equal(await row.locator('.task-status-word').innerText(), 'In progress', name);
+  assert.equal(await row.locator('.task-status select').inputValue(), 'in_progress', name);
   assert.equal(await row.locator('.blocked-button').count(), 0, name);
   // Opening a card reads it again, and the redraw as that lands replaces the row: a press it falls
   // within is lost.
@@ -245,6 +245,20 @@ async function voice(browser, engine, kind) {
   assert.deepEqual(errors, []);
   await context.close();
   return `${engine} voice ${kind}`;
+}
+
+/** A taller window moves the row with the focused Blocked button beside the description: the card keeps to its newest message. */
+async function taller(browser, engine) {
+  const { page, context, errors } = await open(browser, ['low', 1280, 700], CARDS.blocked);
+  await page.locator('.drawer .task-top .blocked-button').focus();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('.drawer .task-side .blocked-button').waitFor({ state: 'attached' });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await page.evaluate(() => document.activeElement.className), 'blocked-button', `${engine}: the button keeps focus`);
+  assert.ok((await read(page)).fromEnd <= 2, `${engine}: a taller window keeps the newest message in view`);
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} taller`;
 }
 
 /** A card opened while Speak is the saved mode doesn't listen until its box is used: pressing the
@@ -336,6 +350,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
+      () => taller(browser, engine),
       ...['task', 'epic'].map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.

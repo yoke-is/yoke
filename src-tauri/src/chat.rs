@@ -44,6 +44,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
+pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -391,6 +392,7 @@ pub enum Event {
         at: u64,
         text: String,
         to: String,
+        /// Empty when no agent was given it ([`people::given_to_no_agent`]).
         label: String,
         /// Set when the message went to this cook in `to`'s kitchen, not to its chief of staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,7 +505,8 @@ pub enum Event {
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
     /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
-    /// words went again from the waiting list, which is no retry and isn't shown.
+    /// words went again from the waiting list, which is no retry and isn't shown; without a
+    /// `ticket` nothing confirmed that they did.
     AskedAgain {
         id: String,
         at: u64,
@@ -577,7 +580,7 @@ pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
 }
 
 /// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
-const FROM_LIST: u8 = 0;
+pub(crate) const FROM_LIST: u8 = 0;
 
 impl Event {
     /// When it was recorded, epoch ms.
@@ -2264,9 +2267,12 @@ impl Threads {
             }
             _ => {}
         }
-        if !open_messages(&events, now_ms())
-            .iter()
-            .any(|(id, _)| id == message)
+        // One no agent was given waits for none, so it isn't among the open ones.
+        let for_people = sent_with_id(&events, message).is_some_and(given_to_no_agent);
+        if !for_people
+            && !open_messages(&events, now_ms())
+                .iter()
+                .any(|(id, _)| id == message)
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
@@ -2999,15 +3005,30 @@ impl Threads {
                         *to = answers.remove(file);
                     }
                 }
+                let answer = |e: &Event| matches!(e, Event::Posted { file, answers: Some(_), .. } if named.contains_key(file));
+                let events = match fresh.iter().any(answer) {
+                    true => self.load(thread)?,
+                    false => Vec::new(),
+                };
                 // In its channel before it is in the thread, as `send_placed` does.
                 fresh.retain(|event| {
-                    let Event::Posted { id, file, .. } = event else {
+                    let Event::Posted {
+                        id, file, answers, ..
+                    } = event
+                    else {
                         return true;
                     };
                     let Some(channel) = named.get(file) else {
                         return true;
                     };
-                    match crate::channels::place(bridge.store().dir(), thread, id, channel) {
+                    let dir = bridge.store().dir();
+                    let placed = match answers {
+                        Some(to) => {
+                            crate::channels::place_answer(dir, thread, id, channel, to, &events)
+                        }
+                        None => crate::channels::place(dir, thread, id, channel),
+                    };
+                    match placed {
                         Ok(()) => true,
                         Err(error) => {
                             files.retain(|f| f != file);
@@ -3598,6 +3619,7 @@ impl OpenIndex {
                 context,
                 ..
             } if author.role != Role::Notice
+                && !given_to_no_agent(event)
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
             {
                 self.asked.push(Asked {
@@ -3657,18 +3679,20 @@ impl OpenIndex {
             } => {
                 self.settled.insert(id.clone());
             }
-            // Sent again from the waiting list: only its ticket changed. An interrupt before that
-            // still leaves Yoke's own retries to the person.
+            // Sent again from the waiting list: only its ticket changed, if it got one. An interrupt
+            // before that still leaves Yoke's own retries to the person.
             Event::AskedAgain {
                 id,
                 at,
-                ticket: Some(ticket),
+                ticket,
                 retry: Some(FROM_LIST),
                 ..
             } => {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     m.asked = m.asked.max(*at);
-                    m.ticket = Some(ticket.clone());
+                    if ticket.is_some() {
+                        m.ticket.clone_from(ticket);
+                    }
                 }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
@@ -6733,6 +6757,51 @@ exit 5
         assert!(
             matches!(events.last(), Some(Event::Posted { answers: Some(to), .. }) if format!("msg-{to}") == first)
         );
+    }
+
+    #[test]
+    fn a_post_that_answers_a_private_message_is_for_that_messages_readers_once_its_channel_is_open()
+    {
+        // Whether an older Yoke kept the channel, so who the message was for isn't known.
+        for (older, readers) in [(true, vec![]), (false, vec!["m1".to_string()])] {
+            let (rig, p, outbox, t) = channel_rig();
+            let dir = rig.bridge.store().dir();
+            let view = crate::channels::view(dir, &p.id).unwrap();
+            let plans = view.channels.iter().find(|c| c.name == "Plans").unwrap();
+            crate::channels::place(dir, &p.id, "OLD", &plans.id).unwrap();
+            t.append(&p.id, &[sent("OLD", now_ms())]).unwrap();
+            if older {
+                let file = dir.join(format!("channels/{}.json", p.id));
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                saved.as_object_mut().unwrap().remove("private").unwrap();
+                saved.as_object_mut().unwrap().remove("settled").unwrap();
+                fs::write(&file, saved.to_string()).unwrap();
+            }
+            crate::channels::set_people(dir, &p.id, &plans.id, None, "Ana").unwrap();
+            crate::channels::place(dir, &p.id, "NEW", &plans.id).unwrap();
+            t.append(&p.id, &[sent("NEW", now_ms())]).unwrap();
+            for (marker, people) in [
+                ("answers msg-OLD", Some(readers)),
+                ("answers msg-NEW", None),
+                ("channel Plans", None),
+            ] {
+                let text = format!("<!-- yoke:{marker} -->\nBy {marker}.");
+                fs::write(outbox.join("post.md"), text).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+                let last = posted(&rig, &p, &t).pop().unwrap();
+                assert_eq!(last, ("Plans".to_string(), format!("By {marker}.")));
+                let events = t.load(&p.id).unwrap();
+                let view = crate::channels::view(dir, &p.id).unwrap();
+                let written = crate::channels::written(dir, &p.id).unwrap();
+                let written = written.through(&view, &events);
+                let (at, post) = events.iter().enumerate().next_back().unwrap();
+                let spell = crate::channels::private_at(&view, &written, at, post);
+                let got = spell.map(|s| s.people.to_vec());
+                assert_eq!(got, people, "{marker}, older: {older}");
+            }
+        }
     }
 
     #[test]
