@@ -77,8 +77,15 @@ pub struct Job {
     pub agent: String,
     /// The person whose agent it is, as the host knows them.
     pub person: String,
+    /// The names they went by before, which a task their agent claimed then is still under.
+    pub before: Vec<String>,
+    /// Their member id.
+    pub member: String,
     /// The host approves that person's requests before the project's agents get them.
     pub held: bool,
+    /// Each agent's level says whether the host approves what that person asks of it: nothing lets
+    /// everyone's requests through.
+    pub by_agent: bool,
 }
 
 /// Why an agent at `level` may not use `tool`, if it may not. Nobody is there to press File on an
@@ -213,6 +220,23 @@ impl Job {
     pub fn label(&self) -> String {
         label(&self.agent, &self.person)
     }
+
+    /// Whether `who` is this agent, under the name its person goes by or went by.
+    fn is(&self, who: &str) -> bool {
+        let mut names = self.before.iter().chain([&self.person]);
+        names.any(|n| label(&self.agent, n) == who)
+    }
+
+    /// Whether the host approves that person's requests to `agent` before it gets them. It reads
+    /// the comments on a task it has.
+    fn held_from(&self, dir: &std::path::Path, project: &str, agent: &str) -> bool {
+        use crate::agent_autonomy::{decide, Decision};
+        let Ok(defs) = crate::risk::load(dir) else {
+            return true;
+        };
+        let said = decide(dir, &defs, project, agent, &self.member);
+        self.by_agent && !matches!(said, Decision::Go(_))
+    }
 }
 
 /// `agent` as the Board names it: whose it is beside it.
@@ -228,6 +252,8 @@ fn one_line(name: &str) -> String {
 
 pub const ON_SERVER: &str =
     "This project keeps its tasks somewhere your own agent can't change them yet.";
+/// Why a comment isn't taken while the host approves that person's requests.
+pub const COMMENT_HELD: &str = "The owner approves requests to the project's agents, and those read a task's comments, so your agent can't comment yet. Say it in the project's chat instead.";
 pub const STOPPED: &str =
     "The owner stopped everything, or your agent is no longer in the project, so nothing was done.";
 const COULDNT: &str =
@@ -298,7 +324,7 @@ pub fn run(
         already: true,
         ..done
     };
-    let holds = |t: &Bead| t.status != "closed" && t.assignee.as_deref() == Some(label.as_str());
+    let holds = |t: &Bead| t.status != "closed" && taken_by(t).is_some_and(|who| job.is(who));
     let unsent = || {
         let sent = beads::push(b, project);
         if let Err(e) = &sent {
@@ -321,16 +347,23 @@ pub fn run(
             {
                 return Ok(already(done));
             }
+            let reads = taken_by(task).filter(|who| !job.is(who));
+            if reads.is_some_and(|who| job.held_from(b.store().dir(), &project.id, who)) {
+                return Err(COMMENT_HELD.into());
+            }
             go()?;
             let w = Write::Comment { text };
             beads::write(b, project, id, &w, &label).map_err(|e| failed("a comment", e))?;
             Ok(done)
         }
         // The push may be what failed the time before.
-        TaskAsk::Claim { .. } if holds(task) => Ok(Done {
-            unsent: unsent(),
-            ..already(done)
-        }),
+        TaskAsk::Claim { .. } if holds(task) => {
+            go()?;
+            Ok(Done {
+                unsent: unsent(),
+                ..already(done)
+            })
+        }
         TaskAsk::Claim { asks_at, .. } => {
             may_take(task, &all, *asks_at)?;
             if let Some(other) = all.iter().find(|t| holds(t)) {
@@ -366,15 +399,18 @@ pub fn run(
             })
         }
         TaskAsk::Release { .. } => match taken_by(task) {
-            None => Ok(Done {
-                unsent: unsent(),
-                ..already(done)
-            }),
+            None => {
+                go()?;
+                Ok(Done {
+                    unsent: unsent(),
+                    ..already(done)
+                })
+            }
             // It is done: nobody else would take it, and letting go would open it again.
-            Some(who) if who == label && task.status == "closed" => Ok(already(done)),
+            Some(who) if job.is(who) && task.status == "closed" => Ok(already(done)),
             Some(_) if holds(task) => {
                 go()?;
-                beads::release(b, project, id, &label).map_err(|e| failed("a release", e))?;
+                beads::release(b, project, task, &label).map_err(|e| failed("a release", e))?;
                 Ok(Done {
                     unsent: unsent(),
                     ..done

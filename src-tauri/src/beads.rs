@@ -1754,18 +1754,14 @@ pub(crate) fn claim(b: &KitchenBridge, project: &Project, id: &str, who: &str) -
     bd(b, project, &["update", id, "--claim", "--actor", who]).map(drop)
 }
 
-/// Let go of `id`, which `who` claimed: open again, with nobody on it.
-pub(crate) fn release(b: &KitchenBridge, project: &Project, id: &str, who: &str) -> Result<()> {
-    check_bead_id(id)?;
-    let args = [
-        "update",
-        id,
-        "--assignee=",
-        "--status",
-        "open",
-        "--actor",
-        who,
-    ];
+/// Let go of `task`, which `who` claimed: nobody is on it, and it is open again if it was under
+/// way. One someone set to blocked meanwhile stays so.
+pub(crate) fn release(b: &KitchenBridge, project: &Project, task: &Bead, who: &str) -> Result<()> {
+    check_bead_id(&task.id)?;
+    let mut args = vec!["update", &task.id, "--assignee=", "--actor", who];
+    if task.status == "in_progress" {
+        args.extend(["--status", "open"]);
+    }
     bd(b, project, &args).map(drop)
 }
 

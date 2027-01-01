@@ -257,9 +257,24 @@ fn two_peoples_agents_that_would_read_the_same_are_told_apart_first() {
     two.h.room.members.push(sam);
     two.h.room.owner_agents.push(scout);
     two.relay.0 = two.h.room.members.clone();
-    let why = calls(&mut two, &sams(), "file_task", json!({"title": "Water"})).unwrap_err();
+    let new = json!({"title": "Water"});
+    let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
+    assert!(why.contains("goes by the same name"), "{why}");
+    // They took another name; what their agent claimed before is still under this one.
+    let them = two.h.room.members.iter_mut().find(|m| m.id == "m3");
+    them.unwrap().name = "Alex".into();
+    two.relay.0 = two.h.room.members.clone();
+    let earlier = vec!["Sam".to_string()];
+    two.h.room.member_names.insert("m3".into(), earlier);
+    let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
     assert!(why.contains("goes by the same name"), "{why}");
     assert_eq!(asked(&two), 0);
+    two.h.room.member_names.clear();
+    let (old, theirs) = ("Samuel".to_string(), "Alex".to_string());
+    (two.h.room.member_names).insert("m1".into(), vec![old.clone(), theirs]);
+    *two.sous.does_task.borrow_mut() = Some(Box::new(|_| Ok(Done::default())));
+    calls(&mut two, &sams(), "file_task", new).unwrap();
+    assert_eq!(two.sous.task_jobs.borrow()[0].before, [old]);
 }
 
 /// The tracker is slow, and Sam's agent is taken out, or Sam gives up, before it is done.
@@ -290,7 +305,12 @@ fn an_agent_finds_tasks_in_what_its_person_can_see() {
     let mut tasks = vec![task(0, "closed")];
     tasks.extend((1..=11).map(|n| task(n, "open")));
     tasks.push(json!({"id": "tt-99", "title": "Sweep", "status": "open", "description": ""}));
-    two.g.lock().unwrap().j.beads = Some(json!(tasks));
+    let none = calls(&mut two, &sams(), "find_task", json!({"words": "plants"}));
+    assert!(none.unwrap_err().contains("haven't come"), "not none found");
+    // As the host's app sends them.
+    *two.sous.beads.borrow_mut() = json!(tasks);
+    let sent = two.h.tick(&two.sous, true);
+    two.deliver(sent);
     let mut find = |words: &str| calls(&mut two, &sams(), "find_task", json!({ "words": words }));
     let found = find("plants WATER").unwrap();
     assert_eq!(found["tasks"].as_array().unwrap().len(), 10);

@@ -49,7 +49,10 @@ fn job(what: TaskAsk) -> Job {
         what,
         agent: "Pip".into(),
         person: "Andi".into(),
+        before: Vec::new(),
+        member: "m1".into(),
         held: false,
+        by_agent: false,
     }
 }
 
@@ -197,6 +200,53 @@ fn a_claim_is_one_free_task_at_a_time_and_only_its_own_is_let_go() {
     assert_eq!(r.task("tt-2").status, "closed", "not opened again");
 }
 
+/// What it claimed stays its own when its person takes another name, and stays blocked.
+#[test]
+fn a_claim_outlives_its_persons_name() {
+    let Some(r) = real(&[
+        &["create", "Mine", "--id", "tt-1"],
+        &["create", "Other", "--id", "tt-2"],
+    ]) else {
+        return;
+    };
+    r.pip(a_claim("tt-1")).unwrap();
+    let renamed = |what| Job {
+        person: "Andrea".into(),
+        before: vec!["Andi".into()],
+        ..job(what)
+    };
+    assert!(r.does(&renamed(a_claim("tt-1"))).unwrap().already);
+    let said = r.does(&renamed(a_claim("tt-2"))).unwrap_err();
+    assert!(said.starts_with("You have tt-1 already"), "{said}");
+    let (b, p) = (&r.rig.bridge, &r.project);
+    let blocked = Write::Status {
+        status: "blocked".into(),
+    };
+    beads::write(b, p, "tt-1", &blocked, "moss").unwrap();
+    assert!(!r.does(&renamed(a_release("tt-1"))).unwrap().already);
+    let t = r.task("tt-1");
+    assert_eq!((t.status.as_str(), taken_by(&t)), ("blocked", None));
+}
+
+/// Its person's requests reach the Concierge unasked, and no other agent.
+#[test]
+fn a_comment_reaches_no_agent_the_host_approves_requests_to() {
+    let Some(r) = real(&[
+        &["create", "Free", "--id", "tt-1"],
+        &["create", "Taken", "--id", "tt-2", "-a", "moss"],
+    ]) else {
+        return;
+    };
+    let by_agent = |task| Job {
+        by_agent: true,
+        ..job(a_comment(task, "hi"))
+    };
+    assert_eq!(r.does(&by_agent("tt-2")).unwrap_err(), COMMENT_HELD);
+    assert!(r.comments("tt-2").is_empty());
+    r.does(&by_agent("tt-1")).unwrap();
+    r.pip(a_comment("tt-2", "hi")).unwrap();
+}
+
 #[test]
 fn nothing_changes_once_it_may_no_longer() {
     let Some(r) = real(&[
@@ -216,6 +266,13 @@ fn nothing_changes_once_it_may_no_longer() {
         let b = &r.rig.bridge;
         let said = run(b, &r.project, &job(what.clone()), &|| false);
         assert!(said.is_err(), "{what:?}");
+    }
+    // Stopped while the tracker was brought in: not sent on either.
+    for what in [a_claim("tt-2"), a_release("tt-1")] {
+        let asked = std::cell::Cell::new(0);
+        let once = || asked.replace(asked.get() + 1) == 0;
+        let said = run(&r.rig.bridge, &r.project, &job(what.clone()), &once);
+        assert_eq!(said.unwrap_err(), STOPPED, "{what:?}");
     }
     assert_eq!((r.all(), r.comments("tt-1")), before);
 }

@@ -5,7 +5,7 @@
 
 use super::{Answer, Frame, HostRoom, OwnerAsk, RoomKey, RoomRole, Sous};
 use super::{NOT_A_TASK, NOT_LOGGED, NO_OFFERED_AGENT, NO_TASKS_YET};
-use crate::agent_tasks::{label, Done, Job, TaskAsk, STOPPED, UNSURE};
+use crate::agent_tasks::{label, Done, Job, TaskAsk, COMMENT_HELD, STOPPED, UNSURE};
 use crate::audit::{Actor, Fact};
 use crate::chat::Author;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +25,6 @@ impl TaskPermit {
     }
 }
 
-/// Why a comment isn't taken while the host approves that person's requests.
-pub const COMMENT_HELD: &str = "The owner approves requests to the project's agents, and those read a task's comments, so your agent can't comment yet. Say it in the project's chat instead.";
 const BUSY: &str =
     "The owner's Yoke is still doing another agent's request about a task. Ask again in a moment.";
 const SAME_NAME: &str = "Another agent here goes by the same name and the same person's name, so the Board couldn't tell them apart. Add yours under another name.";
@@ -62,13 +60,23 @@ impl HostRoom {
             return Err(NO_OFFERED_AGENT.into());
         };
         let person = self.name_of(member);
-        let named = label(&agent, &person).to_lowercase();
-        let twin = self.room.owner_agents.iter().any(|a| {
-            a.member != member && label(&a.name, &self.name_of(&a.member)).to_lowercase() == named
-        });
-        if twin {
+        // What the tracker may have others' agents down as, now or from before they took the name
+        // they have: only that tells whose a claim there is.
+        let others: Vec<String> = (self.room.owner_agents.iter())
+            .filter(|a| a.member != member)
+            .flat_map(|a| {
+                let names = self.names_before(&a.member).iter().cloned();
+                names
+                    .chain([self.name_of(&a.member)])
+                    .map(|n| label(&a.name, &n).to_lowercase())
+            })
+            .collect();
+        let another = |name: &str| others.contains(&label(&agent, name).to_lowercase());
+        if another(&person) {
             return Err(SAME_NAME.into());
         }
+        let mut before = self.names_before(member).to_vec();
+        before.retain(|n| !another(n));
         what.check()?;
         if let Some(task) = what.task() {
             let filed = || self.filed.iter().any(|(m, t)| m == member && t == task);
@@ -113,7 +121,10 @@ impl HostRoom {
             what: what.clone(),
             agent,
             person,
+            before,
+            member: member.into(),
             held,
+            by_agent: !self.room.auto_approve,
         };
         // Logged on whichever thread did it, so it is even if Yoke quits before the room answers.
         let finish = move |said: Result<Done, String>| {
@@ -124,6 +135,13 @@ impl HostRoom {
         };
         sous.agent_task_then(job, permit, Box::new(finish));
         Ok(())
+    }
+
+    fn names_before(&self, member: &str) -> &[String] {
+        self.room
+            .member_names
+            .get(member)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The answers to those that are done by now.

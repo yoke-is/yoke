@@ -16,6 +16,7 @@ const MOST_FOUND: usize = 10;
 
 const TWO_PROJECTS: &str = "You are in more than one shared project, so Yoke can't tell which one you mean, and nothing was done. Your person can take you out of the others.";
 const NOT_KEPT: &str = "You aren't kept for the person signed in here, so nothing was done.";
+const NO_LIST: &str = "The project's tasks haven't come to this Mac yet, so nothing tells whether it is there. Try again in a minute.";
 const NOT_HERE: &str = "You are no longer in that project, so nothing was done.";
 
 /// One call of an agent's, as the node gives it.
@@ -85,7 +86,7 @@ impl GuestRoom {
     }
 
     /// The tasks with each of `words` in them, from this Mac's copy: what this person can read.
-    fn tasks_with(&self, words: &str) -> Value {
+    fn tasks_with(&self, words: &str) -> Result<Value, String> {
         let words = words.to_lowercase();
         let words: Vec<&str> = words.split_whitespace().collect();
         let has = |t: &&Value| {
@@ -94,14 +95,15 @@ impl GuestRoom {
             let all = all.join("\n").to_lowercase();
             words.iter().all(|w| all.contains(w))
         };
-        let listed = self.j.beads.as_ref().and_then(Value::as_array);
-        let mut found: Vec<&Value> = listed.into_iter().flatten().filter(has).collect();
+        let listed = self.j.beads.as_ref().and_then(|b| b["beads"].as_array());
+        let listed = listed.ok_or(NO_LIST)?;
+        let mut found: Vec<&Value> = listed.iter().filter(has).collect();
         found.sort_by_key(|t| t["status"] == "closed");
         let more = found.len().saturating_sub(MOST_FOUND);
         let tasks: Vec<Value> = (found.into_iter().take(MOST_FOUND))
             .map(|t| json!({"id": t["id"], "title": t["title"], "status": t["status"], "who": t["assignee"]}))
             .collect();
-        json!({"tasks": tasks, "more": more})
+        Ok(json!({"tasks": tasks, "more": more}))
     }
 }
 
@@ -180,7 +182,7 @@ pub(super) fn answer(
         let words = call.params.get("words").and_then(Value::as_str);
         let words = words.map(str::trim).filter(|w| !w.is_empty());
         let words = words.ok_or("Say what to look for, in \"words\".")?;
-        return Ok(lock_room(room).tasks_with(words));
+        return lock_room(room).tasks_with(words);
     }
     let level = node.level(&call.project, &call.name).map_err(|e| {
         eprintln!("yoke: the level of an agent that asked about a task: {e}");
