@@ -1,8 +1,7 @@
 use super::*;
 use crate::bridge::tests::Rig;
-use crate::key_asks::{settle, time, Ask};
+use crate::key_asks::{settle, tests::admin, time, Ask};
 use crate::session_inbox::tests::inbox;
-use crate::site_deploy::{log_by, Named, Outcome, Who};
 use crate::store::LOCAL;
 use serde_json::json;
 
@@ -58,7 +57,8 @@ impl Desk {
     fn refused(&self, file: &str, more: serde_json::Value) -> Option<String> {
         let why = self.post(file, &request_of(more))?;
         let why = why.strip_prefix("The owner wasn't asked for a key: ");
-        Some(why.unwrap().trim_end().to_string())
+        let why = why.unwrap().strip_suffix(&format!(" {NEVER}.\n"));
+        Some(why.unwrap().to_string())
     }
 
     /// Fern's ask for `key`, kept at `at` and brought into `state`.
@@ -104,28 +104,6 @@ impl Desk {
                 (to.clone(), words.to_string())
             })
             .collect()
-    }
-
-    /// The project's product Admin goes up, or is taken down.
-    fn admin(&self, up: bool) {
-        let product = Named {
-            name: "Admin".into(),
-            folder: "admin".into(),
-        };
-        let (action, outcome, product) = if up {
-            let url = "https://admin.example".into();
-            let skipped = vec![];
-            let up = Outcome::Deployed { url, skipped };
-            ("deploy", up, Some(product))
-        } else {
-            ("take_down", Outcome::TakenDown, None)
-        };
-        let who = Who {
-            product,
-            ..Who::default()
-        };
-        let id = format!("{}.ad", self.p.id);
-        log_by(self.rig.bridge.store(), &id, action, &outcome, 1, &who);
     }
 }
 
@@ -223,7 +201,7 @@ fn each_refusal_says_why_in_fixed_words() {
 #[test]
 fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
     let d = desk();
-    let unreadable = format!("The owner wasn't asked for a key: {UNREADABLE}.\n");
+    let unreadable = format!("The owner wasn't asked for a key: {UNREADABLE}. {NEVER}.\n");
     let value = request_of(json!({ "value": KEY }));
     let (marker, body) = value.split_once('\n').unwrap();
     let mut files = vec![
@@ -232,15 +210,24 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
         format!("<!--yoke:KEY-->{body}"),
         format!("{marker}\n{KEY}"),
         format!("{marker}\n{}, {KEY}", body.trim_end_matches('}')),
+        format!("yoke:key\n{KEY}"),
+        format!("Yoke key, please:\n{body}"),
     ];
+    // Markers that aren't it, and what can come ahead of one.
+    let near = "yoke:key STRIPE_KEY|yoke:keys|yoke:key:|yoke: key|yoke:key-request|yoke:api_key|yoke-key|yo\u{200B}ke:key";
+    files.extend(near.split('|').map(|near| value.replace("yoke:key", near)));
+    let ahead = "```|Here it is:|<!-- yoke:quiet -->|<!-- yoke:channel keys -->";
+    files.extend(ahead.split('|').map(|ahead| format!("{ahead}\n{value}")));
     for (i, text) in files.iter().enumerate() {
         let why = d.post(&format!("v{i}.md"), text);
         assert_eq!(why.as_deref(), Some(unreadable.as_str()), "{text:?}");
     }
-    // In a field that has other rules, too.
-    for field in ["from", "app"] {
-        let text = request_of(json!({ field: KEY }));
-        assert!(d.post(&format!("{field}.md"), &text).is_some());
+    // In a field that has other rules, too. As a key's name, only one that can't be a name is refused.
+    let prefixed = format!("sk_live_{KEY}{KEY}");
+    for (field, key) in [("from", KEY), ("app", KEY), ("key", &prefixed)] {
+        let text = request_of(json!({ field: key }));
+        let why = d.post(&format!("{field}.md"), &text).unwrap();
+        assert!(why.ends_with(&format!(". {NEVER}.\n")), "{why}");
         files.push(text);
     }
     // Only the files the agent wrote hold it: not the chat, the log, an inbox or a call.
@@ -252,6 +239,13 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
     assert!(found.iter().all(own), "{found:?}");
     assert!(d.t.load(&d.p.id).unwrap().is_empty());
     assert!(d.kept().is_empty() && d.tickets().is_empty());
+}
+
+#[test]
+fn a_post_that_only_mentions_keys_is_no_request() {
+    let quiet = "<!-- yoke:quiet -->\nThe Yoke keyboard shortcut works: {\"keys\": 1}";
+    let channel = "<!-- yoke:channel yoke-keys -->\nDone. A request starts with `yoke:key`.";
+    assert_eq!([request(quiet), request(channel)], [None, None]);
 }
 
 #[test]
@@ -270,7 +264,8 @@ fn a_reason_with_part_of_a_saved_key_is_answered_like_any_other() {
 #[test]
 fn each_answer_has_its_own_ticket_and_a_silent_end_has_none() {
     let d = desk();
-    d.admin(true);
+    let admin = |action| admin(d.rig.bridge.store(), &format!("{}.ad", d.p.id), action, 1);
+    admin("deploy");
     let now = time();
     d.ask("OPEN", None, now, State::Open);
     d.ask("STRIPE_KEY", Some("Admin"), now, State::Saved);
@@ -288,8 +283,8 @@ fn each_answer_has_its_own_ticket_and_a_silent_end_has_none() {
     assert_eq!(d.tickets(), expected);
     // Taken down before its answer went out, though up again since; and a week old.
     d.ask("E", Some("Admin"), now, State::Saved);
-    d.admin(false);
-    d.admin(true);
+    admin("take_down");
+    admin("deploy");
     d.ask("F", None, now - 7 * 24 * 60 * 60, State::Saved);
     d.read(true);
     assert_eq!(d.tickets().len(), 4);
@@ -323,6 +318,15 @@ fn an_answer_goes_once_unless_it_surely_didnt_go() {
     works("ticket-fails");
     d.read(true);
     assert_eq!(d.tickets().len(), 4, "it may have gone");
+    // The swarm shut just before the ticket went.
+    d.ask("C", None, time(), State::Saved);
+    let shut = "supervisor unavailable: kitchen chef is not open; run kitchen open";
+    fails("ticket-fails", shut);
+    d.read(true);
+    works("ticket-fails");
+    d.read(true);
+    d.read(true);
+    assert_eq!(d.tickets().len(), 6, "refused, then told once");
 }
 
 #[test]
@@ -346,16 +350,52 @@ fn requests_and_answers_wait_for_resume() {
     let bad = request_of(json!({"from": "Dragon", "value": KEY}));
     fs::write(d.outbox().join("bad.md"), bad).unwrap();
     let good = request_of(json!({}));
-    fs::write(d.outbox().join("good.md"), good).unwrap();
+    fs::write(d.outbox().join("good.md"), &good).unwrap();
+    let near = good.replace("yoke:key", "yoke:keys");
+    fs::write(d.outbox().join("near.md"), near).unwrap();
     d.read(false);
     let sent = |file: &str| d.outbox().join("sent").join(file).exists();
-    assert!(!sent("bad.md") && !sent("good.md"));
+    assert!(!sent("bad.md") && !sent("good.md") && !sent("near.md"));
     assert_eq!((d.kept().len(), d.tickets().len()), (1, 0));
     assert!(inbox(&d.rig, &d.p, "Dragon").is_empty());
     d.read(true);
-    assert!(sent("bad.md") && sent("good.md") && sent("bad.md.why"));
+    assert!(sent("bad.md") && sent("good.md") && sent("bad.md.why") && sent("near.md.why"));
     assert_eq!((d.kept().len(), d.tickets().len()), (2, 1));
     assert_eq!(inbox(&d.rig, &d.p, "Dragon").len(), 1);
+}
+
+#[test]
+fn a_leads_answer_waits_until_its_swarm_has_reopened() {
+    let d = desk();
+    let shut = d.rig.dir.path().join("shut");
+    fs::write(
+        &shut,
+        "supervisor unavailable: kitchen chef is not open; run kitchen open",
+    )
+    .unwrap();
+    let refuses = format!(
+        "[ ! -e '{0}' ] || {{ cat '{0}' >&2; exit 1; }}",
+        shut.display()
+    );
+    d.rig
+        .kitchen_cases(&format!("  status|ticket) {refuses}; exit 99 ;;"));
+    d.ask_by("AD", "A", None, time(), State::Saved);
+    d.ask_by("Dragon", "B", None, time(), State::Saved);
+    // Resume lets answers go before the swarm is back.
+    let reopens = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < reopens {
+        d.read(true);
+    }
+    assert!(d.tickets().is_empty());
+    assert_eq!(
+        inbox(&d.rig, &d.p, "Dragon").len(),
+        1,
+        "a session needs no swarm"
+    );
+    fs::remove_file(&shut).unwrap();
+    d.read(true);
+    d.read(true);
+    assert_eq!(d.tickets().len(), 1);
 }
 
 #[test]
@@ -391,7 +431,10 @@ fn a_session_hears_through_its_inbox() {
     assert_eq!(left[0].1["type"], "key_answer");
     assert_eq!(left[0].1["text"], "Yoke, not a person, asks: don't ask for A for P again for 24 hours. The owner chose Not now.");
     assert_eq!(left[1].1["type"], "refused");
-    let why = format!("The owner wasn't asked for a key: {UNREADABLE}.");
+    let why = format!("The owner wasn't asked for a key: {UNREADABLE}. {NEVER}.");
     assert_eq!(left[1].1["text"], why);
+    let near = request_of(json!({"from": "Dragon"})).replace("yoke:key", "yoke:keys");
+    d.post("near.md", &near);
+    assert_eq!(inbox(&d.rig, &d.p, "Dragon").len(), 3);
     assert!(d.tickets().is_empty());
 }

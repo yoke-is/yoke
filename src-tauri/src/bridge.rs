@@ -300,6 +300,12 @@ pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
 }
 
+/// Kitchen found no supervisor to hand a call to, so it did nothing.
+pub(crate) fn not_open(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(said) | BridgeError::Unconfirmed(said)
+        if said.contains("supervisor unavailable: kitchen ") && said.contains(" is not open"))
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {

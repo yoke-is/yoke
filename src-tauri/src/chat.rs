@@ -2776,20 +2776,6 @@ impl Threads {
                     }
                     continue;
                 }
-                if let Some(request) = key_ask::request(&post.text) {
-                    // Checking its sender can read the roster, and a refusal is written down.
-                    if !deliver() {
-                        continue;
-                    }
-                    match key_ask::take(bridge, project, (&post.file, request), deliver) {
-                        Ok(true) => files.push(post.file),
-                        Ok(false) => {}
-                        Err(error) => {
-                            failed.get_or_insert(error);
-                        }
-                    }
-                    continue;
-                }
                 if post.text.starts_with(secret_link::MARKER) {
                     // It puts an item on the relay, so it waits for Resume.
                     if !deliver() {
@@ -2878,6 +2864,20 @@ impl Threads {
                         files.push(post.file);
                         continue;
                     }
+                }
+                if let Some((request, marked)) = key_ask::request(&post.text) {
+                    // Checking its sender can read the roster, and a refusal is written down.
+                    if !deliver() {
+                        continue;
+                    }
+                    match key_ask::take(bridge, project, (&post.file, request, marked), deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => {}
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
                 }
                 let (mut goes, text) = channel_post::split(&post.text);
                 // Where a request goes is used as it says it, never written into the text and read

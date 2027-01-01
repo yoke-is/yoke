@@ -489,7 +489,7 @@ fn tidy(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::site_deploy::{log_by, Named, Outcome, Who};
 
@@ -542,8 +542,8 @@ mod tests {
         current.into_iter().map(|a| a.key).collect()
     }
 
-    /// Log that `shop`'s product Admin went up or was taken down.
-    fn admin(store: &Store, action: &str, at: u64) {
+    /// Log that product Admin, whose preview is `id`, went up or was taken down.
+    pub(crate) fn admin(store: &Store, id: &str, action: &str, at: u64) {
         let (outcome, product) = match action {
             "deploy" => (
                 Outcome::Deployed {
@@ -561,7 +561,7 @@ mod tests {
             product,
             ..Who::default()
         };
-        log_by(store, "shop.ad", action, &outcome, at as i64, &who);
+        log_by(store, id, action, &outcome, at as i64, &who);
     }
 
     #[test]
@@ -602,7 +602,7 @@ mod tests {
         assert!(settle(&s, &first.id, State::Open, State::Saved, NOW).unwrap());
         assert!(matches!(again(), Err(Refused::AlreadyAsked)));
         // The same name for another app is another key.
-        admin(&s, "deploy", NOW);
+        admin(&s, "shop.ad", "deploy", NOW);
         let other = add(&s, new("shop", "A", Some("Admin")), NOW).unwrap();
         assert_eq!(other.preview, "shop.ad");
         assert!(settle(&s, &first.id, State::Saved, State::Sent, NOW).unwrap());
@@ -641,14 +641,14 @@ mod tests {
     #[test]
     fn a_product_taken_down_or_a_project_moved_away_ends_its_asks() {
         let (d, s) = setup();
-        admin(&s, "deploy", NOW);
+        admin(&s, "shop.ad", "deploy", NOW);
         add(&s, new("shop", "A", Some("Admin")), NOW + 1).unwrap();
         ask(&s, "B", NOW + 1).unwrap();
         // The clock was set back since.
-        admin(&s, "take_down", NOW - DAY);
+        admin(&s, "shop.ad", "take_down", NOW - DAY);
         assert_eq!(keys(&s, NOW + 2), ["B"]);
         // Putting it back up doesn't bring the ask back.
-        admin(&s, "deploy", NOW + 3);
+        admin(&s, "shop.ad", "deploy", NOW + 3);
         assert_eq!(keys(&s, NOW + 3), ["B"]);
         add(&s, new("shop", "A", Some("Admin")), NOW + 4).unwrap();
         assert_eq!(keys(&s, NOW + 4), ["B", "A"]);
@@ -719,7 +719,7 @@ mod tests {
         let admin_key = || new("shop", "A", Some("Admin"));
         assert!(matches!(add(admin_key()), Err(Refused::NoSuchApp)));
         assert!(!d.path().join(FILE).exists());
-        admin(&s, "deploy", NOW);
+        admin(&s, "shop.ad", "deploy", NOW);
         for key in [
             "NEXT_PUBLIC_GOOGLE_MAPS_JAVASCRIPT_API_KEY",
             "GOOGLE_ASIA_NORTHEAST1_API_KEY",

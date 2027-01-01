@@ -3,8 +3,9 @@
 //! of the request, and none depends on a saved key. What is kept and limited is in `key_asks.rs`.
 
 use super::*;
-use crate::bridge::CHIEF_OF_STAFF;
+use crate::bridge::{not_open, CHIEF_OF_STAFF};
 use crate::key_asks::{self, New, Refused, State};
+use crate::redact::is_invisible;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -20,16 +21,29 @@ struct Request {
     why: String,
 }
 
-const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else. Never write a key itself in a file or a chat: if this file holds one, delete it from the outbox's sent folder";
+const UNREADABLE: &str = "Yoke can't read this request. Its first line is <!-- yoke:key --> and nothing else. The JSON after it takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else";
+/// Ends every refusal: a key can be in any field, and not every one can be told from a name.
+const NEVER: &str = "Never write a key itself in a file or a chat: if this file holds one, delete it from the outbox's sent folder";
 const NOT_A_MEMBER: &str =
     "\"from\" must be the name of an agent of this project, or of a session connected to it";
 
-/// What follows the marker of an outbox file that asks for a key. One with the marker slightly off
-/// is one too: posted to the chat instead, it would show whatever the agent put in it.
-pub(super) fn request(text: &str) -> Option<&str> {
+/// What follows the marker of an outbox file that asks for a key, and whether that is the marker. What
+/// is meant as it but isn't is a request too, to refuse: posted to the chat instead, it would show
+/// whatever the agent put in it.
+pub(super) fn request(text: &str) -> Option<(&str, bool)> {
     static MARKER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[\s\p{Cf}\p{Cc}]*<!--\s*yoke:key\s*-->").unwrap());
-    Some(&text[MARKER.find(text)?.end()..])
+    // In a tag or comment, at the start of a line, or anywhere ahead of a request's own field.
+    static NEAR: LazyLock<Regex> = LazyLock::new(|| {
+        let near = r#"<[\W_]*yoke[\W_]*[\w-]*key|(?m:^)[\W_]*yoke:[\w-]*key|yoke[\W_]+[\w-]*key.*"key"\s*:"#;
+        Regex::new(&format!("(?is){near}")).unwrap()
+    });
+    if let Some(marker) = MARKER.find(text) {
+        return Some((&text[marker.end()..], true));
+    }
+    let seen = |c: &char| c.is_whitespace() || !is_invisible(*c);
+    let near = NEAR.is_match(&text.chars().filter(seen).collect::<String>());
+    near.then(|| (text.find('{').map_or("", |at| &text[at..]), false))
 }
 
 /// Keeps the request `body` of outbox file `file`, or leaves its sender the reason it was refused.
@@ -38,15 +52,17 @@ pub(super) fn request(text: &str) -> Option<&str> {
 pub(super) fn take(
     bridge: &KitchenBridge,
     project: &Project,
-    (file, body): (&str, &str),
+    (file, body, marked): (&str, &str, bool),
     deliver: &dyn Fn() -> bool,
 ) -> Result<bool> {
     // Read by itself, so a session hears why even when the rest can't be read.
-    let claimed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let mut read = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
+    let claimed = read.next().and_then(|v| v.ok());
     let from = claimed.as_ref().and_then(|v| v["from"].as_str());
     let from = from.unwrap_or_default().trim().to_string();
     let why = match serde_json::from_str::<Request>(body) {
         Err(_) => UNREADABLE.to_string(),
+        Ok(_) if !marked => UNREADABLE.to_string(),
         Ok(_) if !is_member(agent::member(bridge, project, &from)?) => NOT_A_MEMBER.to_string(),
         Ok(r) => {
             let now = key_asks::time();
@@ -70,7 +86,7 @@ pub(super) fn take(
     if !deliver() {
         return Ok(false);
     }
-    let why = format!("The owner wasn't asked for a key: {why}.");
+    let why = format!("The owner wasn't asked for a key: {why}. {NEVER}.");
     agent::tell_session(bridge, project, &from, (file, None), &why, &|| true);
     Ok(true)
 }
@@ -114,7 +130,8 @@ fn words(state: State, key: &str, app: &str) -> Option<String> {
 }
 
 /// Tells `project`'s agents the answers they haven't heard, each at most once: it is recorded as
-/// told first, and only one that surely didn't go is tried again, at the next read.
+/// told first, and only one that surely didn't go is tried again, at the next read. One for an agent
+/// waits while its swarm isn't open, as after a Resume until the swarm is back.
 pub(super) fn tell(
     bridge: &KitchenBridge,
     project: &Project,
@@ -127,7 +144,16 @@ pub(super) fn tell(
         let Some(text) = words(ask.state, &ask.key, &app) else {
             continue;
         };
-        let member = agent::member(bridge, project, &ask.from)?;
+        let lead = ask.from == agent::chief(project);
+        // The lead is known without asking the swarm, which may not be open yet.
+        let open = lead.then(|| bridge.status(project)).transpose();
+        let member = match open.and_then(|_| agent::member(bridge, project, &ask.from)) {
+            Ok(member) => member,
+            Err(error) => {
+                failed.get_or_insert(error);
+                continue;
+            }
+        };
         if !deliver() {
             break;
         }
@@ -140,7 +166,7 @@ pub(super) fn tell(
                 let text = format!("Yoke, not a person, asks: {text}");
                 crate::session_inbox::leave_key_answer(bridge, project, &ask.from, &id, &text)
             }
-            agent::Member::Agent if ask.from == agent::chief(project) => bridge
+            agent::Member::Agent if lead => bridge
                 .send_yoke_ask(project, CHIEF_OF_STAFF, &text)
                 .map(drop),
             agent::Member::Agent => bridge.send_yoke_ask(project, &ask.from, &text).map(drop),
@@ -148,7 +174,7 @@ pub(super) fn tell(
             _ => Ok(()),
         };
         if let Err(error) = sent {
-            if matches!(error, BridgeError::NotDelivered(_)) {
+            if matches!(error, BridgeError::NotDelivered(_)) || not_open(&error) {
                 key_asks::mark_told(store, &ask, false, key_asks::time()).map_err(unkept)?;
             }
             failed.get_or_insert(BridgeError::Failed(
