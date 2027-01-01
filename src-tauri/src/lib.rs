@@ -11723,7 +11723,8 @@ pub fn run() {
                 return;
             }
             let go = || !host_work_paused(&s, &g);
-            let Some((hosts, outcomes)) = b.publish_for_agents(&p, &copies, go) else {
+            let hosted = |id: &str| g.hosts(id);
+            let Some((hosts, outcomes)) = b.publish_for_agents(&p, &copies, hosted, go) else {
                 return;
             };
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());

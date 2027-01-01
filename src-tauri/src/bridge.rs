@@ -2687,40 +2687,52 @@ impl KitchenBridge {
             && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
-    /// The presence file for the Macs of `projects`' agents, with everyone
-    /// [`Self::owner_merges`] says yes to now, which agents check again right before they merge.
+    /// The presence file for each Mac with agents: everyone [`Self::owner_merges`] says yes to now,
+    /// which agents check again right before they merge, and that Mac's resting folders. A project
+    /// `hosted` says no to never rests: its log here doesn't show what its host does there. `None`
+    /// when Here/Away or the projects can't be read.
     fn presence_for_agents(
         &self,
-        snap: &crate::presence::Snapshot,
-        projects: &[Project],
-    ) -> String {
-        crate::presence::for_agents(snap, &self.owner_merge_keys(projects))
+        presence: &crate::presence::Presence,
+        hosted: impl Fn(&str) -> bool,
+    ) -> Option<BTreeMap<String, String>> {
+        let now = crate::chat::now_ms();
+        let snap = presence.state(now, false).ok()?;
+        let projects = self.store.load_projects().ok()?.unwrap_or_default();
+        let merges = self.owner_merge_keys(&projects);
+        let ours = projects.iter().filter(|p| hosted(&p.id));
+        let resting = crate::activity::resting(self.store.dir(), ours, now);
+        let file = |host: &str| {
+            let folders = resting.get(host).into_iter().flatten().copied();
+            crate::presence::for_agents(&snap, &merges, folders)
+        };
+        let hosts = projects.iter().map(|p| p.kitchen.host.as_str());
+        Some(hosts.map(|h| (h.to_string(), file(h))).collect())
     }
 
     /// Bring the presence file on each project's Mac up to date through `copies`, until `go` says
-    /// no. The Macs, and how each write went; `None` when Here/Away or the projects can't be read.
+    /// no. The Macs, and how each write went; `None` when `presence_for_agents` has none.
     #[allow(clippy::type_complexity)]
     pub(crate) fn publish_for_agents(
         &self,
         presence: &crate::presence::Presence,
         copies: &crate::presence::AgentCopies,
+        hosted: impl Fn(&str) -> bool,
         go: impl Fn() -> bool,
     ) -> Option<(Vec<String>, Vec<(String, Result<()>)>)> {
-        let read = || {
-            let snap = presence.state(crate::chat::now_ms(), false).ok()?;
-            let projects = self.store.load_projects().ok()?.unwrap_or_default();
-            Some((self.presence_for_agents(&snap, &projects), projects))
-        };
-        let (json, projects) = read()?;
-        let hosts: Vec<String> = projects.into_iter().map(|p| p.kitchen.host).collect();
+        let read = || self.presence_for_agents(presence, &hosted);
+        let files = read()?;
+        let hosts: Vec<String> = files.keys().cloned().collect();
         let outcomes = copies.publish(
-            &json,
+            |h| files[h].clone(),
             hosts.iter().map(String::as_str),
             Instant::now,
             &go,
             |h, j| {
                 self.publish_dated_presence(h, j, || {
-                    go().then(read).flatten().map(|(json, _)| json)
+                    go().then(read)
+                        .flatten()
+                        .and_then(|mut files| files.remove(h))
                 })
             },
         );
@@ -5988,7 +6000,7 @@ pub(crate) mod tests {
         let snap = Presence::new(d.join("support")).state(0, false).unwrap();
         let names = |who: &[&str]| {
             let keys: BTreeSet<_> = who.iter().map(|w| merge_key("P", w)).collect();
-            for_agents(&snap, &keys)
+            for_agents(&snap, &keys, [])
         };
         let both = names(&["kim", "lee"]);
         for host in [LOCAL, "box"] {

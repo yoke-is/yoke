@@ -5501,17 +5501,20 @@ mod tests {
         };
         // Who the file on the agents' Macs says may have a PR merged now; `go` is asked before the
         // write starts, and again once that Mac's clock is read.
+        let hosted = std::cell::Cell::new(true);
+        let rests = std::cell::RefCell::new(serde_json::Value::Null);
         let may_merge_when = |go: &dyn Fn() -> bool| {
             let presence = crate::presence::Presence::new(dir.clone());
             let copies = crate::presence::AgentCopies::default();
             let (_, wrote) = (rig.bridge)
-                .publish_for_agents(&presence, &copies, go)
+                .publish_for_agents(&presence, &copies, |_| hosted.get(), go)
                 .unwrap();
             assert!(wrote.len() == 1 && wrote[0].1.is_ok(), "{wrote:?}");
             let file = std::fs::read(rig.dir.path().join(".yoke/presence.json")).unwrap();
             let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
             let names = file["owner_merges"].clone();
             assert_eq!(file["owner_merges_at"].is_u64(), !names.is_null(), "{file}");
+            rests.replace(file["resting"].clone());
             names
         };
         let may_merge = || may_merge_when(&|| true);
@@ -5536,6 +5539,20 @@ mod tests {
         // Told they may, then no longer an Owner while the file that names them is on its way.
         save(Some(Autonomy::Yolo), None);
         assert_eq!(may_merge(), owner);
+        assert!(rests.borrow().is_null());
+        // A week without a word from the host: the file says that beside who may merge.
+        std::fs::write(crate::audit::path(&dir, &p.id).unwrap(), "").unwrap();
+        let long_ago = now_ms() - 8 * 24 * 60 * 60 * 1000;
+        let actor = crate::audit::Actor::person(&Author::default());
+        let old = crate::audit::Fact::new(long_ago, "approval", "approval".into(), actor);
+        crate::audit::record(&dir, &p.id, &[old]).unwrap();
+        assert_eq!(may_merge(), owner);
+        assert_eq!(*rests.borrow(), serde_json::json!([p.folder]));
+        // One joined from here never rests, since this log doesn't show what its host does.
+        hosted.set(false);
+        may_merge();
+        assert!(rests.borrow().is_null());
+        hosted.set(true);
         let (room, asked) = (std::cell::RefCell::new(room), std::cell::Cell::new(0));
         let late = may_merge_when(&|| {
             asked.set(asked.get() + 1);

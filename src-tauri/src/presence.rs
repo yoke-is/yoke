@@ -1337,10 +1337,19 @@ fn feedback<'a>(
 /// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
 /// `merges` are the [`merge_key`]s of the invited Owners whose PRs follow the host's merge
 /// threshold now, left out when there are none; [`merge_script`] says yes only once [`dated`].
-pub fn for_agents(s: &Snapshot, merges: &BTreeSet<String>) -> String {
+/// `resting` is the folders on that Mac that get no background work, for `resting_here`.
+pub fn for_agents<'a>(
+    s: &Snapshot,
+    merges: &BTreeSet<String>,
+    resting: impl IntoIterator<Item = &'a str>,
+) -> String {
     let mut json = serde_json::json!({"mode": s.mode, "automatic": s.automatic});
     if !merges.is_empty() {
         json["owner_merges"] = serde_json::json!(merges);
+    }
+    let resting: Vec<&str> = resting.into_iter().collect();
+    if !resting.is_empty() {
+        json["resting"] = resting.into();
     }
     json.to_string()
 }
@@ -1401,7 +1410,24 @@ pub const AGENT_STALE_SECS: u64 = 120;
 /// clocks never have to agree; and it needs only `sh`, `stat` (GNU's or BSD's) and `grep`.
 pub fn agent_read() -> String {
     format!(
-        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ] && grep -q '"mode":"away"' "$f" && echo away || echo here"#
+        r#"{} && grep -q '"mode":"away"' "$f" && echo away || echo here"#,
+        fresh_file()
+    )
+}
+
+/// Shell that names the presence file `$f` and succeeds only when it is fresh.
+fn fresh_file() -> String {
+    format!(
+        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ]"#
+    )
+}
+
+/// Shell that succeeds only when a fresh presence file says the current folder gets no background
+/// work. `-ef` compares the folders themselves, so either may be spelled through a link.
+pub fn resting_here() -> String {
+    format!(
+        r#"{} && [ -n "$(jq -r '.resting[]?' "$f" 2>/dev/null | while IFS= read -r r; do [ ! "$r" -ef . ] || echo y; done)" ]"#,
+        fresh_file()
     )
 }
 
@@ -1421,14 +1447,14 @@ pub struct AgentCopies {
 }
 
 impl AgentCopies {
-    /// Writes `json` to each host whose file doesn't already hold it, or last got it
+    /// Writes what `json` gives for each host whose file doesn't already hold it, or last got it
     /// `AGENT_REFRESH` ago, and answers how each write went. `write` returns what it left there,
-    /// which can be newer than `json`. A host that failed is left alone for
+    /// which can be newer than that. A host that failed is left alone for
     /// `AGENT_RETRY` from when its write gave up, then tried after the others, so it never holds
     /// them up. Nothing more is tried once `go` says no (global Stop).
     pub fn publish<'a>(
         &self,
-        json: &str,
+        json: impl Fn(&str) -> String,
         hosts: impl IntoIterator<Item = &'a str>,
         clock: impl Fn() -> std::time::Instant,
         go: impl Fn() -> bool,
@@ -1440,26 +1466,27 @@ impl AgentCopies {
         written.retain(|h, _| hosts.contains(h.as_str()));
         failed.retain(|h, _| hosts.contains(h.as_str()));
         let now = clock();
-        let mut due: Vec<&str> = hosts
+        let mut due: Vec<(&str, String)> = hosts
             .into_iter()
-            .filter(|h| {
+            .map(|h| (h, json(h)))
+            .filter(|(h, json)| {
                 !written
                     .get(*h)
                     .is_some_and(|(w, at)| w == json && now.duration_since(*at) < AGENT_REFRESH)
             })
-            .filter(|h| {
+            .filter(|(h, _)| {
                 !failed
                     .get(*h)
                     .is_some_and(|at| now.duration_since(*at) < AGENT_RETRY)
             })
             .collect();
-        due.sort_by_key(|h| failed.contains_key(*h));
+        due.sort_by_key(|(h, _)| failed.contains_key(*h));
         let mut outcomes = Vec::new();
-        for host in due {
+        for (host, json) in due {
             if !go() {
                 break;
             }
-            let outcome = write(host, json);
+            let outcome = write(host, &json);
             match &outcome {
                 Ok(left) => {
                     failed.remove(host);
@@ -1730,7 +1757,7 @@ mod tests {
         let mut snap = snapshot(&Saved::new(0), false);
         snap.mode = Mode::Away;
         assert_eq!(
-            agent_reads(Some(&for_agents(&snap, &BTreeSet::new())), 0),
+            agent_reads(Some(&for_agents(&snap, &BTreeSet::new(), [])), 0),
             "away"
         );
     }
@@ -1764,6 +1791,38 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     #[test]
+    fn each_mac_gets_its_own_resting_folders_and_only_its_file_is_rewritten() {
+        let snap = snapshot(&Saved::new(0), false);
+        let copies = AgentCopies::default();
+        let t0 = std::time::Instant::now();
+        let round = |mini: &[&'static str]| -> Vec<(String, String)> {
+            let writes = Mutex::new(Vec::new());
+            copies.publish(
+                |h| {
+                    let rest = if h == "mini" { mini } else { &[] };
+                    for_agents(&snap, &BTreeSet::new(), rest.iter().copied())
+                },
+                ["local", "mini"],
+                || t0,
+                || true,
+                |h, j| {
+                    writes.lock().unwrap().push((h.to_string(), j.to_string()));
+                    Ok(j.to_string())
+                },
+            );
+            writes.into_inner().unwrap()
+        };
+        let none = r#"{"automatic":false,"mode":"here"}"#.to_string();
+        let resting = r#"{"automatic":false,"mode":"here","resting":["/p"]}"#.to_string();
+        assert_eq!(
+            round(&["/p"]),
+            [("local".into(), none.clone()), ("mini".into(), resting)]
+        );
+        assert_eq!(round(&["/p"]), []);
+        assert_eq!(round(&[]), [("mini".to_string(), none)]);
+    }
+
+    #[test]
     fn a_merge_is_a_yes_only_from_a_fresh_file_that_names_that_owner_of_that_project() {
         let snap = snapshot(&Saved::new(0), false);
         let key = merge_key("P", "kim");
@@ -1771,7 +1830,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         // The answer's age; the file itself was only just written.
         let aged = |age: i64| {
             let at = crate::chat::now_ms() as i64 / 1000 - age;
-            dated(&for_agents(&snap, &owners), at as u64)
+            dated(&for_agents(&snap, &owners, ["/p"]), at as u64)
         };
         let file = aged(0);
         assert!(!file.contains("kim"), "{file}");
@@ -1786,8 +1845,8 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         for other in [merge_key("P", "sam"), merge_key("Q", "kim")] {
             assert_eq!(read(&other, Some(&file)), "no");
         }
-        let undated = for_agents(&snap, &owners);
-        let none = for_agents(&snap, &BTreeSet::new());
+        let undated = for_agents(&snap, &owners, ["/p"]);
+        let none = for_agents(&snap, &BTreeSet::new(), []);
         assert!(names_owners(&file) && names_owners(&undated) && !names_owners(&none));
         for file in [Some(undated.as_str()), Some(none.as_str()), Some(""), None] {
             assert_eq!(read(&key, file), "no", "{file:?}");
@@ -1803,7 +1862,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
         let mut snap = snapshot(&Saved::new(0), false);
         assert_eq!(
-            for_agents(&snap, &BTreeSet::new()),
+            for_agents(&snap, &BTreeSet::new(), []),
             r#"{"automatic":false,"mode":"here"}"#
         );
         let copies = AgentCopies::default();
@@ -1814,15 +1873,15 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         };
         let go = || true;
         let t0 = std::time::Instant::now();
-        let here = for_agents(&snap, &BTreeSet::new());
+        let here = for_agents(&snap, &BTreeSet::new(), []);
         assert_eq!(
             copies
-                .publish(&here, ["local", "imac"], || t0, go, write)
+                .publish(|_| here.clone(), ["local", "imac"], || t0, go, write)
                 .len(),
             2
         );
         assert!(copies
-            .publish(&here, ["imac", "local"], || t0, go, write)
+            .publish(|_| here.clone(), ["imac", "local"], || t0, go, write)
             .is_empty());
         assert_eq!(
             writes.lock().unwrap().len(),
@@ -1831,9 +1890,9 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         );
         snap.mode = Mode::Away;
         snap.automatic = true;
-        let away = for_agents(&snap, &BTreeSet::new());
+        let away = for_agents(&snap, &BTreeSet::new(), []);
         assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
-        copies.publish(&away, ["local", "imac"], || t0, go, write);
+        copies.publish(|_| away.clone(), ["local", "imac"], || t0, go, write);
         let w = writes.lock().unwrap().clone();
         assert_eq!(
             w[2..],
@@ -1843,19 +1902,19 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
             ]
         );
         // A Mac that leaves the projects and comes back is written again.
-        copies.publish(&away, ["local"], || t0, go, write);
-        copies.publish(&away, ["local", "imac"], || t0, go, write);
+        copies.publish(|_| away.clone(), ["local"], || t0, go, write);
+        copies.publish(|_| away.clone(), ["local", "imac"], || t0, go, write);
         assert_eq!(writes.lock().unwrap().last().unwrap().0, "imac");
         assert_eq!(writes.lock().unwrap().len(), 5);
         // An unchanged file is written again now and then, in case it was removed.
         let early = t0 + AGENT_REFRESH - std::time::Duration::from_millis(1);
         assert!(copies
-            .publish(&away, ["local", "imac"], || early, go, write)
+            .publish(|_| away.clone(), ["local", "imac"], || early, go, write)
             .is_empty());
         let later = t0 + AGENT_REFRESH;
         assert_eq!(
             copies
-                .publish(&away, ["local", "imac"], || later, go, write)
+                .publish(|_| away.clone(), ["local", "imac"], || later, go, write)
                 .len(),
             2
         );
@@ -1867,21 +1926,28 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         let t0 = std::time::Instant::now();
         // Changed while the write was on its way, and back again before the next tick.
         let newer = |_: &str, _: &str| Ok("both".to_string());
-        assert_eq!(copies.publish("kim", ["a"], || t0, || true, newer).len(), 1);
+        assert_eq!(
+            copies
+                .publish(|_| "kim".to_string(), ["a"], || t0, || true, newer)
+                .len(),
+            1
+        );
         let as_asked = |_: &str, j: &str| Ok(j.to_string());
         assert_eq!(
-            copies.publish("kim", ["a"], || t0, || true, as_asked).len(),
+            copies
+                .publish(|_| "kim".to_string(), ["a"], || t0, || true, as_asked)
+                .len(),
             1
         );
         assert!(copies
-            .publish("kim", ["a"], || t0, || true, as_asked)
+            .publish(|_| "kim".to_string(), ["a"], || t0, || true, as_asked)
             .is_empty());
     }
 
     #[test]
     fn what_agents_read_follows_the_settings_toggle() {
         let s = setup();
-        let read = |now| for_agents(&s.presence.state(now, false).unwrap(), &BTreeSet::new());
+        let read = |now| for_agents(&s.presence.state(now, false).unwrap(), &BTreeSet::new(), []);
         assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);
@@ -1909,15 +1975,15 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         let go = || true;
         let hosts = ["asleep", "local"];
         assert_eq!(
-            failures(copies.publish("a", hosts, now, go, write)),
+            failures(copies.publish(|_| "a".into(), hosts, now, go, write)),
             ["asleep"]
         );
         clock.set(t0 + AGENT_RETRY);
-        assert!(failures(copies.publish("b", hosts, now, go, write)).is_empty());
+        assert!(failures(copies.publish(|_| "b".into(), hosts, now, go, write)).is_empty());
         assert_eq!(*tries.lock().unwrap(), ["asleep", "local", "local"]);
         // Its wait counts from when it gave up, not from when the tick began.
         clock.set(t0 + std::time::Duration::from_secs(8) + AGENT_RETRY);
-        let outcomes = copies.publish("c", ["asleep", "local", "mini"], now, go, write);
+        let outcomes = copies.publish(|_| "c".into(), ["asleep", "local", "mini"], now, go, write);
         let order: Vec<_> = outcomes.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(order, ["local", "mini", "asleep"]);
     }
@@ -1932,12 +1998,12 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         };
         let go = || *tries.lock().unwrap() < 1;
         let t0 = std::time::Instant::now();
-        let outcomes = copies.publish("a", ["a", "b", "c"], || t0, go, write);
+        let outcomes = copies.publish(|_| "a".into(), ["a", "b", "c"], || t0, go, write);
         assert_eq!(outcomes.len(), 1);
         // The Macs Stop cut off are written on the next tick after Resume.
         assert_eq!(
             copies
-                .publish("a", ["a", "b", "c"], || t0, || true, write)
+                .publish(|_| "a".into(), ["a", "b", "c"], || t0, || true, write)
                 .len(),
             2
         );
