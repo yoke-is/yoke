@@ -1,4 +1,4 @@
-/* The first screens: the welcome and Set up this Mac (firstRun.ts). */
+/* The first screens: the welcome and setup (firstRun.ts). */
 .first-run { position: relative; display: block; padding: 0; overflow: hidden; background: var(--ground); }
 #app.has-bar > .first-run, #app.is-stopped > .first-run { flex: 1; min-height: 0; height: auto; }
 
@@ -37,21 +37,28 @@
 .first-run-join button[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .first-run-join .note { margin: 10px 0 0; font-size: 13px; }
 
-/* Set up this Mac: each part, what it is for, and its button. */
+/* Setup: a project first, then the parts agents need: what each is for, and its button. */
 .first-run-setup .first-run-scroll { grid-template-columns: minmax(0, 660px) minmax(0, 1fr); padding-top: clamp(32px, 12vh, 200px); }
 .first-run-setup .first-run-picture { --at-x: 77%; }
 .first-run-setup .first-run-card:first-child { padding: 36px 40px 32px; }
 .first-run-setup .first-run-reading { max-width: 432px; padding: 24px 26px; }
-.first-run-parts { list-style: none; margin: 18px 0 0; padding: 0; }
+.first-run .first-run-agents { margin: 30px 0 0; padding-top: 24px; border-top: 1px solid var(--rule); font-size: 20px; }
+.first-run .first-run-card > .first-run-agents + .note { margin-top: 6px; }
+.first-run-kinds { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 1.2em; font-size: 14px; }
+.first-run-tally { margin: 18px 0 0; }
+.first-run-parts { list-style: none; margin: 8px 0 0; padding: 0; }
 .first-run-parts li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 16px; padding: 13px 0; border-top: 1px solid var(--rule); }
-.first-run-parts h2 { display: inline; margin: 0 8px 0 0; font-size: 16px; }
+.first-run-parts h3 { display: inline; margin: 0 8px 0 0; font-size: 16px; }
 .first-run-parts p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
 .first-run-parts .note { font-size: 13px; }
 .first-run-parts li > .link { align-self: start; font-weight: 600; text-underline-offset: 3px; }
 .first-run-mark { width: 24px; height: 24px; display: grid; place-items: center; border: 2px solid var(--rule-strong); border-radius: 50%; background: var(--white); }
 .first-run-parts .done .first-run-mark { border-color: var(--ok-text); color: var(--ok-text); }
 .first-run-setup .add-form { width: auto; }
-/* Ready: the storage choices join the list, so it closes up and the button that opens a folder still shows. */
+/* Ready: the storage choices join the list, so what the parts are for goes and it closes up: the button that opens a folder still shows. */
+.first-run-setup:has(.project-storage) :is(.first-run-kinds, .first-run-agents + .note, .first-run-parts p) { display: none; }
+.first-run-setup:has(.project-storage) .first-run-agents { margin-top: 20px; padding-top: 16px; }
+.first-run-setup:has(.project-storage) .first-run-tally { margin-top: 6px; }
 .first-run-setup:has(.project-storage) .first-run-scroll { padding-block: 24px; }
 .first-run-setup:has(.project-storage) .first-run-card:first-child { padding-block: 26px; }
 .first-run-setup:has(.project-storage) .first-run-parts li { padding: 8px 0; }

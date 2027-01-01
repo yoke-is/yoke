@@ -108,6 +108,25 @@ class OwnMacWorker(unittest.TestCase):
         self.assertNotIn("parameters", outside)
         self.assertIn("parameters passed to a function were not valid", self.job(look)[1])
 
+    def test_the_macs_own_keychains_cant_be_read(self):
+        for folder in ("/Library/Keychains", "/System/Volumes/Data/Library/Keychains"):
+            keychain = f"{folder}/System.keychain"
+            self.assertTrue(os.access(keychain, os.R_OK), keychain)
+            self.assertEqual(self.job(f'head -c 4 "{keychain}" >/dev/null 2>&1 && echo read || echo refused')[1], "refused\n", keychain)
+
+    def test_only_the_runners_worker_reaches_what_its_connection_to_github_needs(self):
+        connect = f"{self.root}/connect"
+        source = os.path.join(os.path.dirname(__file__), "own-mac-connect.c")
+        subprocess.run(["/usr/bin/cc", "-o", connect, source, "-framework", "Security"], check=True)
+        run = lambda *args: subprocess.run(args, capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(self.job(f"{connect}; cp {connect} \"$HOME/Runner.Worker\"; \"$HOME/Runner.Worker\"")[1], "refused\nrefused\n")
+        shutil.copy(connect, f"{self.root}/runner/bin/Runner.Worker")
+        worker = ["/usr/bin/python3", "-B", f"{self.root}/run.py"]
+        self.assertEqual(run(*worker), "reached\n")
+        if run(connect, "github.com") != "connected\n":
+            self.skipTest("GitHub can't be reached from here")
+        self.assertEqual(run(*worker, "github.com"), "connected\n")
+
     def test_ps_works_in_a_job(self):
         self.assertIn("launchd", self.job("ps -p 1 -o comm=")[1])
 

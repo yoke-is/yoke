@@ -85,3 +85,9 @@ it("shows a message's words without its heading, quote and bold marks", () => {
   const [hit] = messageMatches([{ id: "p" }], new Map([["p", events]]), "x.test agent");
   expect(hit.text).toBe("Testing (ignore) A. The agent waits, see https://x.test/a");
 });
+
+it("finds a message by the marks inside its code, and shows them", () => {
+  const events: ChatEvent[] = [{ type: "sent", id: "m1", at: 1, text: '**Run** `find -name "*.ts" -o -name "*.rs"`', to: "p", label: "AP" }];
+  const hits = messageMatches([{ id: "p" }], new Map([["p", events]]), "*.ts");
+  expect(hits.map((m) => m.text)).toEqual(['Run find -name "*.ts" -o -name "*.rs"']);
+});
