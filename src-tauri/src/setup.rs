@@ -16,6 +16,10 @@ use std::time::Duration;
 /// To move it, change the version and both checksums to those in that release's `SHA256SUMS`, and
 /// put that file and its signature in `tests/fixtures`, where a test checks them against each other.
 pub(crate) const KITCHEN_VERSION: &str = "0.1.0-39";
+/// The commands that build's `kitchen ls` says it has, under `operations`. Raise it with the version:
+/// the tests bring agents back with these alone.
+#[cfg(test)]
+pub(crate) const KITCHEN_OPERATIONS: &[&str] = &[];
 const KITCHEN_SHA256: [(&str, &str); 2] = [
     (
         "kitchen-darwin-arm64",
