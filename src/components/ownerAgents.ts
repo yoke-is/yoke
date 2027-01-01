@@ -120,12 +120,16 @@ const pressed = new Map<string, OfferAct>();
 const cameTo = new Map<string, { text: string; failed: boolean; stood: string }>();
 /** Withdraws that wait for the owner's Yoke, so its refusal is said once. */
 const waits = new Set<string>();
+/** Agents whose last press was by mouse (a click by keyboard has no `detail`). */
+const byMouse = new Set<string>();
 const offerKey = (p: Project, o: OwnerOffer) => `${p.id} ${o.name.toLowerCase()}`;
 const stands = (o: OwnerOffer | undefined) => JSON.stringify([o?.state, o?.chosen, o?.error]);
 
-async function press(p: Project, o: OwnerOffer, does: OfferAct) {
+async function press(p: Project, o: OwnerOffer, does: OfferAct, mouse: boolean) {
   const key = offerKey(p, o);
   if (pressed.has(key)) return;
+  if (mouse) byMouse.add(key);
+  else byMouse.delete(key);
   pressed.set(key, does);
   cameTo.delete(key);
   render();
@@ -162,8 +166,10 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   if (last && !said) cameTo.delete(key);
   if (o.state !== "withdrawing" && waits.delete(key) && o.state === "refused") say(`${o.name}: ${callOwner(offerLine(o), p.id)}`);
   const act = (does: OfferAct, label: string, cls: string, context: string) => {
-    const b = withContext(button(doing === does ? PRESSED[does] : label, () => void press(p, o, does), `btn ${cls}`), controlContext(context, p));
+    const b = withContext(button(doing === does ? PRESSED[does] : label, (e) => void press(p, o, does, e.detail > 0), `btn ${cls}`), controlContext(context, p));
     b.disabled = doing !== undefined;
+    // After a Withdraw by mouse no ring would show that Offer again has the focus, and Space would undo it.
+    if (does === "withdraw" && doing === does && byMouse.has(key)) return focusKeyed(b, `offer:${does}:${key}`);
     // A press that takes its button away leaves the focus on the row's other one, or on the row.
     return focusKeyed(b, `offer:${does}:${key}`, ...["withdraw", "offer", "row"].filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
   };

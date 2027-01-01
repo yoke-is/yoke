@@ -98,6 +98,25 @@ try {
     assert.equal(await focused(), moves ? 'scout BUTTON' : 'ranger BUTTON');
   }
 
+  // By mouse, no ring would show where the focus is, so Offer again doesn't get it: Space must not undo
+  // the Withdraw. The second round starts with the focus that the first one's Offer again left on Withdraw.
+  await page.goto(urlWith('1'));
+  const probe = rows().filter({ hasText: 'probe' });
+  for (const again of [false, true]) {
+    if (again) await probe.locator('.owner-offer-again').click();
+    await probe.locator('.owner-offer-withdraw').click();
+    await probe.filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('.owner-offer')), false, 'no row has the focus after a click');
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(500);
+    assert.equal(await probe.locator('.owner-offer-again').count(), 1, 'Space leaves it withdrawn');
+  }
+  // By keyboard after that, the row holds the focus again.
+  await probe.locator('.owner-offer-again').click();
+  await probe.locator('.owner-offer-withdraw').press('Enter');
+  await rows().filter({ hasText: WITHDRAWING }).waitFor();
+  assert.equal(await focused(), 'probe LI');
+
   // Refused by the host's Yoke: Withdraw, the row's only button then, takes the focus, and the reason
   // is said once, however often the row is drawn again.
   await page.goto(urlWith('refuses'));
