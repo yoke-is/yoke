@@ -9873,7 +9873,7 @@ fn start_on_node(
     // What the agent may do without asking follows its level here, never its runtime's
     // own settings; risk levels that can't be read start nothing.
     let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
-    let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
+    let level = agent_autonomy::new_node_level(b.store().dir(), &defs, id, name)?;
     let started = node_local::start_agent(
         &store::home(),
         id,

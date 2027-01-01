@@ -273,10 +273,13 @@ pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result
 
 /// The level `cook` in `project` starts at on a Mac's node, which chooses what it may do there
 /// without asking: its own or the host's, held to what the host's fine-tune in Settings →
-/// Autonomy lets act without asking, so a fine-tune can only lower it.
+/// Autonomy lets act without asking, so a fine-tune can only lower it. Only one that asks sooner
+/// than the host's level does holds an agent: Settings saves every level with its own threshold
+/// spelled out, and asking later than that must not lower an agent given a higher level.
 pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result<Autonomy> {
     let level = view(dir, defs, project, cook)?.level;
-    let Some(allowed) = defs.ask_before_acting_at else {
+    let own = defs.profile().action_threshold();
+    let Some(allowed) = defs.ask_before_acting_at.filter(|at| *at < own) else {
         return Ok(level);
     };
     Ok(Autonomy::ALL
@@ -284,6 +287,25 @@ pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> 
         .rev()
         .find(|a| *a <= level && a.action_threshold() <= allowed)
         .unwrap_or(Autonomy::Intern))
+}
+
+/// The name a node agent's setting is kept under, which no swarm agent can have (theirs are
+/// letters, digits, - and _): what one is set to is never the other's.
+pub fn on_node(cook: &str) -> String {
+    format!("node:{cook}")
+}
+
+/// [`node_level`] for a new node agent called `cook`, which starts with nothing an earlier one of
+/// that name was set to. A setting that can't be cleared starts nothing.
+pub fn new_node_level(
+    dir: &Path,
+    defs: &Definitions,
+    project: &str,
+    cook: &str,
+) -> Result<Autonomy> {
+    let own = on_node(cook);
+    forget(dir, project, &own)?;
+    node_level(dir, defs, project, &own)
 }
 
 /// Add each agent's level, and whether it follows the host's, to a project's `status` for its row.
@@ -556,6 +578,72 @@ mod tests {
         .unwrap();
         assert_eq!(at_level(&tuned), Autonomy::Teammate);
         assert_eq!(at_level(&defs(Autonomy::Intern)), Autonomy::Yolo);
+    }
+
+    #[test]
+    fn a_level_saved_with_its_own_threshold_holds_no_agent_given_a_higher_one() {
+        // What Save in Settings writes: the level, with every threshold spelled out.
+        let saved = |level: &str, act: &str| -> Definitions {
+            serde_json::from_value(serde_json::json!({
+                "low": "l", "medium": "m", "high": "h", "very_high": "v",
+                "autonomy": level, "ask_before_merging_at": "medium",
+                "ask_before_acting_at": act, "automatic_deploys": false,
+            }))
+            .unwrap()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let teammate = saved("teammate", "high");
+        let own = at(Autonomy::Yolo);
+        set(d.path(), &teammate, "P", "raised", own, "Dan", true, 0).unwrap();
+        let starts =
+            |host: &Definitions, cook: &str| node_level(d.path(), host, "P", cook).unwrap();
+        for (level, act) in [
+            ("intern", "low"),
+            ("apprentice", "medium"),
+            ("teammate", "high"),
+            ("senior", "very-high"),
+        ] {
+            assert_eq!(
+                starts(&saved(level, act), "raised"),
+                Autonomy::Yolo,
+                "{level}"
+            );
+        }
+        assert_eq!(starts(&teammate, "other"), Autonomy::Teammate);
+        // Asking later than the level does lowers no one, and raises no one who follows it.
+        let looser = saved("apprentice", "high");
+        assert_eq!(starts(&looser, "raised"), Autonomy::Yolo);
+        assert_eq!(starts(&looser, "other"), Autonomy::Apprentice);
+        // Asking sooner holds every agent.
+        let tuned = saved("teammate", "medium");
+        assert_eq!(starts(&tuned, "raised"), Autonomy::Apprentice);
+        assert_eq!(starts(&tuned, "other"), Autonomy::Apprentice);
+    }
+
+    #[test]
+    fn a_new_node_agent_starts_with_nothing_an_earlier_one_of_its_name_was_set_to() {
+        let d = tempfile::tempdir().unwrap();
+        let host = defs(Autonomy::Teammate);
+        for cook in ["scout", "node:scout"] {
+            let yolo = at(Autonomy::Yolo);
+            set(d.path(), &host, "P", cook, yolo, "Dan", true, 0).unwrap();
+        }
+        let start = || new_node_level(d.path(), &host, "P", "scout");
+        let own = |cook: &str| own_level(d.path(), "P", cook).unwrap();
+
+        // A clear that can't be logged isn't made, and nothing starts.
+        let log = d.path().join(LOG);
+        let writable = std::fs::metadata(&log).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&log, read_only).unwrap();
+        assert!(start().is_err());
+        std::fs::set_permissions(&log, writable).unwrap();
+
+        assert_eq!(start().unwrap(), Autonomy::Teammate);
+        assert_eq!(own("node:scout"), None);
+        // The swarm's agent of that name keeps what it was set to.
+        assert_eq!(own("scout"), Some(Autonomy::Yolo));
     }
 
     #[test]
