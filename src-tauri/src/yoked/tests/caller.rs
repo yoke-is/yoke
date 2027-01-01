@@ -146,23 +146,26 @@ fn a_connection_the_app_didnt_open_itself_starts_nothing() {
     let l = call::listen(&yoke).unwrap();
     let app = program(home.path(), "app", "is.yoke.app");
     let other = program(home.path(), "other", "other");
-    let ran = std::process::Command::new(&other)
+    let mut ran = std::process::Command::new(&other)
         .arg(call::socket_path(&yoke))
         .arg(lines("agent.start", json!({})))
         .arg(&app)
         .spawn()
         .unwrap();
-    let _ran = Kill(ran.id() as i32);
+    let pid = ran.id();
     let (conn, _) = l.accept().unwrap();
     let becomes = || {
         let out = std::process::Command::new("/bin/ps")
-            .args(["-o", "comm=", "-p", &ran.id().to_string()])
+            .args(["-o", "comm=", "-p", &pid.to_string()])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim() == app.to_string_lossy()
     };
     wait_for("the caller to become the app", &becomes);
-    assert!(!app_by_name(&conn));
+    let taken = app_by_name(&conn);
+    ran.kill().unwrap();
+    ran.wait().unwrap();
+    assert!(!taken);
 }
 
 #[test]
