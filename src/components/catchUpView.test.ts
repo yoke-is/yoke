@@ -64,6 +64,19 @@ it("lists what waits on the person, what they wait for, and what was decided", a
   expect(list("Decisions and updates")[0].textContent).toContain("Decision");
 });
 
+it("lists a thread between other people while the person follows it", async () => {
+  const kim = { author: { id: "m9", name: "Kim", role: "guest" } };
+  await start([sent("k", 1, "Which photo?", kim), answer("k", 2, "The one from the workshop.")]);
+  const { followThread } = await import("../threadOpen");
+  expect(words("Decisions and updates")).toEqual([]);
+  followThread("p", "host", "k", true);
+  app.render();
+  expect(words("Decisions and updates")).toEqual(["AD: The one from the workshop."]);
+  followThread("p", "host", "k", false);
+  app.render();
+  expect(words("Decisions and updates")).toEqual([]);
+});
+
 it("opens the question itself, and coming back finds it read but still waiting", async () => {
   await start();
   expect(list("Your turn")[0].textContent).toContain("New");

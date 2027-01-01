@@ -169,8 +169,10 @@ export function checkCommand(check, text, ci = "") {
   if (!/YOKE_MOCK_URL|check-ui\.py/.test(text) || /build:web|_FIXTURE=|env\.VOICE_SHOTS;/.test(text)) return `see the top of ${check} for how to run it`;
   const inCi = ci.split("\n").filter((l) => l.includes(check)).join("\n");
   const timeout = Math.max(0, ...[text, inCi].map((t) => Number(t.match(/check-ui\.py.* --timeout (\d+)/)?.[1] ?? 0)));
+  // Its Run line says that its first argument is something else: the scenes to run, or the browser.
+  const takesOther = /\.check\.mjs \[(ID\.\.\.|chromium\|webkit)\]/.test(text);
   const folder = /path:\s*process\.argv\[2\]/.test(text) ? ' "$(mktemp -d)/shot.png"' : ' "$(mktemp -d)"';
-  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? folder : ""}`;
+  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") && !takesOther ? folder : ""}`;
 }
 
 /** The tests that use the files in `changed` or, for browser checks, share names with `diff`, and the changed files no test was found for. */

@@ -5,7 +5,8 @@ import type { Project } from "../logic";
 import { roleIn } from "../role";
 import { connectionPauseReason, connectionsRunning, onResume } from "../stopSignal";
 import { packLine } from "./deployPackLogic";
-import { noteDeployed, onPreviewChange, readSite, siteLine, type DeployEntry, type SiteState } from "./sitePreview";
+import { deployWithKeys } from "./workerKeys";
+import { noteDeployed, onPreviewChange, readSite, siteLine, type SiteState } from "./sitePreview";
 
 /** A preview an epic can deploy to: the project's own, or one of its named products. */
 export interface Target { preview: string; name: string }
@@ -183,7 +184,7 @@ async function deploy(project: string, epic: string, target: Target) {
     return reason;
   };
   try {
-    const entry = await call<DeployEntry>("site_deploy", { id: target.preview });
+    const entry = await deployWithKeys(target.preview);
     const skipped = entry.ok ? entry.skipped ?? [] : [];
     if (entry.ok && entry.url) until = { down: target.preview };
     status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.stopped ? stopped(entry.reason) : entry.reason ?? status;

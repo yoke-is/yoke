@@ -8,11 +8,12 @@ import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
-import { heldIn } from "../room";
+import { admittedMembers, heldIn, needsYokeUpdate } from "../room";
+import { spelled } from "../spelledName";
 import type { ChatEvent } from "../thread";
 import { HOST_ONLY } from "../imessageLogic";
 import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
-import { closeThreadList, dropThread, heldAt, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, heldAt, listThreads, newChatShown, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -109,6 +110,7 @@ type Cooks = readonly { name: string; label: string }[];
 /** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
  *  a private channel. */
 type People = readonly { id: string; label: string; old?: boolean }[];
+export const channelPeople = (p: Project): People => admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
 
 const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
@@ -530,6 +532,18 @@ async function add(project: string) {
   render();
 }
 
+/** The group already here with just `people` in it, and called `name` when one is given. */
+export const groupWith = (project: string, people: readonly string[], name = ""): Channel | undefined =>
+  groupsOf(project).find((c) => c.people!.length === people.length && people.every((id) => c.people!.includes(id)) && (!name || c.name.toLowerCase() === name.toLowerCase()));
+
+/** Make a group called `name` of `people`, with every agent; its settings offer Undo while it is empty. */
+export async function makeGroup(project: string, name: string, people: readonly string[]): Promise<Channel> {
+  const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, people });
+  settle(project, readChannels(r.view));
+  added.set(project, r.channel.id);
+  return r.channel;
+}
+
 /** Say why an Undo on `channel` was refused: in its settings, where it was pressed, while they're
  *  open, else under the Channels list. */
 function refused(project: string, channel: string, why: string) {
@@ -745,8 +759,9 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
   const listed = threadsListed(p.id);
-  // Behind the list of threads, no channel is on screen.
-  const current = listed ? null : currentChannel(p.id);
+  const writing = newChatShown(p.id);
+  // Behind the list of threads or New chat, no channel is on screen.
+  const current = listed || writing ? null : currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const mentions = waitingByChannel(turns, view, mentioned);
   // Until the project's agents are read, none of a channel's can be said to have left.
@@ -808,6 +823,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
+  if (writing) compose?.setAttribute("aria-current", "true");
   const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
@@ -990,9 +1006,15 @@ export function dropChannelSettings() {
   shutSettings();
 }
 
+/** Another project is on screen: the settings close, even while a panel in front of them shows there. */
+export function keepChannelSettingsFor(selected: string) {
+  if (settings && settings.project !== selected) shutSettings();
+}
+
 /** What a public and a private channel are, said beside the switch. */
 export const PUBLIC_NOTE = "Everyone in the project can see this channel and read what's said here.";
 export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this channel. No one else is shown it.";
+const UNSURE_NOTE = "Yoke can't tell who some earlier messages here were for. Any it hadn't shared yet go only to people who were in this channel each time it may have been private, or to no one.";
 
 /** The open channel's settings, on the right of the chat: Public or Private first, who a private
  *  one is for, and which agents it holds. Changes go when Save is pressed. */
@@ -1027,7 +1049,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const access = h("fieldset", { class: "channel-access" },
     h("legend", {}, "Who can see it"),
     h("div", { class: "channel-access-switch", role: "group" }, side("public", "Public", Hash, there && channel.people ? STAYS : null), side("private", "Private", Lock, !people.length && !isPrivate ? "Invite people to the project first: a private channel is for some of them." : null)),
-    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE));
+    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE),
+    views.get(p.id)?.unsure?.includes(channel.id) ? h("p", { class: "channel-note channel-unsure" }, UNSURE_NOTE) : null);
   const whom = isPrivate ? picker("channel-people-choice", "People in it", null, "channel-everyone", "channel-person", people, now.people) : null;
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
