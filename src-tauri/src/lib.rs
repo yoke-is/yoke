@@ -845,6 +845,9 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "auth"
     } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
         "invite_not_emailed"
+    } else if [guest::TASKS_NOT_SENT, guest::TASKS_LEFT_OUT].contains(&message) {
+        // The Board says they are loading.
+        "not_ready"
     } else {
         "failed"
     }
@@ -4873,7 +4876,7 @@ async fn beads_list(
 ) -> R<serde_json::Value> {
     // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.beads()));
+        return from_room(g.with(&id, |r| r.sent_beads()).flatten());
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
@@ -12858,6 +12861,19 @@ mod tests {
             ],
             ["not_running", "kitchen_closed", "failed"]
         );
+    }
+
+    #[test]
+    fn tasks_a_host_hasnt_sent_reach_the_window_as_not_ready() {
+        for why in [super::guest::TASKS_NOT_SENT, super::guest::TASKS_LEFT_OUT] {
+            let told = super::from_room::<()>(Err(why.into())).unwrap_err();
+            assert_eq!(
+                (told.kind.as_str(), told.message.as_str()),
+                ("not_ready", why)
+            );
+        }
+        let other = super::from_room::<()>(Err("not this project".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]

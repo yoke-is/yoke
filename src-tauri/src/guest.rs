@@ -649,6 +649,10 @@ pub struct Moving {
 }
 
 const NOT_JOINED: &str = "You haven't joined a project.";
+/// Said until the host first sends its tasks.
+pub const TASKS_NOT_SENT: &str = "This project hasn't sent its tasks to this Mac yet.";
+/// The host sends its tasks ahead of its agents, so these are ones it couldn't read.
+pub const TASKS_LEFT_OUT: &str = "This project has sent its agents, but not its tasks. If they don't come soon, ask the person who shared it to open its Board on their Mac.";
 const ALREADY_IN: &str =
     "You're already in this project. To use a new invite to it, leave the project first.";
 const JOINED_AGAIN: &str = "You joined this project again, so Yoke didn't leave it.";
@@ -3516,14 +3520,20 @@ impl GuestRoom {
         }
     }
 
-    /// The shared beads; the host fits its snapshot to a frame as `{beads, omitted}`.
+    /// The shared beads; the host fits its snapshot to a frame as `{beads, omitted}`. Empty also
+    /// before the host has sent any, which `sent_beads` tells apart.
     pub fn beads(&self) -> serde_json::Value {
-        self.j
-            .beads
-            .as_ref()
-            .map(|b| b["beads"].clone())
-            .filter(|b| b.is_array())
-            .unwrap_or_else(|| serde_json::json!([]))
+        self.sent_beads().unwrap_or_else(|_| serde_json::json!([]))
+    }
+
+    /// The shared beads as last sent, kept while the host is away; else why there are none yet.
+    pub fn sent_beads(&self) -> Result<serde_json::Value, String> {
+        let sent = self.j.beads.as_ref().map(|b| b["beads"].clone());
+        let why = match self.j.agents {
+            Some(_) => TASKS_LEFT_OUT,
+            None => TASKS_NOT_SENT,
+        };
+        sent.filter(|b| b.is_array()).ok_or_else(|| why.into())
     }
 
     pub fn agents(&self) -> Option<serde_json::Value> {
@@ -8650,6 +8660,31 @@ pub(crate) mod tests {
         assert!(kept > 0 && kept < 4);
         assert_eq!(g.view(Instant::now()).omitted_beads, 4 - kept as u64);
         assert_eq!(g.view(Instant::now()).omitted_open_beads, 4 - kept as u64);
+    }
+
+    #[test]
+    fn tasks_not_sent_yet_are_told_from_a_project_with_none() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let mut seq = 0;
+        let mut send = |g: &mut GuestRoom, kind, v| {
+            let f = h.snapshot(kind, &v).unwrap();
+            g.on_frame(relayed(vec![f], HOST, &mut seq).remove(0), Instant::now());
+        };
+        assert_eq!(g.sent_beads(), Err(TASKS_NOT_SENT.to_string()));
+        // A host that can't read its tasks sends its agents alone.
+        send(&mut g, "agents", serde_json::json!({"agents": []}));
+        assert_eq!(g.sent_beads(), Err(TASKS_LEFT_OUT.to_string()));
+        send(&mut g, "beads", serde_json::json!([]));
+        assert_eq!(g.sent_beads(), Ok(serde_json::json!([])));
+        send(
+            &mut g,
+            "beads",
+            serde_json::json!([{"id": "b-1", "title": "t", "status": "open"}]),
+        );
+        // The list stays when the connection drops.
+        g.disconnected();
+        assert_eq!(g.sent_beads().unwrap()[0]["id"], "b-1");
     }
 
     #[test]
