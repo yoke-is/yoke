@@ -369,7 +369,7 @@ const ARTIFACT: &str =
   or \"epic\" for \"task\". \"said\" is the person's message it came from. A sketch is \"sketch\", a
   PNG up to 4 MB in base64, for \"document\": look at it first. Put the lib-<id> from
   sent/<name>.md.kept in your reply as it is, or fix what sent/<name>.md.why says and send it
-  under a new name; with neither, say it isn't kept yet. Everyone in the project can open it:
+  under a new name; with neither after a minute, say it isn't kept yet. Everyone in the project can open it:
   nothing secret or from a private channel.
 ";
 
