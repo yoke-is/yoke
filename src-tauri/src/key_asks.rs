@@ -71,8 +71,8 @@ pub struct Ask {
     told: Option<State>,
 }
 
-/// An ask as an agent makes it. `from` is a member of the project, as the caller checked: it is kept
-/// as it is, so the answer finds it. `app` is a named product's name; none is the project's own preview.
+/// An ask as an agent makes it. `from` is a member, as the caller checked, and kept as it is, so the
+/// answer finds it. `app` is a named product's name; none is the project's own preview.
 pub struct New {
     pub project: String,
     pub from: String,
@@ -462,9 +462,9 @@ fn save(store: &Store, mut all: Vec<Ask>, now: u64) -> io::Result<()> {
 }
 
 /// `text` as one line without its invisible characters, which could hide or reorder words, and with
-/// what the strict screen finds in it hidden. Such a character can split a key, or part it from the word beside
-/// it, so the text is read as written, and without them, whole and from each of them on, and what any
-/// reading finds is hidden at once: the word beside a key too, when the two read as one.
+/// what the strict screen finds in it hidden. Such a character can split a key, or part it from the
+/// word beside it, so the text is read as written, and without them, whole and from each of them on,
+/// and what any reading finds is hidden at once: the word beside a key too, when the two read as one.
 fn tidy(text: &str) -> String {
     let (mut seen, mut at, mut starts) = (String::new(), Vec::new(), vec![0]);
     for c in text.chars() {

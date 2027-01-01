@@ -290,9 +290,9 @@ fn often_changes(name: &str) -> bool {
     name.len() >= 32 && changes * 20 >= kinds.len() * 7 && !name.split('_').all(word)
 }
 
-/// Whether `name`, a key's, is a key itself. The strict screen alone would take a long
-/// name for one, and one with `ASIA_` in it, so what tells a key without a prefix is asked of each
-/// word of the name, and [`random_key`] of the whole, for a key with `_` or `-` inside.
+/// Whether `name`, a key's, is a key itself. The strict screen alone would take a long name for
+/// one, and one with `ASIA_` in it, so what tells a key without a prefix is asked of each word of the
+/// name, and [`random_key`] of the whole, for a key with `_` or `-` inside.
 pub(crate) fn key_as_name(name: &str) -> bool {
     let both_cases = |s: &str| {
         s.contains(|c: char| c.is_ascii_lowercase()) && s.contains(|c: char| c.is_ascii_uppercase())

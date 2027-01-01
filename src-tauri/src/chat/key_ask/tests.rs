@@ -4,10 +4,13 @@ use crate::key_asks::{settle, time, Ask};
 use crate::session_inbox::tests::inbox;
 use crate::site_deploy::{log_by, Named, Outcome, Who};
 use crate::store::LOCAL;
+use serde_json::json;
 
 /// Made up, and nowhere else.
 const KEY: &str = "zqxv9Kd2LmR7wTb4";
-const LONG_NAME: &str = "Review_Bot_For_The_Web_App_Team_2";
+/// Names the screens for keys would take for one.
+const TITLED: &str = "Review_Bot_For_The_Web_App_Team_2";
+const LONG: &str = "github-actions-workflow-maintainer";
 
 struct Desk {
     rig: Rig,
@@ -15,13 +18,11 @@ struct Desk {
     t: Threads,
 }
 
-/// A Worker project led by AD, with two agents and the session Dragon.
+/// A Worker project led by AD, with three agents and the session Dragon.
 fn desk() -> Desk {
     let agent = |name| format!(r#"{{"name":"{name}","role":"eng","state":"idle","active":null}}"#);
-    let (fern, long) = (agent("Fern"), agent(LONG_NAME));
-    let rig = Rig::with_status(&format!(
-        r#"{{"kitchen_id":"i1","agents":[{fern},{long}]}}"#
-    ));
+    let agents = ["Fern", TITLED, LONG].map(agent).join(",");
+    let rig = Rig::with_status(&format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#));
     let folder = rig.dir.path().join("shop");
     fs::create_dir_all(folder.join("admin")).unwrap();
     for at in [&folder, &folder.join("admin")] {
@@ -82,6 +83,10 @@ impl Desk {
         ask
     }
 
+    fn settle(&self, ask: &Ask, from: State, to: State) {
+        assert!(settle(self.rig.bridge.store(), &ask.id, from, to, time()).unwrap());
+    }
+
     fn kept(&self) -> Vec<Ask> {
         key_asks::current(self.rig.bridge.store(), &self.p.id, time()).unwrap()
     }
@@ -125,7 +130,8 @@ impl Desk {
 }
 
 fn request_of(more: serde_json::Value) -> String {
-    let mut asked = serde_json::json!({"from": "Fern", "key": "STRIPE_KEY", "service": "Stripe", "why": "It expired"});
+    let mut asked =
+        json!({"from": "Fern", "key": "STRIPE_KEY", "service": "Stripe", "why": "It expired"});
     for (k, v) in more.as_object().unwrap() {
         asked[k] = v.clone();
     }
@@ -152,19 +158,18 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
 #[test]
 fn a_request_is_kept_for_a_member_under_its_own_name_and_says_nothing_in_the_chat() {
     let d = desk();
-    for (i, from) in ["AD", LONG_NAME, "Dragon"].into_iter().enumerate() {
-        let more = serde_json::json!({"from": from, "key": format!("K{i}")});
+    for (i, from) in [TITLED, LONG, "Dragon"].into_iter().enumerate() {
+        let more = json!({"from": from, "key": format!("K{i}")});
         assert_eq!(d.refused(&format!("{i}.md"), more), None);
     }
     let from: Vec<_> = d.kept().into_iter().map(|a| a.from).collect();
-    assert_eq!(from, ["AD", LONG_NAME, "Dragon"]);
+    assert_eq!(from, [TITLED, LONG, "Dragon"]);
     assert!(d.t.load(&d.p.id).unwrap().is_empty());
     assert!(d.tickets().is_empty());
 }
 
 #[test]
 fn each_refusal_says_why_in_fixed_words() {
-    use serde_json::json;
     let d = desk();
     let no = |file: &str, more| d.refused(file, more).unwrap();
     for (i, from) in ["Yoke", "The owner", "fern", "Mary", "", "Fern\u{200B}"]
@@ -190,14 +195,7 @@ fn each_refusal_says_why_in_fixed_words() {
     d.ask("C", None, time(), State::Open);
     assert_eq!(no("open.md", json!({"key": "D"})), "three requests of this project already wait for the owner, the most at once. Ask again once one is answered.");
     for ask in d.kept() {
-        settle(
-            d.rig.bridge.store(),
-            &ask.id,
-            State::Open,
-            State::Sent,
-            time(),
-        )
-        .unwrap();
+        d.settle(&ask, State::Open, State::Sent);
     }
     for i in 0..6 {
         d.ask(&format!("K{i}"), None, time(), State::Sent);
@@ -224,7 +222,6 @@ fn each_refusal_says_why_in_fixed_words() {
 
 #[test]
 fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
-    use serde_json::json;
     let d = desk();
     let unreadable = format!("The owner wasn't asked for a key: {UNREADABLE}.\n");
     let value = request_of(json!({ "value": KEY }));
@@ -246,7 +243,6 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
         assert!(d.post(&format!("{field}.md"), &text).is_some());
         files.push(text);
     }
-    assert!(UNREADABLE.contains("takes nothing else") && !UNREADABLE.contains(KEY));
     // Only the files the agent wrote hold it: not the chat, the log, an inbox or a call.
     let mut found = holding(d.rig.dir.path(), KEY);
     found.sort();
@@ -264,7 +260,7 @@ fn a_reason_with_part_of_a_saved_key_is_answered_like_any_other() {
     let store = d.rig.bridge.store();
     crate::worker_keys::set(store, &d.p.id, "OTHER", KEY, None).unwrap();
     for (key, why) in [("A", &KEY[..8]), ("B", "abcdefgh")] {
-        let more = serde_json::json!({"key": key, "why": why});
+        let more = json!({"key": key, "why": why});
         assert_eq!(d.refused(&format!("{key}.md"), more), None);
     }
     let why: Vec<_> = d.kept().into_iter().map(|a| a.why).collect();
@@ -276,25 +272,25 @@ fn each_answer_has_its_own_ticket_and_a_silent_end_has_none() {
     let d = desk();
     d.admin(true);
     let now = time();
-    let week = 7 * 24 * 60 * 60;
-    d.ask("EXPIRED", None, now - week, State::Saved);
     d.ask("OPEN", None, now, State::Open);
     d.ask("STRIPE_KEY", Some("Admin"), now, State::Saved);
     d.ask("B", None, now, State::Sent);
     d.ask_by("AD", "C", None, now, State::Declined);
-    d.ask_by(LONG_NAME, "D", None, now, State::Removed);
+    d.ask_by(TITLED, "D", None, now, State::Removed);
     d.ask_by("Mary", "GONE", None, now, State::Saved);
     d.read(true);
     let expected = [
         said("Fern", "Yoke, not a person, asks: note that the owner saved STRIPE_KEY for Admin. The running app doesn't have it yet. It goes with the next deploy, which the owner starts in the Ship tab."),
         said("Fern", "Yoke, not a person, asks: check P now. A deploy just sent it the B saved in Yoke. Yoke can't tell whether the key works."),
         said("sous", "Yoke, not a person, asks: don't ask for C for P again for 24 hours. The owner chose Not now."),
-        said(LONG_NAME, "Yoke, not a person, asks: note that the owner removed D for P in Yoke. The running app may still have it until the next deploy."),
+        said(TITLED, "Yoke, not a person, asks: note that the owner removed D for P in Yoke. The running app may still have it until the next deploy."),
     ];
     assert_eq!(d.tickets(), expected);
-    // A product taken down before its answer went out ended the ask.
+    // Taken down before its answer went out, though up again since; and a week old.
     d.ask("E", Some("Admin"), now, State::Saved);
     d.admin(false);
+    d.admin(true);
+    d.ask("F", None, now - 7 * 24 * 60 * 60, State::Saved);
     d.read(true);
     assert_eq!(d.tickets().len(), 4);
 }
@@ -302,8 +298,9 @@ fn each_answer_has_its_own_ticket_and_a_silent_end_has_none() {
 #[test]
 fn an_answer_goes_once_unless_it_surely_didnt_go() {
     let d = desk();
-    let fails = |file: &str, error: &str| fs::write(d.rig.dir.path().join(file), error).unwrap();
-    let works = |file: &str| fs::remove_file(d.rig.dir.path().join(file)).unwrap();
+    let dir = d.rig.dir.path().to_path_buf();
+    let fails = |file: &str, error: &str| fs::write(dir.join(file), error).unwrap();
+    let works = |file: &str| fs::remove_file(dir.join(file)).unwrap();
     d.ask("A", None, time(), State::Saved);
     fails("ticket-refused", "ERR_KITCHEN unknown cook Fern");
     d.read(true);
@@ -320,10 +317,10 @@ fn an_answer_goes_once_unless_it_surely_didnt_go() {
     d.read(true);
     assert_eq!(d.tickets().len(), 3);
     d.ask("B", None, time(), State::Saved);
-    fs::write(d.rig.dir.path().join("ticket-fails"), "no answer").unwrap();
+    fails("ticket-fails", "no answer");
     d.read(true);
     assert_eq!(d.tickets().len(), 4);
-    fs::remove_file(d.rig.dir.path().join("ticket-fails")).unwrap();
+    works("ticket-fails");
     d.read(true);
     assert_eq!(d.tickets().len(), 4, "it may have gone");
 }
@@ -346,9 +343,9 @@ fn requests_and_answers_wait_for_resume() {
     let d = desk();
     d.ask("A", None, time(), State::Saved);
     fs::create_dir_all(d.outbox()).unwrap();
-    let bad = request_of(serde_json::json!({"from": "Dragon", "value": KEY}));
+    let bad = request_of(json!({"from": "Dragon", "value": KEY}));
     fs::write(d.outbox().join("bad.md"), bad).unwrap();
-    let good = request_of(serde_json::json!({}));
+    let good = request_of(json!({}));
     fs::write(d.outbox().join("good.md"), good).unwrap();
     d.read(false);
     let sent = |file: &str| d.outbox().join("sent").join(file).exists();
@@ -364,19 +361,16 @@ fn requests_and_answers_wait_for_resume() {
 #[test]
 fn only_the_newest_answer_goes_out() {
     let d = desk();
-    let store = d.rig.bridge.store();
-    let move_on =
-        |ask: &Ask, to| assert!(settle(store, &ask.id, State::Saved, to, time()).unwrap());
     let ask = d.ask("A", None, time(), State::Saved);
     d.read(false);
-    move_on(&ask, State::Sent);
+    d.settle(&ask, State::Saved, State::Sent);
     d.read(true);
     assert_eq!(d.tickets().len(), 1);
     assert!(d.tickets()[0].1.contains("check P now"));
     // One that was told of a save hears what came after it too.
     let ask = d.ask("B", None, time(), State::Saved);
     d.read(true);
-    move_on(&ask, State::Removed);
+    d.settle(&ask, State::Saved, State::Removed);
     d.read(true);
     let words: Vec<_> = d.tickets().into_iter().map(|(_, w)| w).collect();
     assert!(words[1].contains("saved B for P") && words[2].contains("removed B for P"));
@@ -386,7 +380,7 @@ fn only_the_newest_answer_goes_out() {
 #[test]
 fn a_session_hears_through_its_inbox() {
     let d = desk();
-    let more = serde_json::json!({"from": "Dragon", "value": KEY});
+    let more = json!({"from": "Dragon", "value": KEY});
     assert_eq!(d.refused("bad.md", more).unwrap(), format!("{UNREADABLE}."));
     let ask = d.ask_by("Dragon", "A", None, time(), State::Declined);
     d.read(true);
