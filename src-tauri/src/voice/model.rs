@@ -1,6 +1,6 @@
 //! The on-device speech models: Silero VAD and Parakeet-TDT 0.6b v2 (int8), as sherpa-onnx's
-//! author publishes them. Downloaded once into app support and checked against pinned sizes and
-//! SHA-256 digests.
+//! author publishes them. Yoke carries the first (644 KB) and downloads the second once. Both are
+//! kept in app support and checked against pinned sizes and SHA-256 digests.
 //!
 //! Two levels of checking:
 //! - as a file downloads, its SHA-256 is checked; once all are in place a marker file records that;
@@ -18,7 +18,9 @@ use std::time::Duration;
 /// same model can: its archive was replaced under the same name on 2026-12-25, with the encoder split
 /// in two.
 const ASR_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114";
-const VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+/// Silero VAD (MIT, LICENSES/MIT-silero-vad.txt), from sherpa-onnx's `asr-models` release. Carried
+/// because no address for it names a commit, so it could be replaced as the archive was.
+const VAD_BYTES: &[u8] = include_bytes!("../../models/silero_vad.onnx");
 pub const ASR_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 const VAD_FILE: &str = "silero_vad.onnx";
 const MARKER: &str = ".verified-v1";
@@ -29,7 +31,7 @@ const RETRY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 })
 const CANT_OPEN: &str = "Yoke couldn't open its speech model. Quit and reopen Yoke, then try again. If it still fails, write to us from Help.";
 const CANT_SAVE: &str = "Yoke couldn't save its speech model on this Mac. Quit and reopen Yoke, then try again. If it still fails, write to us from Help.";
 
-/// The published file, unchanged since July 2025 (checked 2026-12-28).
+/// The published file of July 2025.
 pub const VAD: Pinned = Pinned {
     name: VAD_FILE,
     size: 643_854,
@@ -161,8 +163,9 @@ pub fn ensure(root: &Path, progress: &dyn Fn(Progress)) -> Result<ModelPaths, St
     let staging = Staging::new(root).map_err(cant_save)?;
 
     if check_pinned(&paths.vad, VAD).is_err() {
-        fetch(VAD_URL, &[VAD], &staging.path, &|_| {})?;
-        std::fs::rename(staging.path.join(VAD_FILE), &paths.vad).map_err(cant_save)?;
+        let staged = staging.path.join(VAD_FILE);
+        std::fs::write(&staged, VAD_BYTES).map_err(cant_save)?;
+        std::fs::rename(&staged, &paths.vad).map_err(cant_save)?;
     }
 
     let asr_dir = root.join(ASR_DIR);
@@ -364,6 +367,12 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn the_speech_detector_yoke_carries_is_the_pinned_one() {
+        assert_eq!(pin_for(VAD_FILE, VAD_BYTES).sha256, VAD.sha256);
+        assert_eq!(VAD_BYTES.len() as u64, VAD.size);
     }
 
     /// The real first-run download (about 660 MB).

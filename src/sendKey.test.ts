@@ -19,6 +19,16 @@ describe("the key that sends", () => {
     expect(s.sendsNow(new KeyboardEvent("keydown", { key: "a", metaKey: true }))).toBe(false);
   });
 
+  it("is not the Return that takes an input method's word, which WebKit sends once the word is in", async () => {
+    const s = await load();
+    const takesWord = { isComposing: false, keyCode: 229 };
+    expect(s.sendsNow(press(takesWord))).toBe(false);
+    s.setCmdReturnSends(true);
+    expect(s.sendsNow(press({ ...takesWord, metaKey: true }))).toBe(false);
+    expect(s.composing(press(takesWord))).toBe(true);
+    expect(s.composing(press({ keyCode: 13 }))).toBe(false);
+  });
+
   it("is ⌘Return or Ctrl+Return once picked, and stays so at the next launch", async () => {
     (await load()).setCmdReturnSends(true);
     vi.resetModules();

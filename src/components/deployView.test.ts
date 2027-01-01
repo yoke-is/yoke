@@ -8,6 +8,7 @@ vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.f
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
 import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView, swarmPreparing } from "../app";
+import { onUsed } from "../called";
 import { sendMessage, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
@@ -101,6 +102,21 @@ it("allows another documentation request after a refresh still finds no deployme
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("Ask Concierge to document deployment"));
  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
  expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+it("counts the documentation request as a message once it went", async () => {
+ const count = vi.fn();
+ onUsed(count);
+ const ask = () => discoveryView(project, state, () => {}).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ const state = { loading:false, sending:false, sent:false, value:{ repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true } };
+ vi.mocked(sendMessage).mockResolvedValueOnce(false);
+ ask();
+ await vi.waitFor(()=>expect(state.sending).toBe(false));
+ expect(count).not.toHaveBeenCalled();
+ vi.mocked(sendMessage).mockResolvedValueOnce(true);
+ ask();
+ await vi.waitFor(()=>expect(state.sent).toBe(true));
+ expect(count.mock.calls).toEqual([["message_sent"]]);
+ onUsed(null);
 });
 it("does not overlap a documentation request with an inspection", async () => {
  const p = {...project,id:"serial-documentation"};
@@ -354,9 +370,16 @@ it("says why Undo of a clear didn't go through", async () => {
  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
 });
 
+it("says no shipping method was identified only when GitHub was read", () => {
+ const said = (over: object) => discoveryView(project,{loading:false,sending:false,sent:false,value:{repository:"hooli/search",methods:[],instructions:null,warnings:[],needs_instructions:true,...over}},vi.fn()).textContent!.includes("No shipping method was identified");
+ expect(said({})).toBe(true);
+ expect(said({repository:null})).toBe(false);
+ // A read that failed is named in its warning, and may have held one.
+ expect(said({warnings:["GitHub releases could not be read."]})).toBe(false);
+});
 it("reads nothing while the project's swarm is being prepared, then inspects on the next draw", async () => {
  const p = {...project,id:"preparing"};
- vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:false});
+ vi.mocked(call).mockResolvedValue({repository:"hooli/search",methods:[],instructions:null,warnings:[],needs_instructions:false});
  vi.mocked(swarmPreparing).mockReturnValueOnce(true);
  expect(deployView(p).textContent).toBe("Getting this project's swarm ready…");
  await new Promise(r => setTimeout(r, 0));

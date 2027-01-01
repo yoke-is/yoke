@@ -1,9 +1,11 @@
 // Headless check that the terminal drawer resizes by dragging its bar or top edge and with the
 // arrow keys, at a normal window and at the smallest one the app allows, and that however far it
-// is dragged the message box and 64px of the thread stay on screen.
+// is dragged the message box and 64px of the thread stay on screen. In small windows so do they with
+// a draft too long to show whole, typing and with Speak on, and with a picture attached.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/terminalResize.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { PNG } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -16,8 +18,9 @@ for (const engine of [chromium, webkit]) {
       const page = await browser.newPage({ viewport: { width, height } });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
+      await page.addInitScript(() => localStorage.setItem('yoke.voice.autoSend', 'false'));
       try {
-        await page.goto(process.env.YOKE_MOCK_URL);
+        await page.goto(`${process.env.YOKE_MOCK_URL}?voice=1`);
         await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
         await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
         await page.locator('.composer-wrap button[aria-label="Terminal"]').click();
@@ -35,7 +38,7 @@ for (const engine of [chromium, webkit]) {
         const reachable = async (when) => {
           const [drawer, composer, thread] = [await box('.term-drawer'), await box('.composer-wrap'), await box('.thread')];
           const seen = JSON.stringify({ drawer, composer, thread });
-          assert.ok(Math.abs(drawer.y + drawer.height - height) <= 1, `${when}: the drawer ends at the window's edge: ${seen}`);
+          assert.ok(Math.abs(drawer.y + drawer.height - page.viewportSize().height) <= 1, `${when}: the drawer ends at the window's edge: ${seen}`);
           assert.ok(composer.y + composer.height <= drawer.y + 1, `${when}: the message box is above the drawer: ${seen}`);
           assert.ok(thread.height >= 63 && thread.y + thread.height <= composer.y + 1, `${when}: 64px of the thread show above the message box: ${seen}`);
           const send = page.locator('.composer-wrap button', { hasText: /^Send$/ }).last();
@@ -100,6 +103,28 @@ for (const engine of [chromium, webkit]) {
         await page.locator('.term-new').click();
         await page.waitForFunction(() => window.mockTerminal.opened.length === 2);
         assert.equal(await page.locator('.term-tab').count(), 2, 'the bar\'s buttons still work');
+
+        const long = Array.from({ length: 16 }, (_, i) => `line ${i + 1}`).join('\n');
+        for (const mode of width === 760 ? ['send', 'speak'] : []) {
+          await page.locator(`.composer-wrap [data-mode="${mode}"]`).click();
+          await page.locator('.composer-wrap .vc-listen').waitFor({ state: mode === 'speak' ? 'visible' : 'hidden' });
+          await draft.fill(long);
+          for (const h of [560, 520]) {
+            await page.setViewportSize({ width, height: h });
+            assert.ok(await draft.evaluate((el) => el.scrollHeight > el.clientHeight), 'the long draft scrolls');
+            await reachable(`${mode}, a long draft at ${h}px`);
+            await page.screenshot({ path: `${out}/terminal-draft-${mode}-${engine.name()}-${h}-${tag}.png` });
+          }
+        }
+        if (width === 760) {
+          await draft.evaluate((el, png) => {
+            const files = new DataTransfer();
+            files.items.add(new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], 'shot.png', { type: 'image/png' }));
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+          }, PNG);
+          await page.locator('.composer-wrap .attach-image').waitFor();
+          await reachable('speak, a long draft and a picture');
+        }
         assert.deepEqual(errors, []);
         console.log(`ok ${at}: up to ${high}px`);
       } catch (e) {
