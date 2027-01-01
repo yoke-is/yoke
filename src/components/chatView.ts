@@ -15,7 +15,7 @@ import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLo
 import { agents, autoRetire } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
-import { openAgentPanel } from "./agentPanel";
+import { closeSidePanels, openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
@@ -1923,7 +1923,11 @@ export function withMentions(p: Project, text: string, plain: (text: string) => 
   if (!text.includes("@")) return plain(text);
   const [roster, whole] = [knownMentions(p, "host"), wholeNames(p)];
   const opens = (pill: HTMLElement) => {
-    if (leave && pill.matches("button")) pill.addEventListener("click", leave, true);
+    if (leave && pill.matches("button")) pill.addEventListener("click", () => {
+      leave();
+      // One left open in that chat would be shut by the pill's press, not shown.
+      closeSidePanels(p.id);
+    }, true);
     return pill;
   };
   // A person's whole name first, or its first word would name an agent.
