@@ -198,7 +198,8 @@
 //                       the person's without asking; Settings lists them with Undo
 //   ownphoto            the signed-in person has a photo
 //   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
-//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
+//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares.
+//                       With joined&access=owner, Sam's room answers so too, with two more paused links
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   taskrefs            a reply that names tasks in backticks, alone and inside commands
@@ -219,7 +220,8 @@
 //   project=NAME        the name of the room a guest sees
 //   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
 //                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
-//                       which stays); __promptLeaves() clears the Concierge's
+//                       which stays); __promptLeaves() clears the Concierge's, __promptChanges() puts
+//                       another in its place
 //   prompt=lead|escalated  a blocked agent's prompt the lead has (never shown), or passed to the person
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
@@ -355,6 +357,7 @@ import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
+import { decodeReply } from "../src/replyLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -1990,7 +1993,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
-  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.get("projectlinks"), load());
+  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.has("projectlinks") && guestIn((args as { project: string }).project) ? "admin" : params.get("projectlinks"), load());
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
@@ -2733,6 +2736,16 @@ mockIPC(async (cmd, args) => {
       const before = names[message] ?? null;
       if (name) names[message] = name;
       else delete names[message];
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's move_messages: the message and what answers it, directly or not.
+    case "thread_move": {
+      const { message, channel } = args as { message: string; channel: string };
+      const { placed } = mockChannels(a.id);
+      const before = placed[message] ?? "general";
+      const ids = new Set([message]);
+      for (const e of thread(a.id)) if (ids.has((e.type === "sent" ? decodeReply(e.context)?.id : e.type === "posted" ? e.answers : undefined) ?? "")) ids.add(e.id);
+      for (const id of ids) if (channel === "general") delete placed[id]; else placed[id] = channel;
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {

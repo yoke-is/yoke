@@ -651,6 +651,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
 .channels > .channel-note { padding-inline: 8px; }
+.thread-moved { overflow-wrap: anywhere; }
 .channel-old { color: var(--danger); font-size: 11px; }
 .channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
 .channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
@@ -1016,7 +1017,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; width: max-content; min-width: 150px; display: grid; padding: 4px; background: var(--white); border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgb(var(--shade) / 0.14); }
 .msg .msg-menu .item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
-.msg .msg-menu .item[hidden] { display: none; }
+.msg .msg-menu .item[hidden], .msg .msg-menu .choosing > :not(.move-channels) { display: none; }
+.msg .msg-menu .move-channels { display: grid; max-height: min(280px, 40vh); overflow-y: auto; }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
 /* A touch screen can't point at a message, so its actions always show, large enough to tap. */
@@ -1542,16 +1544,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 :is(.thread, .thread-list) .msg { transition: background-color 0.6s; }
 :is(.thread, .thread-list) .msg.shown { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
 .agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); }
-.agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
-.agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
-.agent-prompt .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
-.agent-prompt .question { margin: 0 0 10px; }
-.agent-prompt :is(.doing, .why, .recommends, details) { margin: 0 0 8px; }
-.agent-prompt summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
+:is(.agent-prompt, .live-prompt) h3 { margin: 0 0 6px; font-size: 13px; }
+:is(.agent-prompt, .live-prompt) .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+:is(.agent-prompt, .live-prompt) .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
+:is(.agent-prompt, .live-prompt) .question { margin: 0 0 10px; }
+:is(.agent-prompt, .live-prompt) :is(.doing, .why, .recommends, details) { margin: 0 0 8px; }
+:is(.agent-prompt, .live-prompt) summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
 .agent-ask .question { white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
-.agent-prompt .options .btn { text-align: left; font-weight: 500; }
+:is(.agent-prompt, .live-prompt) .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+:is(.agent-prompt, .live-prompt) .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
+:is(.agent-prompt, .live-prompt) .options .btn { text-align: left; font-weight: 500; }
 .agent-prompt.closed { background: transparent; color: var(--muted); }
 .agent-prompt.closed h3 { display: grid; }
 .agent-prompt.closed h3::before { content: attr(data-was); visibility: hidden; }
@@ -2115,6 +2117,14 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
+/* A message's pictures under its line in the Inbox, and in its card. */
+.inbox-pictures { display: flex; flex-wrap: wrap; gap: 8px; }
+.inbox-pictures .message-media { margin: 0; max-width: 100%; }
+.inbox-pictures .message-image img { height: 120px; object-position: left; }
+.inbox-items .inbox-pictures { padding: 0 8px 8px 32px; }
+.inbox-items .inbox-pictures .message-image img { height: 64px; }
+@media (max-width: 700px) { .inbox-items .inbox-pictures { padding-left: 8px; } }
+.inbox-pictures .media-caption { color: var(--muted); }
 .inbox-card-part { margin: 12px 0; }
 .inbox-card-part p { margin: 2px 0 0; }
 .inbox-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }

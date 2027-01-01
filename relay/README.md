@@ -1426,7 +1426,9 @@ everyone in it, so the app warns first. `GET /api/account/projects` answers `{pr
 people}]}`: each project that would go and how many other people are let in. The deletion's body names
 the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
-warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+warning. While a deletion runs, and for up to an hour after one that failed part way, no project can be
+handed to the account (`beginDelete` and `claimOwned` in `src/mail.ts`; nothing hands one over yet).
+When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
 The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
 theirs included, answers 404 `project_erased`.

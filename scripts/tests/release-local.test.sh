@@ -95,7 +95,9 @@ stub() { # file body: an executable that logs its name and arguments, then runs 
 for s in build-tmux.sh verify-bundle.sh updater-artifacts.sh; do stub "$repo/scripts/$s" ''; done
 stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCDE12345)\""'
 for t in node codesign gh python3; do stub "$tmp/fake/$t" ''; done
-stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
+# DITTO=full fails partway through a symbol file's zip, as on a full disk; DITTO=killed kills the release there.
+stub "$tmp/fake/ditto" 'for a; do z="$a"; done; echo part > "$z"
+case "$DITTO $z" in "full "*/symbols/*) exit 1 ;; "killed "*/symbols/*) kill -KILL "$PPID" ;; esac'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
 stub "$tmp/fake/npx" 'compgen -e > "'"$tmp"'/build-env"
@@ -107,16 +109,22 @@ cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
 # Tauri's create-dmg script: makes the DMG named next to last, from the app named last.
 printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
 chmod +x "$tmp/bundle_dmg.sh"
-# Each program and its symbol file have one build id, but for the program NO_SYMBOLS names.
+# Each program and its symbol file have one build id, but for the program NO_SYMBOLS names. The one NO_ID names has none.
 stub "$tmp/fake/dwarfdump" 'p="$(basename "$2" .dSYM)"; [ "$2" = "${2%.dSYM}" ] || [ "$p" != "$NO_SYMBOLS" ] || p=older
+[ "$p" != "$NO_ID" ] || exit 0
 echo "UUID: ID-$p (arm64) $2"'
-stub "$tmp/fake/hog" '[ -z "$HOG_FAILS" ]'
+# HOG_HANGS=1 never finishes, and neither does a program it started. Each upload notes whether
+# the release's last file exists, and a folder that doesn't.
+stub "$tmp/fake/hog" '[ -d "$3" ] || echo "hog: no such folder" >> "'"$log"'"
+[ -e "'"$repo"'/src-tauri/target/release/bundle/Yoke.dmg" ] && echo "after the last file" >> "'"$log"'"
+[ -z "$HOG_HANGS" ] || { sleep 60 & echo $! >> "'"$tmp"'/hung"; wait; }
+[ -z "$HOG_FAILS" ]'
 stub "$tmp/fake/xcrun" 'if [ "$1 $2" = "notarytool submit" ]; then
   s="${FAKE_NOTARY:-Accepted}"
   for a; do case "$a" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac; done
   echo "{\"id\":\"1\",\"status\":\"$s\"}"; exit "${FAKE_NOTARY_EXIT:-0}"
 fi'
-release() { # VAR=…: run the copy with those settings; prints its exit code
+release() { # VAR=…: run the copy with those settings, and any flags in $flags; prints its exit code
   : > "$log"; rm -f "$tmp/build-env"
   env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
     -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY -u FAKE_NOTARY_DMG -u FAKE_NOTARY_EXIT \
@@ -124,7 +132,7 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
     PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
     TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/notes.md" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=pw \
     YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@" \
-    /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" >"$tmp/out" 2>"$tmp/err"
+    /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" ${flags:-} >"$tmp/out" 2>"$tmp/err"
   echo $?
 }
 # Named on purpose, the keychain profile is used even with no terminal attached, as here.
@@ -171,11 +179,37 @@ $uploads
 " "$(with_profile HOG_PERSONAL_API_KEY=fake) $(said 'symbol files')
 $(grep '^hog' "$log")
 $(leaked)"
+rm -f "$repo/src-tauri/target/release/bundle/Yoke.dmg"
+with_profile HOG_PERSONAL_API_KEY=fake >/dev/null
+check "the uploads come last, after every release file and the publish steps" "updater-artifacts.sh hog after hog after hog after publish" \
+  "$(sed -n '/^updater-artifacts/,$p' "$log" | grep -vE '^(git|gh|node) ' | awk '{ print $1 }' | paste -sd ' ' -) $(sed '/Uploading its symbol files/,$d' "$tmp/out" | grep -q 'gh release edit' && echo publish)"
+check "a test build never uploads, even with a key" "0 yes yes 0" \
+  "$(flags='--update-url http://127.0.0.1:1' with_profile HOG_PERSONAL_API_KEY=fake) $(said 'TEST BUILD') $(said 'symbol files not uploaded') $(grep -c '^hog' "$log")"
+rm -f "$tmp/hung"
+check "an upload that hangs is stopped with what it started, warns, and the release goes on" "0 3 3 yes yes 0" \
+  "$(with_profile HOG_PERSONAL_API_KEY=fake HOG_HANGS=1 SYMBOL_UPLOAD_SECONDS=2) $(grep -c 'hog: stopped after 2 seconds' "$tmp/err") $(grep -c "PostHog didn't get" "$tmp/err") $(said_out 'Signed, notarized and stapled') $([ -s "$tmp/hung" ] && echo yes) $(ps -o stat= -p "$(paste -sd , "$tmp/hung")" | grep -vc Z)"
 check "an upload that fails warns and the release goes on" "0 yes yes" \
   "$(with_profile HOG_PERSONAL_API_KEY=fake HOG_FAILS=1) $(said "PostHog didn't get the symbol files") $(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
 check "a program whose symbol file is another build's stops it before Apple" "1 yes
 $gate" "$(with_profile NO_SYMBOLS=yoked) $(said "yoked.dSYM isn't the symbol file")
 $(steps)"
+check "a program with no build id stops it before Apple" "1 yes
+$gate" "$(with_profile NO_ID=yoked) $(said "yoked.dSYM isn't the symbol file")
+$(steps)"
+zips() { find "$tmp/$1/.yoke-release/symbols" -name '*.zip' | grep -c .; }
+check "a full disk stops it before Apple, says why, and leaves no part of a symbol file" "1 yes 0 0
+$gate" "$(with_profile HOME="$tmp/full" DITTO=full) $(said "couldn't keep the symbol file of yoke in") $(zips full) $(find "$tmp/full" -type f | grep -c .)
+$(steps)"
+check "a run killed while keeping one leaves no cut-off zip" "137 0" "$(with_profile HOME="$tmp/killed" DITTO=killed 2>/dev/null) $(zips killed)"
+mkdir -p "$tmp/open/.yoke-release/symbols"; chmod 755 "$tmp/open/.yoke-release/symbols"
+check "a symbols folder others could open is made private" "0 700" \
+  "$(with_profile HOME="$tmp/open") $(stat -f %Lp "$tmp/open/.yoke-release/symbols")"
+# The command to try again, pasted into a shell from a checkout whose path has a space.
+mv "$repo" "$tmp/re po"; repo="$tmp/re po"
+with_profile HOG_PERSONAL_API_KEY=fake HOG_FAILS=1 >/dev/null
+: > "$log"; sed -n 's/.*before the next build: //p' "$tmp/err" | PATH="$tmp/fake:$PATH" /bin/bash
+check "the command to try again works from a folder with a space" "$(sed 's|/repo/|/re po/|' <<<"$uploads")" "$(grep '^hog' "$log")"
+repo="$tmp/repo"; mv "$tmp/re po" "$repo"
 with_profile >/dev/null
 mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
 with_profile >/dev/null
