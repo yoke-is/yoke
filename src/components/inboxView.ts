@@ -26,6 +26,7 @@ import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, r
 import { blockedFor } from "../blockedFor";
 import { startAsking } from "../shippedAskLogic";
 import { SHIPPED_TITLE, endShippedAnswers, shippedAsks, shippedRow } from "./shippedAsks";
+import { handsAsk } from "./handsAsk";
 import { needsYouTasks } from "./needsYouTasks";
 import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
@@ -975,7 +976,7 @@ export function inboxView(): HTMLElement {
     // Someone is waiting on each of these, so they come before the tasks and questions, however many.
     requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
-    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
+    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`), { ask: (project, task, say, steps) => handsAsk(project, task, say, steps, () => openTaskAsk(project, task)), open: openTaskAsk }),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     projectsSection(f),
     urgentSection((project) => keeps(f, project, 0)),

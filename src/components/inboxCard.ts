@@ -9,9 +9,9 @@ import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine, NEEDS_ANSWER } from "../attention";
 import { used } from "../called";
-import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { APPROVED, beadLabel, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat, type CardLine } from "../cardChatLogic";
-import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
+import { chat, sendMessage, sendToLead, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
@@ -34,6 +34,7 @@ import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
+import { approveTask } from "./taskApproval";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -67,9 +68,6 @@ let drawn = "";
 let opener: HTMLElement | null = null;
 /** Each open counts up, so an answer for a card since closed is dropped. */
 let opening = 0;
-/** Asks approved on their task whose Concierge wasn't told, by project, task and Unblock note: Approve
- *  again only tells it. A task blocked anew has a new note, so its approval is posted again. */
-const untold = new Map<string, string>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
 /** Whether project `id` has no agents, so no Concierge to tell or ask. */
@@ -292,17 +290,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or answer in the chat.";
     } else if (bead) {
-      const comments = task && typeof task !== "string" ? task.detail.comments : [];
-      // The note unblockPlan reads, found the same way.
-      const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
-      const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
-      const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
-      ok = true;
-      untold.set(key, actor);
-      // With no agents in the project there is nobody else to tell.
-      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
-      if (reached) untold.delete(key);
-      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
+      ({ ok, reached, note } = await approveTask(p, bead, task && typeof task !== "string" ? task.detail.comments : []));
     }
   } catch (e) {
     note = isUnconfirmed(e)
