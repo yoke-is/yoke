@@ -25,7 +25,7 @@ vi.mock("../chat", () => ({
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handledHands: () => [], taskHandledAt: () => undefined, markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ handledHands: () => [], taskApproved: (_p: string, id: string) => void hands.tasks.push(id), taskHandledAt: () => undefined, markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -330,12 +330,11 @@ it("lists a blocked task that is also labelled needs-you once, as blocked news",
   const { inboxView, inboxBadge } = await import("./inboxView");
   expect(sections(inboxView())["Tasks that need you"]).toEqual(["P…YokeBlockedApprove the release. You're Accountable for it.just now", "P…YokeNeeds yout-2"]);
   expect(inboxBadge()).toBe(3);
-  // Approved on its card, it is no longer news, but its label still says it needs you: listed once,
-  // as that, and counted once.
+  // Approved on its card, it leaves both lists, though its label still says it needs you.
   inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")!.click();
-  card.openInboxCard.mock.calls[0][0].approved();
-  expect(sections(inboxView())["Tasks that need you"]).toEqual(["P…YokeNeeds youApprove the release", "P…YokeNeeds yout-2"]);
-  expect(inboxBadge()).toBe(3);
+  card.openInboxCard.mock.calls[0][0].approved("");
+  expect(sections(inboxView())["Tasks that need you"]).toEqual(["P…YokeNeeds yout-2"]);
+  expect(inboxBadge()).toBe(2);
 });
 
 it("Mark all read clears done task news too, though it isn't listed", async () => {

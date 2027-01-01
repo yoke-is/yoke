@@ -5,6 +5,7 @@ import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
+import { pruneApproved } from "./approvedAskStore";
 import { beadsRead, beadsReadAt } from "./beadsReads";
 import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
@@ -295,6 +296,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
   pruneAsks(projectId, beads);
+  pruneApproved(projectId, beads);
   if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));

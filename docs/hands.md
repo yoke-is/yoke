@@ -10,6 +10,10 @@ acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.
 
+Approving a task on its Inbox card counts as handled too: the task leaves the Inbox by itself, and
+Handled lists it as approved. Put back only lists it again, since the approval was already sent. It
+returns by itself when its Unblock note asks something new. This is kept on the Mac it was approved on.
+
 An agent's replies and posts are shown as written: nothing reviews them, and none adds
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
 It asks the project's Concierge about all the tasks that wait for a review in one ticket,

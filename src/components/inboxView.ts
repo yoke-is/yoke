@@ -19,7 +19,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskHandledAt } from "./hands";
+import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskApproved, taskHandledAt } from "./hands";
 import { endHandledNote, handledNote, handledSection } from "./inboxHandled";
 import { handledOrphans, mergeAsks, mergeSection, readMergeAsks, rememberMergeAsks, rereadMergeAsks, waitingOrphans, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
@@ -269,7 +269,7 @@ function sumLine(sections: readonly HTMLElement[]): HTMLElement | null {
     }));
 }
 
-/** The blocked news the Inbox lists: not a task a checklist item stands for, handled or not. */
+/** The blocked news the Inbox lists: not a task a checklist item stands for, handled or not, nor one approved here. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
@@ -279,16 +279,19 @@ function waitingTasks(): Waiting[] {
   return [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
 }
 
-/** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
+/** An approved task leaves the Inbox, and is read again in case it asks something new. */
+function settled(project: string, id: string, title: string, ask: string) {
+  taskApproved(project, id, title, ask);
+  rereadMergeAsks(project);
+}
+
+/** Open a merge approval's card. */
 function reviewMerge(a: MergeAsk) {
   openInboxCard({
     kind: "task",
     news: { project: a.project, id: a.id, title: a.title },
     discuss: () => (a.news ? openTask(a.news) : openTaskCard(a.project, a.id)),
-    approved: () => {
-      if (a.news) seenTaskNews([a.news]);
-      rereadMergeAsks(a.project);
-    },
+    approved: (ask) => settled(a.project, a.id, a.title, ask),
   });
 }
 
@@ -637,7 +640,8 @@ function openTask(n: TaskNews) {
 /** What a task needs from the person, on its card over the project's Inbox, where cards show. */
 export function openTaskAsk(project: string, id: string) {
   openInboxFor(project);
-  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
+  const title = beadTitle(project, id) ?? id;
+  openInboxCard({ kind: "task", news: { project, id, title }, discuss: () => openTaskCard(project, id), approved: (ask) => settled(project, id, title, ask) });
 }
 
 function openTaskCard(project: string, id: string) {
@@ -655,7 +659,7 @@ function openTaskCard(project: string, id: string) {
 function openNews(n: TaskNews) {
   if (n.to !== "blocked") return openTask(n);
   // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
+  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: (ask) => settled(n.project, n.id, n.title, ask) });
 }
 
 function open(item: InboxItem, answer: boolean) {

@@ -247,6 +247,13 @@ const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
 export const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
+
+/** The words of the latest Unblock note among `comments`, empty when there is none, as the backend
+ *  keeps them with a checklist item (`ask_in` in src-tauri/src/hands.rs). */
+export function askIn(comments: readonly Comment[]): string {
+  const note = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
+  return (note?.text ?? "").replace(/\s+/g, " ").trim();
+}
 const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */

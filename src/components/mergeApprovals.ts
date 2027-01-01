@@ -3,7 +3,7 @@
  *  request and holds Approve; nothing is approved from the list. */
 import { TriangleAlert } from "lucide";
 import { call, inboxShown, render, state } from "../app";
-import { UNBLOCK, unblockPlan, type Comment } from "../boardLogic";
+import { askIn, unblockPlan, type Comment } from "../boardLogic";
 import { notedBeads } from "../chat";
 import { button, focusKeyed, h } from "../dom";
 import { firstLine } from "../attention";
@@ -88,12 +88,10 @@ export function rereadMergeAsks(project: string) {
   if (read) read.at = -Infinity;
 }
 
-/** The words of a task's latest Unblock note, empty when it has none, as the backend keeps them with
- *  a checklist item (`ask_in` in src-tauri/src/hands.rs). Undefined until its comments are read. */
+/** What a task asks now (`askIn`). Undefined until its comments are read. */
 export function askOf(project: string, id: string): string | undefined {
   const comments = reads.get(project)?.comments.get(id);
-  const note = comments && [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
-  return comments && (note?.text ?? "").replace(/\s+/g, " ").trim();
+  return comments && askIn(comments);
 }
 
 /** The waiting tasks whose Unblock note asks for approval to merge a pull request it names, each
