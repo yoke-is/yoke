@@ -211,8 +211,24 @@ fn ask_within(
     params: Value,
     limit: Option<Duration>,
 ) -> Result<Map<String, Value>, String> {
+    ask_hearing(dir, method, params, limit, &mut Map::new())
+}
+
+/// [`ask_within`], keeping the node's answer to `connect` in `connected`.
+fn ask_hearing(
+    dir: &Path,
+    method: &str,
+    params: Value,
+    limit: Option<Duration>,
+    connected: &mut Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    match send_within(dir, &Message::request(&id, method, params), limit) {
+    match send_hearing(
+        dir,
+        &Message::request(&id, method, params),
+        limit,
+        connected,
+    ) {
         Sent::Answer { ok: true, body } => Ok(body),
         Sent::Answer { body, .. } => Err(refused(&body)),
         Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
@@ -221,11 +237,17 @@ fn ask_within(
 
 /// Send the request `m` to the node listening in `dir`.
 fn send(dir: &Path, m: &Message) -> Sent {
-    send_within(dir, m, None)
+    send_hearing(dir, m, None, &mut Map::new())
 }
 
-/// [`send`], giving up after `limit` when that is sooner.
-fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
+/// [`send`], giving up after `limit` when that is sooner, and keeping the node's answer to `connect`
+/// in `connected`.
+fn send_hearing(
+    dir: &Path,
+    m: &Message,
+    limit: Option<Duration>,
+    connected: &mut Map<String, Value>,
+) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let Message::Request { id, method, .. } = m else {
         unreachable!("only requests are sent")
@@ -272,7 +294,11 @@ fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
         let Ok(Message::Response { id: rid, ok, body }) = Message::parse(line.trim()) else {
             continue;
         };
-        if rid == "c0" && !ok || rid == *id {
+        if rid == "c0" && ok {
+            *connected = body;
+            continue;
+        }
+        if rid == "c0" || rid == *id {
             return Sent::Answer { ok, body };
         }
     }
@@ -353,6 +379,29 @@ pub fn to_unpair(
         ),
     }
 }
+
+/// This Mac's node's public key, as the node gives it on connecting: which of the person's Macs
+/// is this one, whatever pairing it saved. The node is started with `start` first and given a
+/// moment to read its key; a node with no key to give is an error, never a guess.
+pub fn this_key(dir: &Path, start: impl FnOnce() -> Result<(), String>) -> Result<String, String> {
+    start()?;
+    let mut tries = 0;
+    loop {
+        let mut connected = Map::new();
+        let status = ask_hearing(dir, "node.status", json!({}), None, &mut connected)?;
+        if let Some(key) = connected.get("key").and_then(Value::as_str) {
+            return Ok(key.to_string());
+        }
+        if status.get("key").and_then(Value::as_str) != Some("waiting") || tries >= 20 {
+            return Err(NO_KEY.into());
+        }
+        tries += 1;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Why Yoke can't tell which of the person's Macs this one is.
+const NO_KEY: &str = "Yoke couldn't tell which Mac this is, because its Yoke node has no key yet. Nothing was removed. Try again in a moment.";
 
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing.
@@ -1581,6 +1630,15 @@ mod tests {
 
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
     pub(super) fn stand_in(dir: &Path, answer: impl Fn(&str) -> Message + Send + 'static) {
+        stand_in_keyed(dir, None, answer)
+    }
+
+    /// [`stand_in`], giving `key` as its public key on connecting.
+    fn stand_in_keyed(
+        dir: &Path,
+        key: Option<&'static str>,
+        answer: impl Fn(&str) -> Message + Send + 'static,
+    ) {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {
@@ -1592,7 +1650,7 @@ mod tests {
                 };
                 writeln!(out, "{}", Message::Ping.to_line()).unwrap();
                 let m = if method == "connect" {
-                    Message::ok(&id, json!({"version": 1}))
+                    Message::ok(&id, json!({"version": 1, "key": key}))
                 } else {
                     answer(&id)
                 };
@@ -1752,6 +1810,37 @@ mod tests {
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
         assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
+    }
+
+    #[test]
+    fn this_macs_key_is_the_one_its_node_gives_and_none_is_an_error_not_a_guess() {
+        let d = tempfile::tempdir().unwrap();
+        // The node's pairing names nothing: the key alone says which Mac this is.
+        stand_in_keyed(d.path(), Some("key-of-this-mac"), |id| {
+            Message::ok(id, json!({"key": "ready", "paired": null}))
+        });
+        let started = std::cell::Cell::new(false);
+        let key = this_key(d.path(), || {
+            started.set(true);
+            Ok(())
+        });
+        assert_eq!(key.unwrap(), "key-of-this-mac");
+        assert!(started.get(), "the node is started first");
+
+        let d = tempfile::tempdir().unwrap();
+        stand_in(d.path(), |id| {
+            Message::ok(id, json!({"key": "failed", "paired": null}))
+        });
+        assert_eq!(
+            this_key(d.path(), || Ok(())).unwrap_err(),
+            "Yoke couldn't tell which Mac this is, because its Yoke node has no key yet. Nothing was removed. Try again in a moment."
+        );
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(this_key(d.path(), || Ok(())).unwrap_err(), NOT_RUNNING);
+        assert_eq!(
+            this_key(d.path(), || Err("couldn't start".into())).unwrap_err(),
+            "couldn't start"
+        );
     }
 
     #[test]
