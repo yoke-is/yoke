@@ -917,6 +917,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .chat-fold-line > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
 .chat-fold-line > .kind > svg { width: 12px; height: 12px; }
 .chat-fold-body { padding-top: 8px; }
+/* Posts answer nobody, so their line starts where they do. */
+.thread .chat-fold.of-posts { margin-left: 0; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
 .agent-chat > summary:hover { background: rgb(var(--tint) / 0.03); }
