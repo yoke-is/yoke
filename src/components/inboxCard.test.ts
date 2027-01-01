@@ -946,7 +946,7 @@ it("a request for more than a merge is checked first, then can be approved, and 
     let answer!: (x: unknown) => void;
     await openWithPrs(note, () => new Promise((r) => (answer = r)));
     await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
-    expect(buttonNamed(await shown(), "Approve"), note).toBeUndefined();
+    expect(actions(await shown()).filter(([label]) => label.startsWith("Approve")), note).toEqual([]);
     answer(inState(state)());
     await vi.waitFor(async () => expect((await shown()).textContent, note).toContain(`${says}. Yoke checked only that.`));
     expect(actions(await shown())[0], `${note} ${state}`).toEqual(["Approve", "approve"]);
@@ -954,6 +954,17 @@ it("a request for more than a merge is checked first, then can be approved, and 
   }
   buttonNamed(await shown(), "Approve")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "yoke-9", write: { kind: "comment", text: "Approved. Go ahead." } }));
+});
+
+it("a request for nothing but a merge gets no Approve of any kind until GitHub has answered", async () => {
+  for (const note of ["approve merging PR #901.", "Approve PR #901. It merges the new menu.", "Approve merging PR #901 once CI is green."]) {
+    let answer!: (x: unknown) => void;
+    await openWithPrs(note, () => new Promise((r) => (answer = r)));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+    expect(actions(await shown()).filter(([label]) => label.startsWith("Approve")), note).toEqual([]);
+    answer(inState("open")());
+    await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Approve merge #901", "approve"]));
+  }
 });
 
 it("a request for nothing but a merge can't be approved once none is open", async () => {
