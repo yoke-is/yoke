@@ -35,6 +35,9 @@ pub enum Kind {
 pub struct Entry {
     pub id: String,
     pub name: String,
+    /// None in an entry kept before sketches had names, whose `name` is the note it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub kind: Kind,
     /// When it was last kept, in milliseconds since the epoch.
     pub at: u64,
@@ -146,6 +149,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub struct Keep {
     pub id: Option<String>,
     pub name: String,
+    pub note: String,
     pub kind: Kind,
     pub scene: String,
     pub channel: Option<String>,
@@ -158,6 +162,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let Keep {
         id,
         name,
+        note,
         kind,
         scene,
         channel,
@@ -169,9 +174,9 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
             "A sketch thumbnail must be a PNG under 512 KB.".into(),
         ));
     }
-    if name.len() > MAX_NAME {
+    if name.len() > MAX_NAME || note.len() > MAX_NAME {
         return Err(BridgeError::Invalid(
-            "Keep the sketch name under 4,000 bytes.".into(),
+            "Keep the sketch name and note under 4,000 bytes each.".into(),
         ));
     }
     crate::sketch::channel_id(channel.as_deref())?;
@@ -197,6 +202,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let kept = Entry {
         id: id.clone(),
         name: name.trim().into(),
+        note: Some(note.trim().into()),
         kind,
         at: now,
         channel,
@@ -490,6 +496,7 @@ mod tests {
         let keep = Keep {
             id,
             name: name.into(),
+            note: String::new(),
             kind,
             scene: scene.into(),
             channel: None,
@@ -568,6 +575,38 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_note_beside_the_name_and_lists_an_entry_kept_before_there_was_one() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), "p").unwrap();
+        let old = r#"[{"id":"01JF0000000000000000000000","name":"Move it","kind":"draft","at":1}]"#;
+        fs::write(dir.join("index.json"), old).unwrap();
+        let named = Keep {
+            id: None,
+            name: "Header".into(),
+            note: " Make it wider ".into(),
+            kind: Kind::Draft,
+            scene: drawn("a"),
+            channel: None,
+        };
+        put(root.path(), "p", named.clone(), PNG, 2).unwrap();
+        let kept: Vec<_> = (list(root.path(), "p").unwrap().into_iter())
+            .map(|l| (l.entry.name, l.entry.note))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("Header".to_string(), Some("Make it wider".to_string())),
+                ("Move it".to_string(), None)
+            ]
+        );
+        let long = Keep {
+            note: "x".repeat(4001),
+            ..named
+        };
+        assert!(put(root.path(), "p", long, PNG, 3).is_err());
+    }
+
+    #[test]
     fn an_attached_sketch_is_never_written_over() {
         let root = tempfile::tempdir().unwrap();
         let p = root.path();
@@ -600,6 +639,7 @@ mod tests {
         let drawn_in = |channel: &str| Keep {
             id: None,
             name: "Plan".into(),
+            note: String::new(),
             kind: Kind::Attached,
             scene: drawn("a"),
             channel: Some(channel.into()),
@@ -750,7 +790,7 @@ mod tests {
         assert!(refused
             .unwrap_err()
             .to_string()
-            .contains("under 4,000 bytes"));
+            .contains("under 4,000 bytes each"));
         let id = "01JF0000000000000000000000".to_string();
         keep(
             root.path(),
@@ -1089,6 +1129,7 @@ mod tests {
         let gone = Entry {
             id: id.clone(),
             name: "logo".into(),
+            note: Some(String::new()),
             kind: Kind::Draft,
             at: 1,
             channel: None,
@@ -1104,6 +1145,7 @@ mod tests {
         let keep = Keep {
             id: None,
             name: "Logo".into(),
+            note: String::new(),
             kind: Kind::Draft,
             scene: drawn("a"),
             channel: Some("c1".into()),

@@ -302,7 +302,7 @@ it("stages a fresh sketch revision when only its note changes during an attachme
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
-  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="First note";note.dispatchEvent(new Event("input"));
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!;note.value="First note";note.dispatchEvent(new Event("input"));
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();expect(held).toBe(true);
   note.value="Revised note";note.dispatchEvent(new Event("input"));release({path:"/tmp/Sketch-1.excalidraw",name:"Sketch-1.excalidraw"});await flush();
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
@@ -325,7 +325,7 @@ it("adds a snapshot of the sketch to the Library under its name, attaching nothi
  const said=()=>document.querySelector(".toast")?.textContent;
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
-  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
+  const note=document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
   const press=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Add snapshot to library"]')!.click();await flush();};
   await press();expect(said()).toContain("The disk is full.");
   fail=false;draw();await press();
@@ -352,7 +352,7 @@ it("puts an attached sketch in the Library before its message is sent, and keeps
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  const attachOne=async(words:string)=>{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
-  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value=words;note.dispatchEvent(new Event("input"));
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!;note.value=words;note.dispatchEvent(new Event("input"));
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
  };
  const kept=()=>call.mock.calls.filter(([cmd])=>cmd==="library_add_sketch").map(([,args])=>args);
@@ -488,7 +488,7 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
   // The sketch covers the note above the message box, so it says it too.
   expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([saved]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it and its note");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it, its name and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -521,7 +521,7 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
   // The sketch covers the note above the message box, so it says it too.
   expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it and its note");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it, its name and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -548,7 +548,7 @@ it("keeps a saved draft that has only a note rather than annotating over it",asy
  try{
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
   expect(initial).toEqual([blank]);
-  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Move the logo left");
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("Move the logo left");
  }finally{at.resetAttachments();}
 });
 
@@ -592,6 +592,40 @@ it("sends a sketch's id with the message, also when Help takes a message with no
  }finally{at.resetAttachments();chat.threads.delete("p");}
 });
 
+it("names an attached sketch for the name in its title, before its note",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return "/tmp/Sketch-1.png";
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const field=(label:string)=>document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!;
+  field("Sketch note").value="Move the heading";field("Sketch note").dispatchEvent(new Event("input"));
+  field("Sketch name").value="Wider header";field("Sketch name").dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(at.messageFor(p.id,"").message).toContain("![Wider header]");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a saved draft that has only a name rather than annotating over it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??blank,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:blank,note:"",name:"Wider header"}:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  expect(initial).toEqual([blank]);
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch name"]')!.value).toBe("Wider header");
+ }finally{at.resetAttachments();}
+});
+
 it("opens an attached sketch again with its drawing and note, and attaches the new version in its place",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});const initial:(string|null)[]=[];
@@ -609,17 +643,46 @@ it("opens an attached sketch again with its drawing and note, and attaches the n
  const paths=()=>at.messageFor("p","").sent.map(f=>f.path!.split("-").slice(3).join("-"));
  try{
   await at.draw(p as never);await flush();change({text:drawn,empty:false});
-  document.querySelector<HTMLInputElement>('.inline-sketch input')!.value="Make it blue";await attach();
+  document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value="Make it blue";await attach();
   expect(paths()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`]);
   document.querySelector<HTMLButtonElement>(".attach-open")!.click();
   document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();await flush();
   expect(call).toHaveBeenCalledWith("sketch_scene",{id:"p",sketch:ids[0]});
   expect(document.querySelector(".image-scrim")).toBeNull();
   expect(initial).toEqual([null,scene("first")]);
-  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Make it blue");
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("Make it blue");
   drawn=scene("second");change({text:drawn,empty:false});await attach();
   expect(paths()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
  }finally{at.resetAttachments();document.querySelector(".image-scrim")?.remove();}
+});
+
+it("opens a named attached sketch again with the name and note it was attached with",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
+ at.useCanvasAdapter(async()=>({mount:(_host,start)=>({destroy:vi.fn(),toScene:()=>start??scene("none"),toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ const entry=(id:string,name:string,note:string,kind="attached")=>({id,name,note,kind,at:1,thumb:null});
+ let listed:unknown[]=[];let removed:unknown[]=[];
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="sketch_scene")return scene("first");
+  if(cmd==="sketch_history")return listed;
+  if(cmd==="sketch_history_removed")return removed;
+  if(cmd==="sketch_history_scene")return scene(args?.entry==="mine"?"first":"other");
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const mine=entry("mine","Wider header","Give it room");
+ const other=entry("other","Wider header","Another drawing");
+ const field=(label:string)=>document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!.value;
+ try{
+  // The last is captioned in a sent message, which leaves its brackets out.
+  const bracketed=entry("mine","Login [v2]","Give it room");
+  for(const [kept,gone,title,name,note] of [[[other,mine],[],"Wider header","Wider header","Give it room"],[[other],[mine],"Wider header","Wider header","Give it room"],[[other],[],"Wider header","","Wider header"],[[bracketed],[],"Login  v2","Login [v2]","Give it room"]] as const){
+   listed=[...kept];removed=[...gone];
+   await at.editSketch(p as never,"01JF0000000000000000000001",title);await flush();
+   expect([field("Sketch name"),field("Sketch note")]).toEqual([name,note]);
+   at.resetAttachments();draw();
+  }
+ }finally{at.resetAttachments();}
 });
 
 it("keeps an edited sketch's place before a later screenshot",async()=>{
@@ -645,7 +708,7 @@ it("keeps an edited sketch's place before a later screenshot",async()=>{
  }finally{at.resetAttachments();}
 });
 
-it("asks to attach the sketch under way, or clear it and its note, before editing another",async()=>{
+it("asks to attach the sketch under way, or clear it, its name and its note, before editing another",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});
  at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>blank,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
@@ -654,8 +717,8 @@ it("asks to attach the sketch under way, or clear it and its note, before editin
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");await flush();
-  expect(at.attachmentNote(p as never)?.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
-  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")?.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Send the sketch you started first, or clear it, its name and its note, then edit this one.");
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")?.textContent).toBe("Send the sketch you started first, or clear it, its name and its note, then edit this one.");
  }finally{at.resetAttachments();}
 });
 
@@ -682,13 +745,13 @@ it("attaches a different sketch beside the one Edit sketch was pressed on, not i
   // Opened from the history while the attached one was being edited.
   await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();
   document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();await flush();
-  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Another one");
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("Another one");
   await attach();
   expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
   // A draft saved earlier opens in place of the one to edit.
   saved={scene:scene("draft"),note:"half done"};
   await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();
-  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("half done");
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("half done");
   await attach();
   expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`,`Sketch-${ids[2]}.png`,`Sketch-${ids[2]}.excalidraw`]);
  }finally{at.resetAttachments();}
@@ -736,12 +799,13 @@ const sketchRig=async()=>{
  const {openThread}=await import("../threadOpen");
  // As the window does: the box is in the open thread, else the channel, and a notice outlives a draw.
  const draw=()=>document.body.replaceChildren(composer(p as never,openThread("p")?.root??""),...document.querySelectorAll(".toast"));app.render.mockImplementation(draw);
- const send=async(note:string)=>{
+ const open=async(note:string,name="")=>{
   await at.draw(p as never,scene);await flush();
-  const box=document.querySelector<HTMLInputElement>(".inline-sketch input")!;box.value=note;box.dispatchEvent(new Event("input"));
-  [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch button")].find(b=>b.textContent==="Send to chat")!.click();await flush();
+  for(const [label,words] of [["Sketch note",note],["Sketch name",name]]){const box=document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!;box.value=words;box.dispatchEvent(new Event("input"));}
  };
- return{at,draw,send,sent};
+ const press=async(words:string)=>{[...document.querySelectorAll<HTMLButtonElement>(".inline-sketch button")].find(b=>b.textContent===words)!.click();await flush();};
+ const send=async(note:string,name="")=>{await open(note,name);await press("Send to chat");};
+ return{at,draw,open,press,send,sent};
 };
 
 it("Send to chat sends the sketch with its note as the message",async()=>{
@@ -753,6 +817,27 @@ it("Send to chat sends the sketch with its note as the message",async()=>{
   expect(document.querySelector(".inline-sketch")).toBeNull();expect(at.messageFor("p","").sent).toEqual([]);
   expect(document.querySelector<HTMLTextAreaElement>(".vc-text")!.value).toBe("");
  }finally{at.resetAttachments();}
+});
+
+it("a named sketch goes to the chat with its note as the message and its name on the picture",async()=>{
+ const {at,draw,send,sent}=await sketchRig();draw();
+ try{
+  await send("Move the logo","Wider header");
+  expect(sent).toHaveLength(1);expect(String(sent[0].text)).toMatch(/^Move the logo\n\nAttached:/);expect(String(sent[0].text)).toContain("Wider header");
+ }finally{at.resetAttachments();}
+});
+
+it("a sketch goes as a DM with its note as the words, and its name only when it has no note",async()=>{
+ const dm=vi.fn(async(..._:unknown[])=>{});
+ vi.resetModules();vi.doMock("../sketchDm",()=>({dmPeople:()=>[{id:"m1",name:"Ada"}],dmGroups:()=>[],sketchSender:()=>dm,sketchSent:vi.fn()}));
+ const {at,draw,open,press}=await sketchRig();draw();
+ try{
+  for(const [note,name] of [["Move the logo","Wider header"],["","Wider header"],["",""]]){
+   await open(note,name);await press("or Send as a DM");document.querySelector<HTMLInputElement>(".sketch-dm-person input")!.click();await press("Send DM");
+   expect(document.querySelector(".inline-sketch")).toBeNull();
+  }
+  expect(dm.mock.calls.map(c=>c[1])).toEqual(["Move the logo","Wider header","Sketch feedback"]);
+ }finally{vi.doUnmock("../sketchDm");vi.resetModules();at.resetAttachments();}
 });
 
 it("Send to chat never sends a message half written: the sketch waits with it, and a note says so",async()=>{

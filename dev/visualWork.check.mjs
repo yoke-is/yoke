@@ -75,10 +75,19 @@ try{
  await page.mouse.move(box.x+300,box.y+130);await page.mouse.down();await page.mouse.move(box.x+420,box.y+170,{steps:12});await page.mouse.up();
  await sketch.getByRole('button',{name:'Send to chat',exact:true}).waitFor();
  await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-sketch-')&&JSON.parse(JSON.parse(localStorage.getItem(k)).scene).elements.some(e=>!e.isDeleted)));
- await sketch.getByRole('button',{name:'Keep draft',exact:true}).click();
+ // Saving a draft asks for its name first, in the title.
+ await sketch.getByRole('button',{name:'Save as draft',exact:true}).click();
+ assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')),'Sketch name');
+ await sketch.getByText('Name this sketch to save it as a draft.',{exact:true}).waitFor();
+ await sketch.getByLabel('Sketch name',{exact:true}).fill('Roomier title');
+ await sketch.getByLabel('Sketch name',{exact:true}).press('Enter');
+ await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  await page.reload();await page.locator('html[data-mock-ready]').waitFor({state:'attached'});await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
  await sketch.getByLabel('Sketch note',{exact:true}).waitFor();
  await page.waitForFunction(()=>document.querySelector('.inline-sketch input[aria-label="Sketch note"]')?.value==='Give the title more room');
+ await page.waitForFunction(()=>document.querySelector('.inline-sketch input[aria-label="Sketch name"]')?.value==='Roomier title');
+ await sketch.getByLabel('Sketch name',{exact:true}).hover();
+ await page.screenshot({path:out+'/'+engine+'-sketch-name-hover.png'});
  await page.waitForTimeout(300);
  await page.screenshot({path:out+'/'+engine+'-sketch.png'});
  // Beside a message being written, the sketch waits for its Send.
@@ -86,6 +95,7 @@ try{
  await sketch.getByRole('button',{name:'Send to chat',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
+ await page.locator('.composer-wrap .attach-strip').getByRole('button',{name:'Remove Roomier title',exact:true}).waitFor();
  await page.locator('.composer-wrap .vc-send').click();
  const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));

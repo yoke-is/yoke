@@ -1461,7 +1461,7 @@ describe("the thread panel", () => {
     expect(document.querySelector(".attach-note")).toBeNull();
     await to("a");
     expect(document.querySelector(".inline-sketch")).toBeNull();
-    expect(document.querySelector(".attach-note")!.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
+    expect(document.querySelector(".attach-note")!.textContent).toBe("Send the sketch you started first, or clear it, its name and its note, then edit this one.");
   });
 
   it("keeps in its thread why an attached sketch can't be opened", async () => {

@@ -80,7 +80,7 @@ export const andList = (names: readonly string[]) =>
 export function sketchSender(p: Project) {
   let last = { sketch: "", reached: new Set<string>() };
   return async (draft: SketchDraft, words: string, png: Blob, to: readonly DmPerson[]): Promise<void> => {
-    const sketch = JSON.stringify([draft.scene, draft.note]);
+    const sketch = JSON.stringify([draft.scene, words]);
     if (last.sketch !== sketch) last = { sketch, reached: new Set() };
     const { reached } = last;
     const picture = await fitRoomImage(PNG_URL + await blobToBase64(png));

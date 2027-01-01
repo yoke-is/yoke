@@ -113,10 +113,12 @@ async function run(engine, width, height) {
 
     await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
     await drawOne('Just for Kenji');
+    await sketch.getByLabel('Sketch name', { exact: true }).fill('Garden sign');
     await press('or Send as a DM');
     await sketch.getByLabel('Kenji Sato').check();
     await press('Send DM');
     const picture = page.locator('.dm-panel .dm-picture');
+    await page.locator('.dm-panel .dm-lines').getByText('Just for Kenji').waitFor();
     await picture.locator('img').waitFor();
     await page.waitForFunction(() => { const b = document.querySelector('.dm-panel .dm-lines')?.parentElement; return b && b.scrollTop + b.clientHeight >= b.scrollHeight - 1; });
     assert.ok(await picture.locator('img').evaluate((el) => el.decode().then(() => el.naturalWidth > 50)));

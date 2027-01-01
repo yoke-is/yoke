@@ -99,12 +99,12 @@ async function run(engine, width, mode) {
     const boxWidth = () => page.locator('main.chat .composer-wrap .vc-row').evaluate((row) => row.getBoundingClientRect().width);
     const closed = await boxWidth();
     await page.locator('main.chat [aria-label="Draw on a canvas"]').click();
-    // Keep draft works only once the canvas is up.
+    // Save as draft works only once the canvas is up.
     await page.waitForFunction(() => document.querySelector('main.chat .inline-sketch .excalidraw canvas') && document.querySelector('main.chat .inline-sketch [role="status"]')?.textContent !== 'Opening your sketch…');
     const open = await boxWidth();
     if (out) await page.screenshot({ path: `${out}/sketch-${name}${tag}.png` });
     if (process.env.SHOT_TAG !== 'before') assert.ok(open >= closed - 8, `${name}: opening a sketch narrows the message box from ${closed}px to ${open}px`);
-    await page.locator('main.chat .inline-sketch').getByRole('button', { name: 'Keep draft' }).click();
+    await page.locator('main.chat .inline-sketch').getByRole('button', { name: 'Save as draft' }).click();
     await page.locator('main.chat .composer-wrap.sketching').waitFor({ state: 'detached' });
     await page.locator('.thread .thread-bar[data-thread="ask"]').click();
     await page.locator('.thread-panel .msg .code-block').first().waitFor();

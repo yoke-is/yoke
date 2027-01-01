@@ -1384,7 +1384,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   };
   const openPast = async (name: string) => {
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe(name));
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe(name));
     await flush();
   };
   beforeEach(async () => {
@@ -1398,7 +1398,10 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     panel.choose("p", "c1");
     await canvas();
     change({ text: scene, empty: false });
-    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    const name = document.querySelector<HTMLInputElement>('[aria-label="Sketch name"]')!;
+    name.value = "Secret plan";
+    name.dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".inline-sketch-save")!.click();
     await flush();
     await launch();
     expect(panel.currentChannel("p")).toBe("general");
@@ -1416,7 +1419,10 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     panel.choose("p", "c1");
     await canvas();
     change({ text: scene, empty: false });
-    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    const name = document.querySelector<HTMLInputElement>('[aria-label="Sketch name"]')!;
+    name.value = "Secret plan";
+    name.dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".inline-sketch-save")!.click();
     await flush();
     await launch();
     expect(panel.currentChannel("p")).toBe("general");
@@ -1436,7 +1442,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       panel.choose("p", on);
       await canvas();
       document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe("Secret plan"));
       await flush();
       expect(keptSketch, `${before}, ${on}`).toMatchObject({ note: "Secret plan" });
       expect(keptSketch, `${before}, ${on}`).not.toHaveProperty("channel");
@@ -1522,7 +1528,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   }
 
   it("a sketch goes in the history with its own channel, though its turn comes once another is open", async () => {
-    keptSketch = { scene, note: "Plan", channel: "c1" };
+    keptSketch = { scene, note: "Plan", name: "Plan", channel: "c1" };
     await launch();
     await canvas();
     let release = () => {};
@@ -1536,7 +1542,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       return { id: "h2" };
     });
     try {
-      [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+      [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Save as draft")!.click();
       await flush();
       await canvas();
       await sendNow();
@@ -1582,7 +1588,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       type("Look at this");
       await canvas();
       document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("Secret plan"));
       await attach();
       expect(asks()).toBe(question);
       await flush();
@@ -1622,7 +1628,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await flush();
     await canvas();
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe("Secret plan"));
     await attach();
     expect(asks()).toBe(unknown);
     expect([...document.querySelectorAll<HTMLElement>(".words-for-channel")].map((b) => b.dataset.to)).toEqual(["c1"]);
@@ -1654,7 +1660,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect([...store.keys()]).toEqual(["yoke.severalChannels.several"]);
     await canvas();
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Logo"));
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe("Logo"));
     await flush();
     await sendNow();
     expect(asks()).toBe("");
@@ -1747,7 +1753,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       if (first === "lost and Yoke restarted") await launch();
       await canvas();
       document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe("Secret plan"));
       await flush();
       await attach();
       if (first === "attached") (lose(), draw());
@@ -1768,7 +1774,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     await canvas();
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!.value).toBe("Secret plan"));
     await flush();
     await attach();
     expect(asks()).toBe(unknown);
@@ -1780,7 +1786,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     keptSketch = { scene, note: "Move the logo" };
     await launch();
     await canvas();
-    const note = document.querySelector<HTMLInputElement>(".inline-sketch input")!;
+    const note = document.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!;
     note.value = "Move the logo left";
     note.dispatchEvent(new Event("input"));
     await vi.waitFor(() => expect(keptSketch).toMatchObject({ note: "Move the logo left" }));
