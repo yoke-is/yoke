@@ -117,14 +117,16 @@ export const speaksToPerson = (text: string, mentionsThem: () => boolean) =>
 /** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
 export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
 
+/** A message's nonempty plain lines, parsed together so formatting can span line breaks. */
+export function previewLines(text: string, max = 140): string[] {
+  return previewWords(stripMarkers(text).replace(REF_LINE, ""))
+    .split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("<!--"))
+    .map(l => l.length > max ? `${l.slice(0, max - 1).trimEnd()}…` : l);
+}
+
 /** A message's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
-  const line =
-    previewWords(stripMarkers(text).replace(REF_LINE, ""))
-      .split("\n")
-      .map((l) => l.trim())
-      .find((l) => l && !l.startsWith("<!--")) ?? "";
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+  return previewLines(text, max)[0] ?? "";
 }
 
 /** At most one banner per thread in this long; what arrives meanwhile still counts on the badge. */

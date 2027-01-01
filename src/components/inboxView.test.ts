@@ -248,7 +248,6 @@ it("shares the chat's build of a conversation instead of building it again", asy
   expect(builds).toBe(1);
 });
 
-
 it("a project's chat and its agents' conversation each count what came since their own cursor", async () => {
   localStorage.clear();
   app.state.mode = { kind: "inbox" };
@@ -289,7 +288,6 @@ it("the agents' conversation is seen while its log is open, beside any view; the
   noteInboxSeen();
   expect(unreadCount("p", "chat")).toBe(0);
 });
-
 
 it("a project whose agents were only hired or retired has no agent conversation to show", async () => {
   const { hasAgentTalk } = await import("./inboxView");
@@ -560,6 +558,16 @@ it("doesn't open a question with your own name: the Inbox is yours", async () =>
   const rows = sections(inboxView())["Needs you"];
   expect(rows.some((r: string | null) => r?.includes("merge PR #12 now?"))).toBe(true);
   expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
+});
+
+it.each([
+  ["**Ship the fix\nbefore Friday?**", "Ship the fix"],
+  ["~~Ship the fix\nbefore Friday?~~", "Ship the fix"],
+  ["`~~Moss~~\nkeep it`", "~~Moss~~"],
+  ["[A] @Ana,\n**Ship the fix\nbefore Friday?**", "[A] Ship the fix"],
+])("reads the whole message before choosing an Inbox line: %s", async (text, expected) => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine(text, ["Ana"])).toBe(expected);
 });
 
 it("skips a row's line that is only a greeting of you, and keeps the words' own case", async () => {

@@ -221,23 +221,33 @@ export function afterPrefix(prefix: string, words: string): string {
 /** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
 export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
 
-/** The words Chat draws, without interpreting their literal punctuation a second time. */
-export function previewWords(text: string): string {
-  return parseMarkdown(text).map(blockWords).join("\n");
+/** The words Chat draws, without interpreting their literal punctuation a second time.
+ * `onLink` receives destinations separately, so search can find them without changing the preview. */
+export function previewWords(text: string, onLink?: (destination: string) => void): string {
+  return parseMarkdown(text).map(b => blockWords(b, onLink)).join("\n");
 }
 
 /** Plain words in one parsed block; line breaks keep separate rows separate in previews. */
-function blockWords(b: Block): string {
+function blockWords(b: Block, onLink?: (destination: string) => void): string {
+  const inline = (xs: Inline[]) => inlineWords(xs, onLink);
   if (b.kind === "image") return b.alt;
   if (b.kind === "code") return b.text;
-  if (b.kind === "p" || b.kind === "heading") return inlineText(b.inline);
-  if (b.kind === "quote") return b.blocks.map(blockWords).join("\n");
-  if (b.kind === "table") return [b.header, ...b.rows].map(row => row.map(inlineText).join(" ")).join("\n");
-  return b.items.map(inlineText).join("\n");
+  if (b.kind === "p" || b.kind === "heading") return inline(b.inline);
+  if (b.kind === "quote") return b.blocks.map(child => blockWords(child, onLink)).join("\n");
+  if (b.kind === "table") return [b.header, ...b.rows].map(row => row.map(inline).join(" ")).join("\n");
+  return b.items.map(inline).join("\n");
 }
 
 export function inlineText(xs: Inline[]): string {
-  return xs.map(x => x.kind === "text" || x.kind === "code" ? x.text : inlineText(x.children)).join("");
+  return inlineWords(xs);
+}
+
+function inlineWords(xs: Inline[], onLink?: (destination: string) => void): string {
+  return xs.map(x => {
+    if (x.kind === "link") onLink?.(x.href);
+    if (x.kind === "doc") onLink?.(x.path);
+    return x.kind === "text" || x.kind === "code" ? x.text : inlineWords(x.children, onLink);
+  }).join("");
 }
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);

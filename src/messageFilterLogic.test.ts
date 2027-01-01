@@ -146,3 +146,8 @@ it("gives a Plow bot's reply no agent's handle, whatever name it goes by", () =>
   expect(find(events, { with: ["fern"] }, "", { agents: { fern: "Scout" } })).toEqual([]);
   expect(find(events, { with: ["ops"] }, "", { agents: { fern: "Scout" } })).toEqual(["b", "b#0"]);
 });
+
+it("keeps Markdown links under Has a link even when their label holds no address", () => {
+  const events = [sent("linked", dan, "Opened [PR 12](https://github.com/example/project/pull/12)")];
+  expect(find(events, { on: ["link"] })).toEqual(["linked"]);
+});

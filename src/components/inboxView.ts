@@ -5,8 +5,8 @@ import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
-import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
-import { firstLine, REF_LINE } from "../attention";
+import { turns as turnsOf, type ChatEvent } from "../thread";
+import { firstLine, previewLines } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
@@ -784,7 +784,7 @@ function ago(at: number, now: number): string {
 /** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
  *  line is only the greeting ("@Dan" and the question below it), the next line. */
 export function inboxLine(text: string, names: readonly string[], max = 160): string {
-  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const lines = previewLines(text, max);
   const greeting = (l: string) => names.some((n) => {
     const name = n.trim().replace(/^@/, "").toLowerCase();
     return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;

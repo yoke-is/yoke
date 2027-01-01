@@ -53,21 +53,26 @@ export const PALETTE_SETTINGS = [
 ] as const;
 
 /** A chat message as ⌘K searches it: a turn (`key` its id) or a reply (`turn#n`), as chatView draws them. */
-export interface MessageHit { project: string; key: string; at: number; who: string; text: string }
+export interface MessageHit {
+  project: string; key: string; at: number; who: string; text: string;
+  /** Destinations kept searchable apart from the drawn words. */
+  links?: readonly string[];
+}
 interface Indexed extends MessageHit { norm: string }
 
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
 // is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
-const plain = (s: string) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " ")).replace(/\s+/g, " ").trim();
+const plain = (s: string, onLink: (destination: string) => void) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " "), onLink).replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
   const had = indexes.get(events);
   if (had?.length === events.length) return had.messages;
   const out: Indexed[] = [];
   const add = (key: string, at: number, who: string, raw: string) => {
-    const text = plain(raw);
-    if (text) out.push({ project: p.id, key, at, who, text, norm: normalized(text) });
+    const links: string[] = [];
+    const text = plain(raw, destination => links.push(destination));
+    if (text) out.push({ project: p.id, key, at, who, text, ...(links.length ? { links } : {}), norm: normalized([text, ...links].join(" ")) });
   };
   for (const t of turns(events)) {
     if (!t.posted) add(t.id, t.at, authorName(t.author), t.text);

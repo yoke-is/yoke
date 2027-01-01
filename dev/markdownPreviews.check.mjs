@@ -11,10 +11,10 @@ const url = process.env.YOKE_MOCK_URL;
 assert.ok(url, "run through scripts/check-ui.py");
 const baseline = process.env.PREVIEW_BASELINE === "1";
 const expected = baseline ? "Springboard" : "# Springboard";
-const events = [];
+const events = [{ type: "posted", id: "preview-ask", at: 1793491199000, file: "ask.md", text: "<!-- yoke:needs-answer -->\n**Ship the fix\nbefore Friday?**" }];
 for (let i = 0; i < 20; i++) {
   events.push({ type: "sent", id: `m${i}`, at: 1793491200000 + i * 60000,
-    text: i === 19 ? "~~# Springboard~~" : `Planning note ${i}`, to: "01SEEDLOCAL", label: "AD" });
+    text: i === 19 ? "~~# Springboard~~" : i === 18 ? "Opened [Garden plan](https://example.com/garden)" : `Planning note ${i}`, to: "01SEEDLOCAL", label: "AD" });
   events.push({ type: "reply", id: `m${i}`, at: 1793491230000 + i * 60000,
     file: `r${i}`, seq: 0, is_final: true, text: `Ready for review ${i}.` });
 }
@@ -52,6 +52,22 @@ try {
   await railText.waitFor();
   assert.equal((await railText.textContent()).trim(), expected);
   await page.screenshot({ path: join(out, baseline ? "before-rail.png" : "after-rail.png") });
+  if (!baseline) {
+    await page.keyboard.press("Meta+k");
+    await page.locator('.command-palette [role="combobox"]').fill("example.com/garden");
+    await snippet.waitFor();
+    assert.equal((await snippet.textContent()).trim(), "Opened Garden plan");
+    await page.getByRole("button", { name: "Has a link", exact: true }).click();
+    assert.equal((await snippet.textContent()).trim(), "Opened Garden plan");
+    await page.screenshot({ path: join(out, "after-link-search.png") });
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => (await import("/src/app.ts")).setMode({ kind: "inbox" }));
+    const row = page.locator('.inbox-text').filter({ hasText: "Ship the fix" });
+    await row.waitFor();
+    assert.equal(await row.textContent(), "Ship the fix");
+    await page.screenshot({ path: join(out, "after-inbox.png") });
+    console.log("Markdown destinations remain searchable under Has a link; Inbox reads multiline bold without its marks");
+  }
   assert.deepEqual(errors, []);
   console.log(`Chat reads # Springboard; command search and prompt rail read ${expected}`);
 } finally {
