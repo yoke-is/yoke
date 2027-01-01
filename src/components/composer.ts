@@ -37,7 +37,8 @@ import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySource
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent, answersFindings } from "../chat";
-import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { chatToEnd, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
@@ -57,7 +58,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, shutOutWhy } from "../role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -632,10 +633,8 @@ function label(b: Built, p: Project) {
   // Here, what the message answers goes by who gets it.
   const answering = answeringWhom;
   const guest = isGuestIn(p.id);
-  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
-  const canSteer = roleIn(p.id) === "host";
   const alone = peopleOnly(p, state.status.get(p.id));
-  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
+  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}`;
   // With no agent named, a message in a project on the server, or in one without agents, is to
   // its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
@@ -988,6 +987,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSend: () => void (current && (placeOf(current.id) ? threadToEnd : chatToEnd)(current.id)),
     onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {

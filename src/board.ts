@@ -153,6 +153,8 @@ export const TOAST_MS = 8000;
 export interface ChatLinks {
   /** The project has no agents, so a change here has nobody to be told of. */
   noAgents?: () => boolean;
+  /** Open the card a merge is approved on, which checks its pull request on GitHub first. */
+  review?: (id: string) => void;
   /** The project is on the server: whether this person may change its tasks, who may hold one, and
    *  which of them a Mac took. */
   server?: () => { write: boolean; people: string[]; leases?: Record<string, TaskLease> } | undefined;
@@ -1824,11 +1826,12 @@ class Board {
       const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
       drawer.toggleAttribute("data-wide", wide);
       if (state.parentElement === (wide ? side : top)) return;
-      const active = document.activeElement;
+      const active = document.activeElement, atEnd = this.chatAtEnd;
       if (wide) side.prepend(state);
       else top.querySelector(".drawer-head")!.after(state);
-      // A move takes focus off what is inside it.
+      // A move takes focus off what is inside it. Giving it back isn't the person going there.
       if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+      this.chatAtEnd = atEnd;
     };
     place();
     this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
@@ -3290,10 +3293,16 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    // Over the Inbox, a merge is approved with Review, which first checks its pull request on GitHub.
-    const byReview = plan.approve && !!this.presentation?.needsFirst && !!mergePrs(taskCard(plan)!);
-    const canApprove = plan.approve && !this.room && !byReview;
-    if (canApprove) {
+    const canApprove = plan.approve && !this.room;
+    // A merge is approved in one place, on the card that first checks its pull request.
+    if (canApprove && mergePrs(taskCard(plan)!)) {
+      const review = h("button", { type: "button", class: "approve", title: "Checks the pull request on GitHub before you approve" }, "Review");
+      review.addEventListener("click", () => {
+        this.blockedOpen?.dialog.close();
+        this.links.review?.(b.id);
+      });
+      actions.push(review);
+    } else if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here${this.links.noAgents?.() ? "" : "; the Concierge is told too"}` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => {
@@ -3302,7 +3311,6 @@ class Board {
       });
       actions.push(approve);
     }
-    if (byReview) actions.push(h("p", { class: "muted" }, "To approve it, press Review under Merge approvals."));
     // The move Share offers, here where the task asks for it, so the person needn't find the menu.
     const offersMove = plan.appAction === "move-live" && !this.room;
     if (offersMove) this.drawnMove = liveServerMoveKey(this.project);
@@ -3531,7 +3539,10 @@ class Board {
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
     // The same refusal reads differently once this person is let in, or either end connects or drops.
-    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) return this.render();
+    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) {
+      this.drawnOnItsWay = onItsWay(this.project);
+      return this.render();
+    }
     if (this.startReason() !== this.drawnStartReason) {
       this.drawnStartReason = this.startReason();
       if (this.detail) this.render();
