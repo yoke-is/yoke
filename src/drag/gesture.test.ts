@@ -713,8 +713,9 @@ function dragOn(el: HTMLElement, x = 280, y = 250): boolean {
   return drew;
 }
 
-it("with no project open, says to open one, once it is known that none is", async () => {
+it("with no project open, says to open one, once it is known that none is and while drag to capture is on", async () => {
   await installed();
+  const { setDragCapture } = await import("./capturePreference");
   const blank = document.createElement("div");
   document.body.append(blank);
   const said = (role: string, x?: number) => {
@@ -730,7 +731,11 @@ it("with no project open, says to open one, once it is known that none is", asyn
     expect(said("fresh")).toBe("Start a project first. Then drag over any part of Yoke to take a picture of it.");
     Object.assign(app.state, { loaded: true });
     expect(said("host")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
+    setDragCapture(false);
+    expect(said("host"), "turned off").toBeUndefined();
+    expect(said("fresh"), "turned off, on a first run").toBeUndefined();
   } finally {
+    localStorage.removeItem("yoke.drag-capture");
     Object.assign(app.state, { selected: "p", role: "host", loaded: false });
   }
 });

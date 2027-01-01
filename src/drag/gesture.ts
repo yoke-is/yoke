@@ -185,7 +185,7 @@ export function installDragToChat(): void {
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
-  /** A press that would start a box if a project were open. */
+  /** A press that would start a box if a project were open, with drag to capture on. */
   let unopened: Point | null = null;
 
   installTextSelection((text, rect, origin) => {
@@ -358,7 +358,7 @@ export function installDragToChat(): void {
       if (!mayStartDrag(e) || !target) return;
       if (!project) {
         const known = state.role === "fresh" || state.loaded;
-        if (known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
+        if (on && known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
         return;
       }
       if (othersPaste(target, project.id)) return;
