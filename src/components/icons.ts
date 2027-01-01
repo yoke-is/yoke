@@ -5,6 +5,9 @@ import chatSvg from "../assets/chat-bubble-left.svg?raw";
 import exportSvg from "../assets/export.svg?raw";
 import discussSvg from "../assets/light-bulb.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
+import facebookLogoSvg from "../assets/facebook-logo.svg?raw";
+import linkedinLogoSvg from "../assets/linkedin-logo.svg?raw";
+import xLogoSvg from "../assets/x-logo.svg?raw";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import screenRecordSvg from "../assets/screen-record.svg?raw";
 import sketchPencilSvg from "../assets/sketch-pencil.svg?raw";
@@ -15,6 +18,9 @@ import { trustedSvg } from "../trustedMarkup";
 // Remix Icon glyphs. See NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
 export const MemoryIcon = memorySvg;
 export const ShareBoxIcon = shareBoxSvg;
+export const XLogo = xLogoSvg;
+export const LinkedInLogo = linkedinLogoSvg;
+export const FacebookLogo = facebookLogoSvg;
 // Original Yoke artwork, MIT; see NOTICE-canvas-icon.
 export const CanvasIcon = canvasSvg;
 export const SketchPencilIcon = sketchPencilSvg;
