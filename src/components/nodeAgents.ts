@@ -72,7 +72,7 @@ export function nodeAgents(p: Project): HTMLElement | null {
 
 function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
   // One that ended stays ended; what the rest do isn't known while the node doesn't answer.
-  const life = nodeLife(unanswered && !ended(a) ? "unanswered" : a.life);
+  const life = nodeLife(unanswered && !ended(a) ? "unanswered" : a.unstopped && a.life === "running" ? "unstopped" : a.life);
   const stop = stoppable(a)
     ? button("Stop", async () => {
         stop!.disabled = true;

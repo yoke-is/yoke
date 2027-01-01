@@ -10,8 +10,9 @@ import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { draw, viewing } from "./attachments";
 import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
-import { inlineSketch, keepInlineSketch } from "./inlineSketch";
+import { inlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
+import { projectView, showChat } from "./projectView";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
@@ -22,6 +23,7 @@ import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn, watchingStream } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
+import { memoryViewSwitch } from "./memoryView";
 import { searchInbox } from "./inboxView";
 import { spelled } from "../spelledName";
 import { ownName } from "../people";
@@ -31,13 +33,13 @@ import { ownName } from "../people";
  *  and Here/Away. Agents aren't among the people: the Agents panel shows each with its state and
  *  adds more. Every other page has a breadcrumb bar; People's also has Invite people, which the
  *  sidebar offers too, beside People.
- *  The Yoke logo stays in the sidebar; Chat | Sketch is in `buildBar`. */
+ *  The Yoke logo stays in the sidebar, where it opens the chat; Chat | Sketch is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
-  if (crumbs) return crumbBar(crumbs, availability());
+  if (crumbs) return crumbBar(crumbs, availability(), state.mode.kind === "view" && state.view === "memory" ? memoryViewSwitch() : null);
   if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -171,9 +173,9 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
-function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
+/** The bar of a top-level page: its breadcrumb and `beside` it the page's own switch, then Here/Away on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null, beside: HTMLElement | null = null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), beside, h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
 /** On the People page, Invite people at the top right, beside Here/Away. */
@@ -194,16 +196,6 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
     b.setAttribute("aria-description", offer.unavailable);
   } else withShortcut(b, "invite");
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
-}
-
-/** Chat or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
-function projectView(): "chat" | "board" | null {
-  const { view, selected } = state;
-  if (view === "chat" || view === "board") return view;
-  const p = selectedProject();
-  if (view === "library" || (view === "catchup" && p && catchUpShown(p)) || (view === "memory" && featuresIn(selected).memory)) return null;
-  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
-  return null;
 }
 
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
@@ -229,12 +221,6 @@ export function buildBar(p: Project): HTMLElement {
 function openSketch(p: Project): Promise<unknown> {
   if (state.view !== "chat") setView("chat");
   return draw(p);
-}
-
-/** Back to the chat from an open sketch, which is kept for the next press of Sketch. */
-function showChat(p: Project) {
-  keepInlineSketch(p.id);
-  setView("chat");
 }
 
 /** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */

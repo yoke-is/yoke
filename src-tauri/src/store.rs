@@ -173,6 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
@@ -858,6 +862,9 @@ impl Store {
         drop(_g);
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
+        }
+        if let Err(e) = crate::worker_keys::forget_project(id) {
+            eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
         }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());

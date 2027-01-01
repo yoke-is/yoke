@@ -22,7 +22,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
   await page.getByRole('button', { name: /invite people/i }).first().click();
-  await page.getByText('Share a secret link').waitFor();
+  await page.getByRole('button', { name: 'Copy secret link' }).waitFor();
   const move = page.getByRole('button', { name: 'Move sharing to the live server' });
   await move.waitFor();
   await page.screenshot({ path: join(output, `move-room-${tag}.png`) });
@@ -33,7 +33,7 @@ try {
   await sure.click();
   await sure.waitFor({ state: 'detached' });
   await move.waitFor({ state: 'detached' });
-  await page.getByText('Share a secret link').waitFor();
+  await page.getByRole('button', { name: 'Copy secret link' }).waitFor();
   await page.screenshot({ path: join(output, `move-room-moved-${tag}.png`) });
   assert.deepEqual(errors, []);
   console.log('move-room check passed');

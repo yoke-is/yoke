@@ -16,8 +16,9 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
+import { freePorts } from "./free-ports.mjs";
 import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
-import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
+import { dir, endAfter, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
 const WORKERD = resolve("node_modules/.bin/workerd");
@@ -120,7 +121,7 @@ async function check() {
   console.log("PASS refuses to start without its sign-in settings:");
   bare.stderr.trim().split("\n").forEach(shown);
 
-  const [port, clerkPort, tlsPort] = [await freePort(), await freePort(), await freePort()];
+  const [port, clerkPort, tlsPort] = await freePorts(3);
   run(node, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
   const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
   // Without the stand-in's mailbox key, so the launcher makes and keeps its own.

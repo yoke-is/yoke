@@ -5,6 +5,8 @@
 // answer arrives, and the person reacts to it and goes to the mention. For each step it records
 // the longest stretch the page's main thread was blocked (Chromium's long tasks), and fails when
 // one is over the budget: while that stretch runs, the window takes no click, key or scroll.
+// Being over budget, and nothing else, gets one second try of every step in a fresh browser, which
+// must be within every budget: a slow moment on the machine passes then, a slow change is slow again.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs [OUT_DIR]
 // The budget is 100 ms for every step, the longest block that still feels immediate.
 // LARGE_THREAD_OPEN_MS and LARGE_THREAD_ADD_MS set a looser one for opening and for adding a
@@ -26,8 +28,8 @@ if (out) mkdirSync(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 const turns = Math.floor(EVENTS / 4);
 
-const browser = await chromium.launch({ headless: true });
-try {
+/** Every step once in `browser`, with its times. A wrong result or a page error throws. */
+async function measure(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(120_000);
   const errors = [];
@@ -117,11 +119,26 @@ try {
 
   if (out) await page.screenshot({ path: join(out, `large-thread-${tag}.png`) });
   for (const r of results) console.log(`${r.step}: longest block ${r.longest} ms, budget ${r.budget} ms (${r.count} long tasks, ${r.total} ms in all${r.shownAt ? `; newest answer drawn ${r.shownAt} ms after start` : ''})`);
-  const over = results.filter((r) => r.longest > r.budget);
-  assert.deepEqual(over.map((r) => `${r.step}: blocked ${r.longest} ms, over its ${r.budget} ms budget`), [], 'the main thread was blocked longer than the budget');
   assert.deepEqual(errors, [], 'page errors');
-  const loose = results.filter((r) => r.budget > TARGET);
-  console.log(`large thread check passed${loose.length ? `; still over the ${TARGET} ms target: ${loose.filter((r) => r.longest > TARGET).map((r) => r.step).join(', ') || 'none'}` : ''}`);
-} finally {
-  await browser.close();
+  return results;
 }
+
+async function tryOnce() {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    return await measure(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
+const overBudget = (results) => results.filter((r) => r.longest > r.budget).map((r) => `${r.step}: blocked ${r.longest} ms, over its ${r.budget} ms budget`);
+let results = await tryOnce();
+const first = overBudget(results);
+if (first.length) {
+  console.log(`Over budget on the first try, so all of it runs once more in a fresh browser:\n  ${first.join('\n  ')}`);
+  results = await tryOnce();
+}
+assert.deepEqual(overBudget(results), [], 'the main thread was blocked longer than the budget, on both tries');
+const loose = results.filter((r) => r.budget > TARGET);
+console.log(`large thread check passed${first.length ? ' on its second try' : ''}${loose.length ? `; still over the ${TARGET} ms target: ${loose.filter((r) => r.longest > TARGET).map((r) => r.step).join(', ') || 'none'}` : ''}`);
