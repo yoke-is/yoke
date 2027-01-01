@@ -1,6 +1,7 @@
 //! Start agents: brings a project's stopped kitchen back with the same agents, one attempt at a
-//! time. It only ever runs `kitchen resume-only`, which brings the saved agents back with their own
-//! conversations or changes nothing, and never `open`, `close` or a fresh conversation.
+//! time. It runs `kitchen resume-only`, which brings the saved agents back with their own
+//! conversations or changes nothing, and never `close` or a fresh conversation. `open --resume` is
+//! only for `bring_back`, where Kitchen has no `resume-only` (`open_again`).
 //!
 //! The kitchen is the one Yoke recorded for the project. Its Mac's `kitchen ls` has to show the
 //! same id and folder, or nothing is started.
@@ -19,8 +20,15 @@
 //!
 //! Resume after a Stop, and the reopen after a Mac restart (`kitchen_revive`), come through
 //! `bring_back`: the same start and release, for the kitchen that was suspended or ended.
+//!
+//! A start is also the only time a kitchen changes to a newer build of Kitchen (`moved`), and only
+//! from a build of Yoke's own: one the person's own Kitchen runs stays on that. `resume-only` checks
+//! everything before it saves anything, so the newer build is asked to do it. If it refuses, the
+//! saved agents are as they were and the build they had goes on serving them. Once it has saved
+//! them, the older one can't read them, and there is no way back.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
+use crate::kitchen_builds::{self, Saved, Served};
 use crate::stop::{Outcome, Stop};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
@@ -28,6 +36,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use crate::repair_context::{Facts, Observation, Step};
 
 /// How long Yoke waits for the answer: the 60 seconds the lead has to check in, with room for the
 /// checks before it and a slow connection.
@@ -38,7 +48,7 @@ pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(120);
 const LOST_FOR: Duration = Duration::from_secs(300);
 
 /// The Kitchen command this needs, as `kitchen ls` lists it. A build without it isn't asked: it
-/// could only offer `open --resume`, which can replace the lead.
+/// could only offer `open --resume`, which can replace a lead whose conversation it can't continue.
 const RESUME_ONLY: &str = "resume-only";
 
 /// The Kitchen command that hands agents that came back the work that waited.
@@ -51,11 +61,20 @@ pub(crate) const MIN_FREE_KIB: u64 = 1024 * 1024;
 /// The wait before `bring_back` asks again.
 const BUSY_AGAIN: Duration = Duration::from_secs(2);
 
+/// How long a kitchen that `open_again` opened has to be listed as running.
+const COMES_UP: Duration = Duration::from_secs(60);
+
 /// Why Yoke itself refused a start, beside Kitchen's own codes.
 const DISK_FULL: &str = "disk_full";
 
 /// Kitchen's `version_unsupported` where its running supervisor is the older one.
 pub(crate) const SUPERVISOR_OLDER: &str = "supervisor_older";
+
+/// Kitchen's code for saved agents, or a running supervisor, of a build it can't work with.
+const VERSION_UNSUPPORTED: &str = "version_unsupported";
+
+/// How long a build that refused a start has to be gone from the kitchen before another is asked.
+const REFUSED_GONE: Duration = Duration::from_secs(5);
 
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
@@ -193,6 +212,32 @@ pub(crate) fn cleanup_unclaimed(
     }
 }
 
+/// How each kitchen's last attempt in this Yoke ended, for `facts`.
+static LAST: Mutex<Option<HashMap<Key, Step>>> = Mutex::new(None);
+
+fn tried(key: &Key, started: &Started, took: Duration) {
+    let (name, code) = match started {
+        Started::Up { .. } => ("start", "ok"),
+        Started::Busy { .. } => ("start", "busy"),
+        Started::Refused { code, .. } if code == DISK_FULL => ("disk", DISK_FULL),
+        Started::Refused { code, .. } => ("start", code.as_str()),
+        Started::Mismatch { .. } => ("identify", "mismatch"),
+        Started::Unsupported => ("start", "unsupported"),
+        Started::Stopped => ("start", "stopped"),
+        Started::Unreachable { .. } => ("start", "unreachable"),
+        Started::Unknown { .. } => ("start", "unknown"),
+        Started::Failed { .. } => ("start", "failed"),
+    };
+    let step = Step {
+        name: Observation::Text(name.into()),
+        code: Observation::Text(code.into()),
+        duration_ms: Observation::Number(took.as_millis() as u64),
+    };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.get_or_insert_with(HashMap::new)
+        .insert(key.clone(), step);
+}
+
 /// When the answer of a kitchen's last attempt was lost.
 static LOST: Mutex<Option<HashMap<Key, Instant>>> = Mutex::new(None);
 
@@ -235,20 +280,93 @@ fn start_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>)
 /// Whether the Kitchen on `host` can bring agents back without replacing any, and then hand them
 /// their work. Starts nothing.
 pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
-    let listed = list(b, host)?;
-    Ok([RESUME_ONLY, START_DELIVERY]
-        .iter()
-        .all(|needed| listed.operations.iter().any(|o| o == needed)))
+    Ok(list(b, host)?.can_resume())
 }
 
 /// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and
 /// hand out the work that waited. When only the handing out fails, the kitchen's status says it
 /// still waits. `Busy`, `Unknown` and `Unreachable` only after `START_TIMEOUT` of asking. Call it
 /// outside Stop's kitchen turn: a start takes up to a minute, and a Stop pressed meanwhile must not
-/// wait for it.
+/// wait for it. Where Kitchen has no `resume-only`, `open_again` does it.
 pub fn bring_back(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: Option<&str>) -> Started {
     let _claim = IndependentStart::begin(b, k);
-    bring_back_within(b, stop, k, id, START_TIMEOUT, &|| false)
+    let _coming_back = ComingBack::begin(key(b, k));
+    let unstopped = stop.unstopped_while_borrowed();
+    match bring_back_within(b, stop, k, id, START_TIMEOUT, &|| false) {
+        // Nothing was asked to start yet.
+        Started::Unsupported => {
+            let began = Instant::now();
+            let started = open_again(b, stop, k, id, &unstopped);
+            tried(&key(b, k), &started, began.elapsed());
+            started
+        }
+        started => started,
+    }
+}
+
+/// `bring_back` with `kitchen open --resume`, for a Kitchen without `resume-only`. It continues each
+/// saved conversation, and starts an agent afresh only when its conversation can't be continued. One
+/// that runs already stays as it is. It answers before the lead is ready, so `Up` here means asked
+/// for, and the kitchen reads as starting until its lead checks in. As with `resume-only`, a Stop
+/// pressed meanwhile doesn't wait for it, and what came up after that Stop is suspended.
+fn open_again(
+    b: &KitchenBridge,
+    stop: &Stop,
+    k: &KitchenRef,
+    id: Option<&str>,
+    unstopped: &dyn Fn() -> bool,
+) -> Started {
+    let id = id.map_or_else(|| recorded(b, k), str::to_string);
+    let (id, was_running) = match named(b, k, &id) {
+        Ok(target) => (target.kitchen.id, target.kitchen.running),
+        Err(why) => return why,
+    };
+    if !unstopped() || stop.suspended(k) {
+        return Started::Stopped;
+    }
+    let mut started = match b.reopen_kitchen(k, Some(&id)) {
+        Ok(()) => Started::Up { attempt: None },
+        Err(e) => open_failed(&e),
+    };
+    // Until it is listed as running, a Stop finds it down and leaves it.
+    let until = Instant::now() + COMES_UP;
+    let running = loop {
+        if named(b, k, &id).is_ok_and(|t| t.kitchen.running) {
+            break true;
+        }
+        if matches!(started, Started::Failed { .. }) || Instant::now() >= until {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let lead_up = || {
+        named(b, k, &id)
+            .is_ok_and(|t| matches!(ask(b, &k.host, &t.kitchen), Ok(Progress::Up { .. })))
+    };
+    started = match started {
+        Started::Failed { .. } | Started::Unknown { .. } if running && lead_up() => {
+            Started::Up { attempt: None }
+        }
+        // Its supervisor came up all the same, and its agents may have too. Asking again is safe.
+        Started::Failed { problem } if running && !was_running => Started::Unknown { problem },
+        // The answer was lost, and it came up. One that ran before says nothing of its agents.
+        Started::Unknown { .. } if running && !was_running => Started::Up { attempt: None },
+        started => started,
+    };
+    eprintln!(
+        "yoke: kitchen {} on {} has no {RESUME_ONLY}; open --resume: {started:?}",
+        k.name, k.host
+    );
+    let started = ended(stop, k, &id, &key(b, k), started);
+    if !matches!(started, Started::Up { .. }) {
+        return started;
+    }
+    if !unstopped() {
+        return Started::Stopped;
+    }
+    crate::kitchen_revive::opened(b.store().dir(), k);
+    log_recovery(b, k, "Asked their Mac to bring this project's agents back with their saved conversations. Stop everything stops them.");
+    started
 }
 
 /// Follow a pending attempt within the caller's recovery window.
@@ -328,25 +446,30 @@ pub(crate) fn bring_back_within(
         return setup_cancelled();
     }
     if let Some(words) = recovered_words(&started) {
-        if let Ok(Some(projects)) = b.store().load_projects() {
-            for project in projects.into_iter().filter(|p| p.kitchen == *k) {
-                let fact = crate::audit::Fact::new(
-                    crate::yoked::log::now_secs(),
-                    "resume_agents",
-                    words.into(),
-                    crate::audit::Actor {
-                        name: "Yoke".into(),
-                        kind: "yoke".into(),
-                        id: None,
-                    },
-                );
-                if let Err(e) = crate::audit::record(b.store().dir(), &project.id, &[fact]) {
-                    crate::applog::write(&format!("audit log for {} not written: {e}", project.id));
-                }
+        log_recovery(b, k, words);
+    }
+    started
+}
+
+/// The audit log of each project that uses `k` says Yoke brought its agents back.
+fn log_recovery(b: &KitchenBridge, k: &KitchenRef, words: &str) {
+    if let Ok(Some(projects)) = b.store().load_projects() {
+        for project in projects.into_iter().filter(|p| p.kitchen == *k) {
+            let fact = crate::audit::Fact::new(
+                crate::yoked::log::now_secs(),
+                "resume_agents",
+                words.into(),
+                crate::audit::Actor {
+                    name: "Yoke".into(),
+                    kind: "yoke".into(),
+                    id: None,
+                },
+            );
+            if let Err(e) = crate::audit::record(b.store().dir(), &project.id, &[fact]) {
+                crate::applog::write(&format!("audit log for {} not written: {e}", project.id));
             }
         }
     }
-    started
 }
 
 fn setup_cancelled() -> Started {
@@ -401,7 +524,9 @@ fn joined(b: &KitchenBridge, k: &KitchenRef, attempt: impl FnOnce(&Key) -> Start
     };
     let started = slot
         .get_or_init(|| {
+            let began = Instant::now();
             let started = attempt(&key);
+            tried(&key, &started, began.elapsed());
             eprintln!(
                 "yoke: starting the agents of kitchen {} on {}: {started:?}",
                 k.name, k.host
@@ -442,10 +567,12 @@ fn pressed(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>) ->
     };
     let k = &project.kitchen;
     if !stop.is_stopped() && free_kib(b, &k.host).is_some_and(|free| free < MIN_FREE_KIB) {
-        return Started::Refused {
+        let full = Started::Refused {
             code: DISK_FULL.into(),
             text: String::new(),
         };
+        tried(&key(b, k), &full, Duration::ZERO);
+        return full;
     }
     let started = start_only(b, stop, id, only);
     if matches!(started, Started::Up { .. }) {
@@ -552,20 +679,72 @@ pub(crate) fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
     fields.get(used.checked_sub(1)?)?.parse().ok()
 }
 
+/// What `repair_context` may say of project `id`'s agents: how the last attempt here ended, and what
+/// their Mac answers now. Starts nothing. What can't be read stays unknown, and a Mac that doesn't
+/// answer is asked once.
+pub fn facts(b: &KitchenBridge, id: &str, yoke: &str) -> Facts {
+    const VERSIONS: &str = r#"echo "$(sw_vers -productVersion </dev/null 2>/dev/null | head -1)"
+echo "$(claude --version </dev/null 2>/dev/null | head -1)"
+echo "$(codex --version </dev/null 2>/dev/null | head -1)""#;
+    let number = |n: Option<u64>| n.map_or(Observation::Unknown, Observation::Number);
+    // The last number of a line: "2.1.358 (Claude Code)", "codex-cli 0.77.0", "kitchen 0.1.0 (39)".
+    let version = |line: Option<&str>| {
+        let words = line.unwrap_or_default().split([' ', '(', ')', '\n']);
+        words
+            .map(|w| Observation::Text(w.into()))
+            .rfind(|w| crate::repair_context::version(w) != crate::repair_context::UNEXPECTED)
+            .unwrap_or_default()
+    };
+    let mut facts = Facts::default();
+    facts.versions.yoke = Observation::Text(yoke.into());
+    let Ok(project) = b.store().get_project(id) else {
+        return facts;
+    };
+    let k = &project.kitchen;
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    facts.steps = last
+        .and_then(|mut all| all.remove(&key(b, k)))
+        .into_iter()
+        .collect();
+    facts.kitchen_id = Observation::Text(recorded(b, k));
+    facts.project_folder = Observation::Text(project.folder.clone());
+    let Ok(out) = b.run_script(&k.host, VERSIONS) else {
+        return facts;
+    };
+    let mut lines = out.stdout.lines();
+    facts.versions.macos = version(lines.next());
+    facts.versions.claude = version(lines.next());
+    facts.versions.codex = version(lines.next());
+    facts.versions.kitchen = version(b.kitchen_call(&k.host, "", &["--version"]).ok().as_deref());
+    facts.free_disk_bytes = number(free_kib(b, &k.host).map(|kib| kib * 1024));
+    if let Ok(ls) = b.kitchen_call(&k.host, "", &["ls"]) {
+        let ls: serde_json::Value = serde_json::from_str(&ls).unwrap_or_default();
+        let id = recorded(b, k);
+        let mut kitchens = ls["kitchens"].as_array().into_iter().flatten();
+        let kitchen = kitchens.find(|x| x["id"] == *id);
+        facts.formats.reads_max = number(ls["formats"]["state"].as_u64());
+        facts.formats.state = number(kitchen.and_then(|x| x["state_format"].as_u64()));
+        if kitchen.is_some_and(|x| x["running"] == true) {
+            facts.lifecycle = Observation::Text("running".into());
+        }
+    }
+    if let Ok(status) = b.status(&project) {
+        facts.agents = Observation::Number(status.agents.len() as u64);
+        facts.waiting_tickets = number(status.agents.iter().map(|a| a.queued).sum());
+        if let Some(lead) = status.sous() {
+            facts.readiness.ready = Observation::Flag(lead.ready);
+            facts.readiness.blocked = Observation::Flag(lead.blocked.is_some());
+            facts.readiness.paused = Observation::Flag(lead.paused.is_some());
+        }
+    }
+    facts
+}
+
 /// The project's audit log says who did it, and how to undo it.
 pub(crate) fn log(b: &KitchenBridge, id: &str, action: &str, words: &str) {
     let dir = b.store().dir();
-    let host = crate::audit::Actor {
-        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
-        kind: "person".into(),
-        id: None,
-    };
-    let fact = crate::audit::Fact::new(
-        crate::yoked::log::now_secs(),
-        action,
-        words.to_string(),
-        host,
-    );
+    let host = crate::audit::Actor::host(dir);
+    let fact = crate::audit::Fact::now(action, words.to_string(), host);
     if let Err(e) = crate::audit::record(dir, id, &[fact]) {
         crate::applog::write(&format!("audit log for {id} not written: {e}"));
     }
@@ -605,9 +784,10 @@ fn run(
         Ok(target) => target,
         Err(why) => return unknown(why),
     };
-    if !target.can_resume {
-        return Started::Unsupported;
-    }
+    let build = match build_for(b, k, &target) {
+        Ok(build) => build,
+        Err(why) => return unknown(why),
+    };
     if let Some(since) = lost {
         match ask(b, &k.host, &target.kitchen) {
             Err(e) => return unknown(unanswered(e)),
@@ -640,7 +820,13 @@ fn run(
     if cancelled() {
         return setup_cancelled();
     }
-    let started = match resume_only(b, &k.host, &target.kitchen.id) {
+    let go = || unstopped() && !cancelled();
+    let asked = match &build {
+        Build::Runs => resume_only(b, &k.host, "kitchen", &target.kitchen.id),
+        Build::Other(path) => resume_only(b, &k.host, path, &target.kitchen.id),
+        Build::Newer { from, to, back } => moved(b, k, &target, from, to, *back, &go),
+    };
+    let started = match asked {
         // Kitchen refuses a start that a Stop suspended while it was under way.
         Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
         started => started,
@@ -720,8 +906,145 @@ fn unanswered(e: BridgeError) -> Started {
     }
 }
 
+/// Which build of Kitchen a start uses.
+enum Build {
+    /// The one Yoke runs on that Mac, or, while the kitchen runs, the one that serves it.
+    Runs,
+    /// The one at this path, which serves the kitchen.
+    Other(String),
+    /// The one at `to`, newer than `from`, which serves it, and which can take it `back`.
+    Newer {
+        from: String,
+        to: String,
+        back: bool,
+    },
+}
+
+/// The build to start `target` with. An answer when none can.
+fn build_for(b: &KitchenBridge, k: &KitchenRef, target: &Target) -> Result<Build, Started> {
+    let id = &target.kitchen.id;
+    let served = kitchen_builds::served(b, &k.host, id, &target.saved).map_err(unanswered)?;
+    let too_new = |reads: Option<u64>| {
+        match (target.saved.format, reads) {
+        (Some(saved), Some(reads)) if saved > reads => Err(Started::Refused {
+            code: VERSION_UNSUPPORTED.into(),
+            text: format!("A newer kitchen saved these agents, in format {saved}, and this one reads up to {reads}."),
+        }),
+        _ => Ok(()),
+    }
+    };
+    let Some(Served { by, newer }) = served else {
+        too_new(target.reads)?;
+        return if target.can_resume {
+            Ok(Build::Runs)
+        } else {
+            Err(Started::Unsupported)
+        };
+    };
+    // One that can't even list has nothing to offer here.
+    let (can_resume, reads) = match list_by(b, &k.host, &by) {
+        Ok(listed) => (listed.can_resume(), listed.reads),
+        Err(e @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => {
+            return Err(unanswered(e))
+        }
+        Err(_) => (false, None),
+    };
+    too_new(target.reads.max(reads))?;
+    // Both formats are known, or it stays: "don't know" isn't "can read it".
+    let readable = target.saved.format.is_some() && target.reads.is_some();
+    match newer {
+        Some(to) if !target.kitchen.running && target.can_resume && readable => Ok(Build::Newer {
+            from: by,
+            to,
+            back: can_resume,
+        }),
+        _ if !can_resume => Err(Started::Unsupported),
+        _ if target.kitchen.running => Ok(Build::Runs),
+        _ => Ok(Build::Other(by)),
+    }
+}
+
+/// Start `target` with the newer build `to`. When that won't have it, and nothing of its attempt is
+/// left, `from` starts it as before if it can.
+fn moved(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    target: &Target,
+    from: &str,
+    to: &str,
+    back: bool,
+    go: &dyn Fn() -> bool,
+) -> Started {
+    let id = &target.kitchen.id;
+    let with_from = || {
+        if back {
+            resume_only(b, &k.host, from, id)
+        } else {
+            Started::Unsupported
+        }
+    };
+    if let Err(e) = kitchen_builds::keep(b.store().dir(), &k.host, id, from, &target.saved) {
+        eprintln!("yoke: couldn't note which build serves kitchen {id}, so it keeps it: {e}");
+        return with_from();
+    }
+    let started = resume_only(b, &k.host, to, id);
+    let refused = match &started {
+        Started::Failed { .. } => true,
+        Started::Refused { code, .. } => builds_own(code),
+        _ => false,
+    };
+    if !refused {
+        return started;
+    }
+    eprintln!("yoke: kitchen {id} stays on {from}: {to} wouldn't start it");
+    if back && untouched(b, &k.host, target) && go() {
+        with_from()
+    } else {
+        started
+    }
+}
+
+/// Whether refusal `code` can be the asked build's own, so that the one before it may still start
+/// the kitchen. The rest say what holds for every build: that something of the kitchen still runs,
+/// that it is to stay down, or that the person has to settle which account it is on.
+fn builds_own(code: &str) -> bool {
+    matches!(
+        code,
+        VERSION_UNSUPPORTED
+            | "conversation_missing"
+            | "conversation_unreadable"
+            | "runtime_missing"
+            | "folder_missing"
+            | "start_timed_out"
+    )
+}
+
+/// Whether nothing runs `target` and exactly what was saved of it still is.
+fn untouched(b: &KitchenBridge, host: &str, target: &Target) -> bool {
+    let until = Instant::now() + REFUSED_GONE;
+    loop {
+        let Ok(mut listed) = list(b, host) else {
+            return false;
+        };
+        let id = &target.kitchen.id;
+        let Some(now) = listed.kitchens.iter().find(|k| k.id == *id) else {
+            return false;
+        };
+        if !now.running {
+            return listed.saved.remove(id).unwrap_or_default() == target.saved;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 struct Target {
     kitchen: KitchenInfo,
+    /// What is saved of it, and the newest format the Kitchen Yoke runs there reads.
+    saved: Saved,
+    reads: Option<u64>,
     /// That Mac's Kitchen has `resume-only`.
     can_resume: bool,
 }
@@ -732,11 +1055,50 @@ struct Ls {
     kitchens: Vec<KitchenInfo>,
     #[serde(default)]
     operations: Vec<String>,
+    /// What is saved of each, by id, and the newest format that build reads.
+    #[serde(skip)]
+    saved: HashMap<String, Saved>,
+    #[serde(skip)]
+    reads: Option<u64>,
+}
+
+impl Ls {
+    fn can_resume(&self) -> bool {
+        [RESUME_ONLY, START_DELIVERY]
+            .iter()
+            .all(|needed| self.operations.iter().any(|o| o == needed))
+    }
+
+    fn target(mut self, kitchen: KitchenInfo) -> Target {
+        Target {
+            can_resume: self.can_resume(),
+            saved: self.saved.remove(&kitchen.id).unwrap_or_default(),
+            reads: self.reads,
+            kitchen,
+        }
+    }
 }
 
 fn list(b: &KitchenBridge, host: &str) -> crate::bridge::Result<Ls> {
-    let printed = b.kitchen_call(host, "", &["ls"])?;
-    serde_json::from_str(&printed).map_err(|e| BridgeError::Failed(format!("kitchen ls: {e}")))
+    list_by(b, host, "kitchen")
+}
+
+/// `kitchen ls` by the build at `program`.
+fn list_by(b: &KitchenBridge, host: &str, program: &str) -> crate::bridge::Result<Ls> {
+    let printed = b.kitchen_call_by(host, program, "", &["ls"], CALL_TIMEOUT)?;
+    let failed = |e| BridgeError::Failed(format!("kitchen ls: {e}"));
+    let mut ls: Ls = serde_json::from_str(&printed).map_err(failed)?;
+    let all: serde_json::Value = serde_json::from_str(&printed).map_err(failed)?;
+    ls.reads = all["formats"]["state"].as_u64();
+    for k in all["kitchens"].as_array().into_iter().flatten() {
+        let saved = Saved {
+            format: k["state_format"].as_u64(),
+            supervisor: text(&k["supervisor"]["id"]),
+            build: text(&k["supervisor"]["build"]),
+        };
+        ls.saved.insert(text(&k["id"]).unwrap_or_default(), saved);
+    }
+    Ok(ls)
 }
 
 /// The kitchen Yoke recorded for `project`, as its Mac lists it now.
@@ -747,16 +1109,11 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
             problem: "Yoke has no agents recorded for this project.".into(),
         });
     }
-    let listed = list(b, &k.host).map_err(unanswered)?;
+    let mut listed = list(b, &k.host).map_err(unanswered)?;
     let id = crate::kitchen_revive::last_id(b.store().dir(), k);
-    let kitchen = choose(listed.kitchens, project, id.as_deref())
+    let kitchen = choose(std::mem::take(&mut listed.kitchens), project, id.as_deref())
         .map_err(|problem| Started::Mismatch { problem })?;
-    Ok(Target {
-        kitchen,
-        can_resume: [RESUME_ONLY, START_DELIVERY]
-            .iter()
-            .all(|needed| listed.operations.iter().any(|o| o == needed)),
-    })
+    Ok(listed.target(kitchen))
 }
 
 /// `find`, which refuses any kitchen but `only` when one is named.
@@ -784,9 +1141,8 @@ fn recorded(b: &KitchenBridge, k: &KitchenRef) -> String {
 /// Kitchen `id` as `k`'s Mac lists it now, or the one of that name when `id` is only a name. A name
 /// that two share is neither.
 fn named(b: &KitchenBridge, k: &KitchenRef, id: &str) -> Result<Target, Started> {
-    let listed = list(b, &k.host).map_err(unanswered)?;
-    let mut these = listed
-        .kitchens
+    let mut listed = list(b, &k.host).map_err(unanswered)?;
+    let mut these = std::mem::take(&mut listed.kitchens)
         .into_iter()
         .filter(|i| i.id == id || (id == k.name && i.name == id));
     let (Some(kitchen), None) = (these.next(), these.next()) else {
@@ -794,12 +1150,7 @@ fn named(b: &KitchenBridge, k: &KitchenRef, id: &str) -> Result<Target, Started>
             problem: "Yoke couldn't tell which agents on that Mac are this project's.".into(),
         });
     };
-    Ok(Target {
-        kitchen,
-        can_resume: [RESUME_ONLY, START_DELIVERY]
-            .iter()
-            .all(|needed| listed.operations.iter().any(|o| o == needed)),
-    })
+    Ok(listed.target(kitchen))
 }
 
 /// The one listed kitchen with the project's recorded id and its folder. With no id saved, only a
@@ -913,23 +1264,52 @@ fn text(v: &serde_json::Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
 
-fn resume_only(b: &KitchenBridge, host: &str, id: &str) -> Started {
+fn resume_only(b: &KitchenBridge, host: &str, program: &str, id: &str) -> Started {
     let args = [RESUME_ONLY, "--kitchen-id", id];
-    match b.kitchen_call_within(host, "", &args, START_TIMEOUT) {
+    match b.kitchen_call_by(host, program, "", &args, START_TIMEOUT) {
         Ok(answer) => read_answer(&answer),
-        Err(e) => {
-            let problem = e.to_string();
-            let unconfirmed = match &e {
-                BridgeError::Unreachable(_) | BridgeError::Timeout(_) => true,
-                BridgeError::Failed(m) => m.contains(crate::bridge::MAY_STILL_FINISH),
-                _ => false,
-            };
-            if unconfirmed {
-                Started::Unknown { problem }
-            } else {
-                Started::Failed { problem }
-            }
-        }
+        Err(e) => unconfirmed(&e),
+    }
+}
+
+/// A failed `open` in Kitchen's own words, or Yoke's: the project's `on-open.sh` prints there too, and
+/// that can hold anything. Words that name a `kitchen` command are left out: nobody runs it here.
+fn open_failed(e: &BridgeError) -> Started {
+    let BridgeError::Failed(said) = e else {
+        return unconfirmed(e);
+    };
+    if said.contains(crate::bridge::MAY_STILL_FINISH) {
+        return Started::Unknown {
+            problem: "Starting its agents again took too long and may still finish.".into(),
+        };
+    }
+    let own = said.lines().rev().find_map(|line| {
+        let why = line.split_once("ERR_KITCHEN ").map(|(_, why)| why);
+        why.or_else(|| line.find(NO_DESKTOP).map(|at| &line[at..]))
+    });
+    let shown = own.filter(|why| !why.contains("kitchen "));
+    Started::Failed {
+        problem: shown
+            .unwrap_or("Its agents couldn't be started again.")
+            .into(),
+    }
+}
+
+/// How `remote_resume_script` says that Mac's account has no desktop session.
+const NO_DESKTOP: &str = "Starting agents requires a logged-in desktop session";
+
+/// A start that Kitchen didn't confirm: `Unknown` when it may have gone through.
+fn unconfirmed(e: &BridgeError) -> Started {
+    let problem = e.to_string();
+    let may_have = match e {
+        BridgeError::Unreachable(_) | BridgeError::Timeout(_) => true,
+        BridgeError::Failed(m) => m.contains(crate::bridge::MAY_STILL_FINISH),
+        _ => false,
+    };
+    if may_have {
+        Started::Unknown { problem }
+    } else {
+        Started::Failed { problem }
     }
 }
 
@@ -954,6 +1334,9 @@ fn read_answer(answer: &str) -> Started {
 }
 
 #[cfg(test)]
+mod builds_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
@@ -966,13 +1349,14 @@ mod tests {
     /// `old-kitchen` takes `resume-only` away, `namesake` lists another running `chef` (id i2, in
     /// /work/other) first, and `up` is a lead that is up. `says` holds a code to refuse with, and
     /// `no-release` makes `start-delivery` fail.
-    const KITCHEN: &str = r#"  ls)
+    const KITCHEN: &str = r#"  --version) echo "kitchen 0.1.0 (39)"; exit 0 ;;
+  ls)
     root=$(dirname "$0"); running=false
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
-    ops='"open","resume-only","start-delivery"'; [ -e "$root/old-kitchen" ] && ops='"open"'
+    ops=',"operations":["open","resume-only","start-delivery"]'; [ -e "$root/old-kitchen" ] && ops=$(cat "$root/old-kitchen")
     other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
-    echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
+    echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running,\"state_format\":16}],\"formats\":{\"state\":17}$ops}"; exit 0 ;;
   status)
     root=$(dirname "$0"); alive=false; waits=null; ready=true; if [ -e "$root/unready" ]; then ready=false; : > "$root/unready-seen"; fi
     blocked=null; [ -e "$root/lead-blocked" ] && blocked='{"reason":"needs attention"}'
@@ -994,7 +1378,12 @@ mod tests {
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
     : > "$root/up"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
-  open) root=$(dirname "$0"); rm -f "$root/says"; : > "$root/up"; exit 0 ;;
+  open) root=$(dirname "$0"); rm -f "$root/says"
+    while [ -e "$root/open-block" ]; do : > "$root/opening"; sleep 0.05; done
+    [ -e "$root/open-slow" ] && { echo "zqxv; it may still finish" >&2; exit 1; }
+    [ -e "$root/open-fails" ] && { echo "zqxv from on-open.sh" >&2; echo "ERR_KITCHEN Claude is not logged in" >&2; echo "zqxv again" >&2; exit 1; }
+    if [ -e "$root/open-lags" ]; then (while [ -e "$root/open-lags" ]; do sleep 0.05; done; : > "$root/up") >/dev/null 2>&1 & : > "$root/answered"; exit 0; fi
+    : > "$root/up"; [ -e "$root/open-late" ] && exit 1; exit 0 ;;
   start-delivery)
     root=$(dirname "$0"); [ -e "$root/no-release" ] && exit 1
     while [ -e "$root/slow-release" ]; do : > "$root/releasing"; sleep 0.05; done
@@ -1006,6 +1395,8 @@ mod tests {
     // `elsewhere` is a start of someone else's, which has them up right after one caller is told so.
     // `words` holds the text that goes with `says`. `paused` makes one start end as one that a suspend ended.
     // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
+    // `open-block` does that to `open`, which `opening` says has begun; `open-slow` says it may still finish, `open-fails` makes it start
+    // nothing, `open-late` fail after it started them, and `open-lags` keep them from being up after it `answered`.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
     /// start goes on; `cut-late` delays the loss), and reaches nothing while `offline` exists.
@@ -1246,6 +1637,54 @@ echo "Connection to box closed by remote host." >&2; exit 255
         }
     }
 
+    #[test]
+    fn a_failed_starts_facts_say_how_it_ended_and_carry_nothing_private() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            free(&f, 41_943_040);
+            let key = ["sk", "-ant-", "zqxvkey0123456789"].concat();
+            let private = format!("Zqana Zqlee zqana@example.invalid {key} zqwords");
+            for (tool, version) in [
+                ("sw_vers", "27.3.0"),
+                ("claude", "2.1.358"),
+                ("codex", "0.77"),
+            ] {
+                let script = format!("#!/bin/sh\necho '{version} ({private})'\necho 1.2.3\n");
+                let path = f.dir.path().join(tool);
+                fs::write(&path, script).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            fs::write(f.dir.path().join("words"), &private).unwrap();
+            let told = |code: &str| {
+                fs::write(f.dir.path().join("says"), code).unwrap();
+                press(&f.b, &f.stop, &f.id);
+                let calls = f.calls().len();
+                let facts = facts(&f.b, &f.id, "0.1.56");
+                // Reading them starts nothing.
+                let asked = f.calls()[calls..].join("|");
+                assert_eq!(asked, "--version|ls|status --kitchen chef", "{host}");
+                let report = crate::repair_context::report(&facts);
+                let problem = crate::repair_context::problem(&facts);
+                assert!(problem.contains("- Project folder: /work/chef\n"));
+                for hidden in ["zq", "Zq", "example", "sk-", "chef", "/work", "i1", "box"] {
+                    assert!(!report.contains(hidden), "{hidden} on {host}: {report}");
+                }
+                report
+            };
+            let report = told("not_signed_in");
+            let expected = "- Yoke: 0.1.56|- Kitchen: 39|- Claude: 2.1.358|- Codex: 0.77|- macOS: 27.3.0|- State: 16|- Reads maximum: 17|- start: not_signed_in; duration_ms: |- Free disk bytes: 42949672960|- Agents: unknown";
+            for line in expected.split('|') {
+                assert!(report.contains(line), "{line} on {host}: {report}");
+            }
+            // A code Yoke doesn't know could be anything.
+            assert!(told("zqcode").contains("- start: unexpected value; duration_ms: "));
+            free(&f, 1);
+            let full = told("not_signed_in");
+            assert!(full.contains("- disk: disk_full; duration_ms: 0\n"));
+            assert!(!full.contains("- start: "), "only the last attempt");
+        }
+    }
+
     /// Whether every changed file is one the stand-ins write, not Yoke.
     fn ours(f: &Fake, changed: &[PathBuf]) -> bool {
         changed.iter().all(|p| {
@@ -1272,6 +1711,22 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 ["Started this project's agents again with their conversations; Stop everything stops them"]
             );
         }
+    }
+
+    #[test]
+    fn a_start_and_handing_out_its_work_are_logged_in_milliseconds() {
+        let f = Fake::on("local");
+        f.set("no-release");
+        assert_eq!(press(&f.b, &f.stop, &f.id), up());
+        f.unset("no-release");
+        assert!(hand_out(&f.b, &f.stop, &f.id).unwrap());
+        let log = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+        let times: Vec<_> = log.entries.iter().map(|e| (&*e.kind, e.at)).collect();
+        assert!(
+            matches!(times[..], [("start_agents", a), ("hand_out_work", b)]
+                if a > 1_700_000_000_000 && b > 1_700_000_000_000),
+            "{times:?}"
+        );
     }
 
     /// The status names the attempt until its work is handed out, once, whatever kept it from
@@ -1357,27 +1812,17 @@ echo "Connection to box closed by remote host." >&2; exit 255
         }
     }
 
-    #[test]
-    fn an_unsupported_runtime_does_not_count_a_live_lead_as_resumed_after_retry() {
-        let f = Fake::on("box");
-        f.set("up");
-        stopped(&f);
-        f.set("old-kitchen");
-        f.set("offline");
-        f.stop.set_reopen_waits(&[Duration::from_millis(500)]);
-        f.stop.resume(&[]).unwrap();
-        until("the first capability read fails", || f.has("offline-seen"));
-        f.set("up");
-        f.set("unready");
-        f.unset("offline");
-        f.stop.wait_for_reopens();
-        assert!(!f.stop.state().not_reopened.is_empty());
-        assert_eq!(f.asked("resume-only"), 0);
-        assert_eq!(f.asked("open"), 0);
+    const REOPENED: &str = "open --kitchen-id i1 --resume --detach --no-wait";
+
+    fn starts(f: &Fake) -> Vec<String> {
+        let starting = ["open", "resume-only", "start-delivery"];
+        let mut calls = f.calls();
+        calls.retain(|c| starting.iter().any(|s| c.starts_with(s)));
+        calls
     }
 
     #[test]
-    fn resume_refuses_kitchens_too_old_for_a_safe_start() {
+    fn resume_opens_a_kitchen_without_resume_only_again() {
         for host in ["local", "box"] {
             let f = Fake::on(host);
             f.set("old-kitchen");
@@ -1385,17 +1830,224 @@ echo "Connection to box closed by remote host." >&2; exit 255
             stopped(&f);
             f.stop.resume(&[]).unwrap();
             f.stop.wait_for_reopens();
-            assert!(
-                !f.has("up"),
-                "{host}: the saved conversation must stay stopped"
-            );
-            assert_eq!(f.asked("open"), 0, "{host}");
-            assert_eq!(f.asked("resume-only"), 0, "{host}");
-            assert_eq!(
-                f.stop.state().not_reopened,
-                [format!("chef on {host}: Yoke can't restart its agents safely yet. File a ticket from Help to get them back.")]
-            );
+            assert!(f.has("up"), "{host}");
+            assert_eq!(starts(&f), [REOPENED], "{host}");
+            assert!(f.stop.state().not_reopened.is_empty(), "{host}");
+            let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+            assert!(audit
+                .entries
+                .iter()
+                .any(|e| e.action.contains("Asked their Mac to bring")));
         }
+    }
+
+    #[test]
+    fn resume_brings_agents_back_with_what_the_kitchen_yoke_installs_has() {
+        let has = crate::setup::KITCHEN_OPERATIONS;
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            let lists = match has {
+                [] => String::new(),
+                has => format!(",\"operations\":{}", serde_json::json!(has)),
+            };
+            fs::write(f.dir.path().join("old-kitchen"), lists).unwrap();
+            f.set("up");
+            stopped(&f);
+            assert!(!f.has("up"));
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert!(f.stop.state().not_reopened.is_empty(), "{host}");
+            for newer in [RESUME_ONLY, START_DELIVERY] {
+                assert!(has.contains(&newer) || f.asked(newer) == 0, "{newer}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resume_an_older_kitchen_refuses_says_why_and_keeps_it_to_retry() {
+        let f = Fake::on("local");
+        f.set("old-kitchen");
+        f.set("up");
+        stopped(&f);
+        f.set("open-fails");
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        let left = f.stop.state().not_reopened;
+        let why = &left[0];
+        assert!(why.contains("Claude is not logged in"), "{why}");
+        assert!(!why.contains("Yoke") && !why.contains("zqxv"), "{why}");
+        assert!(!f.has("up"));
+        // A report of the failed start says how the open ended.
+        let step = || format!("{:?}", facts(&f.b, &f.id, "0").steps[0].code);
+        assert_eq!(step(), r#"Text("failed")"#);
+        f.unset("open-fails");
+        f.stop.retry_reopen().unwrap();
+        until("Retry brings them back", || f.has("up"));
+        f.stop.wait_for_reopens();
+        assert_eq!(step(), r#"Text("ok")"#);
+    }
+
+    #[test]
+    fn a_failed_open_is_told_in_kitchens_words_or_yokes_alone() {
+        let told = |said: &str| match open_failed(&BridgeError::Failed(said.into())) {
+            Started::Failed { problem } => problem,
+            other => panic!("{other:?}"),
+        };
+        let general = "Its agents couldn't be started again.";
+        assert_eq!(told("kitchen open on local: zqxv"), general);
+        assert_eq!(
+            told("kitchen open on local: zqxv\nERR_KITCHEN no such folder; run kitchen list"),
+            general
+        );
+        assert_eq!(
+            told("kitchen open on local: ERR_KITCHEN Claude is signed out\nzqxv"),
+            "Claude is signed out"
+        );
+        assert_eq!(
+            told("kitchen open on box: Starting agents requires a logged-in desktop session on the remote Mac.\n"),
+            "Starting agents requires a logged-in desktop session on the remote Mac."
+        );
+        let slow = BridgeError::Failed("zqxv\nit may still finish".into());
+        assert_eq!(
+            open_failed(&slow),
+            Started::Unknown {
+                problem: "Starting its agents again took too long and may still finish.".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_open_that_failed_with_the_kitchen_up_may_be_asked_again() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        f.set("old-kitchen");
+        f.set("open-late");
+        f.set("unready");
+        let asked = || bring_back(&f.b, &f.stop, &k, Some("i1"));
+        assert!(matches!(asked(), Started::Unknown { .. }));
+        // One that ran before says nothing of what the open did.
+        f.set("open-fails");
+        assert!(matches!(asked(), Started::Failed { .. }));
+        f.set("open-slow");
+        assert!(matches!(asked(), Started::Unknown { .. }));
+        let logged = || {
+            let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+            let mut entries = audit.entries.into_iter();
+            entries.any(|e| e.action.contains("Asked their Mac to bring"))
+        };
+        assert!(!logged());
+        // Its lead is up, so it started whatever the open said.
+        f.unset("unready");
+        assert_eq!(asked(), Started::Up { attempt: None });
+        assert!(logged());
+    }
+
+    #[test]
+    fn a_mac_that_was_away_has_its_older_kitchen_opened_once_and_reads_as_starting() {
+        let f = Fake::on("box");
+        f.set("up");
+        stopped(&f);
+        f.set("old-kitchen");
+        f.set("unready");
+        f.set("offline");
+        f.stop.set_reopen_waits(&[Duration::from_millis(500)]);
+        f.stop.resume(&[]).unwrap();
+        until("the first capability read fails", || f.has("offline-seen"));
+        f.unset("offline");
+        f.stop.wait_for_reopens();
+        assert!(f.stop.state().not_reopened.is_empty());
+        assert_eq!(starts(&f), [REOPENED]);
+        let project = f.b.store().get_project(&f.id).unwrap();
+        let read = || crate::kitchen_revive::status(&f.b, &f.stop, &project);
+        assert!(matches!(read(), Err(crate::kitchen_revive::Down::Starting)));
+        f.unset("unready");
+        assert!(read().is_ok());
+    }
+
+    #[test]
+    fn a_stop_while_an_older_kitchen_opens_does_not_wait_and_suspends_what_came_up() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("old-kitchen");
+            f.set("up");
+            stopped(&f);
+            let before = f.asked("suspend");
+            f.set("open-block");
+            f.stop.resume(&[]).unwrap();
+            until("the open is under way", || f.has("opening"));
+            f.stop.stop("button");
+            until("Stop settles", || f.stop.state().settled);
+            assert!(!f.has("up"), "{host}: the open is still under way");
+            f.unset("open-block");
+            f.stop.wait_for_reopens();
+            assert!(!f.has("up"), "{host}");
+            assert_eq!(f.asked("suspend"), before + 1, "{host}");
+            let asked = || {
+                let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+                let entries = audit.entries.into_iter();
+                entries
+                    .filter(|e| e.action.contains("Asked their Mac to bring"))
+                    .count()
+            };
+            assert_eq!(asked(), 0, "{host}");
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert_eq!(starts(&f), [REOPENED, REOPENED], "{host}");
+            assert_eq!(asked(), 1, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_suspends_agents_an_older_kitchen_brings_up_after_its_answer() {
+        for stop_first in [true, false] {
+            let f = Fake::on("local");
+            f.set("old-kitchen");
+            f.set("up");
+            stopped(&f);
+            let before = f.asked("suspend");
+            f.set("open-block");
+            f.set("open-lags");
+            f.stop.resume(&[]).unwrap();
+            until("the open is under way", || f.has("opening"));
+            if !stop_first {
+                f.unset("open-block");
+                until("the open answers", || f.has("answered"));
+                // Past the first look, which finds it down.
+                let looked = f.asked("ls");
+                until("it is looked for", || f.asked("ls") > looked);
+            }
+            f.stop.stop("button");
+            until("Stop settles", || f.stop.state().settled);
+            if stop_first {
+                f.unset("open-block");
+                until("the open answers", || f.has("answered"));
+            }
+            f.unset("open-lags");
+            f.stop.wait_for_reopens();
+            assert_eq!(f.asked("suspend"), before + 1, "{stop_first}");
+            assert!(!f.has("up"), "{stop_first}");
+        }
+    }
+
+    #[test]
+    fn a_stop_before_an_older_kitchen_is_opened_opens_nothing() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        f.set("old-kitchen");
+        f.set("slow-ls");
+        std::thread::scope(|s| {
+            let back = s.spawn(|| bring_back(&f.b, &f.stop, &k, Some("i1")));
+            until("the Mac is asked what it can do", || f.has("listing"));
+            f.stop.stop("button");
+            until("Stop settles", || f.stop.state().settled);
+            // Resumed since: that Resume decides what comes back, not this start.
+            f.stop.resume(&[]).unwrap();
+            f.unset("slow-ls");
+            assert_eq!(back.join().unwrap(), Started::Stopped);
+        });
+        assert!(starts(&f).is_empty(), "{:?}", starts(&f));
     }
 
     #[test]
@@ -1747,9 +2399,13 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
-    fn saved_agent_recovery_has_no_legacy_resume_command() {
+    fn only_the_older_way_back_runs_the_legacy_resume_command() {
+        let bridge = include_str!("bridge.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        assert_eq!(bridge.matches("\"--resume\"").count(), 1);
         for (name, source) in [
-            ("bridge", include_str!("bridge.rs")),
             ("setup", include_str!("setup.rs")),
             ("worker", include_str!("worker.rs")),
             ("concierge_model", include_str!("concierge_model.rs")),
@@ -2088,7 +2744,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
-    fn a_kitchen_without_resume_only_is_never_opened_another_way() {
+    fn a_press_never_opens_a_kitchen_without_resume_only_another_way() {
         let f = Fake::on("local");
         f.set("old-kitchen");
         assert_eq!(f.press(), Started::Unsupported);

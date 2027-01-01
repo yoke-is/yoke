@@ -86,9 +86,10 @@ try {
   assert.equal(await fresh.locator('[role="toolbar"]').evaluate((el) => getComputedStyle(el).opacity), '1', 'toolbar shown on focus');
   await page.screenshot({ path: `${out}/3-keyboard-focus.png` });
 
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Sketch');
+  for (const name of ['Thumbs down', 'Copy picture', 'Download picture', 'Sketch']) {
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name);
+  }
   await page.keyboard.press('Enter');
   await page.locator('.inline-sketch').waitFor({ timeout: 15000 });
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });

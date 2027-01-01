@@ -5,7 +5,7 @@ const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: {} }));
 vi.mock("../app", () => app);
 vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 import type { Project } from "../logic";
-import { domainShare } from "./domainShare";
+import { domainShare, domainsTitle } from "./domainShare";
 
 it("counts a project's first domain as sharing it, and not one that was refused", async () => {
   const count = vi.fn();
@@ -57,4 +57,17 @@ it("offers the form again once the server's operator has set domains up, without
   drawn().querySelector<HTMLButtonElement>(".domains-check")!.click();
   await vi.waitFor(() => expect(drawn().querySelector(".domain-form")).not.toBeNull());
   expect(drawn().querySelector(".domains-not-set-up")).toBeNull();
+});
+
+it("titles its folded row with how many domains are let in, and says when they couldn't be read", async () => {
+  const read = async (id: string, answer: () => Promise<unknown>) => {
+    const p = { id, name: "Site" } as Project;
+    app.call.mockImplementation(answer);
+    domainShare(p);
+    await vi.waitFor(() => expect(domainShare(p)).not.toBeNull());
+    return domainsTitle(p);
+  };
+  expect(await read("t0", async () => ({ domains: [] }))).toBe("Share with a domain");
+  expect(await read("t2", async () => ({ domains: [{ domain: "a.com", role: "viewer", joined: 0 }, { domain: "b.com", role: "viewer", joined: 1 }] }))).toBe("Share with a domain (2)");
+  expect(await read("failed", async () => { throw { message: "Offline." }; })).toBe("Share with a domain: couldn't check");
 });

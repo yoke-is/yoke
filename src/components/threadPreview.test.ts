@@ -14,7 +14,8 @@ const png = "data:image/png;base64,iVBORw0KGgo=";
 const sent = (id: string, at: number, text: string, over: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...over });
 const answer = (id: string, at: number, text: string, over: object = {}) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: true, text, ...over });
 const under = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
-const later = Date.now() + 60_000;
+// A day ahead, so that a run slowed by a busy computer never catches up with it: a reply from before now counts as read.
+const later = Date.now() + 86_400_000;
 const base = [
   sent("a", 1, "Which logo?"), answer("a", 2, `<!-- yoke:needs-answer -->\n**This** one.\n\n![Logo](${png})`),
   sent("b", 3, "Nice", { ...under("a"), author: { role: "guest", id: "m1", name: "Sam Lee" } }), answer("b", later, "Thanks."),
@@ -47,7 +48,7 @@ const key = (k: string, on: EventTarget = document.body) => {
   return e;
 };
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
+const rest = async (root = "a") => { pointer("pointerover", bar(root), { clientY: 1 }); pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
 const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
 
 /** Lay the replies out, which happy-dom doesn't: each `tall(text)` high, in a list `room` high. */
@@ -117,6 +118,14 @@ describe("the preview of a thread", () => {
     await wait(600);
     expect(card()).toBeNull();
     pointer("pointerenter", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("doesn't open on a line that came under a still pointer", async () => {
+    await start();
+    pointer("pointerover", bar());
+    pointer("pointerenter", bar());
     await wait(600);
     expect(card()).toBeNull();
   });

@@ -299,7 +299,7 @@ function messageFilter(filters: Filters): MessageFilter {
     const people = filters.with.length ? knownMentions(p).filter(isPersonMention) : [];
     const own = filters.with.length ? selfHandles(p) : [];
     const names = (a: Author) => isMine({ author: a } as Turn, viewer) ? own : people.filter((m) => !m.person.self && !!a.id && m.person.id === a.id).map((m) => m.handle);
-    return { ...searched, v: { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) } };
+    return { ...searched, v: { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, agents: agents.aliases[project] ?? {}, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) } };
   }));
 }
 function highlight(current: Palette) {

@@ -1,4 +1,5 @@
 //! Worker bootstrap over the existing bridge. Never copies a login or removes user files.
+use crate::app_release::AppRelease;
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::exec::Output;
 use crate::quote::sh_quote;
@@ -121,19 +122,36 @@ trait Remote {
     fn artifact(&self, _name: &str, _arch: &str) -> Result<Vec<u8>> {
         Err(failed("No verified worker artifact is available."))
     }
+    /// The latest Yoke app, checked on this Mac.
+    fn app_release(&self) -> Result<AppRelease> {
+        Err(failed("No verified Yoke app is available."))
+    }
+    /// Records what setup does with the Yoke app there.
+    fn log_app(&self, _target: &Target, _what: &str) -> Result<()> {
+        Ok(())
+    }
 }
 /// Every worker script starts here. `kitchen` in it is `$yoke_kitchen`, when `with_kitchen` set
 /// one: the path the app itself lists and calls swarms with on that Mac, so setup checks and starts
 /// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
-/// missing fails the call rather than falling back to that copy. `$login_path` is the PATH the
+/// missing fails the call rather than falling back to that copy. A call that starts with
+/// `--kitchen-id` runs the build that serves that swarm (`kitchen_builds`). `$login_path` is the PATH the
 /// bridge's `login_script` left (the person's login shell's, then the usual folders), Yoke's bd last.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ if [ \"$1\" = --kitchen-id ]; then \"$(yoke_build \"$2\" \"$yoke_kitchen\")\" \"$@\"; else \"$yoke_kitchen\" \"$@\"; fi; }}\n{}\n}}\n", sh_quote(&target.folder), crate::kitchen_builds::SHELL, body)
 }
 /// `script` with the kitchen the app runs on that Mac (none yet: empty).
 fn with_kitchen(kitchen: &str, script: &str) -> String {
     format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
 }
+const PROBE: &str = concat!(
+    include_str!("worker/app-find.sh"),
+    include_str!("worker/probe.sh")
+);
+const PLACE_APP: &str = concat!(
+    include_str!("worker/app-find.sh"),
+    include_str!("worker/app.sh")
+);
 /// `body` with what tells the build of Yoke's own kitchen there from the one this Yoke names.
 fn with_own_kitchen(body: &str) -> String {
     format!(
@@ -190,10 +208,10 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         let out = remote.run(
             &script(
                 target,
-                &with_own_kitchen(concat!(
-                    "printf 'own_kitchen=%s\\n' \"$(own_age)\"\n",
-                    "[ \"${yoke_kitchen-}\" != \"$root/shim/kitchen\" ] || printf 'runs_own=1\\n'\n",
-                    include_str!("worker/probe.sh")
+                &with_own_kitchen(&format!(
+                    "printf 'own_kitchen=%s\\n' \"$(own_age)\"\n\
+                     [ \"${{yoke_kitchen-}}\" != \"$root/shim/kitchen\" ] || printf 'runs_own=1\\n'\n\
+                     {PROBE}"
                 )),
             ),
             Duration::from_secs(30),
@@ -219,7 +237,7 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(|| failed("Couldn't read free disk space."))? as f64
         / 1048576.0;
-    let tools: Vec<_> = [
+    let mut tools: Vec<_> = [
         ("Codex", "codex"),
         ("Rust", "rustc"),
         ("Node.js", "node"),
@@ -256,7 +274,7 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     let engine_runs = usable && !(supervisor_signed_in && recent) && (mac.running_engine)(&folder);
     let supervisor = supervisor_signed_in || engine_runs;
     let outdated = usable && !recent && !engine_runs;
-    let (mut phase, mut detail) = if fields.get("os") != Some(&"Darwin")
+    let (mut phase, detail) = if fields.get("os") != Some(&"Darwin")
         || !matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
     {
         (
@@ -293,6 +311,21 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     } else {
         ("ready", "Signed in. Ready to start worker agents.")
     };
+    // No worker needs the app, so a Mac without one isn't held up for it: the next press of
+    // Set up this Mac installs it.
+    let mut detail = detail.to_string();
+    let lacks_app = fields.get("app") == Some(&"0");
+    if lacks_app && phase == "missing" {
+        detail.push_str(" The latest Yoke app goes in that Mac's Applications folder, unopened.");
+    }
+    if yes("app") || lacks_app {
+        tools.push(Tool {
+            id: APP,
+            ready: yes("app"),
+            for_yoke: false,
+            kept: None,
+        });
+    }
     let mut code = fields
         .get("code")
         .filter(|s| {
@@ -326,7 +359,7 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         && url.is_none()
     {
         phase = "blocked";
-        detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.";
+        detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.".into();
     }
     Ok(Check {
         cleanup_pending: false,
@@ -337,7 +370,7 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         phase,
         tools,
         free_gb,
-        detail: detail.into(),
+        detail,
         code,
         url,
         project: None,
@@ -416,17 +449,74 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
             "Tool installation didn't finish. Existing tools and project files were kept.",
         ));
     }
-    let Some(path) = own_kitchen else {
-        return inspect_with(remote, target, mac);
+    if let Some(path) = &own_kitchen {
+        remote.use_kitchen(path)?;
+    }
+    // Last, and never in the way of the agents: no worker needs the app.
+    let lacks_app = before.tools.iter().any(|t| t.id == APP && !t.ready);
+    let app = if lacks_app {
+        place_app(remote, target)
+    } else {
+        Ok(())
     };
-    remote.use_kitchen(&path)?;
     let mut after = inspect_with(remote, target, mac)?;
-    if after.phase == "missing" && after.detail == KITCHEN_CANT_LIST {
+    if let Err(e) = app {
+        // Its row then says it is optional and not installed.
+        eprintln!("yoke: the app wasn't put on a worker Mac: {e}");
+    }
+    if own_kitchen.is_none() {
+        return Ok(after);
+    }
+    // It may say after that where the Yoke app goes.
+    if after.phase == "missing" && after.detail.starts_with(KITCHEN_CANT_LIST) {
         after.phase = "blocked";
         after.detail = "Yoke installed its own swarm engine (kitchen) here, but it can't list its swarms either. Check again in a moment.".into();
     }
     Ok(after)
 }
+/// Puts the latest Yoke app in the Mac's Applications folder, unless it has one: that one, running
+/// or not, keeps itself up to date and is left alone. The app is never opened.
+fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
+    let app = remote.app_release()?;
+    // Before it goes there, so one placed as the connection drops is on record too.
+    remote.log_app(
+        target,
+        &format!(
+            "put Yoke {} in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash",
+            app.version
+        ),
+    )?;
+    let out = remote.run(
+        &script(
+            target,
+            &format!(
+                "app_url={}\napp_sha256={}\n{PLACE_APP}",
+                sh_quote(&app.url),
+                sh_quote(&app.sha256)
+            ),
+        ),
+        Duration::from_secs(900),
+    )?;
+    if !out.success() {
+        remote.log_app(target, "the Yoke app wasn't installed")?;
+        return Err(failed("The Yoke app couldn't be installed on that Mac."));
+    }
+    match (out.stdout.lines())
+        .find_map(|l| l.strip_prefix("app_placed="))
+        .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+    {
+        Some(path) => remote.log_app(
+            target,
+            &format!(
+                "Yoke {} is at {path}; to undo, move it to the Trash there",
+                app.version
+            ),
+        ),
+        None => remote.log_app(target, "that Mac already had a Yoke app, which was kept"),
+    }
+}
+/// The row for the Yoke app itself in setup's list.
+const APP: &str = "Yoke app";
 const LATEST_TOOLS: &str = "Yoke can install the latest of its tools here, in its own folder. The copies already on this Mac stay as they are, and a swarm engine with swarms running isn't replaced.";
 /// The probe's word for a kitchen that ran but couldn't list its swarms.
 const KITCHEN_CANT_LIST: &str = "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Yoke can install its own beside it and leave the old one as it is.";
@@ -454,16 +544,19 @@ fn install_artifact(
     // The shim gives Yoke's kitchen the worker folder's tools, as install.sh's shims do. It is
     // written beside and renamed over, so a call running it never reads half a file.
     let after = if kitchen {
-        r#"mkdir -p "$root/shim"
+        format!(
+            r#"mkdir -p "$root/shim"
 [ ! -L "$root/shim" ] || exit 22
 shim=$(mktemp "$root/shim/kitchen.XXXXXX")
-printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/bin:$HOME/.local/share/yoke-worker/bd/bin"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="{}"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
 chmod 700 "$shim"
 mv -f "$shim" "$root/shim/kitchen"
 printf 'kitchen_path=%s\n' "$root/shim/kitchen"
-"#
+"#,
+            crate::kitchen_builds::WORKER_PATH
+        )
     } else {
-        ""
+        String::new()
     };
     let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
@@ -583,7 +676,8 @@ fn outdated_kitchen(detail: &str) -> bool {
 fn failed(message: &'static str) -> BridgeError {
     BridgeError::Refused(message.into())
 }
-type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
+/// Each setup's cancel flag, and whether its last Start left the worker running.
+type Jobs = Mutex<HashMap<String, (Arc<AtomicBool>, bool)>>;
 static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
 static INSTALLING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 struct InstallGuard(String);
@@ -609,33 +703,54 @@ struct BridgeRemote<'a> {
     stop: Arc<crate::stop::Stop>,
     cancel: Arc<AtomicBool>,
 }
-impl Remote for BridgeRemote<'_> {
-    fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
-        if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+impl BridgeRemote<'_> {
+    /// `work`'s answer, unless Stop or Cancel comes first, which drops it.
+    fn obtain<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
+    ) -> Result<std::result::Result<T, String>> {
+        let stopped = || self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst);
+        if stopped() {
             return Err(failed("Worker setup stopped."));
         }
-        let arch = arch.to_string();
-        let name = name.to_string();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        // one-shot: bounded artifact retrieval; a cancelled request drops the result without installing it.
+        // one-shot: bounded download; a cancelled request drops the result without installing it.
         std::thread::spawn(move || {
-            let result = match name.as_str() {
-                "kitchen" => crate::setup::kitchen_binary_for(&arch),
-                "tmux" => crate::setup::worker_tmux_for(&arch),
-                _ => Err("unknown worker artifact".into()),
-            };
-            let _ = send.send(result);
+            let _ = send.send(work());
         });
         loop {
-            if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+            if stopped() {
                 return Err(failed("Worker setup stopped."));
             }
             match receive.recv_timeout(Duration::from_millis(100)) {
-                Ok(result) => return result.map_err(|_| failed("A verified tool for this Mac couldn't be obtained. Try an updated Yoke build.")),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
+                Ok(result) => return Ok(result),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => return Err(failed("Worker artifact download didn't finish.")),
             }
         }
+    }
+}
+impl Remote for BridgeRemote<'_> {
+    fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
+        let arch = arch.to_string();
+        let name = name.to_string();
+        let got = self.obtain(move || match name.as_str() {
+            "kitchen" => crate::setup::kitchen_binary_for(&arch),
+            "tmux" => crate::setup::worker_tmux_for(&arch),
+            _ => Err("unknown worker artifact".into()),
+        })?;
+        got.map_err(|_| {
+            failed("A verified tool for this Mac couldn't be obtained. Try an updated Yoke build.")
+        })
+    }
+    fn app_release(&self) -> Result<AppRelease> {
+        self.obtain(crate::app_release::latest)?.map_err(|why| {
+            eprintln!("yoke: the latest app for a worker Mac was refused: {why}");
+            failed("The latest Yoke app couldn't be downloaded and checked.")
+        })
+    }
+    fn log_app(&self, target: &Target, what: &str) -> Result<()> {
+        log_request(self.bridge, self.host, &target.folder, what)
     }
     fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
         let kitchen = self.bridge.tools(self.host).ok().and_then(|t| t.kitchen);
@@ -1121,14 +1236,18 @@ struct NewEngine<'a> {
 }
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
-        if let Some((k, since)) = &self.recovery {
-            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, || self.cleanup());
-        } else {
-            self.cleanup();
-        }
+        self.unless_claimed(|| self.cleanup());
     }
 }
 impl NewEngine<'_> {
+    /// Run `f` unless someone else has started this swarm too; until it returns, nobody can.
+    fn unless_claimed(&self, f: impl FnOnce()) {
+        if let Some((k, since)) = &self.recovery {
+            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, f);
+        } else {
+            f();
+        }
+    }
     fn cleanup(&self) {
         if self.armed {
             if let (None, Some(attempt)) = (&self.id, &self.attempt) {
@@ -1551,7 +1670,12 @@ pub fn act(
                 key != &format!("{}:claude", target.host)
                     && key != &format!("{}:codex", target.host)
             });
-        if let Some(flag) = jobs().lock().unwrap().get(&key) {
+        if let Some((flag, finished)) = jobs().lock().unwrap().get(&key) {
+            if *finished && !stop.is_stopped() {
+                let mut check = empty_check(&target, "Setup had already finished, so the worker is running on your other Mac. Press Disconnect worker to stop it.");
+                check.phase = "running";
+                return Ok(connected(&b, &target, check));
+            }
             flag.store(true, Ordering::SeqCst);
         }
         // Dropping SSH can leave the remote shell and its sign-in running; end that
@@ -1589,12 +1713,13 @@ pub fn act(
     }
     let (cancel, fresh) = {
         let mut all = jobs().lock().unwrap();
-        let fresh =
-            !all.contains_key(&key) || all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
+        let fresh = (all.get(&key)).is_none_or(|(f, _)| f.load(Ordering::SeqCst));
         if fresh {
-            all.insert(key.clone(), Arc::new(AtomicBool::new(false)));
+            all.insert(key.clone(), Default::default());
         }
-        (Arc::clone(all.get(&key).unwrap()), fresh)
+        let job = all.get_mut(&key).unwrap();
+        job.1 = false;
+        (Arc::clone(&job.0), fresh)
     };
     if fresh {
         let flag = Arc::clone(&cancel);
@@ -2048,20 +2173,44 @@ pub fn act(
                 if !confirmed {
                     return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
                 }
-                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                    return Err(failed("Worker setup stopped."));
+                let stopped = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                // The last moment a Cancel counts; a later one is told that the worker runs.
+                let finish = |heed: bool| {
+                    let mut all = jobs().lock().unwrap();
+                    if heed && stopped() {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    all.entry(key.clone()).or_default().1 = true;
+                    Ok(())
+                };
+                // A swarm that ran before, or that someone else started too, isn't Cancel's to end.
+                let mut ours = false;
+                if new_engine.armed {
+                    new_engine.unless_claimed(|| ours = true);
+                }
+                if !ours {
+                    finish(true)?;
+                    new_engine.armed = false;
                 }
                 // Its Concierge hears the project's id now, before anyone tickets it.
-                if let Err(e) = crate::concierge_brief::brief(&b, &project, &|| stop.is_stopped()) {
+                if let Err(e) = crate::concierge_brief::brief(&b, &project, &stopped) {
                     crate::applog::write(&format!("Concierge brief for {}: {e}", project.name));
                 }
                 step.set("finishing setup");
                 clear_cleanup(&b, &target)?;
-                new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
                 if !keep_busy(&remote, &target, &engine.id) {
                     check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
+                }
+                if ours {
+                    // Settled once: a cancelled swarm ends here, or someone else's start keeps it.
+                    let mut ended = None;
+                    new_engine.unless_claimed(|| {
+                        ended = Some(finish(true).inspect_err(|_| new_engine.cleanup()));
+                    });
+                    new_engine.armed = false;
+                    ended.unwrap_or_else(|| finish(false))?;
                 }
                 check.project = Some(project.id);
                 Ok(check)
@@ -2232,6 +2381,7 @@ mod tests {
         artifacts: Mutex<Vec<(String, String)>>,
         forgot: Mutex<usize>,
         pinned: Mutex<Vec<String>>,
+        placed: Mutex<Vec<String>>,
     }
     impl Remote for Fake {
         fn forget_kitchen(&self) {
@@ -2248,14 +2398,26 @@ mod tests {
                 .push((name.into(), arch.into()));
             Ok(format!("fake {name} for {arch}").into_bytes())
         }
+        fn app_release(&self) -> Result<AppRelease> {
+            Ok(AppRelease {
+                version: "9.9.9".into(),
+                url: "https://example.test/yoke.tar.gz".into(),
+                sha256: "abc".into(),
+            })
+        }
+        fn log_app(&self, _: &Target, what: &str) -> Result<()> {
+            self.placed.lock().unwrap().push(what.into());
+            Ok(())
+        }
         fn run(&self, body: &str, _: Duration) -> Result<Output> {
             self.scripts.lock().unwrap().push(body.into());
-            Ok(self
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("unexpected remote call"))
+            let reply = self.replies.lock().unwrap().pop_front();
+            let reply = reply.expect("unexpected remote call");
+            // No exit code: the connection dropped.
+            if reply.code.is_none() {
+                return Err(BridgeError::Timeout("fake".into()));
+            }
+            Ok(reply)
         }
     }
     fn out(text: String) -> Output {
@@ -2266,7 +2428,7 @@ mod tests {
         }
     }
     fn facts(ready: bool, signed: bool) -> String {
-        format!("os=Darwin\narch=arm64\nfree_kb=41943040\nfolder=1\nkitchen=1\ntmux=1\nclaude=1\nbd=1\nlatest=1\nsupervisor_signed_in=1\ncodex={}\nrustc={}\nnode={}\nsigned_in={}\n",u8::from(ready),u8::from(ready),u8::from(ready),u8::from(signed))
+        format!("os=Darwin\narch=arm64\nfree_kb=41943040\nfolder=1\napp=1\nkitchen=1\ntmux=1\nclaude=1\nbd=1\nlatest=1\nsupervisor_signed_in=1\ncodex={}\nrustc={}\nnode={}\nsigned_in={}\n",u8::from(ready),u8::from(ready),u8::from(ready),u8::from(signed))
     }
     fn fake(replies: Vec<Output>) -> Fake {
         Fake {
@@ -2275,6 +2437,7 @@ mod tests {
             artifacts: Mutex::new(vec![]),
             forgot: Mutex::new(0),
             pinned: Mutex::new(vec![]),
+            placed: Mutex::new(vec![]),
         }
     }
     #[test]
@@ -2826,6 +2989,26 @@ mod tests {
             "{}",
             check.detail
         );
+        // Nor is it hidden by the Yoke app not having got there either.
+        let lacking = || {
+            let mut out = failed();
+            out.stdout = out.stdout.replace("app=1", "app=0");
+            out
+        };
+        let f = fake(vec![
+            lacking(),
+            out("kitchen_path=/Users/w/.local/share/yoke-worker/shim/kitchen\n".into()),
+            out("Tools installed\n".into()),
+            Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            lacking(),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "blocked", "{}", check.detail);
+        assert!(check.detail.contains("Yoke installed its own"));
         // Not found at all afterwards (a lookup that failed) isn't blamed on Yoke's copy.
         let f = fake(vec![
             failed(),
@@ -3002,25 +3185,23 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         let app = login.display().to_string();
-        let probe = run(&app, include_str!("worker/probe.sh"));
+        let probe = run(&app, PROBE);
         assert!(probe.lines().any(|l| l == "kitchen=0"), "{probe}");
         assert!(probe.lines().any(|l| l == "kitchen_failed=1"), "{probe}");
         assert_eq!(run(&app, "kitchen status").trim(), "login-kitchen");
         // Gone since the app looked it up: the probe says so instead of blaming the kitchen.
         let gone = dir.path().join("gone/kitchen").display().to_string();
-        let probe = run(&gone, include_str!("worker/probe.sh"));
+        let probe = run(&gone, PROBE);
         assert!(probe.lines().any(|l| l == "kitchen_stale=1"), "{probe}");
         assert!(!probe.contains("kitchen_failed"), "{probe}");
         // Before the app has found one, nothing counts as ready, so Install runs.
-        assert!(run("", include_str!("worker/probe.sh"))
-            .lines()
-            .any(|l| l == "kitchen=0"));
+        assert!(run("", PROBE).lines().any(|l| l == "kitchen=0"));
         // The shim install.sh leaves on the login path, once the app finds it.
         tool(
             login,
             "#!/bin/sh\nexec \"$HOME/.local/share/yoke-worker/bin/kitchen\" \"$@\"\n",
         );
-        let probe = run(&app, include_str!("worker/probe.sh"));
+        let probe = run(&app, PROBE);
         assert!(probe.lines().any(|l| l == "kitchen=1"), "{probe}");
         assert_eq!(run(&app, "kitchen status").trim(), "worker-kitchen");
     }
@@ -3374,7 +3555,9 @@ IFS= read -r code
             &t,
         )
         .unwrap();
-        let ready: Vec<_> = check.tools.iter().map(|t| (t.id, t.ready)).collect();
+        let ready: Vec<_> = (check.tools.iter().filter(|t| t.id != APP))
+            .map(|t| (t.id, t.ready))
+            .collect();
         assert_eq!(
             ready,
             [
@@ -3405,6 +3588,7 @@ IFS= read -r code
             check
                 .tools
                 .iter()
+                .filter(|t| t.id != APP)
                 .all(|t| t.ready == (t.id != "Swarm engine")),
             "{:?}",
             check.tools
@@ -3450,6 +3634,8 @@ IFS= read -r code
         let for_yoke: Vec<_> = check
             .tools
             .iter()
+            // Read from the Mac running this test.
+            .filter(|t| t.id != APP)
             .map(|t| (t.id, t.ready, t.for_yoke))
             .collect();
         assert_eq!(
@@ -3483,7 +3669,7 @@ IFS= read -r code
         let dir = tempfile::tempdir().unwrap();
         fake_claude_worker(dir.path());
         let out = std::process::Command::new("/bin/sh")
-            .args(["-c", &script(&target(), include_str!("worker/probe.sh"))])
+            .args(["-c", &script(&target(), PROBE)])
             .env("HOME", dir.path())
             .output()
             .unwrap();
@@ -3586,7 +3772,7 @@ IFS= read -r code
         std::fs::create_dir(&folder).unwrap();
         // Like sshd without a terminal: dropping the connection leaves the remote shell running.
         let ssh = format!(
-            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} /bin/sh -s &\nwait\n",
+            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s &\nwait\n",
             home = sh_quote(&home.display().to_string())
         );
         std::fs::write(home.join("ssh"), ssh).unwrap();
@@ -4213,7 +4399,8 @@ printf '%s\n' "$!" > "$1/helper""#,
         use std::io::Write;
         use std::process::{Command, Stdio};
         for body in [
-            include_str!("worker/probe.sh"),
+            PROBE,
+            PLACE_APP,
             include_str!("worker/kitchen-own.sh"),
             include_str!("worker/kitchen-install.sh"),
             include_str!("worker/install.sh"),
@@ -4259,7 +4446,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
-        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         std::fs::set_permissions(
             dir.path().join("ssh"),
@@ -4448,7 +4635,7 @@ esac
             std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
             std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
-            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
             std::fs::write(dir.path().join("ssh"), ssh).unwrap();
             std::fs::set_permissions(
                 dir.path().join("ssh"),
@@ -4630,6 +4817,7 @@ open) case "$*" in
   *) [ ! -e {saved} ] || exit 1; printf session-1 > {saved}; touch {engine} ;;
   esac ;;
 resume-only) if [ -e "$HOME/empty-swarm" ]; then echo '{{"code":"nothing_saved"}}'; exit 0; fi; [ -e {saved} ] || exit 1; if [ -e "$HOME/resume-block" ]; then touch "$HOME/resuming"; while [ -e "$HOME/resume-block" ]; do sleep 0.02; done; fi; touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+ticket|schedule) while [ -e "$HOME/hold-$1" ]; do touch "$HOME/held"; sleep 0.02; done ;;
 start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; if [ -e "$HOME/blocked-supervisor" ]; then printf '%s\n' {blocked}; elif [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
 hire) case "$*" in *--help*) ;; *) touch {hired} ;; esac ;;
@@ -4651,8 +4839,11 @@ esac
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(dir.path().join("kitchen"), body).unwrap();
             std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            // Like every fake ssh here, it names sh as the login shell: only sh and bash read the Rig's
+            // .profile, which puts its fake `uname` first. With the real one a start goes through this
+            // Mac's launchctl, with the account's own HOME, and never sees the files below.
             let ssh = format!(
-            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
             facts = sh_quote(&facts(true, true)),
             home = sh_quote(&dir.path().display().to_string())
         );
@@ -4720,6 +4911,29 @@ esac
             assert!(dir.path().join("saved.conversation").exists());
             if nothing_saved {
                 continue;
+            }
+            // Cancelled in either of Start's last steps, once someone else pressed Start agents or not.
+            for step in ["hold-ticket", "hold-schedule"] {
+                let at = |name: &str| dir.path().join(name);
+                std::fs::write(at(step), "").unwrap();
+                std::thread::scope(|scope| {
+                    let start = scope.spawn(|| run(Action::Start));
+                    wait_until("Start is finishing up", 30, || at("held").exists());
+                    if independent {
+                        crate::agents_start::start(&b, &stop, &load(&b).unwrap()[0].project);
+                    }
+                    run(Action::Cancel).unwrap();
+                    std::fs::remove_file(at(step)).unwrap();
+                    let told = start.join().unwrap().is_ok();
+                    let now = (told, at("engine.started").exists());
+                    assert_eq!(now, (independent, independent), "{step}");
+                });
+                std::fs::remove_file(at("held")).unwrap();
+                let again = run(Action::Cancel).unwrap().detail;
+                assert_eq!(again.contains("Press Disconnect worker"), independent);
+                run(Action::Disconnect).unwrap();
+                // Disconnect clocks nobody out of a swarm that is already down.
+                let _ = std::fs::remove_file(at("cook.started"));
             }
             let saved = std::fs::read(dir.path().join("saved.conversation")).unwrap();
             std::fs::write(dir.path().join("resume-block"), "").unwrap();
@@ -4807,7 +5021,7 @@ esac
                     .lines()
                     .filter(|line| line.starts_with("hire ") && !line.contains("--help"))
                     .count(),
-                2,
+                4,
                 "{actions}"
             );
             assert_eq!(
@@ -4880,7 +5094,7 @@ esac
             // While `drop` exists, the open runs on the worker but its reply never arrives and the
             // Mac stays unreachable until `down` is removed.
             let ssh = format!(
-                "#!/bin/sh\n[ ! -f {down} ] || exit 255\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *'kitchen open'*) if [ -f {drop} ]; then printf '%s' \"$body\" | HOME={home} /bin/sh -s >/dev/null 2>&1; touch {down}; exit 255; fi; printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                "#!/bin/sh\n[ ! -f {down} ] || exit 255\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *'kitchen open'*) if [ -f {drop} ]; then printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s >/dev/null 2>&1; touch {down}; exit 255; fi; printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
                 down = path("down"),
                 drop = path("drop"),
                 facts = sh_quote(&facts(true, true)),
@@ -4974,7 +5188,7 @@ esac
             std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
             let ssh = format!(
-                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
                 facts = sh_quote(&facts(true, true)),
                 home = sh_quote(&dir.path().display().to_string())
             );
@@ -5057,7 +5271,7 @@ esac
         let mut t = target();
         t.folder = dir.path().display().to_string();
         let out = std::process::Command::new("/bin/sh")
-            .args(["-c", &script(&t, include_str!("worker/probe.sh"))])
+            .args(["-c", &script(&t, PROBE)])
             .env_clear()
             .env("HOME", dir.path())
             .env("PATH", "/usr/bin:/bin")
@@ -5123,7 +5337,7 @@ esac
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
         let facts = facts(true, true).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
-        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         std::fs::set_permissions(
             dir.path().join("ssh"),
@@ -5132,6 +5346,41 @@ esac
         .unwrap();
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         (dir, Arc::new(bridge), stop, target, log)
+    }
+    /// Pressed twice while Start, its worker confirmed, still tells the Concierge or adds the idle
+    /// check, Cancel ends a swarm this Start opened and leaves one that ran before.
+    #[test]
+    fn a_cancel_while_start_finishes_up_stops_the_worker_or_says_it_runs() {
+        let cases = ["ticket", "schedule"].map(|step| [(step, false), (step, true)]);
+        for (step, ran) in cases.into_iter().flatten() {
+            let (dir, b, stop, target, _) = reuse_rig(&[true]);
+            let at = |name: &str| dir.path().join(name);
+            let edit = |name: &str, from: &str, to: &str| {
+                let text = std::fs::read_to_string(at(name)).unwrap();
+                std::fs::write(at(name), text.replacen(from, to, 1)).unwrap();
+            };
+            edit("ssh", "supervisor_signed_in=0", "supervisor_signed_in=1");
+            std::fs::copy(at("ssh"), at(".local/bin/node")).unwrap();
+            std::fs::write(at(".local/bin/node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            edit("kitchen", "\nls) ", &format!("\nopen) touch ~/engine ;;\nsuspend) rm ~/engine ;;\n{step}) touch ~/held; while [ ! -e ~/go ]; do sleep 0.02; done ;;\nls) [ -e ~/engine ] || {{ echo '{{\"kitchens\":[]}}'; exit; }}; "));
+            if ran {
+                std::fs::write(at("engine"), "").unwrap();
+            }
+            let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| run(Action::Start));
+                wait_until("Start is finishing up", 30, || at("held").exists());
+                let [first, second] = [(); 2].map(|()| run(Action::Cancel));
+                std::fs::write(at("go"), "").unwrap();
+                let started = start.join().unwrap().is_ok();
+                let said = [first, second, run(Action::Cancel)];
+                let told = said.map(|c| c.unwrap().detail.contains("Press Disconnect worker"));
+                let now = (started, at("engine").exists(), told);
+                assert_eq!(now, (ran, ran, [ran; 3]), "{step}, ran before: {ran}");
+            });
+            let _ = run(Action::Disconnect);
+            assert_eq!(run(Action::Cancel).unwrap().phase, "blocked");
+        }
     }
     /// `reuse_rig` with a swarm (running or not) in another folder than the one being set up, tools
     /// that work but aren't Yoke's latest, and an `install.sh` that only leaves its stamp.
@@ -5149,7 +5398,7 @@ esac
         target.folder = folder.display().to_string();
         let home = sh_quote(&dir.path().display().to_string());
         let old = sh_quote(&facts(true, true).replace("latest=1\n", ""));
-        let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in\n*'Only machine facts'*) printf '%s' {old}; [ ! -f {home}/installed ] || echo latest=1 ;;\n*YOKE_ARTIFACT*) echo sent >> {home}/artifacts; exit 1 ;;\n*bd_version=*) touch {home}/installed ;;\n*) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;;\nesac\n");
+        let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in\n*'Only machine facts'*) printf '%s' {old}; [ ! -f {home}/installed ] || echo latest=1 ;;\n*YOKE_ARTIFACT*) echo sent >> {home}/artifacts; exit 1 ;;\n*bd_version=*) touch {home}/installed ;;\n*) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;;\nesac\n");
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         (dir, bridge, stop, target)
     }
@@ -6003,7 +6252,7 @@ esac
         let stamp = fake_claude_worker(dir.path()).join("latest");
         let probe = || {
             let out = std::process::Command::new("/bin/sh")
-                .args(["-c", &script(&target(), include_str!("worker/probe.sh"))])
+                .args(["-c", &script(&target(), PROBE)])
                 .env("HOME", dir.path())
                 .output()
                 .unwrap();
@@ -6035,6 +6284,10 @@ esac
                 "uname",
                 "case \"$1\" in -s) echo Darwin ;; *) echo arm64 ;; esac",
             );
+            // Like macOS's, it cuts a line at 79 columns unless told not to.
+            mac.tool("ps", "case \"$1\" in *ww*) w=9999 ;; *) w=79 ;; esac; cut -c1-$w \"$HOME/running\" 2>/dev/null");
+            mac.tool("sw_vers", "echo 15.2");
+            std::fs::create_dir(home.join("sys-apps")).unwrap();
             mac.tool("df", "echo 'disk 99999999 0 41943040 1% /'");
             mac.tool(
                 "curl",
@@ -6105,6 +6358,7 @@ chmod 755 "$root/bin/$t""#,
                 "/opt/homebrew/bin:/usr/local/bin:",
                 &format!("{}:", self.0.path().join("own-bin").display()),
             );
+            let body = body.replace("apps=/Applications\n", "apps=\"$HOME/sys-apps\"\n");
             // The PATH `login_script` leaves: the login shell's, then the usual folders.
             let path = ["login-bin", ".local/bin", "own-bin", "bin"]
                 .map(|dir| self.0.path().join(dir).display().to_string())
@@ -6164,6 +6418,250 @@ chmod 755 "$root/bin/$t""#,
     /// Runs a command in a process group of its own and kills all of it after 20 seconds: a shim that
     /// found itself on PATH would run forever.
     const DEADLINE: &str = "$p = fork; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill 'KILL', -$p }; alarm 20; waitpid $p, 0; exit($? & 127 ? 99 : $? >> 8)";
+    impl FakeMac {
+        /// Serves a release of the app and places it as setup does.
+        fn place_app(&self) -> (Option<i32>, String) {
+            let served = self.0.path().join("served");
+            let made = std::process::Command::new("/bin/sh")
+                .args(["-c", "mkdir -p Yoke.app/Contents/MacOS && echo new > Yoke.app/Contents/MacOS/yoke && chmod 755 Yoke.app/Contents/MacOS/yoke && tar -czf yoke.tar.gz Yoke.app && shasum -a 256 yoke.tar.gz"])
+                .current_dir(&served)
+                .output()
+                .unwrap();
+            let sum = String::from_utf8(made.stdout).unwrap()[..64].to_string();
+            self.place_app_summing(&sum)
+        }
+        fn place_app_summing(&self, sum: &str) -> (Option<i32>, String) {
+            self.run(&format!(
+                "app_url=https://example.test/yoke.tar.gz\napp_sha256={sum}\n{PLACE_APP}"
+            ))
+        }
+        fn apps(&self) -> Vec<String> {
+            let mut all: Vec<_> = ["sys-apps", "Applications"]
+                .iter()
+                .filter_map(|d| {
+                    std::fs::read_dir(self.0.path().join(d))
+                        .ok()
+                        .map(|r| (d, r))
+                })
+                .flat_map(|(d, r)| {
+                    r.map(move |e| format!("{d}/{}", e.unwrap().file_name().to_string_lossy()))
+                })
+                .collect();
+            all.sort();
+            all
+        }
+    }
+    #[test]
+    fn a_mac_without_the_yoke_app_gets_it_once_and_nothing_opens_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = FakeMac::new(&[]);
+        mac.tool("open", "touch \"$HOME/opened\"");
+        assert!(mac.run(PROBE).1.contains("\napp=0\n"));
+        let at = mac.0.path().join("sys-apps/Yoke.app");
+        let placed = format!("app_placed={}\n", at.display());
+        assert_eq!(mac.place_app(), (Some(0), placed));
+        assert_eq!(mac.apps(), ["sys-apps/Yoke.app"], "no download left");
+        assert_eq!(mac.read("sys-apps/Yoke.app/Contents/MacOS/yoke"), "new\n");
+        // Another account on that Mac can open it too.
+        let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert!(!mac.0.path().join("opened").exists());
+        assert!(mac.run(PROBE).1.contains("\napp=1\n"));
+        assert_eq!(mac.place_app(), (Some(0), String::new()));
+        assert_eq!(
+            mac.read("fetched").lines().count(),
+            1,
+            "not downloaded again"
+        );
+    }
+    #[test]
+    fn a_yoke_already_on_the_mac_is_never_touched() {
+        for has in ["sys-apps", "Applications", "a link", "running elsewhere"] {
+            let mac = FakeMac::new(&[]);
+            let home = mac.0.path();
+            match has {
+                "a link" => {
+                    std::os::unix::fs::symlink("/nowhere", home.join("sys-apps/Yoke.app")).unwrap()
+                }
+                "running elsewhere" => std::fs::write(
+                    home.join("running"),
+                    "/sbin/launchd\n/private/var/folders/tt/x/T/AppTranslocation/0A1B2C3D-0000-4000-8000-000000000000/d/Yoke.app/Contents/MacOS/yoke\n",
+                )
+                .unwrap(),
+                dir => {
+                    std::fs::create_dir_all(home.join(dir).join("Yoke.app")).unwrap();
+                    std::fs::write(home.join(dir).join("Yoke.app/mine"), "mine").unwrap();
+                }
+            }
+            let before = mac.apps();
+            assert!(mac.run(PROBE).1.contains("\napp=1\n"), "{has}");
+            assert_eq!(mac.place_app(), (Some(0), String::new()), "{has}");
+            assert_eq!(mac.apps(), before, "{has}");
+            assert_eq!(mac.read("fetched"), "", "{has}");
+            if has.ends_with("pplications") || has == "sys-apps" {
+                assert_eq!(mac.read(&format!("{has}/Yoke.app/mine")), "mine");
+            }
+        }
+    }
+    #[test]
+    fn a_yoke_that_arrives_during_the_download_is_kept() {
+        // The last look misses it: only the rename itself can refuse then.
+        for seen in [true, false] {
+            let mac = FakeMac::new(&[]);
+            mac.place_app_summing("0");
+            std::fs::remove_file(mac.0.path().join("fetched")).unwrap();
+            let theirs = "mkdir -p \"$HOME/sys-apps/Yoke.app\"; echo mine > \"$HOME/sys-apps/Yoke.app/mine\"";
+            if seen {
+                mac.tool("tar", &format!("{theirs}; exec /usr/bin/tar \"$@\""));
+            } else {
+                mac.tool(
+                    "ps",
+                    &format!("[ ! -e \"$HOME/fetched\" ] || {{ {theirs}; }}"),
+                );
+            }
+            assert_eq!(mac.place_app(), (Some(0), String::new()));
+            assert_eq!(mac.apps(), ["sys-apps/Yoke.app"]);
+            assert_eq!(mac.read("sys-apps/Yoke.app/mine"), "mine\n");
+            let inside = std::fs::read_dir(mac.0.path().join("sys-apps/Yoke.app")).unwrap();
+            assert_eq!(inside.count(), 1, "nothing was put inside theirs");
+        }
+    }
+    #[test]
+    fn an_app_that_isnt_the_checked_one_leaves_nothing_behind() {
+        let mac = FakeMac::new(&[]);
+        std::fs::write(mac.0.path().join("served/yoke.tar.gz"), "altered").unwrap();
+        let (code, said) = mac.place_app_summing(&"0".repeat(64));
+        assert_ne!(code, Some(0));
+        assert_eq!(said, "");
+        assert!(mac.apps().is_empty());
+    }
+    #[test]
+    fn an_account_that_cant_add_to_applications_gets_the_app_in_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = FakeMac::new(&[]);
+        let system = mac.0.path().join("sys-apps");
+        std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(mac.place_app().0, Some(0));
+        assert_eq!(mac.apps(), ["Applications/Yoke.app"]);
+        // An admin adds one to /Applications during the download.
+        let mac = FakeMac::new(&[]);
+        let system = mac.0.path().join("sys-apps");
+        std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o555)).unwrap();
+        mac.tool("tar", "chmod 755 \"$HOME/sys-apps\"; mkdir \"$HOME/sys-apps/Yoke.app\"; exec /usr/bin/tar \"$@\"");
+        assert_eq!(mac.place_app(), (Some(0), String::new()));
+        assert_eq!(mac.apps(), ["sys-apps/Yoke.app"]);
+    }
+    #[test]
+    fn a_mac_the_app_cant_run_on_isnt_offered_it() {
+        for (tool, body) in [
+            (
+                "uname",
+                "case \"$1\" in -s) echo Darwin ;; *) echo x86_64 ;; esac",
+            ),
+            ("sw_vers", "echo 12.7.1"),
+        ] {
+            let mac = FakeMac::new(&[]);
+            mac.tool(tool, body);
+            assert!(!mac.run(PROBE).1.contains("\napp="), "{tool}");
+            assert_eq!(mac.place_app().0, Some(25), "{tool}");
+            assert!(mac.apps().is_empty());
+        }
+    }
+    #[test]
+    fn one_press_places_the_app_last_and_its_failure_keeps_no_agent_waiting() {
+        let lacking = |text: String| out(text.replace("app=1", "app=0"));
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            out("app_placed=/Applications/Yoke.app\n".into()),
+            out(facts(true, false)),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "signin");
+        assert!(!check.detail.contains("Yoke app"), "{}", check.detail);
+        assert_eq!(
+            *f.placed.lock().unwrap(),
+            [
+                "put Yoke 9.9.9 in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash",
+                "Yoke 9.9.9 is at /Applications/Yoke.app; to undo, move it to the Trash there"
+            ]
+        );
+        let scripts = f.scripts.lock().unwrap();
+        assert!(scripts[1].contains("@openai/codex"));
+        assert!(scripts[2].contains(&format!(
+            "app_url={}\napp_sha256={}\n",
+            sh_quote("https://example.test/yoke.tar.gz"),
+            sh_quote("abc")
+        )));
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "raw".into(),
+            },
+            lacking(facts(true, false)),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "signin");
+        assert!(check.detail.starts_with("Tools are ready."));
+        assert!(check.tools.iter().any(|t| t.id == APP && !t.ready));
+        assert_eq!(
+            f.placed.lock().unwrap()[1..],
+            ["the Yoke app wasn't installed"]
+        );
+        // Someone put one there during the download: no undo names theirs.
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            out(String::new()),
+            out(facts(true, false)),
+        ]);
+        prepare(&f, &target()).unwrap();
+        assert_eq!(
+            f.placed.lock().unwrap()[1..],
+            ["that Mac already had a Yoke app, which was kept"]
+        );
+        // The connection drops, perhaps once the app is there: its undo is on record already.
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            Output {
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            out(facts(true, false)),
+        ]);
+        assert_eq!(prepare(&f, &target()).unwrap().phase, "signin");
+        assert_eq!(*f.placed.lock().unwrap(), ["put Yoke 9.9.9 in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash"]);
+    }
+    #[test]
+    fn a_mac_without_the_app_says_so_and_only_setup_offers_it() {
+        let app = |text: String| {
+            let check = inspect(&fake(vec![out(text)]), &target()).unwrap();
+            let row = check
+                .tools
+                .iter()
+                .find(|t| t.id == "Yoke app")
+                .map(|t| t.ready);
+            (check.phase, row, check.detail.contains("Yoke app"))
+        };
+        let ready = || facts(true, true);
+        let lacks = |text: String| text.replace("app=1", "app=0");
+        assert_eq!(app(ready()), ("ready", Some(true), false));
+        assert_eq!(app(lacks(ready())), ("ready", Some(false), false));
+        assert_eq!(
+            app(lacks(facts(false, false))),
+            ("missing", Some(false), true)
+        );
+        // An Intel Mac, which has no release of the app.
+        assert_eq!(
+            app(facts(false, false).replace("app=1\n", "")),
+            ("missing", None, false)
+        );
+    }
     const EVERY_TOOL: &[&str] = &["node", "rustc", "codex", "claude", "kitchen", "tmux", "bd"];
     impl Drop for FakeMac {
         fn drop(&mut self) {
@@ -6510,7 +7008,7 @@ chmod 755 "$root/bin/$t""#,
         mac.move_tool("bd", "login-bin");
         mac.put(".local/bin/bd", "exit 1");
         assert_eq!(mac.install(), Some(0));
-        let probe = mac.run(include_str!("worker/probe.sh")).1;
+        let probe = mac.run(PROBE).1;
         assert!(probe.contains("bd=1\n"), "{probe}");
     }
     #[test]
@@ -6663,7 +7161,7 @@ chmod 755 "$root/bin/$t""#,
         jobs()
             .lock()
             .unwrap()
-            .insert(t.key(), Arc::new(AtomicBool::new(true)));
+            .insert(t.key(), (Arc::new(AtomicBool::new(true)), false));
         let error = act(
             Arc::new(bridge),
             Arc::new(crate::stop::Stop::load(dir.path())),
@@ -6681,6 +7179,7 @@ chmod 755 "$root/bin/$t""#,
             .unwrap()
             .get(&t.key())
             .unwrap()
+            .0
             .load(Ordering::SeqCst));
     }
 }

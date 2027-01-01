@@ -9,7 +9,9 @@
 //! `claude setup-token` token that Yoke files in the Keychain itself ([`crate::account_launch`]);
 //! only the launcher reads it back, to start that account's agents.
 
-use crate::store::{home, new_id, read_json, write_json, Store};
+// `accounts.json` says who signed in, so what this module writes is for its owner only.
+use crate::account_launch::write_private as write_json;
+use crate::store::{home, new_id, read_json, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -560,7 +562,7 @@ fn refresh_tap(dir: &Path) {
     };
     if s["statusLine"]["command"].as_str() == Some(first_tap_command(dir).as_str()) {
         s["statusLine"]["command"] = Value::from(tap_command(dir));
-        if let Err(e) = write_json(&path, &s) {
+        if let Err(e) = crate::store::write_json(&path, &s) {
             eprintln!(
                 "yoke: can't update the usage tap in {}: {e}",
                 path.display()
@@ -589,7 +591,7 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
         ));
     }
     s["statusLine"] = serde_json::json!({ "type": "command", "command": tap_command(&dir) });
-    write_json(&path, &s)
+    crate::store::write_json(&path, &s)
 }
 
 /// Whether a Claude account's own folder login still works, as `claude auth status --json`

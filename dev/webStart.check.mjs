@@ -167,7 +167,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await page.locator('.web-welcome').waitFor({ state: 'detached', timeout: 15000 });
         assert.deepEqual(made, [
           'POST /api/orgs/own {}',
-          'POST /api/rooms {"org":"org_check","kind":"project"}',
+          'POST /api/rooms {"org":"org_check","kind":"project","guest_scope":"project"}',
           `POST /api/projects/${ROOM}/import +id {"first":true}`,
           `POST /api/projects/${ROOM}/import/finish +id {"import":"run-check","tasks":0,"comments":0,"memories":0}`,
           `PATCH /api/projects/${ROOM}/name +id {"name":"Garden plans"}`,

@@ -17,7 +17,7 @@ full+='|^scripts/verify-bundle\.sh$'
 full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the scripts build the bundled tmux and
 # pick the voice leg's tests.
-full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$|^scripts/ci/voice-tests\.sh$'
+full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$|^scripts/ci/voice-(tests\.sh|leg-share\.txt)$'
 full+='|^scripts/private-image-tracker-probe\.py$'
 # Also read through include_str!: the moments Memory asks Sparkle for.
 full+='|^src/memory/momentCatalog\.json$'
