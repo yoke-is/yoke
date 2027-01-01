@@ -45,6 +45,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+pub mod codex_hooks;
 mod codex_update;
 pub mod commit_sessions;
 mod concierge_brief;
@@ -83,6 +84,7 @@ pub mod jobs;
 pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
+mod kitchen_builds;
 pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
@@ -108,6 +110,8 @@ pub mod node_server;
 pub mod onepassword;
 mod outbox_loop;
 pub mod owners;
+#[cfg(target_os = "macos")]
+mod page_crash;
 pub mod page_preview;
 pub mod page_publish;
 pub mod photo;
@@ -167,6 +171,7 @@ mod share_image;
 mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
+mod shipped_asks;
 mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -382,6 +387,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_move_back",
     "agent_move_paused",
     "agent_move_plan",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_paste_image",
     "agent_peek",
@@ -1141,6 +1147,17 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     })
 }
 
+/// Why `cmd` doesn't go on, if a Stop came since it was pressed: to Resume while everything is
+/// stopped, and `resumed` once it no longer is. That one isn't of kind "stopped", since nothing is.
+fn overtaken(press: &stop::Pressed, cmd: &str, resumed: &str) -> Option<UiError> {
+    stopped_refusal(press.is_stopped_now(), cmd).or_else(|| {
+        press.is_stopped().then(|| UiError {
+            kind: "invalid".into(),
+            message: resumed.into(),
+        })
+    })
+}
+
 /// Why `cmd` sent no invite: that everything is stopped, if it is, or else `e`. An error that says
 /// the invite may still work stays as it is, since the host has to act on it.
 fn unsent_refusal(stopped: bool, cmd: &str, e: UiError) -> UiError {
@@ -1296,6 +1313,7 @@ async fn auth_sign_in(
     log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
+    let bridge = Arc::clone(b.inner());
     let person = on_auth(move || {
         // The window says only that it didn't finish; an AuthError never carries a token.
         let person = auth::sign_in(log_in.unwrap_or(false)).inspect_err(|e| {
@@ -1303,6 +1321,9 @@ async fn auth_sign_in(
                 eprintln!("yoke: sign-in didn't finish: {e}");
             }
         })?;
+        if let Err(e) = owners::signed_in(bridge.store(), &person) {
+            eprintln!("yoke: couldn't record who signed in on this Mac: {e}");
+        }
         g.signed_in();
         Ok(person)
     })
@@ -2594,6 +2615,11 @@ fn deploy_preview(
     asked: site_deploy::Who,
     logged: impl FnOnce(&Project, &site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
+    // Before any wait, so a Stop during one ends this deploy, resumed or not.
+    let stop = stop.pressed();
+    let refused = || {
+        overtaken(&stop, "site_deploy", "Everything was stopped after you pressed Deploy, so nothing was deployed. Deploy again to publish it.")
+    };
     let removed = |err: std::io::Error| {
         match err.kind() {
         std::io::ErrorKind::NotFound => UiError {
@@ -2619,7 +2645,7 @@ fn deploy_preview(
     let _build = build.lock().unwrap_or_else(|err| err.into_inner());
     // Another deploy's build may have taken minutes, and the project can be gone by now.
     let p = b.store().get_project(&project).map_err(removed)?;
-    if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
+    if let Some(err) = refused() {
         return Err(err);
     }
     let local = p.kitchen.host == "local";
@@ -2686,6 +2712,18 @@ fn deploy_preview(
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         product,
+    };
+    // The build and `send` say to Resume, which is wrong once that has been done.
+    let to_resume = stopped_refusal(true, "site_deploy").map(|err| err.message);
+    let outcome = match (outcome, refused()) {
+        (site_deploy::Outcome::Refused { reason }, Some(err))
+            if Some(&reason) == to_resume.as_ref() =>
+        {
+            site_deploy::Outcome::Refused {
+                reason: err.message,
+            }
+        }
+        (outcome, _) => outcome,
     };
     let entry = site_deploy::log_on(
         b.store(),
@@ -2854,7 +2892,11 @@ fn roll_back_preview(
     id: &str,
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
-    let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
+    // Before any wait, so a Stop during one ends this roll back, resumed or not.
+    let stop = stop.pressed();
+    let refused = || {
+        overtaken(&stop, "site_roll_back", "Everything was stopped after you pressed Roll back, so nothing was rolled back. Roll back again if you still want to.")
+    };
     let owner = preview_owner(id)?;
     let present = || match b.store().get_project(owner) {
         Ok(_) => Ok(()),
@@ -3778,7 +3820,10 @@ async fn setup_open(
 
 #[tauri::command]
 async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
-    blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        Ok(codex_hooks::bd_init(b, &b.store().get_project(&id)?)?)
+    })
+    .await
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
@@ -9757,6 +9802,12 @@ async fn agent_keep_paused(
     .await
 }
 
+/// The agents Yoke took as the signed-in person's without asking; see `owners::assumed`.
+#[tauri::command]
+async fn agent_owner_assumed(b: State<'_, Bridge>) -> R<Vec<owners::Assumed>> {
+    blocking(&b, |b| Ok(owners::assumed(b.store())?)).await
+}
+
 /// The person's answer to whether the agents recorded under account `was` are theirs, or with no
 /// `yours`, that answer taken back; see `owners::claim`.
 #[tauri::command]
@@ -9840,13 +9891,13 @@ async fn agent_hire(
 }
 
 /// Start `name` through this Mac's node for project `id`, in `folder`, with the default
-/// instructions, and log it: the agent's id.
+/// instructions, on `backend` (Claude Code when none is named), and log it: the agent's id.
 fn start_on_node(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
-    (model, effort): (Option<&str>, Option<&str>),
+    (backend, model, effort): (Option<&str>, Option<&str>, Option<&str>),
     by: audit::Actor,
     unstopped: &dyn Fn() -> bool,
 ) -> R<String> {
@@ -9860,6 +9911,7 @@ fn start_on_node(
         id,
         name,
         folder,
+        backend.unwrap_or("claude"),
         &prompt,
         model,
         effort,
@@ -9890,15 +9942,18 @@ async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAcco
     .await
 }
 
-/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
-/// the node, without kitchen, with the default instructions. The agent's id.
+/// Add agent on this Mac's node: start an agent on `backend` (Claude Code when none is named) in a
+/// local project's folder through the node, without kitchen, with the default instructions. The
+/// agent's id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn node_agent_start(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
@@ -9922,7 +9977,7 @@ async fn node_agent_start(
             &id,
             &name,
             folder,
-            (model.as_deref(), effort.as_deref()),
+            (backend.as_deref(), model.as_deref(), effort.as_deref()),
             host_actor(b),
             &unstopped,
         )
@@ -10122,8 +10177,8 @@ struct OwnStarted {
 }
 
 /// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
-/// own Claude login, in the `folder` they picked or a new one named after the project. The project
-/// hears of it only once they offer it.
+/// own Claude or, when `backend` says so, Codex login, in the `folder` they picked or a new one
+/// named after the project. The project hears of it only once they offer it.
 #[tauri::command]
 async fn guest_own_agent_start(
     b: State<'_, Bridge>,
@@ -10132,6 +10187,7 @@ async fn guest_own_agent_start(
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
 ) -> R<OwnStarted> {
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
@@ -10139,7 +10195,8 @@ async fn guest_own_agent_start(
         let me = from_room(g.with(&id, own_actor))?;
         let _held = g.own_agents();
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
+        let on = (backend.as_deref(), None, None);
+        let agent = start_on_node(b, &id, &name, &folder, on, me, &unstopped)?;
         from_room(g.with(&id, |r| r.worked_in()))?;
         Ok(OwnStarted { agent, folder })
     })
@@ -11178,18 +11235,21 @@ async fn agent_prompts(
 #[tauri::command]
 async fn agent_answer(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
     ask: String,
     option: usize,
 ) -> R<agents::Answered> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::answer_prompt(
+        Ok(agents::answer_click(
             b,
             &b.store().get_project(&id)?,
             &cook,
             &ask,
             option,
+            &|| !s.is_stopped(),
         )?)
     })
     .await
@@ -11277,11 +11337,17 @@ pub fn run() {
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
-        // one-shot: looks up the tools once
-        std::thread::spawn(move || b.resolve_tools());
+        // one-shot: looks up the tools once, and gets the Kitchen this Yoke names
+        std::thread::spawn(move || {
+            b.resolve_tools();
+            if let Err(e) = setup::update_kitchen(&b) {
+                applog::write(&format!("Getting this Yoke's Kitchen: {e}"));
+            }
+        });
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
+    let hooks_guest = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
         store_dir.clone(),
         Arc::clone(&bridge),
@@ -11588,6 +11654,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each person in the chat when what they asked for there is out.
+    let shipped_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(shipped_asks::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = shipped_asks::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Shipped asks: {e}"));
+            }
+        })
+    };
     // Sends the lead of each project its agents' permission prompts, whatever the window shows.
     let prompt_loop = {
         let b = Arc::clone(&bridge);
@@ -11836,6 +11916,8 @@ pub fn run() {
             lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&shipped_loop) as Arc<dyn stop::Halt>);
+            shipped_loop.start();
             stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
             prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
@@ -11871,6 +11953,18 @@ pub fn run() {
                     accounts::trust_folders(accounts_bridge.store(), &folders);
                 });
             }
+            let told = app.handle().clone();
+            app.state::<Bridge>()
+                .store()
+                .on_action(move |project| drop(told.emit("project-action", project)));
+            if !stop.is_stopped() {
+                let b = Arc::clone(app.state::<Bridge>().inner());
+                let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));
+                // one-shot: looks once at each project's folder, and ends early on Stop
+                std::thread::spawn(move || {
+                    codex_hooks::clean_all(&b, &|id| g.hosts(id), &|| !s.is_stopped())
+                });
+            }
             let sketches = Arc::clone(app.state::<Bridge>().inner());
             // one-shot: deletes the sketches removed over a day ago, whose Undo has ended
             std::thread::spawn(move || {
@@ -11894,6 +11988,9 @@ pub fn run() {
             stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
             // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
             let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            if let Err(e) = build_cleanup::log_quit(cleaned.store().dir()) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
             match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
                 Ok(left) if !left.is_empty() => {
                     // one-shot: ends once each is told, or an hour on
@@ -11977,6 +12074,8 @@ pub fn run() {
             });
             Ok(())
         });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(page_crash::crashed);
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     #[cfg(all(feature = "voice", target_os = "macos"))]
@@ -12346,6 +12445,7 @@ pub fn run() {
             agent_move_plan,
             agent_move_back,
             agent_keep_paused,
+            agent_owner_assumed,
             agent_owner_claim,
             agent_instructions,
             agent_instructions_set,
@@ -15307,6 +15407,44 @@ mod tests {
         }
     }
 
+    const ROLL_BACK_OVERTAKEN: &str = "Everything was stopped after you pressed Roll back, so nothing was rolled back. Roll back again if you still want to.";
+
+    #[test]
+    fn a_roll_back_that_waited_through_a_stop_sends_nothing_once_resumed() {
+        let token = Ok(crate::site_deploy::tests::token_for("user_a", 1));
+        let now = std::sync::Arc::new(std::sync::Mutex::new(token));
+        let (answer, sent) = roll_back_while(
+            |base| account_of(&now, base),
+            |_, stop, _| {
+                stop.stop("Ada");
+                stop.resume(&[]).unwrap();
+            },
+        );
+        assert_eq!(sent, 0, "{answer:?}");
+        assert_eq!(answer.unwrap_err().message, ROLL_BACK_OVERTAKEN);
+    }
+
+    #[test]
+    fn a_roll_back_whose_token_was_renewed_through_a_stop_sends_nothing_once_resumed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let pressed = std::sync::Arc::clone(&stop);
+        let renewing = std::sync::Arc::new(move |_: &str| {
+            pressed.stop("Ada");
+            pressed.resume(&[]).unwrap();
+            Ok(crate::site_deploy::tests::token_for("user_a", 2))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+        let entry =
+            super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 0, "{entry:?}");
+        assert_eq!(entry.reason.as_deref(), Some(ROLL_BACK_OVERTAKEN));
+    }
+
     #[test]
     fn a_roll_back_of_a_removed_project_says_it_was_removed() {
         let rig = crate::bridge::tests::Rig::new();
@@ -15712,6 +15850,129 @@ mod tests {
             Some("Everything is stopped. Resume to deploy a preview.")
         );
         assert_eq!(uploads, 0);
+    }
+
+    const DEPLOY_OVERTAKEN: &str = "Everything was stopped after you pressed Deploy, so nothing was deployed. Deploy again to publish it.";
+
+    #[test]
+    fn a_deploy_that_waited_for_another_build_through_a_stop_sends_nothing_once_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let path = folder.path().to_string_lossy();
+        let project = rig.project(crate::store::LOCAL, "chef", &path);
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        let account = DeployAccount::holding("test-token", &base);
+        let build = rig.bridge.preview_build(&project.id);
+        let answer = std::thread::scope(|scope| {
+            let building = build.lock().unwrap();
+            let deploy = scope.spawn(|| {
+                let asked = Default::default();
+                let logged = |_: &_, _: &_| {};
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    asked,
+                    logged,
+                )
+            });
+            waits_to_build(&rig, &project);
+            stop.stop("Ada");
+            stop.resume(&[]).unwrap();
+            drop(building);
+            deploy.join().unwrap()
+        });
+        assert_eq!(seen.lock().unwrap().len(), 0, "{answer:?}");
+        assert_eq!(answer.unwrap_err().message, DEPLOY_OVERTAKEN);
+    }
+
+    #[test]
+    fn a_deploy_whose_token_was_renewed_through_a_stop_sends_nothing_once_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let path = folder.path().to_string_lossy();
+        let project = rig.project(crate::store::LOCAL, "chef", &path);
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        // The person is known without asking, so the first renewal is the one just before sending.
+        let pressed = std::sync::Arc::clone(&stop);
+        let renewing = std::sync::Arc::new(move |_: &str| {
+            pressed.stop("Ada");
+            pressed.resume(&[]).unwrap();
+            Ok(sites::token_for("user_a", 2))
+        });
+        let account = DeployAccount::asking(renewing, || Some("user_a".into()));
+        let asked = Default::default();
+        let logged = |_: &_, _: &_| {};
+        let entry = super::deploy_preview(
+            &rig.bridge,
+            &stop,
+            &base,
+            &account,
+            &project.id,
+            asked,
+            logged,
+        )
+        .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 0, "{entry:?}");
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
+    }
+
+    #[test]
+    fn a_stop_during_a_build_ends_it_and_the_deploy_though_everything_is_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let (project, folder) = slow_worker(&rig, "chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![sites::HOSTS_WORKERS, up]);
+        let account = DeployAccount::holding("test-token", &base);
+        let entry = std::thread::scope(|scope| {
+            let deploy = scope.spawn(|| {
+                let asked = Default::default();
+                let logged = |_: &_, _: &_| {};
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    asked,
+                    logged,
+                )
+            });
+            eventually("the build began", || folder.path().join("started").exists());
+            stop.stop("Ada");
+            stop.resume(&[]).unwrap();
+            deploy.join().unwrap().unwrap()
+        });
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
+        assert!(!folder.path().join("built").exists(), "the build went on");
+        let sent = seen.lock().unwrap();
+        assert!(!sent.iter().any(|(line, _)| line.starts_with("POST ")));
+    }
+
+    #[test]
+    fn a_stop_resumed_between_the_build_and_the_upload_sends_nothing() {
+        let (answer, uploads) = deploy_while(
+            |_, _, _| {},
+            |stop| {
+                stop.stop("Ada");
+                stop.resume(&[]).unwrap();
+            },
+        );
+        assert_eq!(uploads, 0, "{answer:?}");
+        let entry = answer.unwrap();
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
     }
 
     #[test]

@@ -143,6 +143,33 @@ describe("the Channels panel", () => {
     await flush();
   });
 
+  it("undoes a move beside New chat without leaving what is being written there", async () => {
+    const { closeThreadList, showNewChat } = await import("../threadOpen");
+    const view = { channels: [general, launch], placed: {} };
+    const redraw = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [], new Set(), 0, () => {}));
+    const undone = async () => {
+      const show = vi.fn();
+      app.call.mockResolvedValueOnce({ view, before: "general" });
+      await panel.moveThread("p", "m9", launch.id, () => {});
+      app.call.mockResolvedValueOnce({ view, before: launch.id });
+      await panel.moveThread("p", "m9", "general", show, true);
+      await new Promise((r) => requestAnimationFrame(r));
+      return [show.mock.calls.length, document.activeElement?.textContent];
+    };
+    panel.showChannel("p", "general");
+    app.render.mockImplementation(redraw);
+    try {
+      expect(await undone()).toEqual([1, "#General"]);
+      showNewChat("p");
+      expect(await undone()).toEqual([0, "New chat"]);
+    } finally {
+      app.render.mockReset();
+      closeThreadList();
+      told({ payload: "p" });
+      await flush();
+    }
+  });
+
   it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
     const was = saved;
     saved = { ...was, channels: [...was.channels, { id: "c-secret", name: "Secret", at: 5 }] };

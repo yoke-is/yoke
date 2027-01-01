@@ -218,7 +218,8 @@ async function move(browser, name, window) {
   await shot('half-written');
   await panel.locator('.side-panel-close').click();
   await row('c-design').click();
-  await more('01MSGDESIGN1').click();
+  // In a small window Project details can lie over the button.
+  await more('01MSGDESIGN1').press('Enter');
   await menu('01MSGDESIGN1').getByText('Draft in…').waitFor();
   assert.equal(await item.isVisible(), false, 'nothing leaves a private channel');
   await row('general').click();

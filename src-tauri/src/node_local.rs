@@ -770,40 +770,56 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
-/// for, and asked for again ([`resend`]), only while `go_on` says so.
+/// Start an agent `name` on `runtime` in `folder` through this Mac's node: its agent id. It is
+/// asked for, and asked for again ([`resend`]), only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
     project: &str,
     name: &str,
     folder: &str,
+    runtime: &str,
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
     go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let mut params = json!({
+    let agent = json!({
         "name": name,
         "project": project,
         "folder": folder,
-        "runtime": "claude",
         "prompt": prompt,
         "autonomy": autonomy,
     });
-    if let Some(m) = model {
-        params["model"] = m.into();
-    }
-    if let Some(e) = effort {
-        params["effort"] = e.into();
-    }
+    let params = start_params(agent, runtime, model, effort)?;
     let launchctl = Path::new("/bin/launchctl");
     let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+}
+
+/// What `agent.start` is sent for `agent` on `runtime`, one the node has an adapter for. No login
+/// is named, so it runs on the one this Mac's own command line is signed in to.
+fn start_params(
+    mut agent: Value,
+    runtime: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Value, String> {
+    if crate::adapters::adapter(runtime).is_none() {
+        return Err("This Mac's Yoke node runs Claude or Codex agents.".into());
+    }
+    agent["runtime"] = runtime.into();
+    if let Some(m) = model {
+        agent["model"] = m.into();
+    }
+    if let Some(e) = effort {
+        agent["effort"] = e.into();
+    }
+    Ok(agent)
 }
 
 /// Send `agent.start` with `params` once the node runs, beside any other start it is still
@@ -1154,7 +1170,13 @@ fn taken(sent: Sent) -> Taken {
             // The node keeps a Stop until it hears of the Resume, and an older one stays until no
             // agent runs on it.
             let older = why == contract::not_taken("agent.message");
-            if on("busy") || on("retry") || older || why == crate::yoked::server::STOPPED {
+            // Yoke's app, once its copy on disk was replaced, is taken again after it is reopened.
+            let reopen = why == crate::yoked::caller::REFUSED;
+            if reopen {
+                eprintln!("yoke: a message for an agent waits: {why}");
+            }
+            if on("busy") || on("retry") || older || reopen || why == crate::yoked::server::STOPPED
+            {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
@@ -2186,6 +2208,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_starts_on_the_runtime_picked_for_it_and_on_no_other_login() {
+        let start = |runtime| start_params(json!({"name": "scout"}), runtime, None, None);
+        assert_eq!(
+            start("claude"),
+            Ok(json!({"name": "scout", "runtime": "claude"}))
+        );
+        assert_eq!(
+            start("codex"),
+            Ok(json!({"name": "scout", "runtime": "codex"}))
+        );
+        assert_eq!(
+            start_params(json!({}), "codex", Some("sol"), Some("high")),
+            Ok(json!({"runtime": "codex", "model": "sol", "effort": "high"}))
+        );
+        for other in ["", "gemini", "Codex"] {
+            assert_eq!(
+                start(other).unwrap_err(),
+                "This Mac's Yoke node runs Claude or Codex agents."
+            );
+        }
+    }
+
+    #[test]
     fn a_message_finds_the_agent_its_person_added_and_never_another_of_its_name() {
         let agents = json!([
             {"id": "b", "was": ["a", "a2"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
@@ -2292,6 +2337,7 @@ mod tests {
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
         let why = |error: &str| taken(no(json!({"error": error})));
+        assert_eq!(why(crate::yoked::caller::REFUSED), Taken::Later);
         assert_eq!(
             why("/Users/sam/secret-plan isn't a folder on this Mac."),
             Taken::No("it ran into a problem on its owner's Mac.".into())
