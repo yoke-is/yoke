@@ -39,6 +39,8 @@ const SSH_UNREACHABLE: i32 = 255;
 /// What every script sent over ssh prints on stderr before anything else, so what ssh said on its
 /// way in is told apart from what the script and the tools it ran said ([`login_script`]).
 const SCRIPT_STARTED: &str = "yoke-bridge-script-started";
+/// What a remote call says when ssh got in but the marker never came.
+const SCRIPT_NEVER_STARTED: &str = "that Mac's login shell ended before Yoke's command started";
 /// How the failure reads when the connection dropped after the script started.
 const CONNECTION_DROPPED: &str = "the connection dropped.";
 /// Exit code the remote wrapper uses when the project folder is missing.
@@ -327,6 +329,41 @@ fn sign_in_refused(said: &str) -> bool {
             .is_some_and(|(_, ways)| ways.chars().all(|c| matches!(c, 'a'..='z' | '-' | ',')))
     };
     said.contains("Too many authentication failures") || said.lines().any(refused)
+}
+
+/// The lines of `said` that are in ssh's own words. A login file on the other Mac can print ahead of
+/// them when the connection is lost early.
+fn ssh_said(said: &str) -> String {
+    const STARTS: [&str; 17] = [
+        "ssh: ",
+        "ssh_",
+        "kex_exchange_identification: ",
+        "banner exchange: ",
+        "Host key ",
+        "Connection ",
+        "Received disconnect ",
+        "Disconnected from ",
+        "Permission denied (",
+        "Too many authentication failures",
+        "Unable to negotiate ",
+        "client_loop: ",
+        "Timeout, server ",
+        "Read from remote host ",
+        "mux_client_",
+        "Load key ",
+        "sign_and_send_pubkey: ",
+    ];
+    let own = |line: &&str| {
+        STARTS.iter().any(|start| line.starts_with(start))
+            || sign_in_refused(line)
+            || line.contains("/.ssh/config")
+            || line.contains("/ssh_config")
+    };
+    let lines: Vec<&str> = said.lines().map(str::trim).filter(own).collect();
+    if lines.is_empty() {
+        return "ssh ended without saying why".into();
+    }
+    lines.join("\n")
 }
 
 /// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
@@ -1492,25 +1529,20 @@ impl KitchenBridge {
         self.no_guest()?;
         // No address is tried after one where the script started: it would run twice.
         let mut attempt = |address: &str, alias: Option<&str>, timeout: Duration| {
-            let mark = format!("{SCRIPT_STARTED}\n");
-            let mut out = attempt(address, alias, timeout).map_err(|e| match e {
-                // Its words end with what was on stderr, trimmed, so the marker's line end can be gone.
-                BridgeError::Timeout(said) => {
-                    let said = said.replacen(&mark, "", 1);
-                    let bare = said.strip_suffix(SCRIPT_STARTED).map(str::trim_end);
-                    let bare = bare.map(|s| s.strip_suffix(':').unwrap_or(s).to_string());
-                    BridgeError::Timeout(bare.unwrap_or(said))
-                }
-                e => e,
-            })?;
-            if let Some((before, after)) = out.stderr.split_once(&mark) {
-                out.stderr = format!("{before}{after}");
-                if out.code == Some(SSH_UNREACHABLE) {
-                    let why = out.stderr.trim();
+            let mut out = attempt(address, alias, timeout)?;
+            // What came before the marker is that Mac's login files' and can hold anything.
+            let started = out.stderr.split_once(&format!("{SCRIPT_STARTED}\n"));
+            let started = started.map(|(_, after)| after.to_string());
+            if out.code == Some(SSH_UNREACHABLE) {
+                let why = ssh_said(started.as_deref().unwrap_or(&out.stderr));
+                if started.is_some() {
                     return Err(BridgeError::Unreachable(format!(
                         "{host}: {CONNECTION_DROPPED} {why}"
                     )));
                 }
+                out.stderr = why;
+            } else {
+                out.stderr = started.unwrap_or_else(|| SCRIPT_NEVER_STARTED.into());
             }
             Ok(out)
         };
@@ -1709,7 +1741,7 @@ impl KitchenBridge {
             timeout,
         })
         .map_err(|e| match e {
-            ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+            ExecError::Timeout { after, .. } => timed_out(host, after),
             other => BridgeError::Unreachable(format!("{host}: {other}")),
         })?;
         Ok(out)
@@ -1834,7 +1866,7 @@ impl KitchenBridge {
                 cancelled,
             )
             .map_err(|e| match e {
-                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                ExecError::Timeout { after, .. } => timed_out(host, after),
                 other => BridgeError::Unreachable(format!("{host}: {other}")),
             })?
             .ok_or_else(|| BridgeError::Failed("Everything is stopped.".into()))
@@ -1901,13 +1933,7 @@ impl KitchenBridge {
         }) {
             return Ok(IfIdle::TooOld);
         }
-        let msg = match out.stderr.trim() {
-            "" => out.stdout.trim(),
-            err => err,
-        };
-        Err(BridgeError::Failed(format!(
-            "kitchen clock-out on {host}: {msg}"
-        )))
+        Err(kitchen_failed("clock-out", host, &out))
     }
 
     /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
@@ -3679,7 +3705,7 @@ impl KitchenBridge {
                 cancelled,
             )
             .map_err(|e| match e {
-                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                ExecError::Timeout { after, .. } => timed_out(host, after),
                 other => BridgeError::Unreachable(format!("{host}: {other}")),
             })?
             .ok_or_else(|| {
@@ -4024,7 +4050,7 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "bd init: {}",
-                out.stderr.trim()
+                own_line(&out, &["Error: ", SCRIPT_NEVER_STARTED])
             )));
         }
         Ok(out.stdout)
@@ -4596,12 +4622,36 @@ unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir Y
     )
 }
 
+/// The last line of a failed command's output that opens with one of `marks`, the words the tool
+/// itself starts an error with. The rest can be another program's (a project's script, a git hook)
+/// and hold anything, so it is never shown or logged.
+fn own_line(out: &Output, marks: &[&str]) -> String {
+    let own = |text: &str| {
+        let mut lines = text.lines().rev().map(str::trim);
+        let line = lines.find(|l| marks.iter().any(|m| l.starts_with(m)));
+        line.map(str::to_string)
+    };
+    own(&out.stderr)
+        .or_else(|| own(&out.stdout))
+        .unwrap_or_else(|| match out.code {
+            Some(code) => format!("it failed without saying why (exit {code})"),
+            None => "it was ended before it finished".into(),
+        })
+}
+
+/// How Kitchen's own errors start, then those of the script that starts agents on another Mac
+/// (`remote_resume_script`) and a call whose command never ran.
+const KITCHEN_SAYS: [&str; 5] = [
+    "ERR_KITCHEN ",
+    "ERR_USAGE ",
+    "Starting agents ",
+    "Bootstrap failed",
+    SCRIPT_NEVER_STARTED,
+];
+
 /// What `kitchen sub` on `host` said when it failed.
 fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
-    let msg = match out.stderr.trim() {
-        "" => out.stdout.trim(),
-        said => said,
-    };
+    let msg = own_line(out, &KITCHEN_SAYS);
     BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}"))
 }
 
@@ -4930,9 +4980,15 @@ fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     args
 }
 
+/// A call given up on, without what it had printed: with no end to it, nothing tells the tool's own
+/// words from a script's.
+fn timed_out(what: &str, after: Duration) -> BridgeError {
+    BridgeError::Timeout(format!("{what}: timed out after {}s", after.as_secs()))
+}
+
 fn exec_error(what: &str, e: ExecError) -> BridgeError {
     match e {
-        ExecError::Timeout { .. } => BridgeError::Timeout(format!("{what}: {e}")),
+        ExecError::Timeout { after, .. } => timed_out(what, after),
         ExecError::Spawn(_) => BridgeError::MissingTool(format!("{what}: {e}")),
     }
 }
@@ -6802,24 +6858,145 @@ exec /bin/sh -s
         let after = said.strip_prefix("mini.tail1.ts.net: timed out after ");
         let secs = after.and_then(|s| s.strip_suffix('s'));
         assert!(secs.is_some_and(|s| s.parse::<u64>().is_ok()), "{said}");
-        for (stderr, said) in [
-            ("", ""),
-            ("yoke-bridge-script-started\n", ""),
-            ("yoke-bridge-script-started\nbd: locked\n", ": bd: locked"),
-            ("motd\nyoke-bridge-script-started\n", ": motd"),
+        // Nor with anything it had printed.
+        let said = rig.bridge.ssh("mini", "echo zqxv >&2; sleep 20\n", short);
+        assert!(
+            matches!(&said, Err(BridgeError::Timeout(d)) if !d.contains("zqxv")),
+            "{said:?}"
+        );
+    }
+
+    /// Output that isn't the failed tool's own: a project's script, a git hook, a login file.
+    const FOREIGN: &str = "TOKEN=zqxv";
+
+    /// Puts `first` ahead of everything `program` in the rig does.
+    fn prints_first(rig: &Rig, program: &str, first: &str) {
+        let path = rig.dir.path().join(program);
+        let body = fs::read_to_string(&path).unwrap();
+        let body = body.strip_prefix("#!/bin/sh\n").unwrap();
+        fs::write(path, format!("#!/bin/sh\n{first}\n{body}")).unwrap();
+    }
+
+    #[test]
+    fn a_failed_kitchen_call_says_only_kitchens_own_line() {
+        let rig = Rig::new();
+        for (printed, said) in [
+            ("ERR_KITCHEN disk full", "ERR_KITCHEN disk full"),
+            ("ERR_USAGE error: bad", "ERR_USAGE error: bad"),
             (
-                "motd\nyoke-bridge-script-started\nbd: locked\n",
-                ": motd\nbd: locked",
+                "nothing of its own",
+                "it failed without saying why (exit 3)",
             ),
         ] {
-            let out = rig.bridge.ssh_resolving("mini", short, &mut |_, _, _| {
-                let (after, stderr) = (short, stderr.into());
-                Err(exec_error("mini", ExecError::Timeout { after, stderr }))
-            });
-            let Err(BridgeError::Timeout(out)) = out else {
-                panic!("{stderr}: {out:?}")
+            for stream in [">&2", ""] {
+                let arm = format!(
+                    "(echo {FOREIGN}; echo '{printed}'; echo {FOREIGN}) {stream}; exit 3 ;;"
+                );
+                rig.kitchen_cases(&format!("  suspend) {arm}\n  clock-out) {arm}"));
+                for host in [LOCAL, "box"] {
+                    let failed = |sub: &str| {
+                        Some(BridgeError::Failed(format!(
+                            "kitchen {sub} on {host}: {said}"
+                        )))
+                    };
+                    let call = rig.bridge.kitchen_call(host, "chef", &["suspend"]).err();
+                    assert_eq!(call, failed("suspend"), "{stream}");
+                    let call = (rig.bridge)
+                        .kitchen_call_until(host, "chef", &["suspend"], &|| false)
+                        .err();
+                    assert_eq!(call, failed("suspend"), "{stream}");
+                    let idle = rig.bridge.clock_out_if_idle(host, "chef", "eng1").err();
+                    assert_eq!(idle, failed("clock-out"), "{stream}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kitchen_call_given_up_on_says_nothing_it_had_printed() {
+        let rig = Rig::new();
+        rig.kitchen_cases(&format!("  suspend) echo {FOREIGN} >&2; sleep 20 ;;"));
+        for host in [LOCAL, "box"] {
+            let wait = Duration::from_secs(2);
+            let call = (rig.bridge).kitchen_call_within(host, "chef", &["suspend"], wait);
+            let Err(BridgeError::Timeout(said)) = call else {
+                panic!("{host}: {call:?}")
             };
-            assert_eq!(out, format!("mini: timed out after 3s{said}"));
+            assert!(said.ends_with("timed out after 2s"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_failed_call_to_another_mac_leaves_out_what_its_login_files_printed() {
+        let rig = Rig::new();
+        rig.bridge.tools("box").unwrap();
+        prints_first(&rig, "ssh", &format!("echo {FOREIGN} >&2"));
+        let out = (rig.bridge).run_script("box", "echo 'mv: no such file' >&2; exit 3");
+        let out = out.unwrap();
+        assert_eq!((out.code, &*out.stderr), (Some(3), "mv: no such file\n"));
+        // The login shell ended before the script.
+        prints_first(&rig, "ssh", &format!("echo {FOREIGN} >&2; exit 3"));
+        let never = "that Mac's login shell ended before Yoke's command started";
+        let put = rig.bridge.put_temp_file("box", "a.png", b"x").err();
+        let failed = |doing: &str| Some(BridgeError::Failed(format!("{doing}: {never}")));
+        assert_eq!(put, failed("saving a.png on box"));
+        let call = rig.bridge.kitchen_call("box", "chef", &["suspend"]).err();
+        assert_eq!(call, failed("kitchen suspend on box"));
+        // The connection was lost there: ssh's own words stay.
+        for (ssh, said) in [
+            (
+                "Connection closed by 192.0.2.1 port 22",
+                "Connection closed by 192.0.2.1 port 22",
+            ),
+            ("a login banner", "ssh ended without saying why"),
+        ] {
+            prints_first(
+                &rig,
+                "ssh",
+                &format!("(echo {FOREIGN}; echo '{ssh}') >&2; exit 255"),
+            );
+            let out = rig.bridge.run_script("box", "true").map(|_| ());
+            assert_eq!(out, Err(BridgeError::Unreachable(format!("box: {said}"))));
+        }
+    }
+
+    #[test]
+    fn a_connection_lost_once_the_script_ran_leaves_out_what_the_script_printed() {
+        let rig = Rig::new();
+        let out = rig
+            .bridge
+            .ssh_resolving("box", CALL_TIMEOUT, &mut |_, _, _| {
+                Ok(Output {
+                    code: Some(SSH_UNREACHABLE),
+                    stdout: String::new(),
+                    stderr: format!(
+                        "{SCRIPT_STARTED}\n{FOREIGN}\nclient_loop: send disconnect: Broken pipe\n"
+                    ),
+                })
+            });
+        let said = "box: the connection dropped. client_loop: send disconnect: Broken pipe";
+        assert_eq!(out.map(|_| ()), Err(BridgeError::Unreachable(said.into())));
+    }
+
+    #[test]
+    fn a_failed_bd_init_says_only_bds_own_line() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("plain");
+        fs::create_dir(&folder).unwrap();
+        for (printed, said) in [
+            ("Error: disk full", "Error: disk full"),
+            ("a hook", "it failed without saying why (exit 1)"),
+        ] {
+            prints_first(
+                &rig,
+                "bd",
+                &format!("(echo {FOREIGN}; echo '{printed}'; echo {FOREIGN}) >&2; exit 1"),
+            );
+            for host in [LOCAL, "box"] {
+                let p = rig.project(host, "chef", folder.to_str().unwrap());
+                let said = format!("bd init: {said}");
+                assert_eq!(rig.bridge.bd_init(&p), Err(BridgeError::Failed(said)));
+            }
         }
     }
 
