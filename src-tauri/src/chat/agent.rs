@@ -241,7 +241,7 @@ fn agent_after_at<'a>(bridge: &KitchenBridge, source: &Project, text: &'a str) -
     let rest = after_at(text)?;
     if names_person(bridge, source, rest)? {
         return Err(invalid(
-            "the @name it starts with is a person's whole name, not an agent's; use @agent alone",
+            "the @name it starts with is a person's whole name, and this reaches only agents; if you meant an agent, put a comma after its @name, as in \"@agent, your words\"; if you meant the person, write to them in the project chat",
         ));
     }
     Ok(rest)
@@ -2727,7 +2727,29 @@ mod tests {
             "@Dragon, Lee is out",
         ] {
             assert_eq!(one(text).unwrap(), "Dragon", "{text}");
+            assert_eq!(all(text).unwrap(), ["Dragon"], "{text}");
         }
+        // The owner's own post to the agents' thread is read the same way.
+        let owner = |text: &str| {
+            let t = Threads::new(store.dir());
+            t.host_thread_post(
+                &rig.bridge,
+                &source,
+                "Ana",
+                text,
+                &|| true,
+                &crate::agent_transport::Ssh::in_threads(&rig.bridge, &t),
+                None,
+            )
+        };
+        let refused = owner("@Dragon Lee is out, can you take it?").unwrap_err();
+        assert!(
+            refused.to_string().contains("a person's whole name"),
+            "{refused}"
+        );
+        assert!(tickets(&rig).is_empty());
+        owner("@Dragon, Lee is out, can you take it?").unwrap();
+        assert_eq!(tickets(&rig).len(), 1);
         // Someone not let in yet is nobody's name here.
         assert_eq!(
             all("@wren @Dragon what first?").unwrap(),

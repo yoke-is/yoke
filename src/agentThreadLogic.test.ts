@@ -8,6 +8,10 @@ describe("threadPostError", () => {
     expect(threadPostError({ kind: "invalid", message: "say something after @agent" })).toEqual({ why: "Write something after the names.", went: false });
     expect(threadPostError({ kind: "invalid", message: "this project already has 24 unanswered thread posts, counting one for each participant." }).why).toContain("waiting for answers");
   });
+  it("says how to reach an agent when a post starts with a person's whole name", () => {
+    const core = "the @name it starts with is a person's whole name, and this reaches only agents; if you meant an agent, put a comma after its @name";
+    expect(threadPostError({ kind: "invalid", message: core })).toEqual({ why: "That starts with a person's name, and only agents get these posts. If you meant an agent, put a comma after its @name, such as \"@AP, your words\".", went: false });
+  });
   it("says who a post reached when Stop held the rest, so it isn't sent to them twice", () => {
     expect(threadPostError({ kind: "invalid", message: "this post went only to eng1, AP" })).toEqual({ why: "It went only to eng1, AP. Post to the others by name.", went: true });
     expect(threadPostError({ kind: "invalid", message: "invalid: this post went only to eng1" }).went).toBe(true);

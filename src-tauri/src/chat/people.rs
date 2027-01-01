@@ -1064,6 +1064,13 @@ mod tests {
                 assert_eq!(to_people(&send(&s, &author, text, None)), people, "{text}");
             }
         }
+        // An older app puts the agent with the first word there; the words still don't ask it.
+        let only = |cook: Option<&str>, text: &str| {
+            let b = &s.rig.bridge;
+            (s.threads).only_for_people(b, &s.project, cook, text, None, &guest())
+        };
+        assert!(only(Some("lee"), "@Lee Wong can you look?"));
+        assert!(!only(Some("lee"), "@Lee, can you look?"));
         // An agent with exactly the same name keeps it, its own or one it was given.
         agents(&s, &["lee", "lee-wong"]);
         assert!(!to_people(&send(&s, &guest(), "so @Lee Wong?", None)));
