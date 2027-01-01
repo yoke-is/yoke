@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 import type { GuestView } from "../app";
+import { NAME_NEEDED } from "../joinNameLogic";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -137,6 +138,34 @@ it.each([
   expect(joins).toHaveLength(tried);
 });
 
+it("keeps the invite in the Join form when the person closes the question the server asked for", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invite = `https://yoke.is/join/${"9".repeat(32)}#k=fixture&i=synthetic`;
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [] };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "web_resume_join": return invite;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "guest_join": throw { kind: "name_needed", message: "Add your name to your account before you join: people in the project see it." };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  (await vi.waitFor(() => {
+    const cancel = document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel");
+    expect(cancel).not.toBeNull();
+    return cancel!;
+  })).click();
+  await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe("Add your name to join this project."));
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(invite);
+  expect(document.querySelector(".web-join-return")).toBeNull();
+});
+
 it("waits on the join still finishing, but leaves someone on another project they pick meanwhile", async () => {
   vi.resetModules();
   document.body.innerHTML = '<div id="app"></div>';
@@ -218,4 +247,117 @@ it("says why an invite was refused when Add project is open by then", async () =
   expect(document.querySelector(".web-start-choose")).not.toBeNull();
   heard.get("guest-forgotten")!({ payload: { room: invited, why } });
   await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why));
+});
+
+it.each(["with nothing else open", "over another project"])("keeps the unused invite of a saved join that needs a name in the Join form, %s", async (where) => {
+  vi.resetModules();
+  heard.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invited = "f".repeat(32), other = "a".repeat(32), why = NAME_NEEDED;
+  const link = `https://relay-staging.yoke.is/join/${invited}#k=fixture&i=unused`;
+  const alone = where === "with nothing else open";
+  const open = { room: alone ? invited : other, member: alone ? "" : "test-member", name: "Sam", connected: !alone, host_online: !alone, admitted: !alone, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [open] };
+      case "list_projects": return alone ? [] : [{ id: other, name: "Flower shop", folder: "", kitchen: { host: "remote", name: "" }, chief: "" }];
+      case "web_invites": return { invites: [], failed: false };
+      case "guest_view": return open;
+      case "kitchen_status": return { kitchen_id: "remote", agents: [] };
+      case "chat_history": return [];
+      case "chat_poll":
+      case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
+      case "beads_list": return { version: 1, beads: [] };
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const { state, setMode } = await import("../app");
+  await vi.waitFor(() => expect(heard.has("guest-forgotten")).toBe(true));
+  heard.get("guest-forgotten")!({ payload: { room: invited, why, link } });
+  if (!alone) {
+    expect(state.selected, "the open project stays").toBe(other);
+    setMode({ kind: "add" });
+    [...document.querySelectorAll<HTMLElement>(".web-choice")].find((b) => b.textContent?.startsWith("Join project"))!.click();
+  }
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link));
+  expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why);
+});
+
+it.each(["by link", "by email"])("leaves another project's waiting invite in the Join form when a join %s finishes, without a reason that no longer holds", async (how) => {
+  vi.resetModules();
+  heard.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+  const first = "b".repeat(32), second = "f".repeat(32);
+  const invite = `https://relay-staging.yoke.is/join/${first}#k=fixture&i=one`, link = `https://relay-staging.yoke.is/join/${second}#k=fixture&i=two`;
+  const room = { room: first, member: "test-member", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  const person = { user_id: "test-member", name: "", email: "sam@example.test", org: null, org_name: null };
+  let joined = false;
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [] };
+      case "list_projects": return joined ? [{ id: first, name: "Garden", folder: "", kitchen: { host: "remote", name: "" }, chief: "" }] : [];
+      case "web_invites": return { invites: how === "by email" && !joined ? [{ project: first, name: "Garden", role: "viewer", host: "Dana" }] : [], failed: false };
+      case "web_resume_join": return how === "by link" ? invite : null;
+      case "web_accept_invite":
+        if (!person.name) throw { kind: "name_needed", message: NAME_NEEDED };
+        joined = true;
+        return room;
+      case "auth_available": return true;
+      case "auth_person": return { ...person };
+      case "auth_set_name": person.name = "Sam"; return { ...person };
+      case "guest_join": joined = true; return room;
+      case "guest_view": return room;
+      case "kitchen_status": return { kitchen_id: "remote", agents: [] };
+      case "chat_history": return [];
+      case "chat_poll":
+      case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
+      case "beads_list": return { version: 1, beads: [] };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const { state, setMode } = await import("../app");
+  if (how === "by email") {
+    const accept = await vi.waitFor(() => {
+      const b = document.querySelector<HTMLElement>('.web-invites button[aria-label="Join Garden"]');
+      expect(b).not.toBeNull();
+      return b!;
+    });
+    accept.click();
+  }
+  const dialog = await vi.waitFor(() => {
+    const open = document.querySelector<HTMLElement>("dialog.join-name");
+    expect(open).not.toBeNull();
+    return open!;
+  });
+  await vi.waitFor(() => expect(heard.has("guest-forgotten")).toBe(true));
+  heard.get("guest-forgotten")!({ payload: { room: second, why: NAME_NEEDED, link } });
+  dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
+  dialog.querySelector<HTMLInputElement>("input[name=name]")!.dispatchEvent(new Event("input", { bubbles: true }));
+  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(state.selected).toBe(first));
+  setMode({ kind: "add" });
+  const choice = await vi.waitFor(() => {
+    const b = [...document.querySelectorAll<HTMLElement>(".web-choice")].find((x) => x.textContent?.startsWith("Join project"));
+    expect(b).toBeDefined();
+    return b!;
+  });
+  choice.click();
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link);
+  expect(document.querySelector(".web-start-join .error")).toBeNull();
+  // A third invite finds the box taken: the person is told to open it again, as nothing keeps it.
+  const third = "c".repeat(32);
+  heard.get("guest-forgotten")!({ payload: { room: third, why: NAME_NEEDED, link: `https://relay-staging.yoke.is/join/${third}#k=fixture&i=three`, name: "Orchard" } });
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link);
+  expect(document.querySelector(".toast")?.textContent).toContain("You haven't joined Orchard. Add your name to your account, then open its invite again.");
+  // The one in the box needs no such word, however its link is written.
+  document.querySelectorAll(".toast").forEach((t) => t.remove());
+  document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")!.value = `https://relay-staging.yoke.is/join/Orchard/viewer/${third}#k=fixture&i=three`;
+  heard.get("guest-forgotten")!({ payload: { room: third, why: NAME_NEEDED, link: `https://relay-staging.yoke.is/join/${third}#k=fixture&i=three`, name: "Orchard" } });
+  expect(document.querySelector(".toast")).toBeNull();
 });

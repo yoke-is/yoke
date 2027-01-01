@@ -30,7 +30,7 @@ import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
 import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
-import { needsName, seenByOthers } from "./joinNameLogic";
+import { NAME_NEEDED, needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -161,7 +161,7 @@ const nameOf = (room: string) => state.projects.find((p) => p.id === room)?.name
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string; why?: string | null }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why));
+  if (browserGuest) await listen<{ room: string; why?: string | null; link?: string; name?: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why, payload.link, payload.name));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -238,7 +238,8 @@ async function accept(i: Invitation, start: () => void) {
   acceptError = null;
   render();
   try {
-    const room = await call<GuestView>("web_accept_invite", { project: i.project });
+    const room = await joinNamed(() => call<GuestView>("web_accept_invite", { project: i.project }));
+    if (!room) return;
     // An earlier project open can finish late. This one owns the selection.
     ++browserOpen;
     openingRoom = null;
@@ -305,10 +306,9 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
-/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
- *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
-async function redeemNamed(invite: string): Promise<GuestView | null> {
-  const join = () => call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
+/** Runs `join`. The relay can find no name it would show (one changed since the app read it): then
+ *  ask, and run the same join once more. Null when the person closes the dialog. */
+async function joinNamed(join: () => Promise<GuestView>): Promise<GuestView | null> {
   try {
     return await join();
   } catch (e) {
@@ -351,13 +351,14 @@ async function saveName(name: string): Promise<string | null> {
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
+    if (joinError === NAME_NEEDED && !needsName(after)) joinError = null;
     return needsName(after) ? "Your name couldn't be saved. Try another." : null;
   } catch (e) {
     return accountFailure(e);
   }
 }
 
-/** `unnamed` runs when the person closes the question for their name, so they haven't joined. */
+/** `unnamed` runs when the person closes the question for their name, so they joined nothing. */
 async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void, unnamed?: () => void) {
   if (busy) return;
   // The host learns who joined from the account's name, so one without a name adds it first.
@@ -370,7 +371,7 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await redeemNamed(invite);
+    const room = await joinNamed(() => call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) }));
     if (!room) return unnamed?.();
     becomeGuest(room);
     if (browserGuest) {
@@ -382,7 +383,12 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
       state.mode = { kind: "view" };
       // The invite is used: the start page, if they come back to it, starts over.
       webStep = "choose";
-      linkField().value = "";
+      // Another project's invite may have come to wait in the box meanwhile: that one stays.
+      const waiting = parseInviteLink(linkField().value)?.room.toLowerCase();
+      if (!waiting || waiting === parseInviteLink(invite)?.room.toLowerCase()) {
+        linkField().value = "";
+        joinError = null;
+      }
     }
     const card = cardOf(invite);
     if (card) {
@@ -1143,7 +1149,8 @@ function forgetGuestRoom(room: string) {
 
 /** The saved room is gone: another tab removed it, or the join it was finishing by itself was
  *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
-function forgetBrowserRoom(room: string, why?: string | null) {
+/** `link`: the refused join's invite, when it can still be used, to the project `name`. */
+function forgetBrowserRoom(room: string, why?: string | null, link?: string, name = "the other project") {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
@@ -1154,6 +1161,14 @@ function forgetBrowserRoom(room: string, why?: string | null) {
     webStep = "join";
     // Add project closes here, but not to start over: the Join form is next.
     inAdd = false;
+  }
+  // Over another project it waits in the Join form, with its reason; a link already there stays.
+  const waiting = linkField().value.trim();
+  if (link && !waiting) {
+    linkField().value = link;
+    joinError = why ?? null;
+  } else if (link && parseInviteLink(waiting)?.room.toLowerCase() !== room) {
+    toast(`You haven't joined ${name}. Add your name to your account, then open its invite again.`);
   }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetCardDrafts(room);

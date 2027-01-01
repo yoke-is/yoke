@@ -419,5 +419,7 @@ it('goes by the username when the name is one others are never shown, such as an
 it('keeps sign-in successful when userinfo cannot be read', async () => {
   const c = clerk();
   const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response('', { status: 503 }) : c.fetch(String(url), init)) as typeof fetch });
-  expect(await signIn(s)).toMatchObject({ user_id: 'user_1', name: 'another person' });
+  const person = await signIn(s);
+  expect(person).toMatchObject({ user_id: 'user_1', name: 'another person' });
+  expect(needsName(person as { name: string }), 'a name that could not be read is not a missing one').toBe(false);
 });

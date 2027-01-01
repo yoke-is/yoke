@@ -6,6 +6,7 @@ import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
+import { NAME_NEEDED } from '../joinNameLogic';
 import type { CheckInAsk } from './library';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
@@ -66,6 +67,9 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   projectName = projectName.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 120);
   return { room, relay, key, secret, ...(keyless ? { key_token: token } : {}), ...(projectName ? { projectName } : {}) };
 }
+/** The link a waiting join was made with, as `parseLink` reads it. */
+export const linkOf = (r: RoomRecord) =>
+  `${r.relay}/join/${r.room}#${r.key_token ? `w=${r.key_token}` : `k=${r.key}`}&i=${r.secret}${r.projectName ? `&n=${encodeURIComponent(r.projectName)}` : ''}`;
 /** The host's frames kept in the stored room. */
 const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
 /** The most characters of frames saved in one write: opening them holds the page, and other tabs' writes, meanwhile. */
@@ -153,10 +157,16 @@ export class GuestRoom {
     if (!await this.save(record => { takeFallback(record); if (record.secret) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
-    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
+    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name, asks_name: true }) })
       .catch(() => { throw new Error(LATER); });
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
+      if (code === 'name_needed') {
+        // They aren't in and the invite isn't used. A saved join tries again by itself, when nobody
+        // may be there to give a name, so it ends here: the page asks, then joins with the link anew.
+        await this.refuse(pending, NAME_NEEDED);
+        throw Object.assign(new Error(NAME_NEEDED), { kind: 'name_needed' });
+      }
       const message = code === 'no_room' ? GONE : code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : LATER;
       if (code === 'invite_used_or_unknown') {
         // Another tab, or an earlier try whose answer never came, may be what used it. With no other

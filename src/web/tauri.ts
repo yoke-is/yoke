@@ -1,5 +1,6 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
-import { GuestRoom, parseLink, type GuestEnv } from './guest';
+import { GuestRoom, linkOf, parseLink, type GuestEnv } from './guest';
+import { NAME_NEEDED } from '../joinNameLogic';
 import { newSecret } from './keywrap';
 import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
@@ -138,7 +139,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!matchesRoom(id)) throw { kind: 'room_changed', message: 'The project changed. Open the intended project and try again.' };
     return room;
   };
-  let unheard: { room: string } | null = null;
+  let unheard: { room: string; why?: string; link?: string; name?: string } | null = null;
   const forgotten = (id: string, joinId?: string) => {
     const open = room?.record.room === id ? room : recoveries.get(id);
     if (open && open.record.join_id !== joinId) return;
@@ -146,7 +147,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     open?.stop();
     recoveries.delete(id);
     // A saved join can be refused while the page still starts, so the reason waits for its listener.
-    const gone = { room: id, ...(open?.refused && { why: open.refused }) };
+    // Asking for a name leaves the invite unused, and nothing else here holds it now.
+    const gone = { room: id, ...(open?.refused && { why: open.refused, ...(open.refused === NAME_NEEDED && { link: linkOf(open.record), name: open.record.projectName }) }) };
     if ('why' in gone && !listeners.get('guest-forgotten')?.size) unheard = gone; else emit('guest-forgotten', gone);
     emit('guest-changed');
   };
@@ -332,6 +334,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const invite = invites.find(i => i.project === args.project);
         if (!invite) throw { kind: 'project', message: failed ? "Yoke couldn't read your invites just now. Try again." : 'This invite was withdrawn or has run out. Ask for a new one.' };
         const { role, admitted } = await api.join(invite.project, invite.domain).catch((e: unknown) => {
+          if (e instanceof ApiError && e.code === 'name_needed') throw { kind: 'name_needed', message: e.message };
           throw e instanceof ApiError && e.code === 'not_at_domain' && invite.domain ? { kind: 'project', message: notAtDomain(invite.domain) } : e;
         });
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
