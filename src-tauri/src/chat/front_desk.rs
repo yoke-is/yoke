@@ -418,6 +418,7 @@ pub(super) const FIND_FOR_LEAD: &str = "The project lead handed you the person's
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handed_on(
     b: &KitchenBridge,
+    thread: &str,
     project: &Project,
     id: &str,
     reply_id: &str,
@@ -440,12 +441,14 @@ pub(super) fn handed_on(
         names_thread: handed != FIND_FOR_LEAD,
         ..Scope::default()
     };
+    let threads = Threads::new(b.store().dir());
+    let context = super::context_for_agents(&threads, thread, context, author);
     Ok(preamble::render_with_risks(
         id,
         &scope,
         author,
         &b.store().guidelines_or_empty(),
-        &preamble::with_context(context, &format!("{handed}\n\n{original}")),
+        &preamble::with_context(context.as_deref(), &format!("{handed}\n\n{original}")),
         super::now_ms(),
         &crate::risk::for_ticket(b.store().dir()).map_err(BridgeError::Invalid)?,
     ))
@@ -532,6 +535,8 @@ pub(super) fn desk_prompt(
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
     let text = b.guest_images_for(project, author, &text)?;
+    let threads = Threads::new(b.store().dir());
+    let context = super::context_for_agents(&threads, thread, context.as_deref(), author);
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
     Ok(format!(
@@ -730,6 +735,7 @@ impl Threads {
         };
         let body = handed_on(
             b,
+            thread,
             project,
             id,
             &reply_id,

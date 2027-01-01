@@ -611,8 +611,19 @@ mod tests {
         rig.kitchen_cases(
             "  lead-model) echo '{}' ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; echo garbled > \"$d/lead.json\" ;;",
         );
-        says(&rig, "null", true, "null");
-        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        // That takes two looks, so the wait grows until both fit in it, however busy the Mac.
+        let mut wait = Duration::from_millis(1500);
+        let said = loop {
+            says(&rig, "null", true, "null");
+            let before = ran(&rig, "status").len();
+            let said = try_for(&rig, &p, "opus", wait);
+            if ran(&rig, "status").len() > before + 1 || wait > WAIT {
+                break said;
+            }
+            choose(rig.bridge.store(), &p, "default").unwrap();
+            wait *= 2;
+        };
+        let e = said.unwrap_err();
         assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
     }

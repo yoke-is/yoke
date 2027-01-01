@@ -1582,6 +1582,17 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
     Ok(latest)
 }
 
+/// The agents of `project` whose work is going to a replacement at `now` (seconds). A handover that
+/// fails is logged at once, so one that started over 5 minutes ago was cut off by a quit.
+pub(crate) fn handing_over(store: &Store, project: &str, now: u64) -> Result<BTreeSet<String>> {
+    let held = held_lines(store, now as i64)?.into_iter();
+    Ok(held
+        .filter(|((p, _), line)| p == project && line["how"] == HANDOFF_PENDING)
+        .filter(|(_, line)| line["at"].as_u64().is_some_and(|at| now < at + 5 * 60))
+        .map(|((_, cook), _)| cook)
+        .collect())
+}
+
 /// Undo `last`: move its agent from the account it went to back to the one it left. A person
 /// asks for this, so the old account needn't have room. Refused when the agent isn't on the new
 /// account any more or isn't the signed-in person's; Stop prevents it like any move.
@@ -6103,7 +6114,8 @@ mod tests {
         assert!(!qa_moves());
         answer(Some(true));
         assert!(qa_moves());
-        // The same for one recorded while nobody was signed in.
+        // The same for one recorded while nobody was signed in, on a Mac someone else uses too.
+        crate::owners::tests::someone_else_signed_in(store);
         let nobody = Who {
             name: "DROdio".into(),
             user_id: None,

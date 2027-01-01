@@ -541,6 +541,9 @@ describe("a project waiting to let this person in", () => {
   it("tells someone who may write that a message can wait, only where the message box is", async () => {
     expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
     expect(await said({ access: "collaborator" }, "board")).toBe(words);
+    // The web app refuses to send until then, so it doesn't promise it.
+    platform.browser = true;
+    expect(await said({ access: "collaborator" })).toBe(words);
   });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
@@ -558,6 +561,9 @@ describe("a project waiting to let this person in", () => {
       expect(waitingRoom(rocket, "board")?.textContent).toBe(words);
       expect(waitingRoom({ id: "in", name: "Apollo" } as never, "board")).toBeNull();
     }
+  });
+  it.each([{ connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }])("doesn't say the chat is loading for %o", async (over) => {
+    expect(await said({ admitted: true, ...over })).toBeNull();
   });
   it("keeps a lost connection's own notice", async () => {
     expect(await said({ connected: false })).toBe(words);
@@ -1091,8 +1097,32 @@ describe("welcome without the relay", () => {
     expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Start a project"]);
     app.state.relayUp = true;
     const up = welcome(() => {});
-    expect(up.textContent).toContain("Join with a link");
-    expect(up.textContent).toContain("invite people");
+    expect(up.querySelector("label")!.textContent).toBe("Have an invite link?");
+    expect(up.querySelector(".first-run-say")!.textContent).toBe("Make a project and invite people to it, or join one you were invited to. You don't need agents to make one.");
+  });
+
+  it("joins on Return in the one-line link field", async () => {
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const page = welcome(() => {});
+    document.body.append(page);
+    const sent = vi.fn((ev: Event) => (ev.preventDefault(), ev.stopPropagation()));
+    page.addEventListener("submit", sent, { capture: true });
+    const field = page.querySelector<HTMLTextAreaElement>("textarea[name=link]")!;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    field.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true); // no line break in the link
+    expect(sent).toHaveBeenCalledTimes(1);
+    page.remove();
+  });
+
+  it("links to the handbook and the docs, and says where a link goes when it can't open", async () => {
+    app.call.mockReset();
+    app.call.mockRejectedValue(new Error("no browser"));
+    const links = [...welcome(() => {}).querySelectorAll<HTMLAnchorElement>(".first-run-reading a")];
+    expect(links.map((a) => a.href)).toEqual(["https://yoke.is/handbook/", "https://yoke.is/docs"]);
+    links[1].click();
+    expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/docs" });
+    await vi.waitFor(() => expect(links[1].textContent).toContain("Couldn't open it: yoke.is/docs"));
   });
 });
 

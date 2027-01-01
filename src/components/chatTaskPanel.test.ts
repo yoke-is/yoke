@@ -253,12 +253,85 @@ it("opening an agent's session from an Inbox task leaves the Inbox for that proj
   }
 });
 
-it("leaves approving a merge to Review, which checks its pull request; the task still says what it asks", async () => {
-  const note = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
-  const { panel } = await overInbox({ ...task, status: "blocked", labels: ["needs-you"] }, [note]);
-  await vi.waitFor(() => expect(panel.querySelector(".unblock")?.textContent).toContain("approve merging PR #50"));
-  expect(panel.querySelector(".unblock")!.textContent).toContain("To approve it, press Review under Merge approvals.");
-  expect(panel.querySelector(".unblock .approve")).toBeNull();
+it.each(["closed", "left open in the chat"])("pressing an agent's @name in an Inbox task leaves the Inbox, where no panel shows, and opens the agent's, %s before", async (before) => {
+  const { chat } = await import("../chat");
+  app.state.status.set("q", { agents: [{ name: "vale", role: "eng", state: "idle", backend: "claude" }] });
+  chat.threads.set("q", [{ type: "sent", id: "01MADQTHXVTZV6469905F58PJ6", at: 1, text: "re: demo-1 could @vale look?", to: "q", label: "vale", cook: "vale" }] as never);
+  try {
+    const { panel } = await overInbox(task);
+    const { agentPanelFor, openAgentPanel, closeSidePanels } = await import("./agentPanel");
+    closeSidePanels("q");
+    if (before !== "closed") {
+      app.state.selected = "q";
+      openAgentPanel({ ...p, id: "q", name: "Atlas" }, "vale");
+      expect(agentPanelFor("q")).toMatchObject({ project: "q", cook: "vale" });
+    }
+    const pill = () => panel.querySelector<HTMLButtonElement>(".discussion-list .text button.agent-pill");
+    await vi.waitFor(() => expect(pill()?.textContent).toBe("@vale"));
+    pill()!.click();
+    expect([app.state.mode.kind, app.state.selected]).toEqual(["view", "q"]);
+    expect(agentPanelFor("q")).toMatchObject({ project: "q", cook: "vale" });
+  } finally {
+    chat.threads.delete("q");
+    app.state.status.clear();
+  }
+});
+
+/** A task that asks to merge PR #50, whose state GitHub gives as `state`; an error when it can't be read. */
+const asksMerge = { ...task, status: "blocked", labels: ["needs-you"] };
+const mergeNote = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
+const github = (state: string | Error) => {
+  const rest = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd, ...args) => {
+    if (cmd !== "pull_request") return rest(cmd, ...args);
+    if (state instanceof Error) throw state;
+    return { repo: "a/b", state };
+  });
+};
+/** Press the task's one approval step, and what the card it opens offers once GitHub has answered. */
+async function review(panel: HTMLElement) {
+  const { inboxCardOverlay } = await import("./inboxCard");
+  await vi.waitFor(() => expect(panel.querySelector(".unblock .approve")).not.toBeNull());
+  const steps = [...panel.querySelectorAll<HTMLButtonElement>(".unblock button.approve")];
+  expect(steps.map((b) => b.textContent)).toEqual(["Review"]);
+  steps[0].click();
+  const words = () => inboxCardOverlay()?.textContent ?? "";
+  await vi.waitFor(() => expect(words()).toContain("approve merging PR #50"));
+  await vi.waitFor(() => expect(words()).not.toMatch(/checking/i));
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toEqual([]);
+  return inboxCardOverlay()!;
+}
+
+it.each<[string, string | Error, string | undefined]>([
+  ["open", "open", "Approve merge #50"],
+  ["closed", "closed", undefined],
+  ["not read from GitHub", new Error("offline"), undefined],
+])("a task outside the Inbox leaves approving a merge to Review, with its pull request %s", async (_, state, offered) => {
+  const { openChatTask, chatTaskPanel } = await import("./chatTaskPanel");
+  app.state.projects = [p];
+  app.call.mockImplementation(async (cmd) => (cmd === "beads_list" ? [asksMerge] : cmd === "bead_show" ? { bead: asksMerge, comments: [mergeNote] } : null));
+  github(state);
+  openChatTask(p.id, task.id, null);
+  const panel = chatTaskPanel(p)!;
+  document.body.append(panel);
+  const card = await review(panel);
+  expect(app.state.mode.kind).toBe("inbox");
+  expect(card.querySelector(".approve")?.textContent).toBe(offered);
+});
+
+it("Review in a task over the Inbox opens the same card there, and approving settles its news", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  addTaskNews("q", [{ change: { id: "demo-1", title: "A real task", to: "blocked" }, why: "accountable" }], 1);
+  const told = vi.spyOn(await import("../chat"), "tellConcierge").mockResolvedValue(true);
+  const { panel } = await overInbox(asksMerge, [mergeNote]);
+  github("open");
+  const card = await review(panel);
+  // The Inbox stays as it was, not narrowed to the task's project.
+  expect(app.setMode).not.toHaveBeenCalled();
+  card.querySelector<HTMLButtonElement>(".approve")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "q", bead: "demo-1", write: { kind: "comment", text: "Approved. Go ahead." } }));
+  await vi.waitFor(() => expect(readTaskNews()).toEqual([]));
+  told.mockRestore();
 });
 
 it("a message link in an Inbox task leaves the Inbox for that project's chat", async () => {
