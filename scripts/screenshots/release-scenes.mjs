@@ -464,6 +464,25 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'worker-keys': {
+    alt: 'A Worker’s preview in Ship, with its keys listed by name and a form to add one',
+    query: 'calm&signedin=1&site=worker&silent=1&update=none',
+    steps: [
+      { text: 'Saved keys show by name only.', at: '.worker-keys li code' },
+      { text: 'Name a key as your code reads it, paste it once and deploy.', at: '.worker-keys .worker-key-form' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 900 });
+      await view(page, 'deploy');
+      const keys = page.getByRole('group', { name: 'Keys' });
+      await keys.getByText('WEATHER_API_KEY').waitFor();
+      await keys.getByRole('button', { name: 'Add a key' }).click();
+      await keys.getByLabel('Key name').fill('MAPS_API_KEY');
+      await keys.getByLabel('Key value').fill('made-up-for-this-picture');
+      await settled(page, '.worker-keys');
+      return { selector: '.deploy-preview', pad: 10 };
+    },
+  },
   'who-can-open': {
     alt: 'A private page in Use, with Invite by email and Secret link',
     steps: [
