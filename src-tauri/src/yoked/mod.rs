@@ -24,6 +24,7 @@ pub mod log;
 pub mod pairing;
 pub mod quarantine;
 pub mod server;
+pub mod tasks;
 pub mod tree;
 pub mod uplink;
 pub mod watch;
@@ -752,7 +753,11 @@ fn run_agent(
         Err(why) => return (State::Failed, why),
     };
     let resume = from.as_ref().and_then(|from| from.session.as_deref());
-    let want = start.want(id, resume);
+    let mut want = start.want(id, resume);
+    let first = from.as_ref().map_or(id, tasks::first_id);
+    // One that can't be read counts as reserved, and is refused at each call until it can.
+    let kept = crate::reserved::kept_for(shared.lock().yoke(), first);
+    want.tools = agents::tools_for(start.role, !matches!(kept, Ok(None)));
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {
@@ -977,6 +982,16 @@ impl agents::Tools for NodeTools {
 
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
         work::finish(&self.0, by, task)
+    }
+
+    fn for_person(
+        &self,
+        by: &Agent,
+        tool: &str,
+        params: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        let waits = (tasks::TAKEN_WITHIN, tasks::ANSWERED_WITHIN);
+        tasks::ask(&self.0, by, tool, params, waits)
     }
 
     fn used(&self, by: &Agent, id: &str) -> Option<bool> {

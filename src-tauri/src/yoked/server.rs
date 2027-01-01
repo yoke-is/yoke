@@ -40,6 +40,8 @@ const OTHERS: &[&str] = &[
     "agent.list",
     "agent.answer",
     "node.follow",
+    "task.asks",
+    "task.answer",
 ];
 /// What a stopped node still takes.
 const WHILE_STOPPED: &[&str] = &[
@@ -144,6 +146,8 @@ pub struct Server {
     pub agents: Agents,
     /// The tasks they took from the project server.
     pub work: super::work::Work,
+    /// The calls of agents kept for one person that wait for the app.
+    pub tasks: super::tasks::Asks,
 }
 
 /// What a request needs.
@@ -242,6 +246,7 @@ impl Server {
             replacing: None,
             agents,
             work,
+            tasks: Default::default(),
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -584,6 +589,22 @@ impl Server {
                 let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
                 reply(Message::ok(id, self.answer_of(agent)?))
             }
+            "task.asks" => {
+                let agents = params.get("agents").cloned().unwrap_or_default();
+                match serde_json::from_value::<Vec<String>>(agents) {
+                    Ok(agents) => reply(Message::ok(id, json!({"asks": self.tasks.take(&agents)}))),
+                    Err(_) => reply(Message::error(id, "task.asks sends agents: [ids]")),
+                }
+            }
+            "task.answer" => {
+                let ask = params.get("ask").and_then(Value::as_str).unwrap_or("");
+                let said = match params.get("error").and_then(Value::as_str) {
+                    Some(why) => Err(why.to_string()),
+                    None => Ok(params.get("said").cloned().unwrap_or_default()),
+                };
+                let heard = self.tasks.answer(ask, said);
+                reply(Message::ok(id, json!({"heard": heard})))
+            }
             "node.follow" => {
                 let projects: Option<Vec<String>> = params
                     .get("projects")
@@ -679,6 +700,7 @@ impl Server {
                 // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
                     self.stops += 1;
+                    self.tasks.stop();
                     self.starting
                         .values_mut()
                         .for_each(|halt| *halt = Some(Halt::All));

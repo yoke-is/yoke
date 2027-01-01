@@ -88,17 +88,17 @@ impl OwnNode for FakeNode {
 
 /// The host's app, and Sam (`m1`), an Owner whose own agent scout is in the project, beside Kim
 /// (`m2`), a Collaborator.
-struct Two {
-    d: tempfile::TempDir,
-    h: HostRoom,
-    g: Mutex<GuestRoom>,
-    relay: crate::room::tests::FakeMembers,
-    sous: FakeSous,
-    seq: u64,
+pub(super) struct Two {
+    pub d: tempfile::TempDir,
+    pub h: HostRoom,
+    pub g: Arc<Mutex<GuestRoom>>,
+    pub relay: crate::room::tests::FakeMembers,
+    pub sous: FakeSous,
+    pub seq: u64,
 }
 
 impl Two {
-    fn new() -> Two {
+    pub fn new() -> Two {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let (relay, sous) = (people(Owner, Collaborator), FakeSous::default());
@@ -120,7 +120,7 @@ impl Two {
         let mut two = Two {
             d,
             h,
-            g: Mutex::new(g),
+            g: Arc::new(Mutex::new(g)),
             relay,
             sous,
             seq: 0,
@@ -130,7 +130,7 @@ impl Two {
     }
 
     /// What Sam's Yoke has on its way, through the relay to the host, and the host's frames back.
-    fn trade(&mut self) {
+    pub fn trade(&mut self) {
         let out = self.g.lock().unwrap().outgoing(&HashSet::new());
         for f in relayed(
             out.into_iter().map(|(_, f)| f).collect(),
@@ -169,11 +169,11 @@ impl Two {
         g.set_dm_relay(true);
         g.caught_up = Some(Instant::now());
         let said = g.say_reads();
-        self.g = Mutex::new(g);
+        self.g = Arc::new(Mutex::new(g));
         said.into_iter().collect()
     }
 
-    fn deliver(&mut self, frames: Vec<Frame>) {
+    pub fn deliver(&mut self, frames: Vec<Frame>) {
         for f in relayed(frames, "host-1", &mut self.seq) {
             self.g.lock().unwrap().on_frame(f, Instant::now());
         }
@@ -476,7 +476,7 @@ fn a_message_sent_twice_and_a_restart_run_it_once() {
     t.step(&node);
     // Sam's Yoke restarts while the agent works.
     let g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    t.g = Mutex::new(g);
+    t.g = Arc::new(Mutex::new(g));
     {
         let mut g = t.g.lock().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
@@ -822,7 +822,7 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Once Sam adds the one on this Mac, through the app's own call, it takes messages.
     let app = Guest::new(t.d.path().join("guest"));
     let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
+    let g = std::mem::replace(&mut t.g, Arc::new(Mutex::new(kept)));
     app.rooms.lock().unwrap().push(Live {
         id: ROOM.into(),
         path: t.d.path().join("guest").join(FILE),
@@ -851,7 +851,7 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     assert_eq!(why, "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.");
     g.lock().unwrap().j.offers[0].node = pinned;
     app.rooms.lock().unwrap().clear();
-    t.g = Arc::into_inner(g).unwrap();
+    t.g = g;
     let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
     assert_eq!(node_id.as_deref(), Some("node-1"));
     t.kim_asks("now run this", None).unwrap();
@@ -878,7 +878,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     );
     let app = Guest::new(t.d.path().join("guest"));
     let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
+    let g = std::mem::replace(&mut t.g, Arc::new(Mutex::new(kept)));
     app.rooms.lock().unwrap().push(Live {
         id: ROOM.into(),
         path: t.d.path().join("guest").join(FILE),
@@ -913,7 +913,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
         (true, "codex")
     );
     app.rooms.lock().unwrap().clear();
-    t.g = Arc::into_inner(g).unwrap();
+    t.g = g;
     t.kim_asks("two", None).unwrap();
     t.step(&node);
     assert_eq!(node.words(), ["two"]);

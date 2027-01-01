@@ -9,6 +9,7 @@
 //! Every unacked message is sent again on each new connection; the host dedupes
 //! by message id (D15).
 
+mod agent_tasks;
 mod asks;
 
 pub use asks::{AskView, Said, Taken};
@@ -1430,6 +1431,9 @@ impl GuestRoom {
                 OwnerAsk::Hire { .. } => "Only an Admin can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
                     "Only an Admin can bring their own agents."
+                }
+                OwnerAsk::AgentTask { .. } => {
+                    "Only an Admin's own agent can file, comment on or claim a task."
                 }
                 OwnerAsk::RevokeLink { .. } => "Only an Admin or Team lead can revoke a link.",
                 OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => {
@@ -4229,6 +4233,17 @@ impl Guest {
                 run_following(&r2, &token, &url, &s2, &changed, &next)
             });
             crate::stop::keep(&self.loops, t);
+            let (r4, s4) = (Arc::clone(&room), Arc::clone(&stop));
+            let (every, tasks): (_, Arc<dyn agent_tasks::TaskNode + Send + Sync>) = (
+                Arc::clone(&self.rooms),
+                Arc::new(asks::ThisMac {
+                    dir: self.dir.clone(),
+                }),
+            );
+            let t = crate::stop::spawn("agent-tasks", move || {
+                agent_tasks::run(&r4, &every, &tasks, &s4)
+            });
+            crate::stop::keep(&self.loops, t);
             let (r3, s3) = (Arc::clone(&room), Arc::clone(&stop));
             let node = asks::ThisMac {
                 dir: self.dir.clone(),
@@ -5100,6 +5115,7 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod agent_tasks;
     mod asks;
 
     use super::*;

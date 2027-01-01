@@ -6613,7 +6613,7 @@ fn a_report_with_no_words_is_refused_and_not_recorded() {
         effort: None,
         resume: None,
         access: crate::adapters::Access::Ask,
-        tools: agents::tools_for(Default::default()),
+        tools: agents::tools_for(Default::default(), false),
         bare: false,
         system: None,
         partial: false,
@@ -7100,7 +7100,12 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 #[test]
 fn a_concierge_is_offered_start_agent_at_any_level_and_an_agent_the_task_tools() {
     use super::agents::{tools_for, Role};
-    let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
+    let names = |role| {
+        tools_for(role, false)
+            .iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         names(Role::Agent),
         ["whoami", "report", "take_task", "finish_task"]
@@ -8191,4 +8196,186 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
         Some(tag.as_str())
     );
+}
+
+/// Pip, whom a message woke once, kept for `m1` when `kept`, with a folder for its node.
+fn pip(kept: bool) -> (tempfile::TempDir, Node, Agent) {
+    let d = tempfile::tempdir().unwrap();
+    let n = node(d.path(), Arc::default(), Timing::default());
+    let mut a = an_agent("run-2");
+    a.was = vec!["run-1".into()];
+    a.autonomy = Some(crate::risk::Autonomy::Teammate);
+    n.shared.lock().agents.restore(vec![a.clone()]).unwrap();
+    if kept {
+        let folder = d.path().join("reserved");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("node.run-1"), "m1\n").unwrap();
+    }
+    (d, n, a)
+}
+
+/// Pip's call of `tool`, on a thread of its own.
+fn pip_calls(
+    n: &Node,
+    a: &Agent,
+    tool: &'static str,
+    waits: (Duration, Duration),
+) -> std::thread::JoinHandle<Result<Value, String>> {
+    let (shared, a) = (n.shared.clone(), a.clone());
+    // one-shot: one call, joined by its test.
+    std::thread::spawn(move || {
+        let params = json!({"title": "Water"});
+        super::tasks::ask(&shared, &a, tool, params.as_object().unwrap(), waits)
+    })
+}
+
+const LONG: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(20));
+
+/// The call the app takes for `agents`, once there is one.
+fn app_takes(c: &mut Client, agents: &[&str]) -> Value {
+    for i in 0..2000 {
+        let r = c.ask(&format!("t{i}"), "task.asks", json!({ "agents": agents }));
+        if let Some(ask) = body(&r)["asks"].as_array().and_then(|a| a.first()) {
+            return ask.clone();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no call came");
+}
+
+#[test]
+fn a_reserved_agents_call_is_the_apps_to_answer_once() {
+    let (_d, n, a) = pip(true);
+    let mut c = Client::connected(&n);
+    let t = pip_calls(&n, &a, "file_task", LONG);
+    // The app knows the agent by the id it had when its person added it.
+    let ask = app_takes(&mut c, &["other", "run-1"]);
+    assert_eq!(ask["ids"], json!(["run-1", "run-2"]));
+    assert_eq!(
+        (&ask["tool"], &ask["params"]["title"], &ask["project"]),
+        (&json!("file_task"), &json!("Water"), &json!("p1"))
+    );
+    let r = c.ask("again", "task.asks", json!({"agents": ["run-1"]}));
+    assert_eq!(body(&r)["asks"], json!([]), "taken already");
+    let said = json!({"ask": ask["id"], "said": {"task": "tt-1"}});
+    assert_eq!(
+        body(&c.ask("s1", "task.answer", said.clone()))["heard"],
+        true
+    );
+    assert_eq!(t.join().unwrap(), Ok(json!({"task": "tt-1"})));
+    assert_eq!(body(&c.ask("s2", "task.answer", said))["heard"], false);
+
+    let t = pip_calls(&n, &a, "claim_task", LONG);
+    let ask = app_takes(&mut c, &["run-2"]);
+    c.ask(
+        "s3",
+        "task.answer",
+        json!({"ask": ask["id"], "error": "moss has it"}),
+    );
+    assert_eq!(t.join().unwrap(), Err("moss has it".into()));
+}
+
+#[test]
+fn a_call_nobody_took_did_nothing_and_one_taken_may_have() {
+    let (_d, n, a) = pip(true);
+    let short = Duration::from_millis(200);
+    let said = pip_calls(&n, &a, "file_task", (short, LONG.1))
+        .join()
+        .unwrap();
+    assert!(said.unwrap_err().contains("nothing was done"));
+    let mut c = Client::connected(&n);
+    let r = c.ask("late", "task.asks", json!({"agents": ["run-1"]}));
+    assert_eq!(
+        body(&r)["asks"],
+        json!([]),
+        "it gave up, so no one does it later"
+    );
+
+    let t = pip_calls(&n, &a, "file_task", (Duration::from_secs(2), short));
+    app_takes(&mut c, &["run-1"]);
+    assert_eq!(t.join().unwrap(), Err(crate::agent_tasks::UNSURE.into()));
+}
+
+#[test]
+fn an_unreserved_lowered_or_stopped_agent_asks_the_app_nothing() {
+    let (_d, n, a) = pip(false);
+    let why = pip_calls(&n, &a, "file_task", LONG).join().unwrap();
+    assert!(why.unwrap_err().contains("kept for one person"));
+
+    let (d, n, mut a) = pip(true);
+    a.autonomy = Some(crate::risk::Autonomy::Apprentice);
+    let why = pip_calls(&n, &a, "claim_task", LONG).join().unwrap();
+    assert!(why.unwrap_err().starts_with("At Apprentice"));
+    a.autonomy = Some(crate::risk::Autonomy::Teammate);
+    let t = pip_calls(&n, &a, "file_task", LONG);
+    let mut c = Client::connected(&n);
+    app_takes(&mut c, &["run-1"]);
+    c.ask("stop", "stop", json!({}));
+    assert!(t
+        .join()
+        .unwrap()
+        .unwrap_err()
+        .contains("may have been done"));
+    let why = pip_calls(&n, &a, "file_task", LONG).join().unwrap();
+    assert_eq!(why, Err(super::server::STOPPED.into()));
+    drop(d);
+}
+
+#[test]
+fn only_an_agent_is_answered_about_its_persons_tasks() {
+    let tools = CountReports::default();
+    let params = json!({"title": "x"});
+    let params = params.as_object().unwrap();
+    let ask = |a: &Agent| agents::answer(a, "r1", "file_task", params, &tools);
+    let mut a = an_agent("a1");
+    assert!(body(&ask(&a))["error"]
+        .as_str()
+        .unwrap()
+        .contains("file_task"));
+    a.role = agents::Role::Concierge;
+    let why = body(&ask(&a))["error"].as_str().unwrap().to_string();
+    assert!(why.contains("isn't one of this agent's tools"), "{why}");
+    let names: Vec<&str> = agents::tools_for(Default::default(), true)
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names[4..], *crate::agent_tasks::TOOLS);
+}
+
+#[test]
+fn an_agent_kept_for_a_person_is_offered_their_projects_task_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    for folder in ["bin", "work", "reserved"] {
+        fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    let codex = home.path().join("bin/codex");
+    fs::write(&codex, TOOL_CODEX).unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.path().join("reserved/node.t1"), "m1").unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    let r = Client::connected(&n).ask(
+        "t1",
+        "agent.start",
+        json!({"name": "Pip", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex",
+               "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(file_when_written(&work.join("ended.txt")), "ended\n");
+    let thread: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("thread.txt")).unwrap()).unwrap();
+    let offered = thread["params"]["dynamicTools"].as_array().unwrap();
+    let names: Vec<&str> = (offered.iter())
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let theirs = [
+        "find_task",
+        "file_task",
+        "comment_task",
+        "claim_task",
+        "release_task",
+    ];
+    assert_eq!(names[4..], theirs);
 }
