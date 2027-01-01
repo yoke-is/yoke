@@ -518,8 +518,7 @@ fn after_a_restart_only_an_approve_starts_a_message_that_hadnt() {
     ] {
         let mut t = Two::new();
         let node = FakeNode::new(false);
-        // The node never had it.
-        *node.said.borrow_mut() = Some(Said::Nothing);
+        *node.said.borrow_mut() = Some(Said::NeverHad);
         let id = t.kim_asks("tidy up", None).unwrap();
         let path = t.g.lock().unwrap().path.clone();
         let mut file: serde_json::Value =
@@ -591,6 +590,22 @@ fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
     assert_eq!(node.words(), ["tidy up"], "sent once");
     t.trade();
     assert_eq!(t.last(), pair_of("bot", "done"));
+
+    // One the node took and ended with no answer is over, not asked about.
+    t.kim_asks("tidy more", None).unwrap();
+    t.step(&node);
+    t.sams_yoke_restarts();
+    *node.said.borrow_mut() = Some(Said::Nothing);
+    for _ in 0..5 {
+        t.step(&node);
+        assert!(t.waiting().iter().all(|(_, waits)| !waits));
+    }
+    assert_eq!(node.words(), ["tidy up", "tidy more"], "sent once");
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of("note", "scout didn't answer: it ended without an answer.")
+    );
 }
 
 /// Kim asks scout "just us" in Plans, `private` to Kim and Sam or not, while Sam's Yoke is closed;
@@ -761,9 +776,10 @@ fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught
         t.g = Mutex::new(load_first(&t.d.path().join("guest")).unwrap().unwrap());
         *node.taken.borrow_mut() = Taken::Yes;
         // The node didn't.
-        *node.said.borrow_mut() = Some(Said::Nothing);
+        *node.said.borrow_mut() = Some(Said::NeverHad);
         t.step(&node);
         assert!(node.words().is_empty(), "{end}: not caught up");
+        assert_eq!(t.waiting(), [("just us".into(), false)], "{end}");
         t.gets(&over, false);
         if end == "left" {
             t.g.lock().unwrap().j.offers.clear();

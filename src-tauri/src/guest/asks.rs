@@ -129,6 +129,8 @@ pub enum Said {
     Failed(String),
     /// It ended with no answer.
     Nothing,
+    /// The node never took it.
+    NeverHad,
 }
 
 /// This Mac's node and this person's settings, as the messages need them.
@@ -656,13 +658,13 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                     state: AskState::Answered { text: cut(text) },
                 },
                 Some(Said::Failed(why)) => Step::failed(why),
-                Some(Said::Nothing) if a.silent + 1 < SILENT_LOOKS => {
+                Some(Said::Nothing | Said::NeverHad) if a.silent + 1 < SILENT_LOOKS => {
                     if let Some(a) = lock().j.asks.iter_mut().find(|a| a.ask.id == id) {
                         a.silent += 1;
                     }
                     continue;
                 }
-                Some(Said::Nothing) => Step::failed("it ended without an answer."),
+                Some(Said::Nothing | Said::NeverHad) => Step::failed("it ended without an answer."),
             };
             to(end, "answer", None);
             continue;
@@ -692,9 +694,8 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                         done.troubled = true;
                         continue;
                     }
-                    // The node never had it.
-                    Some(Said::Nothing) => {}
-                    // It is running already: only its answer is still to come.
+                    Some(Said::NeverHad) => {}
+                    // The node took it: only its answer, if any, is still to come.
                     Some(_) => {
                         to(Step::Running { taken: true }, "woke", None);
                         continue;

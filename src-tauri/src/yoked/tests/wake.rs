@@ -410,7 +410,12 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     assert_eq!(first["state"], "done", "{first}");
     assert_eq!(second["outcome"], "completed", "{second}");
     assert!(second["text"].as_str().is_some_and(|t| !t.is_empty()));
-    assert_eq!(answer(&mut m, "none")["state"], "ended");
+    // Neither has an answer, but only one was ever taken.
+    m.c.ask("r1", "resume", json!({}));
+    for (run, known) in [("none", false), ("r1", true)] {
+        let a = answer(&mut m, run);
+        assert_eq!((&a["state"], &a["known"]), (&json!("ended"), &json!(known)));
+    }
 }
 
 /// An agent `a1` that ran and ended.
