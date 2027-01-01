@@ -9,6 +9,15 @@ export interface KitchenRef {
   name: string;
 }
 
+/** Whether `p` was made on this Mac without agents and nobody has started any for it: its people use
+ *  it meanwhile (`KitchenRef::no_swarm` in src-tauri/src/store.rs). */
+export const withoutAgents = (p: Pick<Project, "kitchen">): boolean => !!p.kitchen?.name?.startsWith("no-swarm:");
+
+/** `withoutAgents` as anyone in the project sees it: the host from their own Mac, an invited person
+ *  from what the host's Yoke says. A message that names no agent is then to the project's people. */
+export const peopleOnly = (p: Project, st: unknown): boolean =>
+  withoutAgents(p) || (!!st && typeof st === "object" && (st as KitchenStatus).without_agents === true);
+
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";
@@ -61,13 +70,21 @@ export interface AgentState {
 export interface KitchenStatus {
   kitchen_id: string;
   agents: AgentState[];
+  /** They run, but Kitchen hands them no work until someone releases it. The host's window only. */
+  awaiting_release?: true;
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
+  /** In an invited person's copy: the host's project has no agents of its own (`withoutAgents`).
+   *  A host whose Yoke is older says nothing. */
+  without_agents?: boolean;
 }
 
 export interface UiError {
   kind: string;
   message: string;
+  /** With `agents_closed`, an invited person's status while the project's agents aren't running:
+   *  Owners' own agents, which run on their Macs and so still show. */
+  owner_agents?: SharedOwnerAgent[];
   /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
   details?: string;
 }
@@ -123,6 +140,7 @@ export function macName(p: Project): string {
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
+  if (withoutAgents(p)) return `No agents on ${where}`;
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 

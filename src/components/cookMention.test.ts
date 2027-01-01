@@ -390,11 +390,16 @@ describe("@ a cook", () => {
     press(el, "Keep working");
     expect(m.draw().querySelector(".interrupt.confirm")).toBeNull();
     press(m.draw(), "Interrupt");
+    // Escape leaves it idle at its prompt, which the first status read after it can be too early to say.
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementationOnce(() => {}).mockImplementation((id: string) => void (app.state.status = new Map([[id, idle("codex-1")]])));
+    onTestFinished(() => void app.refreshProject.mockReset());
     press(m.draw(), "Interrupt");
+    expect(app.refreshProject).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
     await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
-    // Escape left it idle at its prompt; the message it was on waits for nothing now.
-    app.state.status = new Map([["p", idle("codex-1")]]);
+    await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // The message it was on waits for nothing now.
     el = m.draw();
     const waiting = el.querySelector(".interrupted-wait")!;
     expect(waiting.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on. Tell it to go on");
@@ -437,6 +442,24 @@ describe("@ a cook", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([["once it reads as idle", 2], ["after five reads of an agent that stays busy", 9]])("stops reading the status after an interrupt %s", async (_, idleAt) => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementation(() => {
+      if (app.refreshProject.mock.calls.length === idleAt) app.state.status = new Map([["p", idle("codex-1")]]);
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      app.refreshProject.mockReset();
+    });
+    m.askInterrupt("m1", true);
+    await m.interruptCook(p as never, "p", "codex-1", "m1");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(app.refreshProject).toHaveBeenCalledTimes(Math.min(idleAt, 5));
   });
 
   it("offers Interrupt only to the host, and only while the cook is busy", async () => {
@@ -539,6 +562,18 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
     m.chat.stillAsking.set("p", new Set());
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("still says an interrupted message gets no answer when nothing confirms that the waiting list sent it again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: true, retry: 0 };
+    m.chat.stillAsking.set("p", new Set());
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+    m.chat.threads.set("p", [sent, stop, { ...again, ticket: "t2" }] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).toBeNull();
   });
 
   it("still says an agent interrupted while it was being asked again gives no answer", async () => {

@@ -1,111 +1,157 @@
 {
-  "version": "0.1.50",
-  "source": "5e7d22bb2fe1c28843a7eeb5b094721664d379ee",
+  "version": "0.1.56",
+  "source": "ed839d5c0dd9c104dc57a8a82a0a48dd6a188ecc",
   "images": [
     {
-      "id": "task-chat",
-      "file": "task-chat.png",
-      "alt": "A task open on the Board: its conversation fills the panel, with Details and Chat at the top and the message box at the bottom",
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
       "steps": [
         {
-          "text": "It opens at the newest message, and the conversation fills the panel.",
-          "x": 70,
-          "y": 72.2
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 31.6
         },
         {
-          "text": "Press Details for what the task is about, and Chat to come back.",
-          "x": 54.3,
-          "y": 33.3
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 34,
+          "y": 55.4
         }
       ]
     },
     {
-      "id": "picture-take-back",
-      "file": "picture-take-back.png",
-      "alt": "A picture in a thread, with your thumbs up counted and the feedback buttons under the picture",
+      "id": "search-filters",
+      "file": "search-filters.png",
+      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
       "steps": [
         {
-          "text": "A click anywhere on the picture opens it, and does nothing else.",
-          "x": 65.5,
-          "y": 34.8
+          "text": "Combine these filters to narrow the loaded chat history.",
+          "x": 37.2,
+          "y": 10.6
         },
         {
-          "text": "The buttons are under it now. Press your thumb again to take it back.",
-          "x": 66,
-          "y": 56
+          "text": "Search with words or use a modifier such as is:thread.",
+          "x": 40.2,
+          "y": 4.5
         }
       ]
     },
     {
-      "id": "thread-new-replies",
-      "file": "thread-new-replies.png",
-      "alt": "An open thread, scrolled up, with a button at its foot that says 2 new replies came in below",
+      "id": "project-without-agents",
+      "file": "project-without-agents.png",
+      "alt": "A new project without agents, ready for messages and inviting someone with agents",
       "steps": [
         {
-          "text": "Scrolled up, the thread stays where you’re reading.",
-          "x": 75,
-          "y": 58.8
+          "text": "Write to the people in the project without setting up agents.",
+          "x": 54.2,
+          "y": 77.5
         },
         {
-          "text": "Press this to go to the first new reply.",
-          "x": 75,
-          "y": 75.4
+          "text": "Invite someone who can bring their own agents.",
+          "x": 90.3,
+          "y": 43.2
         }
       ]
     },
     {
-      "id": "groups",
-      "file": "groups.png",
-      "alt": "The Groups list with a group called Engineering, and its name offered after typing @ in the message box",
+      "id": "support-inbox",
+      "file": "support-inbox.png",
+      "alt": "The Inbox lists support tickets, including an answer ready to open",
       "steps": [
         {
-          "text": "Groups sit above your channels. Press New group to make one.",
-          "x": 24,
-          "y": 38.2
+          "text": "New support updates appear here.",
+          "x": 9.9,
+          "y": 40.4
         },
         {
-          "text": "Type @ and the group’s name to mention everyone in it.",
-          "x": 44.7,
-          "y": 59.2
+          "text": "Press a ticket to read it in your browser.",
+          "x": 52.1,
+          "y": 46.9
         }
       ]
     },
     {
-      "id": "new-chat",
-      "file": "new-chat.png",
-      "alt": "New chat, with two people chosen and a message written to them",
+      "id": "ask-worked",
+      "file": "ask-worked.png",
+      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
       "steps": [
         {
-          "text": "Pick a channel, a group, or one or more people.",
-          "x": 36.5,
-          "y": 46.3
+          "text": "Yoke asks once the work from your message is out.",
+          "x": 51.4,
+          "y": 49.9
         },
         {
-          "text": "It says who gets it, and how, before you send.",
-          "x": 49.5,
-          "y": 57.8
+          "text": "Answer Works, or explain what is still wrong with Not yet.",
+          "x": 90.2,
+          "y": 49.9
         }
       ]
     },
     {
-      "id": "get-support",
-      "file": "get-support.png",
-      "alt": "A support ticket about a selected part of Yoke: a thank-you, the ticket’s number and the picture that was sent",
+      "id": "urgent-tasks",
+      "file": "urgent-tasks.png",
+      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
       "steps": [
         {
-          "text": "One press on Get support sent this ticket. Here is its number.",
-          "x": 76.4,
-          "y": 26.1
+          "text": "Each row says why this task was offered.",
+          "x": 50,
+          "y": 51.7
         },
         {
-          "text": "This is the picture that went with it.",
-          "x": 82.5,
-          "y": 50.1
+          "text": "Nothing is lowered until you press this.",
+          "x": 11.8,
+          "y": 71
+        }
+      ]
+    },
+    {
+      "id": "sketch-group",
+      "file": "sketch-group.png",
+      "alt": "A sketch with a group selected and the individual recipients checked below it",
+      "steps": [
+        {
+          "text": "Pick a group to select its people.",
+          "x": 27,
+          "y": 79.7
         },
         {
-          "text": "Add anything else here, if you like.",
-          "x": 82.5,
-          "y": 82.3
+          "text": "Check who will get a DM, and untick anyone you like.",
+          "x": 50,
+          "y": 82.7
+        }
+      ]
+    },
+    {
+      "id": "viewer-channels",
+      "file": "viewer-channels.png",
+      "alt": "A Viewer reading a public channel, with Join available beside its name",
+      "steps": [
+        {
+          "text": "Choose a public channel to read its messages.",
+          "x": 24.5,
+          "y": 47.6
+        },
+        {
+          "text": "Viewers can join or leave a public channel.",
+          "x": 30.9,
+          "y": 47.5
+        }
+      ]
+    },
+    {
+      "id": "build-disk-space",
+      "file": "build-disk-space.png",
+      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
+      "steps": [
+        {
+          "text": "Cleanup runs only at the autonomy levels described here.",
+          "x": 47.2,
+          "y": 39.3
+        },
+        {
+          "text": "Check when build output was cleared and what was kept.",
+          "x": 50,
+          "y": 67
         }
       ]
     }

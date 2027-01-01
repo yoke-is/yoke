@@ -57,6 +57,8 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   if ("kind" in st) {
     // Reached it: Yoke is starting its agents again, says why it couldn't, or that they aren't running (the agents panel).
     if (restartOf(st)) return null;
+    // The host said so: an invited person has no Mac to check.
+    if (st.kind === "agents_closed") return null;
     // Not a problem to check: a joined project's agents are still on their way to this browser.
     if (st.kind === "not_ready") return null;
     if (st.kind === "unreachable") {
@@ -80,6 +82,6 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
     if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(raw)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
     return { label: "Status unavailable", action: `Check Yoke on ${where}.`, ...cause };
   }
-  if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
+  if (!st.agents.length && !st.without_agents) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
   return null;
 }
