@@ -498,7 +498,7 @@ function firstLogIn(): HTMLElement | null {
   if (person) return h("p", { class: "first-run-account" }, `You're signed in as ${shownName(person)}.`);
   if (!canLogIn()) return null;
   return h("p", { class: "first-run-account" }, "Have an account? ",
-    focusKeyed(button("Log in", startLogIn, "link"), "first-log-in", "setup-next"));
+    focusKeyed(button("Log in", startLogIn, "link"), "first-log-in", "setup-make"));
 }
 
 /** First launch: host projects on this Mac, or join someone's room. */
