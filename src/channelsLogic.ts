@@ -25,7 +25,7 @@ export interface ChannelsView {
   moved?: boolean;
   /** Message id → since when what comes for it is the host's alone (ms): who it was for isn't known. */
   host_only?: Record<string, number>;
-  /** The names the host gave threads, by the message each hangs from. */
+  /** The names a person gave threads, by the message each hangs from. */
   threads?: Record<string, string>;
   /** The channels with earlier messages Yoke can't tell the people of, on the host's Mac. */
   unsure?: string[];
