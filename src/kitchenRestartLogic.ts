@@ -19,12 +19,6 @@ export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): 
  *  ran in does: messages to it are refused. */
 export const exitedConcierge = (a: AgentState): boolean => a.role === "sous" && a.state === "exited";
 
-/** Whether a project's agents run, by its status, and its Concierge can take work: only then may the
- *  window say they are back. */
-export const agentsUp = (st: KitchenStatus | UiError | "loading" | undefined): "yes" | "not_ready" | "no" =>
-  !st || st === "loading" || "kind" in st ? "no"
-    : !st.awaiting_release && st.agents.some((a) => a.role === "sous" && !["exited", "starting"].includes(a.state) && !a.blocked && !a.paused) ? "yes" : "not_ready";
-
 /** Whether a project's Concierge isn't running, from its status. */
 export const conciergeOff = (st: KitchenStatus | UiError | "loading" | undefined): boolean =>
   restartOf(st)?.state === "off" || (!!st && st !== "loading" && !("kind" in st) && st.agents.some(exitedConcierge));

@@ -260,16 +260,14 @@ it("says a session is open instead of offering a start, and that the agents are 
   watchRepairSessions();
   await vi.waitFor(() => expect(buttons()).toEqual(["Close it"]));
   expect(draw()!.textContent).toContain("Yoke won't start these agents until you say yes in Yoke");
-  const concierge = { name: "ad", role: "sous", state: "idle", active: null };
-  for (const not of [[], [{ ...concierge, state: "exited" }], [{ ...concierge, blocked: "a question" }], [{ ...concierge, paused: "limit" }]]) {
-    app.state.status.set("p", { kitchen_id: "k", agents: not });
-    expect(draw()!.textContent).toContain("their Concierge isn't ready");
-  }
-  // Work Kitchen holds back keeps its button, and is no "running again".
-  app.state.status.set("p", { kitchen_id: "k", agents: [concierge], awaiting_release: true });
+  const says = () => draw()!.querySelector(".repair-open p")!.textContent;
+  // Up, with a Concierge that can't work, or work Kitchen holds back: neither "back" nor "won't start".
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect(says()).toBe("Fix with Claude is open.");
+  app.state.status.set("p", { kitchen_id: "k", agents: [], concierge_ready: true, awaiting_release: true });
+  expect(says()).toBe("Fix with Claude is open.");
   expect(buttons()).toEqual(["Close it", "Hand it out"]);
-  expect(draw()!.textContent).not.toContain("running again");
-  app.state.status.set("p", { kitchen_id: "k", agents: [concierge] });
+  app.state.status.set("p", { kitchen_id: "k", agents: [], concierge_ready: true });
   expect(draw()!.textContent).toContain("Your agents are running again.");
   expect(buttons()).toEqual(["Close"]);
   press("Close");

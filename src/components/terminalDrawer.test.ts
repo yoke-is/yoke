@@ -575,9 +575,14 @@ describe("terminal drawer", () => {
     it("isn't one of the project's shells: the terminal icon still opens one, with its usual name", async () => {
       td.openRepairTab(here as never);
       await flush();
+      const icon = td.terminalIcon(() => here as never);
+      td.syncTerminalIcon(icon, here as never);
+      expect(icon.getAttribute("aria-pressed")).toBe("false");
       td.toggleTerminal(here as never);
       await flush();
       expect(names()).toEqual(["Fix with Claude", "Yoke"]);
+      td.syncTerminalIcon(icon, here as never);
+      expect(icon.getAttribute("aria-pressed")).toBe("true");
       expect(opened()).toHaveLength(1);
     });
 

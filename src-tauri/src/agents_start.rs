@@ -512,12 +512,7 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
     }
     let project = b.store().get_project(id)?;
     let status = b.status(&project)?;
-    if status.sous().is_none_or(|a| {
-        !a.ready
-            || a.blocked.is_some()
-            || a.paused.is_some()
-            || matches!(a.state.as_str(), "starting" | "paused" | "exited")
-    }) {
+    if !status.sous_works() {
         return Ok(false);
     }
     let Some(attempt) = status.awaiting_release else {

@@ -10,7 +10,7 @@ import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide
 import { call, render, showNotice } from "../app";
 import { focusKeyed, h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
-import { plainWords, type Project, type UiError } from "../logic";
+import { plainSentence, plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
@@ -133,6 +133,9 @@ function newTab(p: Project): Tab {
   return tab;
 }
 
+/** For a failure to open Fix with Claude that Yoke has no words for. */
+const NOT_OPENED = { from: "Yoke", failed: "Yoke couldn't open Fix with Claude." };
+
 /** Start what `tab` runs, and answer its terminal's id. */
 async function open(tab: Tab, cols: number, rows: number): Promise<number> {
   if (!tab.repair) return call<number>("terminal_open", { folder: tab.folder, cols, rows });
@@ -170,7 +173,7 @@ async function start(tab: Tab) {
   } catch (err) {
     if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
-    const why = tab.repair ? (err as UiError).message ?? String(err) : `Couldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}`;
+    const why = tab.repair ? plainSentence(call, err, NOT_OPENED) : `Couldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}`;
     tab.term.write(`\x1b[2m${why}\x1b[0m\r\n`);
   } finally {
     tab.markStarted();
@@ -231,7 +234,7 @@ async function moveToTerminal(tab: Tab) {
   try {
     await call("repair_open", { id: tab.project, terminal: true, cols: 0, rows: 0 });
   } catch (e) {
-    showNotice((e as UiError).message ?? String(e));
+    showNotice(plainSentence(call, e, NOT_OPENED));
   }
 }
 
@@ -390,7 +393,7 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
 export function syncTerminalIcon(b: HTMLElement, p: Project) {
   b.hidden = isGuestIn(p.id);
-  b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
+  b.setAttribute("aria-pressed", String(drawer.open && shells()[drawer.active]?.project === p.id));
 }
 
 /** Draw the drawer `px` high. Its height as drawn: the chat column holds it lower when the message

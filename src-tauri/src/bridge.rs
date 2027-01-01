@@ -224,6 +224,16 @@ impl KitchenStatus {
     pub fn sous(&self) -> Option<&AgentState> {
         self.agents.iter().find(|a| a.role == "sous")
     }
+
+    /// Whether the Concierge runs and can take work now.
+    pub fn sous_works(&self) -> bool {
+        self.sous().is_some_and(|a| {
+            a.ready
+                && a.blocked.is_none()
+                && a.paused.is_none()
+                && !matches!(a.state.as_str(), "starting" | "paused" | "exited")
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
