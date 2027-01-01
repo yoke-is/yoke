@@ -232,6 +232,22 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (fresh) { const connecting = opened.connect(); if (wait) await connecting; }
     return opened;
   }
+  /** Uses a newer invite to a project this person is in, whose key never came. One that is refused
+   *  says why, and changes nothing of the project or its connection. */
+  async function redeemNewer(person: string, staged: Awaited<ReturnType<BrowserStore['stageJoin']>>, stage: () => ReturnType<BrowserStore['stageJoin']>) {
+    const { record } = staged;
+    const live = [room, recoveries.get(record.room)].find(r => r?.sub === person && sameJoin(r.record, record));
+    const asks = live && !live.removed ? live : new JoinedRoom(store, person, record, roomEnv(person));
+    for (let next = staged; next.newer; next = await stage()) {
+      const why = await asks.redeemNewer();
+      if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+      if (next.newer === 'earlier') continue;
+      if (why) throw new Error(why);
+      break;
+    }
+    // Taken out while waiting, and back in with this invite: that connection has ended for good.
+    if (live?.removed) { live.stop(); recoveries.delete(record.room); if (room === live) room = null; }
+  }
   /** Starts each pending join's recovery without waiting on its sign-in token or socket. */
   async function recoverPending() {
     const person = sub();
@@ -361,9 +377,11 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
         // A saved join finishes by itself on the next load, so none is saved until the sign-in works.
-        if (!records.some(saved => saved.room === link.room && saved.member && !saved.secret)) await env.token();
+        if (!records.some(saved => saved.room === link.room && saved.member && !saved.secret && !saved.key_ask)) await env.token();
         if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
-        const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
+        const stage = () => store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
+        const staged = await stage(), { record, existing } = staged;
+        if (staged.newer) await redeemNewer(person, staged, stage);
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
           const opened = await openStored(record, person);

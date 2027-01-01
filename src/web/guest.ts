@@ -1,6 +1,6 @@
 import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
-import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
+import { BrowserStore, RoomChangedError, dropNewer, hasTaken, newerInvite, takeFallback, takeNewer, type Invite, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN_ASK, OTHER_REPLY, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
@@ -96,6 +96,7 @@ export class GuestRoom {
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
+  private redeeming = false;
   /** What this person asked the host's app and it hasn't answered. */
   private asks = new Map<string, { owner: boolean; answered: (ack?: AskAck) => void; fail: (why: Error) => void }>();
   private library = new LibraryAsks();
@@ -114,12 +115,22 @@ export class GuestRoom {
   }
   private async save(mutate?: (room: RoomRecord) => void) {
     let badFrame = false;
+    const waited = this.waiting();
     try {
       this.record = await this.store.updateRoom(this.sub, this.record, mutate && (record => {
         try { mutate(record); } catch (e) { badFrame = true; throw e; }
       }));
+      if (waited && !this.waiting()) this.startOver();
       return true;
     } catch (e) { if (badFrame) throw e; this.stoppedWriting(e); return false; }
+  }
+  /** The room key came, here or in another tab: connects again from where the wait for it began. */
+  private startOver() {
+    this.problem = null;
+    // Frames already queued on this socket are dropped, so `last_seq` stays where it is.
+    const old = this.socket; this.socket = null; this.connected = false;
+    // A socket already gone has its own reconnect coming, which starts from the same place.
+    if (old) { this.rejoin = true; old.close(); }
   }
   /** Ends a waiting join for good, unless it has moved on by now. */
   private async refuse(pending: RoomRecord, why: string, gone = false) {
@@ -150,14 +161,15 @@ export class GuestRoom {
   async redeem() {
     const token = await this.env.token();
     // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
-    if (!await this.save(record => { takeFallback(record); if (record.secret) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
-    const pending = this.record;
+    if (!await this.save(record => { takeFallback(record); if (record.secret || newerInvite(record)) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
+    const newer = newerInvite(this.record), pending = { ...this.record, ...newer };
     if (!pending.secret) return;
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
       .catch(() => { throw new Error(LATER); });
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
       const message = code === 'no_room' ? GONE : code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : LATER;
+      if (newer) return this.newerRefused(newer, r.status === 403 || r.status === 410 || code === 'no_room', code === 'invite_used_or_unknown', message);
       if (code === 'invite_used_or_unknown') {
         // Another tab, or an earlier try whose answer never came, may be what used it. With no other
         // try, someone who is in joined from another app, and a link without the project's key gives
@@ -177,10 +189,35 @@ export class GuestRoom {
     }
     const reply = await r.json();
     if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error(LATER);
+    if (newer) return this.askAnew(record => { takeNewer(record, newer); Object.assign(record, { access: reply.role, admitted: !!reply.admitted }); });
     try {
       this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
     } catch (e) { this.stoppedWriting(e); throw e; }
     await this.env.persist();
+  }
+  /** The relay turned down the newer invite. One refused for good goes, and the ask from before it stays. */
+  private async newerRefused(newer: Invite, final: boolean, used: boolean, message: string) {
+    let taken = false;
+    await this.askAnew(record => {
+      // Used by another tab, or by an earlier try whose answer never came.
+      if (used && record.fallback?.secret === newer.secret && (record.tries ?? 0) > 1) takeNewer(record, newer);
+      taken = hasTaken(record, newer);
+      if (final || taken) dropNewer(record, newer);
+    });
+    if (!taken) throw new Error(message);
+  }
+  private async askAnew(mutate: (record: RoomRecord) => void) {
+    if (!await this.save(mutate)) throw new RoomChangedError();
+    if (this.connected) await this.ask();
+    this.env.changed();
+  }
+  /** Redeems the newer invite of someone who waits for the room key. Gives why it was refused for good;
+   *  throws while it may still work, and then it is tried again with the next ask for the key. */
+  async redeemNewer(): Promise<string | null> {
+    this.redeeming = true;
+    try { await this.redeem(); this.problem = null; return null; }
+    catch (e) { if (this.record.fallback) throw e; return (e as Error).message; }
+    finally { this.redeeming = false; }
   }
   async connect(refresh = false) {
     if (this.stopped) return;
@@ -286,7 +323,10 @@ export class GuestRoom {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
-        delete record.secret; delete record.fallback; delete record.tries;
+        delete record.secret;
+        // Which app used the first invite isn't known, so a newer one still goes while the key is missing.
+        if (!record.key_ask) delete record.fallback;
+        if (finishedJoin || !record.fallback) delete record.tries;
       })) return;
       if (!this.record.admitted) this.cancelAsks();
       else if (this.record.access !== 'owner') this.cancelAsks(true);
@@ -337,7 +377,10 @@ export class GuestRoom {
     }
     let heard = false, unread: { error: unknown } | null = null;
     // Merge the frames with the stored row so another tab's queued text is never replaced.
+    const waited = this.waiting();
     const saved = await this.save(record => {
+      // Another tab has the key now: the relay sends these again, after what this one passed over.
+      if (waited && !record.key_ask) return;
       let kept = false;
       for (const f of fresh) {
         // One that doesn't open leaves the others to be kept.
@@ -583,6 +626,9 @@ export class GuestRoom {
    * only every two hours: enough for one lost on the way, or one the relay let go after a day. */
   private async ask() {
     if (!this.waiting() || !this.socket) return;
+    if (newerInvite(this.record) && !this.redeeming) {
+      void this.redeemNewer().then(why => { if (why) { this.problem = why; this.env.changed(); } }).catch(() => {});
+    }
     await this.save(record => {
       const { key_ask, key_token, room, member, key_asked } = record;
       if (!key_ask || !key_token || !member || !this.socket) return;
@@ -609,10 +655,6 @@ export class GuestRoom {
       record.key = key; delete record.key_ask; delete record.key_token; delete record.key_asked;
     }) || !wasWaiting || this.waiting()) return;
     await this.env.persist();
-    // Frames already queued on this socket are dropped, so `last_seq` stays where the wait began.
-    const old = this.socket; this.socket = null; this.connected = false;
-    // A socket already gone has its own reconnect coming, which starts from the same place.
-    if (old) { this.rejoin = true; old.close(); }
     this.env.changed();
   }
   /** Tells the host's app that this one can read private channels, at most every six hours. Tabs
