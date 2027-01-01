@@ -4,11 +4,13 @@
 //! node sends the events the client missed and then each new one as it happens. Each side pings
 //! every 15 s and closes a connection silent for 45 s; the node also drops a client that stops
 //! reading, once a send to it has waited 45 s. A client that closes its side gets the answers to
-//! what it sent, and the events up to now after an `attach`, then the node closes.
+//! what it sent, and the events up to now after an `attach`, then the node closes. An agent's start
+//! and a message to one are taken only from Yoke's own signed app ([`caller`]), so not from
+//! `yoked call`.
 
 use super::contract::{self, Message};
 use super::server::Step;
-use super::Shared;
+use super::{caller, front, Shared};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -59,13 +61,18 @@ pub fn serve(l: UnixListener, shared: Arc<Shared>, timing: Timing) {
     for conn in l.incoming().flatten() {
         let (shared, timing) = (shared.clone(), timing.clone());
         // one-shot: one connection, which ends when either side closes it.
-        std::thread::spawn(move || {
-            // An agent runs as this account too: it reaches the node only through its own
-            // connection, never this one, so it can't start agents or resume after a Stop.
-            if same_account(&conn) && !from_an_agent(&conn, &shared) {
-                let _ = Connection::new(conn, &shared, timing).and_then(|c| c.run());
-            }
-        });
+        std::thread::spawn(move || serve_one(conn, &shared, timing));
+    }
+}
+
+/// Serve `conn` until either side closes it, or close it at once when it isn't the person's.
+pub(super) fn serve_one(conn: UnixStream, shared: &Arc<Shared>, timing: Timing) {
+    // An agent runs as this account too: it reaches the node only through its own
+    // connection, never this one, so it can't start agents or resume after a Stop.
+    if same_account(&conn) && !from_an_agent(&conn, shared) {
+        let number = front::opened(shared);
+        let _ = Connection::new(conn, number, shared, timing).and_then(|c| c.run());
+        front::closed(shared, number);
     }
 }
 
@@ -90,19 +97,36 @@ fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
     if apples_own(pid) {
         return true;
     }
-    let roots: Vec<i32> = shared
+    let mut roots: Vec<i32> = shared
         .lock()
         .agents
         .running()
         .iter()
         .filter_map(|a| a.pid)
         .collect();
+    roots.extend(shared.front().pids());
     super::tree::in_any(pid, &roots)
 }
 
 /// Whether `pid` is one of Apple's own programs (a platform binary), or can't be told.
 #[cfg(target_os = "macos")]
 fn apples_own(pid: i32) -> bool {
+    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+    signing_flags(pid).is_none_or(|f| f & CS_PLATFORM_BINARY != 0)
+}
+
+/// The kernel's code signing flags of `pid`. None when they can't be read.
+#[cfg(target_os = "macos")]
+pub(super) fn signing_flags(pid: i32) -> Option<u32> {
+    const CS_OPS_STATUS: libc::c_uint = 0;
+    let mut flags = [0u8; 4];
+    csops(pid, CS_OPS_STATUS, &mut flags).ok()?;
+    Some(u32::from_ne_bytes(flags))
+}
+
+/// Fill `out` with what the kernel says for `op` about `pid`'s code signature.
+#[cfg(target_os = "macos")]
+pub(super) fn csops(pid: i32, op: libc::c_uint, out: &mut [u8]) -> io::Result<()> {
     extern "C" {
         fn csops(
             pid: libc::pid_t,
@@ -111,19 +135,11 @@ fn apples_own(pid: i32) -> bool {
             usersize: libc::size_t,
         ) -> libc::c_int;
     }
-    const CS_OPS_STATUS: libc::c_uint = 0;
-    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
-    let mut flags: u32 = 0;
-    // SAFETY: CS_OPS_STATUS writes one u32 into `flags`, whose size is passed.
-    let r = unsafe {
-        csops(
-            pid,
-            CS_OPS_STATUS,
-            (&mut flags as *mut u32).cast(),
-            std::mem::size_of::<u32>(),
-        )
-    };
-    r != 0 || flags & CS_PLATFORM_BINARY != 0
+    // SAFETY: csops writes at most `out.len()` bytes into `out`.
+    if unsafe { csops(pid, op, out.as_mut_ptr().cast(), out.len()) } == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// Elsewhere every process's environment can be read.
@@ -175,6 +191,8 @@ fn same_account(_: &UnixStream) -> bool {
 }
 
 struct Connection<'a> {
+    /// Its number among the node's connections: the front-line sessions it starts end with it.
+    number: u64,
     out: UnixStream,
     input: BufReader<UnixStream>,
     shared: &'a Arc<Shared>,
@@ -183,20 +201,26 @@ struct Connection<'a> {
     version: Option<u64>,
     /// After `attach`: the last event sent.
     attached: Option<u64>,
-    /// Responses of requests running on their own threads.
+    /// Responses of requests running on their own threads, and the parts of them that come first.
     done_tx: mpsc::Sender<Message>,
     done_rx: mpsc::Receiver<Message>,
     running: usize,
 }
 
 impl<'a> Connection<'a> {
-    fn new(conn: UnixStream, shared: &'a Arc<Shared>, timing: Timing) -> io::Result<Self> {
+    fn new(
+        conn: UnixStream,
+        number: u64,
+        shared: &'a Arc<Shared>,
+        timing: Timing,
+    ) -> io::Result<Self> {
         conn.set_read_timeout(Some(TICK))?;
         // A client that stops reading fills the socket's buffer and blocks a send; after this
         // long the send fails and the connection is dropped, as a silent one is.
         conn.set_write_timeout(Some(timing.offline))?;
         let (done_tx, done_rx) = mpsc::channel();
         Ok(Connection {
+            number,
             out: conn.try_clone()?,
             input: BufReader::new(conn),
             shared,
@@ -229,7 +253,12 @@ impl<'a> Connection<'a> {
                     return self.send(&Message::error("-", why));
                 }
                 match read {
-                    Ok(0) => open = false,
+                    Ok(0) => {
+                        open = false;
+                        // Now, not once its requests are answered: one may be such a session's
+                        // start or message.
+                        front::closed(self.shared, self.number);
+                    }
                     Ok(_) if line.ends_with(b"\n") => {
                         heard = Instant::now();
                         let text = String::from_utf8_lossy(&line).trim().to_string();
@@ -251,7 +280,9 @@ impl<'a> Connection<'a> {
                 }
             }
             while let Ok(m) = self.done_rx.try_recv() {
-                self.running -= 1;
+                if matches!(m, Message::Response { .. }) {
+                    self.running -= 1;
+                }
                 self.send(&m)?;
             }
             self.stream()?;
@@ -299,6 +330,16 @@ impl<'a> Connection<'a> {
         }
         if self.version.is_none() {
             return self.send(&Message::error(&id, "Send connect first."));
+        }
+        if caller::ONLY.contains(&method.as_str()) && !(self.shared.may_start)(&self.out) {
+            return self.send(&Message::error(&id, caller::REFUSED));
+        }
+        if front::METHODS.contains(&method.as_str()) {
+            self.running += 1;
+            let (shared, number, tx) = (self.shared.clone(), self.number, self.done_tx.clone());
+            // one-shot: runs one request, then ends.
+            std::thread::spawn(move || front::run(&shared, number, &id, &method, params, &tx));
+            return Ok(());
         }
         let step = self.shared.lock().handle(&id, &method, &params);
         match step {

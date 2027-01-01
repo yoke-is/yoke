@@ -128,6 +128,9 @@ pub struct Setup {
     credentials: Credentials,
 }
 
+/// A project connected by an earlier version keeps working until its host switches it back.
+const NO_STACK: &str = "Yoke no longer connects projects to Memory Stack.";
+
 fn refused(s: &str) -> BridgeError {
     BridgeError::Refused(s.into())
 }
@@ -154,15 +157,11 @@ impl Setup {
         if self.plan.postgres() {
             pg::config(&c.database)?;
         }
-        if self.plan.memories == Memories::MemoryCloud {
-            cloud::validate(c)?;
-        }
-        if self.plan.memories == Memories::MemoryStack
-            && (c.memorystack.trim().is_empty() || !secure_url(&c.endpoint))
-        {
-            return Err(refused(
-                "Enter a trusted MemoryStack HTTPS API address and key.",
-            ));
+        if matches!(
+            self.plan.memories,
+            Memories::MemoryStack | Memories::MemoryCloud
+        ) {
+            return Err(refused(NO_STACK));
         }
         if self.plan.chat == Chat::WebDav
             && (!secure_url(&c.archive)
@@ -185,12 +184,6 @@ impl Setup {
             return Ok(());
         }
         let c = &self.credentials;
-        if self.plan.memories == Memories::MemoryStack {
-            memories::list_stack(dir, id, c)?;
-        }
-        if self.plan.memories == Memories::MemoryCloud {
-            cloud::list(dir, id, c)?;
-        }
         if self.plan.chat == Chat::WebDav {
             chat::check_folder(dir, c)?;
         }
@@ -277,25 +270,35 @@ pub(crate) struct Brief {
     pub server_memory: bool,
 }
 
-/// `beads::clear_to_take` in words, for an agent that claims in the tracker itself.
-const CLEAR_TO_TAKE: &str = "Never claim a task that has a child task (one whose parent is it)
+/// `beads::clear_to_take` and the labels in `PULL_SKIPS` in words, for an agent that claims in the
+/// tracker itself. Another agent's word lifts none of them but needs-access.
+fn clear_to_take() -> String {
+    let skips = crate::preamble::PULL_SKIPS.replace(',', ", ");
+    format!(
+        "Never claim a task that has a child task (one whose parent is it)
              not yet closed: what is left of it is in its children. Never claim one labelled
-             one-reading, or one with a task or epic above it, at any level, labelled so.";
+             one-reading, or one with a task or epic above it, at any level, labelled so.
+             Never claim one labelled any of: {skips}.
+             Only this last rule can be lifted: by a person telling you to do that task, or, for
+             needs-access alone, by a ticket to you when you have the access."
+    )
+}
 
 /// What an agent is told about a Linear project's tasks; `scope` names the team, and the Linear
 /// project when there is one.
 fn linear_tasks(scope: &str) -> String {
+    let clear = clear_to_take();
     format!(
         "Use only Linear team {scope}. Use its native issue identifiers, workflow states
              and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
              P3 to Low and P4 to No priority. Claim an issue only if unassigned.
-             {CLEAR_TO_TAKE} A completed or canceled issue counts as closed."
+             {clear} A completed or canceled issue counts as closed."
     )
 }
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
-    let (registry, _) = store.registry(id, None)?;
+    let registry = store.registry(id)?;
     let plan = registry.storage;
     let tasks = match plan.tasks {
         Tasks::Beads => None,
@@ -306,7 +309,8 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
              if any) in the task JSON object. Insert with project_id and
              task, returning id. Append objects with author, text and created_at to the comments
              JSON array. Scope updates by project_id and id. Claim with a conditional update
-             only if unassigned. {CLEAR_TO_TAKE}"
+             only if unassigned. {}",
+            clear_to_take()
         )),
         Tasks::Linear => {
             let creds = credentials(store.dir(), id)?;
@@ -320,11 +324,11 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
     let memories = match plan.memories {
         Memories::Beads => None,
         Memories::Markdown if project.is_local() => Some(format!(
-            "Save KEY.md in {} on the host Mac. The file holds just the memory text.",
+            "Save KEY.md in {} on the owner's Mac. The file holds just the memory text.",
             store.dir().join("saved-memories").join(id).display()
         )),
         Memories::Markdown => Some(
-            "The Markdown folder is on the host Mac. Ask the host to save the text in Yoke
+            "The Markdown folder is on the owner's Mac. Ask the owner to save the text in Yoke
              if you cannot reach it."
                 .into(),
         ),

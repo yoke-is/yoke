@@ -39,6 +39,19 @@ it("bounds long quotes while retaining the original link identity", () => {
   expect(decoded.id).toBe(ref.id);
 });
 
+it("never cuts a long quote inside an emoji", () => {
+  for (const pad of ["", "x"]) {
+    const { text } = decodeReply(encodeReply({ ...ref, text: pad + "\u{1F600}".repeat(5000) }))!;
+    expect(text).toContain("[Quote shortened]");
+    expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  }
+});
+
 it("quotes a link to a local document by its words, never where the file is", () => {
   expect(quoteText("See [the plan](/Users/ada/site/docs/plan.md)")).toBe("See the plan");
+});
+
+it("quotes a page card by its title and address, without its embedded picture", () => {
+  const page = { id: "pricing", url: "https://example.com/pricing", title: "Pricing page", alt: "Pricing page", snapshot: "data:image/png;base64,iVBORw0KGgo=" };
+  expect(quoteText("Here:\n\n```preview\n" + JSON.stringify(page) + "\n```")).toBe("Here:\n\nPricing page: https://example.com/pricing");
 });

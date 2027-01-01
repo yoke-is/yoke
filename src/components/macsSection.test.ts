@@ -31,7 +31,7 @@ it("lists the other Macs and says which one it can't reach, without the raw ssh 
   expect(rows[0].querySelector(".error")).toBeNull();
   expect(rows[1].querySelector(".error")!.textContent).toBe("Can't reach imac.local");
   expect(s.element.textContent).not.toContain("ssh");
-  expect(s.element.querySelector("h2")!.textContent).toBe("Macs");
+  expect(s.element.querySelector("h3")!.textContent).toBe("Other Macs that run agents");
 });
 
 it("Add a Mac opens the worker setup in place", async () => {
@@ -241,7 +241,10 @@ it("Forget this Mac asks first, then forgets only the Mac records on that Mac, n
   row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget")!.click();
   await settle();
   expect(forget).not.toHaveBeenCalled();
-  expect(row("mini.local").querySelector(".mac-forget-ask")!.textContent).toContain("Its agents keep running there.");
+  const asked = row("mini.local").querySelector(".mac-forget-ask")!.textContent;
+  expect(asked).toContain("deletes the Library and past sketches kept here for it.");
+  expect(asked).toContain("Links you shared from it stop working.");
+  expect(asked).toContain("Its agents keep running there.");
   row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget-keep")!.click();
   await settle();
   expect([row("mini.local").querySelector(".mac-forget-ask"), forget.mock.calls.length]).toEqual([null, 0]);

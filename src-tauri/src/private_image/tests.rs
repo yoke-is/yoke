@@ -43,7 +43,7 @@ struct FakeDisk {
     reopens: Cell<bool>,
     /// Whether that line could be written.
     wrote: Cell<Option<bool>>,
-    /// Set: such a program writes a line just before the image covers the folder.
+    /// Set: such a program tries to write a line just before the image covers the folder.
     early: Cell<bool>,
     /// What closing an image does instead of closing it and saying so.
     closing: Cell<FakeClosing>,
@@ -51,6 +51,10 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
+    /// How many more times an image left unlocked is busy when it is ejected.
+    held: Cell<u32>,
+    /// Set: whether a key opens an image can't be told.
+    untried: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -65,6 +69,8 @@ enum FakeClosing {
     Stuck,
     /// It says it closed, and it is still open.
     SaysSo,
+    /// It says the volume is busy, which it took out of its folder all the same.
+    BusyButOut,
 }
 
 fn covered(at: &Path) -> PathBuf {
@@ -82,7 +88,7 @@ impl Disk for FakeDisk {
             return Err("Authentication error".into());
         }
         if self.early.get() {
-            append(at).unwrap();
+            self.wrote.set(Some(append(at).is_ok()));
         }
         self.attached.borrow_mut().insert(bundle.into());
         std::fs::rename(at, covered(at)).unwrap();
@@ -95,6 +101,11 @@ impl Disk for FakeDisk {
     }
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
         if self.busy.get() && !force {
+            return Err(Closing::Busy);
+        }
+        // One still in its folder counts down the same, forced or not.
+        if self.held.get() > 0 {
+            self.held.set(self.held.get() - 1);
             return Err(Closing::Busy);
         }
         let timed_out = Err(Closing::Failed("timed out".into()));
@@ -111,6 +122,10 @@ impl Disk for FakeDisk {
         }
         match self.closing.get() {
             FakeClosing::LeftUnlocked => return timed_out,
+            FakeClosing::BusyButOut => {
+                self.held.set(2);
+                return Err(Closing::Busy);
+            }
             _ => self.attached.borrow_mut().remove(&bundle),
         };
         match self.closing.get() {
@@ -123,6 +138,10 @@ impl Disk for FakeDisk {
             if self.busy.get() && !force {
                 return Err(Closing::Busy);
             }
+            if self.held.get() > 0 {
+                self.held.set(self.held.get() - 1);
+                return Err(Closing::Busy);
+            }
             if self.stays.get() {
                 return Err(Closing::Failed("couldn't eject".into()));
             }
@@ -132,6 +151,15 @@ impl Disk for FakeDisk {
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
+    }
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String> {
+        match self.untried.get() {
+            true => Err("timed out".into()),
+            false => Ok(std::fs::read(bundle.join("key")).map_err(|e| e.to_string())? == key),
+        }
+    }
+    fn busy_gap(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
     }
 }
 
@@ -144,7 +172,7 @@ fn append(at: &Path) -> std::io::Result<()> {
         .write_all(b"private words\n")
 }
 
-const EVERY: [Step; 8] = [
+const EVERY: [Step; 9] = [
     Step::KeySaved,
     Step::Created,
     Step::Opened,
@@ -152,6 +180,7 @@ const EVERY: [Step; 8] = [
     Step::Reopened,
     Step::Checked,
     Step::KeyKept,
+    Step::Noted,
     Step::Named,
 ];
 
@@ -164,6 +193,15 @@ fn stand_ins() -> (tempfile::TempDir, FakeKeys, FakeDisk, Place) {
     let d = tempfile::tempdir().unwrap();
     let p = place(d.path());
     (d, FakeKeys::default(), FakeDisk::default(), p)
+}
+
+/// Leaves the folder an image opens at writable, as an older build could, killed partway.
+fn unlock(at: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if !at.exists() {
+        std::fs::create_dir(at).unwrap();
+    }
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 fn killed_at(at: Step) -> impl Fn(Step) -> Result<(), String> {
@@ -279,6 +317,32 @@ fn a_key_the_keychain_gives_back_wrong_is_never_used() {
         Err("the Keychain didn't give the key back as saved".into())
     );
     assert!(!p.making().exists() && !p.bundle.exists());
+}
+
+#[test]
+fn a_key_is_only_said_to_open_an_image_when_a_wrong_one_is_refused() {
+    let no = |said: &str| Err(said.to_string());
+    let wrong = "hdiutil: imageinfo failed - Authentication error";
+    let right_only = |k: &[u8]| if k == b"right" { Ok(()) } else { no(wrong) };
+    assert_eq!(accepts(&right_only, b"right"), Ok(true));
+    assert_eq!(accepts(&right_only, b"other"), Ok(false));
+    assert_eq!(
+        accepts(&|_| Ok(()), b"right"),
+        Err("macOS took a wrong key too".into())
+    );
+    // Neither answer can be told from a failure to answer.
+    assert_eq!(
+        accepts(&|_| no("timed out"), b"right"),
+        Err("timed out".into())
+    );
+    let then_fails = |k: &[u8]| {
+        if k == b"right" {
+            Ok(())
+        } else {
+            no("timed out")
+        }
+    };
+    assert_eq!(accepts(&then_fails, b"right"), Err("timed out".into()));
 }
 
 #[test]
@@ -420,7 +484,7 @@ fn another_projects_image_is_closed_again_and_refused() {
     assert!(!disk.mounted(&p.at));
     assert!(std::fs::write(p.at.join("leak.txt"), "x").is_err());
     // One already open isn't taken for this project's either.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     disk.attach(&p.bundle, &p.at, &key).unwrap();
     assert_eq!(open(&p, &keys, &disk), refused);
     assert!(!disk.mounted(&p.at));
@@ -465,6 +529,7 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     std::fs::remove_file(d.path().join("private/id")).unwrap();
+    std::fs::remove_file(d.path().join("private/made")).unwrap();
     let gone = open(&p, &keys, &disk).unwrap_err();
     assert!(gone.contains("names the keys"), "{gone}");
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
@@ -474,6 +539,210 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     assert!(bad.contains("can't be read as an id"), "{bad}");
     assert!(p.bundle.is_dir());
     assert_eq!(keys.items.borrow().len(), 1);
+}
+
+#[test]
+fn with_the_id_and_the_only_image_gone_the_same_id_comes_back_and_no_image_is_made() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    append(&p.at).unwrap();
+    close(&p, &disk, false).unwrap();
+    let (id, away) = (d.path().join("private/id"), d.path().join("away"));
+    let was = std::fs::read(&id).unwrap();
+    std::fs::remove_file(&id).unwrap();
+    std::fs::rename(&p.bundle, &away).unwrap();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::ImageMissing));
+    assert!(!p.bundle.exists() && !p.making().exists());
+    assert_eq!(std::fs::read(&id).unwrap(), was);
+    assert_eq!(keys.items.borrow().len(), 1);
+    // The account's other images can still be made.
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+    std::fs::rename(&away, &p.bundle).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
+    assert_eq!(words, "private words\n");
+}
+
+#[test]
+fn an_image_is_never_named_before_the_id_has_its_copy() {
+    for at in EVERY {
+        let (d, keys, disk, p) = stand_ins();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let copied = d.path().join("private/made").exists();
+        assert_eq!(copied, matches!(at, Step::Noted | Step::Named), "{at:?}");
+        assert_eq!(p.bundle.exists(), at == Step::Named, "{at:?}");
+        // An id lost then stops nobody.
+        std::fs::remove_file(d.path().join("private/id")).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+#[test]
+fn an_id_and_a_copy_that_disagree_are_both_left_as_they_are() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let first = std::fs::read(&id).unwrap();
+    // Another data folder's, from a backup say.
+    let other = "0123456789abcdef0123456789abcdef";
+    std::fs::write(&id, other).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let why = make(&direct, &keys, &disk).unwrap_err();
+    assert!(why.contains("names different keys"), "{why}");
+    let may = format!("The right id may still be in {}", copy.display());
+    assert!(why.contains(&may), "{why}");
+    assert!(!direct.bundle.exists());
+    assert_eq!(std::fs::read_to_string(&id).unwrap(), other);
+    assert_eq!(std::fs::read(&copy).unwrap(), first);
+    // The copy still leads to the first image's key.
+    std::fs::remove_file(&id).unwrap();
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_copy_that_cant_be_read_or_ends_in_a_line_break_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |at: &Path, mode| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (after, readable) in [("", false), ("\n", true)] {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+        let first = std::fs::read_to_string(&id).unwrap() + after;
+        std::fs::write(&copy, &first).unwrap();
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        if !readable {
+            mode(&copy, 0o000);
+        }
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        let why = make(&direct, &keys, &disk).unwrap_err();
+        let may = format!("The right id may still be in {}", copy.display());
+        assert!(why.contains(&may), "{why}");
+        mode(&copy, 0o600);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), first);
+        // It still leads to the first image's key.
+        std::fs::remove_file(&id).unwrap();
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+#[test]
+fn a_making_refused_for_its_id_never_saves_a_key() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let was = keys.items.borrow().clone();
+    let other = "0123456789abcdef0123456789abcdef";
+    std::fs::write(d.path().join("private/id"), other).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    settle(&direct, &keys, &disk).unwrap();
+    // Without the clean-up that follows, as if killed before it.
+    steps(&direct, &keys, &disk, &|_| Ok(())).unwrap_err();
+    assert_eq!(*keys.items.borrow(), was);
+    assert!(!direct.making().exists());
+}
+
+#[test]
+fn a_copy_of_another_id_that_comes_while_an_image_is_made_is_left_as_it_is() {
+    let (d, keys, disk, p) = stand_ins();
+    let copy = d.path().join("private/made");
+    let other = "0123456789abcdef0123456789abcdef";
+    let comes = |s: Step| {
+        if s == Step::KeyKept {
+            std::fs::write(&copy, other).unwrap();
+        }
+        Ok(())
+    };
+    let why = make_until(&p, &keys, &disk, &comes).unwrap_err();
+    assert!(why.contains("names different keys"), "{why}");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), other);
+    assert!(!p.bundle.exists());
+}
+
+#[test]
+fn a_damaged_copy_is_never_taken_for_an_id_nor_written_over() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+    let good = std::fs::read(&id).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    // The last still holds the right id, after the byte-order mark an editor added.
+    let marked = [b"\xef\xbb\xbf", &good[..]].concat();
+    for damaged in [b"cut sh".to_vec(), vec![0xff; 32], marked] {
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::remove_file(&id).unwrap();
+        let why = open(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("can't be read as an id"), "{why}");
+        assert!(!id.exists());
+        for held in [b"0123456789abcdef0123456789abcdef", &good[..]] {
+            std::fs::write(&id, held).unwrap();
+            let why = make(&direct, &keys, &disk).unwrap_err();
+            let may = format!("The right id may still be in {}", copy.display());
+            assert!(why.contains(&may), "{why}");
+            assert_eq!(std::fs::read(&copy).unwrap(), damaged);
+        }
+    }
+    std::fs::write(&copy, &good).unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+}
+
+#[test]
+fn an_unfinished_image_is_kept_while_the_id_is_not_the_one_its_copy_holds() {
+    for at in [Step::KeyKept, Step::Noted] {
+        let (d, keys, disk, p) = stand_ins();
+        // Another image, so the id has its copy before this one's making reaches it.
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        make(&direct, &keys, &disk).unwrap();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let id = d.path().join("private/id");
+        let (first, saved) = (std::fs::read(&id).unwrap(), keys.items.borrow().clone());
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        let why = settle(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("names different keys"), "{at:?}: {why}");
+        assert!(p.making().exists(), "{at:?}");
+        assert_eq!(*keys.items.borrow(), saved, "{at:?}");
+        // With the right id back, what was left is cleared and the image can be made.
+        std::fs::write(&id, &first).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        assert_eq!(keys.items.borrow().len(), 2, "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+#[test]
+fn an_id_lost_while_an_image_is_made_doesnt_part_it_from_its_key() {
+    for at in EVERY {
+        let (d, keys, disk, p) = stand_ins();
+        let lost = |s: Step| {
+            if s == at {
+                std::fs::remove_file(d.path().join("private/id")).unwrap();
+            }
+            Ok(())
+        };
+        let _ = make_until(&p, &keys, &disk, &lost);
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap_or_else(|e| panic!("{at:?}: {e}"));
+    }
+}
+
+#[test]
+fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
+    let (d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    let theirs = d.path().join("theirs.txt");
+    // The right id, with a line break that writing through the link would drop.
+    let held = std::fs::read_to_string(d.path().join("private/id")).unwrap() + "\n";
+    std::fs::write(&theirs, &held).unwrap();
+    let copy = d.path().join("private/made");
+    std::os::unix::fs::symlink(&theirs, &copy).unwrap();
+    make(&p, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), held);
+    assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
 #[test]
@@ -534,7 +803,7 @@ fn an_image_from_a_newer_yoke_is_left_alone() {
     );
     assert!(!disk.mounted(&p.at) && p.bundle.is_dir());
     // One already open is its own, and may be in use: it stays open.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     let key = keys.items.borrow()[&p.id().unwrap()].clone();
     disk.attach(&p.bundle, &p.at, &key).unwrap();
     assert_eq!(
@@ -557,6 +826,34 @@ fn an_image_in_use_closes_only_when_forced() {
 }
 
 #[test]
+fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_made() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let left_unlocked = || {
+        disk.attached.borrow_mut().insert(p.bundle.clone());
+        disk.held.set(5);
+    };
+    left_unlocked();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert!(disk.attached.borrow().is_empty());
+    left_unlocked();
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    close(&p, &disk, false).unwrap();
+    // For longer than macOS was seen to hold one, 10 seconds.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.held.set(40);
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    assert_eq!(disk.held.get(), 0);
+    close(&p, &disk, false).unwrap();
+    // One that stays busy is a program's.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.busy.set(true);
+    let said = "a program is using the image outside its folder";
+    assert_eq!(open(&p, &keys, &disk), Err(said.into()));
+    assert!(disk.attached.borrow().contains(&p.bundle));
+}
+
+#[test]
 fn nothing_can_be_written_where_a_closed_image_opens() {
     let (_d, keys, disk, p) = stand_ins();
     let refused = || {
@@ -568,20 +865,20 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     };
     make(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     close(&p, &disk, false).unwrap();
     refused();
     // The Mac died between unlocking the folder and opening the image: the next look locks it,
     // with the key there or gone.
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     settle(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     keys.delete(&p.id().unwrap()).unwrap();
     settle(&p, &keys, &disk).unwrap();
     refused();
-    open_at(&p.at).unwrap();
-    std::fs::remove_file(p.private.join("id")).unwrap();
+    unlock(&p.at);
+    std::fs::write(p.private.join("id"), "").unwrap();
     settle(&p, &keys, &disk).unwrap_err();
     refused();
 }
@@ -673,6 +970,62 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
 }
 
 #[test]
+fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
+    for closing in [FakeClosing::Honest, FakeClosing::BusyButOut] {
+        let (_d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        disk.closing.set(closing);
+        disk.held.set(2);
+        // One not forced doesn't wait.
+        assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
+        assert_eq!(disk.held.get(), 1);
+        assert_eq!(close(&p, &disk, true), Ok(()));
+        assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+        assert!(append(&p.at).is_err());
+    }
+}
+
+/// macOS kept a disk busy for 15 tries on a CI Mac, with the volume out of its folder already.
+#[test]
+fn a_forced_close_outlasts_macos_being_busy_and_says_which_part_stayed_busy() {
+    let opened = || {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        (d, disk, p)
+    };
+    let (_d, disk, p) = opened();
+    disk.held.set(15);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+
+    let failed = |disk: &FakeDisk, p: &Place| match close(p, disk, true) {
+        Err(Closing::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // Never let go of: it ends, still in its folder.
+    let (_d, disk, p) = opened();
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.contains("still busy after"), "{why}");
+    assert!(
+        why.ends_with("when taking the volume out of its folder"),
+        "{why}"
+    );
+    // Or out of it, and the next close finishes the job.
+    let (_d, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    let _ = disk.detach(&p.at, true);
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.ends_with("when ejecting its disk"), "{why}");
+    disk.held.set(0);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(disk.attached.borrow().is_empty());
+}
+
+#[test]
 fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_folder() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
@@ -686,19 +1039,46 @@ fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_f
 }
 
 #[test]
-fn a_line_written_as_an_image_opens_is_never_hidden_under_it() {
+fn nothing_can_be_written_where_an_image_opens_before_during_or_after() {
+    let (_d, keys, disk, p) = stand_ins();
+    disk.early.set(true);
+    disk.reopens.set(true);
+    // Making opens it twice; the last write tried is the one as it closes.
+    let opening = Cell::new(0);
+    let each = |s: Step| {
+        if matches!(s, Step::Opened | Step::Reopened) {
+            assert_eq!(disk.wrote.take(), Some(false), "{s:?}");
+            opening.set(opening.get() + 1);
+        }
+        Ok(())
+    };
+    assert_eq!(make_until(&p, &keys, &disk, &each), Ok(State::Closed));
+    assert_eq!(opening.get(), 2);
+    for _ in 0..2 {
+        assert!(append(&p.at).is_err());
+        open(&p, &keys, &disk).unwrap();
+        assert_eq!(disk.wrote.take(), Some(false));
+        append(&p.at).unwrap();
+        close(&p, &disk, false).unwrap();
+        assert_eq!(disk.wrote.take(), Some(false));
+        assert!(append(&p.at).is_err());
+    }
+}
+
+#[test]
+fn a_file_left_where_an_image_opens_is_never_hidden_under_it() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
-    disk.early.set(true);
+    unlock(&p.at);
+    append(&p.at).unwrap();
+    std::fs::write(p.at.join(".DS_Store"), "Finder's").unwrap();
     let why = open(&p, &keys, &disk).unwrap_err();
     assert!(why.contains("thread.jsonl"), "{why}");
     assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
     // It may be the only copy: it is left there, and nothing opens over it until it is moved.
     let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
     assert_eq!(words, "private words\n");
-    disk.early.set(false);
-    open(&p, &keys, &disk).unwrap_err();
-    open_at(&p.at).unwrap();
+    unlock(&p.at);
     std::fs::remove_file(p.at.join("thread.jsonl")).unwrap();
     open(&p, &keys, &disk).unwrap();
 }
@@ -738,6 +1118,27 @@ fn an_unlocked_image_is_found_in_what_hdiutil_lists() {
     // Not being able to tell isn't "no".
     assert!(found("", &ours).is_err());
     assert!(found("<plist version=\"1.0\"><dict/></plist>", &ours).is_err());
+}
+
+#[test]
+fn an_open_image_that_hdiutil_leaves_out_for_a_moment_still_counts_as_attached() {
+    let dev = || Ok(Some("/dev/disk9".to_string()));
+    let cant = || Err("couldn't list".to_string());
+    // What each look answers, then what they say together, and how many looks that took.
+    let said = |looks: Vec<Result<Option<String>, String>>| {
+        let taken = std::cell::Cell::new(0);
+        let look = || {
+            taken.set(taken.get() + 1);
+            looks[taken.get() - 1].clone()
+        };
+        (seen_attached(look, Duration::ZERO), taken.get())
+    };
+    assert_eq!(said(vec![dev()]), (dev(), 1));
+    assert_eq!(said(vec![Ok(None), dev()]), (dev(), 2));
+    assert_eq!(said(vec![Ok(None), Ok(None), dev()]), (dev(), 3));
+    assert_eq!(said(vec![Ok(None), Ok(None), Ok(None)]), (Ok(None), 3));
+    // Not being able to tell isn't "no".
+    assert_eq!(said(vec![Ok(None), cant()]), (cant(), 2));
 }
 
 #[test]
@@ -786,19 +1187,18 @@ fn a_link_where_an_image_opens_is_refused() {
     assert!(std::fs::write(elsewhere.join("mine.txt"), "x").is_ok());
 }
 
-/// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
-/// person's.
-#[cfg(target_os = "macos")]
-fn real_allowed(var: impl Fn(&str) -> Option<String>) -> bool {
-    var("GITHUB_ACTIONS").as_deref() == Some("true")
-        && var("YOKE_REAL_HDIUTIL").as_deref() == Some("1")
-}
+mod moving;
+mod shared;
+mod tracker;
+
+mod power_loss;
+mod second;
 
 #[test]
 #[cfg(target_os = "macos")]
 fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
     let with = |set: &'static [(&str, &str)]| {
-        real_allowed(|k| {
+        super::power_loss::real_allowed(|k| {
             (set.iter())
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
@@ -815,15 +1215,18 @@ fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
 
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
 /// nothing asks for a password; the Keychain is still the stand-in. These mount volumes, so they run
-/// only in ci.yml's macOS job ([`real_allowed`]).
+/// only in ci.yml's macOS job ([`real_allowed`](super::power_loss::real_allowed)).
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
+    // macOS can hold a disk for a moment after it was used, so a close that must work waits as the
+    // app's own does, for a limited time.
+    use crate::private_image::move_in::close_unforced;
 
     /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
         assert!(
-            real_allowed(|k| std::env::var(k).ok()),
+            crate::private_image::power_loss::real_allowed(|k| std::env::var(k).ok()),
             "mounts disk images: runs only in ci.yml's macOS job"
         );
     }
@@ -835,6 +1238,70 @@ mod real {
             if Hdiutil.mounted(&self.0.at) {
                 let _ = Hdiutil.detach(&self.0.at, true);
             }
+        }
+    }
+
+    /// Copies the image's files as they are on the disk at this moment, open or not: what a Mac that
+    /// lost power now would start from, but for what the disk itself hadn't written yet.
+    fn as_cut_off(bundle: &Path, to: &Path) {
+        let done = std::process::Command::new("/bin/cp")
+            .arg("-R")
+            .args([bundle, to])
+            .status();
+        assert!(done.unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_opens_an_image_cut_off_at_any_step_of_copying_files_in() {
+        use super::move_in::Step;
+        use crate::private_image::second::{copy_twice, Which};
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let sources = moving::originals(d.path());
+        let words = moving::contents(d.path());
+        let cuts = RefCell::new(Vec::new());
+        let second = p.second();
+        let _second = Opened(&second);
+        let of = |which| match which {
+            Which::First => &p,
+            Which::Second => &second,
+        };
+        let copied = copy_twice(&p, &keys, &Hdiutil, "p-1", &sources, &|which, step| {
+            let to = d.path().join(format!("{which:?}-{step:?}.sparsebundle"));
+            as_cut_off(&of(which).bundle, &to);
+            cuts.borrow_mut().push((which, step, to));
+            Ok(())
+        });
+        drop(copied.unwrap());
+        assert!(!Hdiutil.mounted(&second.at));
+        close_unforced(&p, &Hdiutil).unwrap();
+        assert!(!contains(&d.path().join("private"), b"private words"));
+        assert_eq!(moving::contents(d.path()), words, "the originals changed");
+        assert_eq!(cuts.borrow().len(), 10);
+        for (which, step, bundle) in cuts.into_inner() {
+            let key = keys.items.borrow()[&of(which).id().unwrap()].clone();
+            let cut = Place {
+                at: bundle.with_extension("open"),
+                bundle,
+                ..place(d.path())
+            };
+            let _guard = Opened(&cut);
+            std::fs::create_dir(&cut.at).unwrap();
+            (Hdiutil.attach(&cut.bundle, &cut.at, &key))
+                .unwrap_or_else(|e| panic!("cut off at {which:?} {step:?}: {e}"));
+            // Once the copy is said to be flushed, every file is there whole.
+            if !matches!(step, Step::Opened | Step::Cleared) {
+                let kept = cut.at.join("incoming/p-1");
+                assert_eq!(
+                    moving::read(&kept),
+                    moving::as_copied(&words),
+                    "{which:?} {step:?}"
+                );
+            }
+            unmount(&cut, &Hdiutil, &cut.bundle, true).unwrap();
         }
     }
 
@@ -858,6 +1325,40 @@ mod real {
 
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_keeps_a_linked_tracker_readable_only_while_open() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let probe = |phase: &str| {
+            let output = std::process::Command::new("python3")
+                .arg("-I")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../scripts/private-image-tracker-probe.py"
+                ))
+                .arg("--output")
+                .arg(d.path().join("tracker-probe"))
+                .arg("--image-root")
+                .arg(&p.at)
+                .args(["--bd", "bd", "--phase", phase])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            println!("{phase}: {}", String::from_utf8_lossy(&output.stdout));
+        };
+        make(&p, &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("prepare");
+        close_unforced(&p, &Hdiutil).unwrap();
+        probe("closed");
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("reopened");
+        close_unforced(&p, &Hdiutil).unwrap();
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_makes_opens_and_closes_an_image_that_hides_its_text_and_refuses_a_wrong_key() {
         asked();
         let d = tempfile::tempdir().unwrap();
@@ -868,7 +1369,7 @@ mod real {
         assert!(Hdiutil.mounted(&p.at));
         let marker = b"zebra-marker-7731";
         std::fs::write(p.at.join("thread.jsonl"), marker).unwrap();
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(!contains(&d.path().join("private"), marker));
         assert_eq!(
@@ -883,17 +1384,25 @@ mod real {
         assert!(!Hdiutil.mounted(&p.at));
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
-        // Out of its folder, but still unlocked: closing ejects it.
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        let out = std::process::Command::new("/usr/sbin/diskutil")
-            .args(["unmount", "force"])
-            .arg(&p.at)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        // Which key opens it is told while it is open, and leaves it open.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        assert_eq!(Hdiutil.unlocks(&p.bundle, b"not-the-key"), Ok(false));
+        assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
+        // An open image also hides that what its key unlocks is gone from the disk.
+        let (token, aside) = (p.bundle.join("token"), d.path().join("token"));
+        std::fs::rename(&token, &aside).unwrap();
+        assert_ne!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        std::fs::rename(&aside, &token).unwrap();
+        close(&p, &Hdiutil, true).unwrap();
+        // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
+        // macOS can let go of an image by itself once its folder is unmounted.
+        let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
+        Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 
@@ -948,19 +1457,18 @@ mod real {
         );
         // The torn line, if any, is the write that failed, which `written` doesn't count.
         assert!(whole.len() as u64 <= written);
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
     }
 
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
-    fn hdiutil_leaves_nothing_a_writer_that_reopens_its_file_can_write_to() {
+    fn hdiutil_opens_over_a_locked_folder_and_leaves_a_writer_nothing_to_write_to_outside() {
         asked();
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
         make(&p, &keys, &Hdiutil).unwrap();
         for _ in 0..3 {
-            open(&p, &keys, &Hdiutil).unwrap();
             let at = p.at.clone();
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop = std::sync::Arc::clone(&done);
@@ -975,6 +1483,9 @@ mod real {
                 }
                 wrote
             });
+            // It has tried before the image opens: the folder it opens at is locked the whole time.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            open(&p, &keys, &Hdiutil).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(200));
             let closed = close(&p, &Hdiutil, true);
             std::thread::sleep(std::time::Duration::from_millis(100));

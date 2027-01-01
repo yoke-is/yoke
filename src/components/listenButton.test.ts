@@ -302,6 +302,18 @@ describe("listenButton", () => {
     expect(document.querySelector(".listen-notice")).toBeNull();
   });
 
+  it("asks for a verified email address when the account has none", async () => {
+    const { listenButton } = await load(ON);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? ON : cmd === "tts_charge" ? { status: "verify_email" } : null));
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(wrap);
+    wrap.click();
+    await flush();
+    await flush();
+    expect(spoken()).toEqual([]);
+    expect(wrap.nextElementSibling?.textContent).toBe("To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.");
+  });
+
   it("gives the voice menus a preview, which stops a reading and then speaks the fixed line", async () => {
     const { listenButton } = await load(ON);
     const { voicePreview } = await import("../voices");

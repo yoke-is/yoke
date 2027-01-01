@@ -22,7 +22,7 @@ const calls = (cmd: string) => call.mock.calls.filter((c) => c[0] === cmd);
 
 beforeEach(() => {
   stopAnswer = async () => ({ path: "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4", early: false });
-  startAnswer = async () => ({ cap: 180, sound: true });
+  startAnswer = async () => ({ cap: 600, sound: true });
   recording = true;
   revealAnswer = async () => null;
   call.mockClear();
@@ -41,7 +41,7 @@ afterEach(async () => {
 it("records the selected area until Stop, then offers the saved video in Finder", async () => {
   await startSelectionVideo(call as never, rect, say);
   expect(calls("screen_video_start")).toEqual([["screen_video_start", { rect }]]);
-  expect(bar()?.querySelector(".screen-video-time")?.textContent).toBe("0:00 of 3:00");
+  expect(bar()?.querySelector(".screen-video-time")?.textContent).toBe("0:00 of 10:00");
   bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
   await flush();
   expect(calls("screen_video_stop")).toHaveLength(1);
@@ -70,10 +70,13 @@ it("stops by itself at the cap", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: false, toFake: ["setInterval", "clearInterval", "Date"] });
   await startSelectionVideo(call as never, rect, say);
   await vi.advanceTimersByTimeAsync(61_000);
-  expect(bar()?.querySelector(".screen-video-time")?.textContent).toBe("1:01 of 3:00");
+  expect(bar()?.querySelector(".screen-video-time")?.textContent).toBe("1:01 of 10:00");
+  await vi.advanceTimersByTimeAsync(538_000);
+  expect(bar()?.querySelector(".screen-video-time")?.textContent).toBe("9:59 of 10:00");
   expect(calls("screen_video_stop")).toHaveLength(0);
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(calls("screen_video_stop")).toHaveLength(1);
+  expect(bar()?.textContent).toContain("Video saved: Yoke-video-01ABC.mp4");
 });
 
 it("says nothing was kept when everything was stopped during the recording", async () => {
@@ -91,6 +94,7 @@ it("says the video is starting while the Mac starts it", async () => {
   const starting = startSelectionVideo(call as never, rect, say);
   expect(bar()?.textContent).toBe("Starting the video…");
   await startSelectionVideo(call as never, rect, say);
+  await flush();
   expect(calls("screen_video_start")).toHaveLength(1);
   started({ cap: 180, sound: true });
   await starting;
@@ -168,10 +172,31 @@ it("starts one video at a time", async () => {
   expect(document.querySelectorAll(".screen-video-bar")).toHaveLength(1);
 });
 
-it("shows why a start was refused and draws no bar", async () => {
-  call.mockImplementationOnce(async () => { throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." }; });
+it.each(["screen_video_prepare", "screen_video_start"])("without Screen Recording (refused at %s), says why and to reopen Yoke, and opens its settings", async (at) => {
+  const real = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd) => {
+    if (cmd === at) throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
+    return real(cmd);
+  });
   await startSelectionVideo(call as never, rect, say);
-  expect(say).toHaveBeenCalledWith("Yoke needs Screen Recording to record a video. Turn it on in System Settings, then try again.");
+  call.mockImplementation(real);
+  expect(bar()?.querySelector("span")?.textContent).toBe("Yoke needs Screen Recording to record a video. Turn it on for Yoke in System Settings, then reopen Yoke. If it's already on, just reopen Yoke.");
+  expect([...bar()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open System Settings", "Close"]);
+  // Nothing of a recording is left: no dot, clock, outline or camera, and not over everything.
+  expect(document.querySelector(".screen-video-dot, .screen-video-time, .recording-outline, .camera-bubble, .live")).toBeNull();
+  expect(say).not.toHaveBeenCalled();
+  bar()!.querySelector<HTMLButtonElement>(".primary")!.click();
+  expect(calls("screenshot_open_settings")).toHaveLength(1);
+  // With the permission, the next press records in its place.
+  await startSelectionVideo(call as never, rect, say);
+  expect(document.querySelectorAll(".screen-video-bar")).toHaveLength(1);
+  expect(bar()?.textContent).not.toContain("System Settings");
+});
+
+it("shows why a start was refused and draws no bar", async () => {
+  call.mockImplementationOnce(async () => { throw { kind: "stopped", message: "Everything is stopped." }; });
+  await startSelectionVideo(call as never, rect, say);
+  expect(say).toHaveBeenCalledWith("Resume Yoke to record a video.");
   expect(bar()).toBeNull();
   expect(startRefusal({ kind: "invalid", message: "Screen videos need macOS 15 or later." })).toBe("Screen videos need macOS 15 or later.");
   expect(startRefusal({ kind: "stopped", message: "Everything is stopped." })).toBe("Resume Yoke to record a video.");
@@ -179,5 +204,5 @@ it("shows why a start was refused and draws no bar", async () => {
 });
 
 it("reads the clock as minutes and seconds", () => {
-  expect([clockText(0), clockText(5.9), clockText(61), clockText(180)]).toEqual(["0:00", "0:05", "1:01", "3:00"]);
+  expect([clockText(0), clockText(5.9), clockText(61), clockText(600)]).toEqual(["0:00", "0:05", "1:01", "10:00"]);
 });

@@ -1,9 +1,10 @@
 // The Jobs dialog: a project's Marketing and Engineering jobs, each with its lead, workers and
 // rules. The host and an admitted Owner edit them; everyone else in the project reads them.
+import { used } from "../called";
 import { call, showNotice, state } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { admittedOwner, isGuestIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn } from "../role";
 import { browserGuest } from "../platform";
 import { JOB_KEYS, JOB_NAMES, canEditJobs, choices, emptyJob, emptyRule, readJobs, ruleLine, splitNames, type Job, type JobKey, type JobsView, type Rule } from "../jobsLogic";
 
@@ -20,10 +21,12 @@ export function jobsForm(p: Project): HTMLElement {
   const notes = new Map<JobKey, string>();
   const undoable = new Set<JobKey>();
 
-  const agents = () => {
+  /** The project's agents, or undefined while they aren't known (not read yet, or not running). */
+  const known = () => {
     const st = state.status.get(p.id);
-    return st && typeof st === "object" && "agents" in st ? st.agents.map((a) => ({ name: a.name, role: a.role })) : [];
+    return st && typeof st === "object" && "agents" in st ? st.agents.map((a) => ({ name: a.name, role: a.role })) : undefined;
   };
+  const agents = () => known() ?? [];
 
   const load = async () => {
     try {
@@ -70,6 +73,7 @@ export function jobsForm(p: Project): HTMLElement {
       notes.set(k, undo ? "Put back as it was." : changed ? "Saved." : "Nothing changed.");
       if (undo || !changed) undoable.delete(k);
       else undoable.add(k);
+      if (changed) used("job_changed");
       if (changed) showNotice(undo ? `Undid the last change to ${JOB_NAMES[k]}.` : `Saved ${JOB_NAMES[k]}.`);
     } catch (e) {
       notes.set(k, `Couldn't save: ${message(e)}`);
@@ -138,7 +142,7 @@ export function jobsForm(p: Project): HTMLElement {
     const listed = choices(agents(), { ...view, jobs: { ...view.jobs, ...Object.fromEntries(drafts) } }, k);
     const kept = [d.lead, ...(d.workers ?? [])].filter((n): n is string => !!n && !listed.includes(n));
     const pick = [...listed, ...kept];
-    const shown = (n: string) => (kept.includes(n) ? `${n} (not in this project now)` : n);
+    const shown = (n: string) => (known() && kept.includes(n) ? `${n} (not in this project now)` : n);
     if (d.on) {
       const lead = h("select", { "aria-label": `${JOB_NAMES[k]} lead` }, h("option", { value: "" }, "No lead yet"), ...pick.map((n) => h("option", { value: n }, shown(n))));
       lead.value = d.lead ?? "";
@@ -156,7 +160,7 @@ export function jobsForm(p: Project): HTMLElement {
       const rules = d.rules ?? (d.rules = []);
       parts.push(
         h("label", { class: "field" }, "Lead", lead),
-        h("div", { class: "field" }, "Workers", ...(workers.length ? workers : [h("p", { class: "help" }, "No other agents to add.")])),
+        h("div", { class: "field" }, "Workers", ...(workers.length ? workers : [h("p", { class: "help" }, known() ? "No other agents to add." : "Agents can't be listed right now.")])),
         h("h4", {}, `Rules${d.version ? `, version ${d.version}` : ""}`),
         ...rules.map((_, i) => ruleFields(rules, i)),
         h("div", { class: "row" }, button("Add rule", () => (rules.push(emptyRule()), draw()), "link")),
@@ -183,8 +187,8 @@ export function jobsForm(p: Project): HTMLElement {
 
   const draw = () => {
     const lead = edits
-      ? "Pick an agent to lead each job, the agents who work in it, and the rules they work by. Only you and the project's Owners can change them."
-      : "Only the project's host and Owners can change these.";
+      ? "Pick an agent to lead each job, the agents who work in it, and the rules they work by. Only you and the project's Admins can change them."
+      : callOwner("Only the project owner and Admins can change these.", p.id);
     root.replaceChildren(h("p", { class: "help" }, lead), ...JOB_KEYS.map((k) => (edits ? editor(k) : reader(k))));
   };
 

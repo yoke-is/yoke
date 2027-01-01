@@ -19,6 +19,12 @@ describe("routes by plain name", () => {
     "otter please take the next task",
     "Can you check the failing test, otter?",
     "thanks, Otter",
+    "**otter, can you look at it**",
+    "**otter**, can you look",
+    "**Otter:** ship it",
+    "*Hey otter:* ship ~~it~~",
+    "__otter__ can you rerun CI",
+    "**Can you check it, otter?**",
   ])("sends %j to the agent it speaks to", (text) => {
     expect(routes(text, yoke, all, undefined, cooks)).toEqual(toOtter(text));
   });
@@ -30,6 +36,9 @@ describe("routes by plain name", () => {
     "otter will handle it tomorrow",
     "I think otters, like beavers, build dams",
     "`otter, run this` is the command",
+    "- otter: done\n- birch: blocked",
+    "* otter: done\n* birch: blocked",
+    "ask **otter** about it",
     "> otter, can you look?\nwhat did they mean",
     "hatch, can you look?",
   ])("leaves %j with the Concierge", (text) => {
@@ -44,6 +53,9 @@ describe("routes by plain name", () => {
 
   it("matches a name with other letters in it only whole", () => {
     expect(addressedCook("Zoë, look", [{ name: "zoe", label: "Zoë" }])?.name).toBe("zoe");
+    expect(addressedCook("_priv, look", [{ name: "_priv", label: "_priv" }])?.name).toBe("_priv");
+    expect(addressedCook("docs_, look", ["docs", "docs_"].map((name) => ({ name, label: name })))?.name).toBe("docs_");
+    expect(addressedCook("**docs_:** look", [{ name: "docs_", label: "docs_" }])?.name).toBe("docs_");
     expect(addressedCook("a.b, look", [{ name: "a.b", label: "A.B" }])?.name).toBe("a.b");
     expect(addressedCook("axb, look", [{ name: "a.b", label: "A.B" }])).toBeUndefined();
   });
@@ -79,6 +91,14 @@ describe("routes an answer to the agent it answers", () => {
     const thread = turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Done."), sent("m2", 3, "status?"), reply("m2", 4, "All green.")]);
     expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "reply|m1|m1.md" }, 5)).toBe("otter");
     expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "message|m1" }, 5)).toBeUndefined();
+  });
+
+  it("takes a Reply to what the Concierge posted or answered to the Concierge, past another agent's newer question", () => {
+    const post = { type: "posted", id: "p1", at: 1, file: "p.md", text: "Ship it?" } as ChatEvent;
+    const thread = turns([sent("m0", 0, "status?"), reply("m0", 1, "All green."), post, sent("m1", 2, "@otter fix", "otter"), reply("m1", 3, "Which branch?")]);
+    expect(answeredCook(thread, "Y", HOST, null, 5), "with no Reply").toBe("otter");
+    expect(answeredCook(thread, "Y", HOST, { id: "p1", source: "posted|p1" }, 5)).toBeUndefined();
+    expect(answeredCook(thread, "Y", HOST, { id: "m0", source: "reply|m0|m0.md" }, 5)).toBeUndefined();
   });
 
   it("drops an answer for an agent that has left the project", () => {

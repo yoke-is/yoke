@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { siteSignIn, startsOnArrival, staySignedOut } from "./arrival";
+import { opensInvite, siteSignIn, startsOnArrival, staySignedOut } from "./arrival";
 
 function store() {
   const kept = new Map<string, string>();
@@ -57,5 +57,25 @@ describe("arriving from yoke.is", () => {
     const blocked = () => { throw new Error("blocked"); };
     expect(() => staySignedOut({ ...tab("__client_uat=10"), local: blocked }, true)).not.toThrow();
     expect(startsOnArrival({ ...tab("__client_uat=10"), local: blocked })).toBe(true);
+  });
+});
+
+describe("opening an invite's address", () => {
+  const link = "https://app.yoke.is/join/x#k=1&i=2";
+  const opens = (person: () => unknown, readable = true) => {
+    const asked: string[] = [];
+    return opensInvite(async (cmd) => {
+      asked.push(cmd);
+      if (cmd === "auth_person") return person();
+      if (!readable) throw new Error("not an invite");
+    }, link).then((step) => [step, asked]);
+  };
+  it("joins at once when signed in, and signs in first otherwise", async () => {
+    expect(await opens(() => ({ user_id: "u" }))).toEqual(["join", ["auth_person"]]);
+    expect(await opens(() => null)).toEqual(["sign-in", ["auth_person", "web_prepare_invite"]]);
+  });
+  it("lets the join say what is wrong with a link, or that the server can't be reached", async () => {
+    expect(await opens(() => null, false)).toEqual(["join", ["auth_person", "web_prepare_invite"]]);
+    expect(await opens(() => { throw new Error("offline"); })).toEqual(["join", ["auth_person"]]);
   });
 });

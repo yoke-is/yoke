@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+pub mod ends;
+
 const COMMIT: &[u8] = b"yoke-code-commit-v1\0";
 const CODE: &[u8] = b"yoke-code-v1";
 
@@ -49,6 +51,8 @@ pub enum Refused {
     Malformed,
     /// The revealed keys and nonce aren't what the new device committed to.
     NotCommitted,
+    /// This side has answered as many commits as it will.
+    TooMany,
 }
 
 /// The new device's first message: a hash of its keys and nonce, nothing else.
@@ -107,11 +111,29 @@ fn code(
     Some(format!("{:06}", u64::from_be_bytes(out) % 1_000_000))
 }
 
+/// Names the hand-over transfer of this exchange: the first 16 bytes of SHA-256 over both devices'
+/// public keys and both nonces, so both sides know it without being told, and a new code always
+/// means a new one.
+fn transfer(
+    new: &DevicePublic,
+    other: &DevicePublic,
+    nonce_new: &[u8; 32],
+    nonce_other: &[u8; 32],
+) -> Option<String> {
+    let [a, b, c, d] = [&new.sign, &new.kx, &other.sign, &other.kx].map(|k| decode32(k));
+    let h = hash(&[&a?, &b?, &c?, &d?, nonce_new, nonce_other]);
+    Some(B64.encode(&h[..16]))
+}
+
 /// The keys both screens' codes cover. Whatever is later signed in the exchange's name must be
 /// signed by `other.sign` (for the new device) or name `new` (for the other side).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
+    /// What the exchange was for, as both sides named it: the code covers it too.
+    pub context: String,
     pub code: String,
+    /// The id of the hand-over transfer this code allows (K3).
+    pub transfer: String,
     pub new: DevicePublic,
     pub other: DevicePublic,
 }
@@ -139,8 +161,10 @@ impl Newcomer {
         (me, commit)
     }
 
-    /// Takes the other side's answer: what to reveal, and the code this screen shows.
-    pub fn answered(self, answer: &Answer) -> Result<(Reveal, Compared), Refused> {
+    /// Takes the other side's answer: what to reveal, and the code this screen shows. The other
+    /// side's keys come only from [`Shown::confirmed`], once the person says the codes match:
+    /// until then nothing they signed may be taken. `subject` is who a mismatch counts against.
+    pub fn answered(self, answer: &Answer, subject: &str) -> Result<(Reveal, Shown), Refused> {
         let theirs = nonce(&answer.nonce)?;
         let code = code(
             &self.context,
@@ -155,11 +179,18 @@ impl Newcomer {
             nonce: B64.encode(self.nonce),
         };
         let compared = Compared {
+            context: self.context,
             code,
+            transfer: transfer(&self.keys, &answer.keys, &self.nonce, &theirs)
+                .ok_or(Refused::Malformed)?,
             new: self.keys,
             other: answer.keys.clone(),
         };
-        Ok((reveal, compared))
+        let shown = Shown {
+            subject: subject.into(),
+            compared,
+        };
+        Ok((reveal, shown))
     }
 }
 
@@ -225,7 +256,10 @@ impl Answerer {
         Ok(Shown {
             subject: self.subject,
             compared: Compared {
+                context: self.context,
                 code,
+                transfer: transfer(&reveal.keys, &self.keys, &theirs, &self.nonce)
+                    .ok_or(Refused::Malformed)?,
                 new: reveal.keys.clone(),
                 other: self.keys,
             },
@@ -233,7 +267,7 @@ impl Answerer {
     }
 }
 
-/// A code on the other side's screen, waiting for the person to say whether it matches.
+/// A code on either side's screen, waiting for the person to say whether it matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     subject: String,
@@ -244,6 +278,12 @@ impl Shown {
     /// The six digits this screen shows. The keys come only from [`Shown::confirmed`].
     pub fn code(&self) -> &str {
         &self.compared.code
+    }
+
+    /// What the code covers, before the person has said it matches: enough to end the link with the
+    /// other side, and never to take or give a key.
+    pub(super) fn unconfirmed(&self) -> &Compared {
+        &self.compared
     }
 
     /// The person said the codes match: the new device's keys, which may now be signed in,

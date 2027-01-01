@@ -1,24 +1,28 @@
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
-import { listsPrompts, realPrompts } from "../agentPrompts";
+import { listsPrompts, realPrompts, waitingAgents } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
+import { openInboxTask, opensInboxTask, openProjectTask } from "./chatTaskPanel";
 import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
+import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
+import type { Project } from "../logic";
 
-export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null }
+export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null; todo?: string | null }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
+const NOT_SAVED = "That change wasn't saved. Try again.";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
@@ -34,6 +38,12 @@ export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
   return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+}
+
+/** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
+export function handledTaskIds(project: string): Set<string> {
+  const waiting = new Set(pending().map(i => i.source));
+  return new Set([...handsTaskIds(project)].filter(id => !waiting.has(`task/${project}/${id}`)));
 }
 
 /** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
@@ -83,14 +93,15 @@ async function setDone(item: HandsItem) {
     const next = await call<Snapshot>("hands_set_done", { id: item.id, done: !item.done });
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     snapshot = next; error = next.problem ?? "";
-  } catch { error = "That change wasn't saved. Try again."; }
+  } catch { error = NOT_SAVED; }
   version++; saving = false;
   render();
-  queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
+  queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] > button`)?.focus());
 }
 
 /** Leaves the Inbox for a project, as opening anything from it does. */
 function goTo(project: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   select(project);
 }
@@ -101,13 +112,25 @@ const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.sour
 /** One checklist item: its title, its task, its project, its steps, and Mark handled (Undo puts it back). */
 function handsRow(item: HandsItem, p: Priority): HTMLElement {
   const project = state.projects.find(x => x.id === item.project)?.name ?? "Project";
-  const beforeOpen = () => goTo(item.project);
+  const inInbox = inboxShown();
   const task = taskOf(item);
-  const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
+  const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { inInbox }) : run.text);
+  const title = task ? opensInboxTask(button(item.need.title, () => (inInbox ? openInboxTask : openProjectTask)(item.project, task, title as HTMLElement), "task-open"), item.project, task) : item.need.title;
   // A task's item is that task (or epic); any other came from a message in the chat.
   const kind = task ? beadKind(item.project, task) : "chat";
-  return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+  return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", title), task ? beadChip(task, item.project, { inInbox }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, !item.done && item.todo ? h("p", { class: "hands-todo" }, `What to do: ${item.todo}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
 }
+
+/** How many things only the host can do wait in `project`: its unhandled checklist items, less those
+ *  that stand for a task in `listed`, and its agents' open on-screen choices. */
+export function handsWaiting(project: Project, listed: ReadonlySet<string>): number {
+  if (roleIn(project.id) !== "host") return 0;
+  void refreshHands();
+  return pending().filter(i => i.project === project.id && !listed.has(taskOf(i) ?? "")).length + waitingAgents(project).length;
+}
+
+/** Why that count may be short, when the checklist couldn't be fully read; else empty. */
+export const handsProblem = (): string => (error === NOT_SAVED ? "" : error);
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
  *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */

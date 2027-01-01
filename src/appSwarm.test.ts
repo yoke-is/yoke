@@ -29,7 +29,12 @@ it("shows projects while their first swarm setup is pending and blocks premature
  const loading=loadProjects();
  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  expect(state.projects[0].name).toBe("Pending"); expect(state.loaded).toBe(true);
- try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
+ try {
+  const {call}=await import("./app");
+  await expect(call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"});
+  // Read from this Mac's files, so it needs no swarm.
+  await expect(call("message_timing_read",{id:"pending"})).resolves.toEqual({});
+ }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
 });
@@ -79,11 +84,11 @@ it("lets a project on a Mac that answered work while another Mac is still being 
 });
 
 it("works in the project this Mac joined whatever its own swarms are doing, and never checks that one",async()=>{
- const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the host's Mac",name:"kitchen"}};
+ const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the owner's Mac",name:"kitchen"}};
  const report={projects:[mine],ready:[],failed:["mine"],blocked:["mine"],message:"Choose P's folder"};
  let finish!: (value:unknown)=>void;
  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[mine,room]:cmd==="ensure_project_swarms"?new Promise(resolve=>{finish=resolve;}):{agents:[]});
- Object.assign(state,{role:"host",selected:"room",joined:{room:"room",member:"m",name:"Ana"}});
+ Object.assign(state,{role:"host",selected:"room",joined:[{room:"room",member:"m",name:"Ana"}]});
  try {
   const {call}=await import("./app");
   const loading=loadProjects();
@@ -101,7 +106,7 @@ it("works in the project this Mac joined whatever its own swarms are doing, and 
   await expect(call("chat_send",{id:"mine"})).rejects.toMatchObject({kind:"swarm_unresolved"});
   await expect(call("chat_send",{id:"room"})).resolves.toEqual({agents:[]});
   expect(invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").map(([,a])=>a)).toEqual([{host:"local"}]);
- } finally {state.joined=null;state.preparingSwarms=false;}
+ } finally {state.joined=[];state.preparingSwarms=false;}
 });
 
 it("forgetMac leaves the person where they are, says the agents keep running, and resolves after the list drops it", async()=>{
@@ -150,4 +155,124 @@ it("draws a project once when it's selected, without waiting for any read of it"
  expect(drawn).toEqual([["next","loading",0]]);
  expect(ensureBeadIds).toHaveBeenCalledWith("next");
  expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
+});
+
+it("tells a waiter each of this Mac's own projects once it can be read for good, and again after a time it couldn't",async()=>{
+ vi.resetModules();
+ const {state,loadProjects,onProjectReadable,projectReadable,call}=await import("./app");
+ const p=(id:string,host="local")=>({...projects[0],id,folder:`/${id}`,kitchen:{host,name:id}});
+ const fine=p("fine"), broken=p("broken"), away=p("away"), far=p("far-off","imac"), theirs=p("theirs","the owner's Mac");
+ const rows=[fine,broken,away,far,theirs], own=[fine,broken,away,far];
+ let blocked=["broken"], finish!: (value:unknown)=>void;
+ invoke.mockImplementation(async(cmd:string,a?:{host?:string})=>{
+  if(cmd==="list_projects") return rows;
+  if(cmd!=="ensure_project_swarms") return {agents:[]};
+  if(a?.host==="imac") return new Promise(resolve=>{finish=resolve;});
+  // Its Mac is asleep: neither ready nor blocked.
+  return {projects:own,ready:blocked.length?[fine]:[fine,broken],failed:["away",...blocked],blocked,message:null};
+ });
+ Object.assign(state,{role:"host",selected:"fine",joined:[{room:"theirs",member:"m",name:"Ana"}]});
+ const told:string[]=[], reads:Promise<unknown>[]=[];
+ onProjectReadable((id)=>{ told.push(id); reads.push(call("room_canvas_take",{id})); });
+ // Before the list is read, when nothing yet refuses a read.
+ expect(projectReadable("fine")).toBe(false);
+ const farAnswers=()=>finish({projects:own,ready:[far],failed:[],blocked:[],message:null});
+ let loading=loadProjects();
+ await vi.waitFor(()=>expect(told).toEqual(["fine"]));
+ await vi.waitFor(()=>expect(finish).toBeDefined());
+ expect(own.map((x)=>projectReadable(x.id))).toEqual([true,false,false,false]);
+ farAnswers(); await loading;
+ expect(told).toEqual(["fine","far-off","away"]);
+ expect(projectReadable("broken")).toBe(false);
+ // Checked again: the one put right, and the one that couldn't be read meanwhile.
+ blocked=[]; told.length=0;
+ loading=loadProjects();
+ await vi.waitFor(()=>expect(told).toEqual(["broken"]));
+ farAnswers(); await loading;
+ expect(told).toEqual(["broken","away"]);
+ await expect(Promise.all(reads)).resolves.toHaveLength(5);
+ const late:string[]=[];
+ onProjectReadable((id)=>late.push(id));
+ expect(late.sort()).toEqual(["away","broken","far-off","fine"]);
+});
+
+it("counts no project as readable after a launch while everything is stopped, until Resume has it checked",async()=>{
+ vi.resetModules();
+ const {state,loadProjects,onProjectReadable,projectReadable}=await import("./app");
+ let stopped=true;
+ invoke.mockImplementation(async(cmd:string)=>{
+  if(cmd==="ensure_project_swarms"&&stopped) throw {kind:"stopped",message:"Everything is stopped."};
+  return cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:{agents:[]};
+ });
+ state.role="host";
+ const told:string[]=[];
+ onProjectReadable((id)=>told.push(id));
+ await loadProjects();
+ expect([state.preparingSwarms,projectReadable("p"),told]).toEqual([false,false,[]]);
+ stopped=false;
+ await loadProjects();
+ expect([projectReadable("p"),told]).toEqual([true,["p"]]);
+});
+
+it("reads each project's chat once its own Mac is checked, and a joined project's at once",async()=>{
+ vi.resetModules();
+ const {state,loadProjects}=await import("./app"), {loadThreads}=await import("./chat");
+ const p=(id:string,host="local")=>({...projects[0],id,folder:`/${id}`,kitchen:{host,name:id}});
+ const here=p("here"), broken=p("broken"), far=p("far","imac"), own=[here,broken,far], rows=[...own,p("room","the owner's Mac")];
+ const finish:Record<string,()=>void>={};
+ invoke.mockImplementation(async(cmd:string,a?:{host:string})=>cmd==="list_projects"?rows:cmd!=="ensure_project_swarms"?{agents:[]}
+  :new Promise(resolve=>{finish[a!.host]=()=>resolve({projects:own,ready:a!.host==="imac"?[far]:[here],failed:[],blocked:a!.host==="imac"?[]:["broken"],message:null});}));
+ Object.assign(state,{role:"host",selected:"here",joined:[{room:"room",member:"m",name:"Ana"}]});
+ vi.mocked(loadThreads).mockClear();
+ const asked=()=>vi.mocked(loadThreads).mock.calls.map(([list,early])=>[list.map(x=>x.id).join(),!!early]);
+ const loading=loadProjects();
+ await vi.waitFor(()=>expect(Object.keys(finish)).toHaveLength(2));
+ expect(asked()).toEqual([["room",true]]);
+ finish.local!();
+ await vi.waitFor(()=>expect(asked()).toEqual([["room",true],["here",true]]));
+ finish.imac!(); await loading;
+ expect(asked()).toEqual([["room",true],["here",true],["far",true],["here,broken,far,room",false]]);
+});
+
+it("tells of a project again after a check that failed outright, since what came during it was left alone",async()=>{
+ vi.resetModules();
+ const {state,loadProjects,onProjectReadable}=await import("./app");
+ let fails=false;
+ invoke.mockImplementation(async(cmd:string)=>{
+  if(cmd==="list_projects") return projects;
+  if(cmd!=="ensure_project_swarms") return {agents:[]};
+  if(fails) throw {kind:"failed",message:"Kitchen didn't answer."};
+  return {projects,ready:[],failed:["p"],blocked:[],message:null};
+ });
+ state.role="host";
+ const told:string[]=[];
+ onProjectReadable((id)=>told.push(id));
+ await loadProjects();
+ expect(told).toEqual(["p"]);
+ fails=true;
+ await loadProjects();
+ expect(told).toEqual(["p","p"]);
+});
+
+it("hands the window Kitchen's error as plain words, with Kitchen's own apart",async()=>{
+ const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
+ invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
+ await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
+ expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
+});
+
+it("leaves a project without agents usable, and checks it again only once it has a swarm",async()=>{
+ // A copy made after a reset isn't the one this file loaded, so all of it comes from one import.
+ vi.resetModules();
+ const {state,loadProjects,call}=await import("./app");
+ const bare={...projects[0],id:"bare",kitchen:{host:"local",name:"no-swarm:bare"}}, led={...bare,kitchen:{host:"local",name:"p"}};
+ let rows=[bare];
+ invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?rows:cmd==="ensure_project_swarms"?{projects:rows,ready:rows,failed:[],blocked:[],message:null}:cmd==="has_beads"?true:{kitchen_id:"",agents:[]});
+ state.role="host";state.selected="bare";await loadProjects();
+ expect(state.swarmFailures.has("bare")).toBe(false);expect(state.notice).toBeNull();
+ await expect(call("chat_send",{id:"bare"})).resolves.toBeTruthy();
+ const checks=()=>invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").length;
+ const before=checks();await loadProjects();expect(checks()).toBe(before);
+ rows=[led];await loadProjects();
+ expect(checks()).toBe(before+1);expect(state.projects[0].kitchen.name).toBe("p");
 });

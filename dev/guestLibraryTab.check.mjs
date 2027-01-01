@@ -13,7 +13,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up`);
   await page.locator('html[data-mock-ready]').waitFor();
   // On Chat the Build tab is selected, so finding none on Library means something.
-  const build = page.locator('.view-toggle button[aria-label=Build][aria-pressed=true]');
+  const build = page.locator('.view-toggle button[aria-pressed=true]');
   await build.waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setView('library'));
   await page.locator('main.library').waitFor();

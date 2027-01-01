@@ -19,7 +19,8 @@ pub struct Contact {
     /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
     /// (the Mac doesn't let this Mac's key in yet), `own_key` (as `login`, on a Mac Yoke won't send
     /// the password to: `no_password` says why), `proxied` (an unsaved host key on a Mac the ssh
-    /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
+    /// config reaches through another machine, which ssh itself has to confirm), `revoked` (a key
+    /// it offers is marked revoked here, so Yoke won't trust any of them) or `unreachable`.
     pub step: &'static str,
     /// Why the person sets up this Mac's key there themselves, at `own_key`.
     pub no_password: Option<NoPassword>,
@@ -27,18 +28,35 @@ pub struct Contact {
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
+    /// For `trust`: the shown key is already trusted here under another name. That proves the
+    /// Mac answering is the host trusted under that name, not that it is the Mac picked, so the
+    /// person still decides.
+    pub known_key: bool,
+    /// That other name: a host name when one holds the key, else a pattern (`*.lan`); none when
+    /// only hashed entries do.
+    pub known_as: Option<String>,
     /// Steps Yoke took for this Mac that can still be undone.
     pub undo: Vec<&'static str>,
 }
 
 /// Why Yoke won't use the person's password for a Mac that wants a login.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum NoPassword {
     /// The ssh config reaches the Mac through another machine.
     Proxied,
     /// No key in the person's own known_hosts files vouches for the Mac.
     NotOwnKey,
+    /// This known_hosts file can't be read, so it might revoke the Mac's key.
+    CantCheck(PathBuf),
+    /// A folder sits where ssh expects this known_hosts file.
+    Folder(PathBuf),
+    /// The ssh config names several lists of revoked keys, and this Mac's ssh takes one at a time.
+    ListsApart,
+    /// The ssh config has a command that names host keys, which might revoke the Mac's.
+    KnownHostsCommand,
+    /// Yoke didn't read every key the Mac offers, so one it missed might be revoked.
+    KeysUnread,
 }
 
 impl NoPassword {
@@ -46,37 +64,82 @@ impl NoPassword {
         refused(match self {
             NoPassword::Proxied => PASSWORD_PROXIED,
             NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
+            NoPassword::CantCheck(file) | NoPassword::Folder(file) => {
+                return refused(&cant_check(&file))
+            }
+            NoPassword::ListsApart => PASSWORD_LISTS,
+            NoPassword::KnownHostsCommand => PASSWORD_COMMAND,
+            NoPassword::KeysUnread => PASSWORD_KEYS_UNREAD,
         })
     }
 }
 
-/// Why the password login won't be used for the Mac `reach` and `target` describe, if it won't.
+/// Why the password login won't be used for the Mac at `reach` that made `offers`, if it won't.
 fn no_password(
     link: &dyn Link,
     reach: &WorkerReach,
-    target: &Target,
+    offers: &Offers,
 ) -> Result<Option<NoPassword>> {
+    let target = &offers.target;
     if target.proxied {
         return Ok(Some(NoPassword::Proxied));
     }
-    Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
+    if let Err(file) = revocations(&target.revoking_files()) {
+        return Ok(Some(if file.is_dir() {
+            NoPassword::Folder(file)
+        } else {
+            NoPassword::CantCheck(file)
+        }));
+    }
+    if target.known_hosts_command {
+        return Ok(Some(NoPassword::KnownHostsCommand));
+    }
+    if !link.takes_lists(&target.revoked_lists)? {
+        return Ok(Some(NoPassword::ListsApart));
+    }
+    if !saved_by_person(link, reach, target)? {
+        return Ok(Some(NoPassword::NotOwnKey));
+    }
+    Ok((!offers.all_read).then_some(NoPassword::KeysUnread))
+}
+
+/// A Mac's public host key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostKey {
+    pub kind: String,
+    pub key: String,
+}
+
+impl HostKey {
+    /// As a public key file holds it.
+    fn text(&self) -> String {
+        format!("{} {}", self.kind, self.key)
+    }
 }
 
 /// What the first-contact steps do on this Mac and over SSH; faked in tests.
 pub trait Link {
     fn reach(&self, host: &str) -> Result<WorkerReach>;
-    /// Where ssh really connects for `address` after its config: host name, port and any
-    /// `HostKeyAlias` the config sets.
-    fn target(&self, address: &str) -> Result<Target>;
-    /// `ssh-keyscan` lines (`name type key`) for `host` on `port`.
-    fn scan(&self, host: &str, port: u16) -> Result<Vec<String>>;
-    fn fingerprint(&self, line: &str) -> Result<String>;
-    /// Whether any of `files` already holds a key for `name`.
-    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool>;
+    /// Where ssh really connects for `reach` after its config: host name, port and any
+    /// `HostKeyAlias` the config sets, with what the config revokes for `host` as the person
+    /// typed it and for the alias Yoke gave ssh.
+    fn target(&self, host: &str, reach: &WorkerReach) -> Result<Target>;
+    /// Where ssh would connect for `name`, with what its config revokes for it.
+    fn config_for(&self, name: &str) -> Result<Target>;
+    /// The keys `host` offers on `port`, and whether those are all of them that ssh here can use.
+    fn scan(&self, host: &str, port: u16) -> Result<(Vec<HostKey>, bool)>;
+    fn fingerprint(&self, key: &HostKey) -> Result<String>;
+    /// The keys `files` hold for `name`, on lines of any marker.
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<Vec<HostKey>>;
+    /// Whether the config's list of revoked keys, `list`, holds `key`.
+    fn listed_revoked(&self, list: &Path, key: &HostKey) -> Result<bool>;
+    /// Whether ssh here takes all of `lists` of revoked keys for one login.
+    fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool>;
     /// This Mac's public key, made first when it has none; true when it was just made.
     fn public_key(&self) -> Result<(String, bool)>;
     /// Runs `script` at `target` after a password login; its standard output. The login takes
-    /// where to connect and which keys to trust from `target`, and nothing else from the ssh config.
+    /// where to connect and which keys to trust and refuse from `target`, and nothing else from the
+    /// ssh config. It refuses a key revoked under any name.
     fn with_password(
         &self,
         reach: &WorkerReach,
@@ -91,7 +154,7 @@ pub trait Link {
 }
 
 /// Where ssh connects for an address, as `ssh -G` reports it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Target {
     pub user: Option<String>,
     pub host: String,
@@ -99,10 +162,19 @@ pub struct Target {
     pub alias: Option<String>,
     /// The config sends ssh through `ProxyJump` or `ProxyCommand`.
     pub proxied: bool,
+    /// The config has a `KnownHostsCommand` for a name asked about.
+    pub known_hosts_command: bool,
     /// The person's known_hosts files (`UserKnownHostsFile`); a trusted key goes in the first.
     pub user_files: Vec<PathBuf>,
     /// The Mac's own (`GlobalKnownHostsFile`), where a managed Mac may keep host keys.
     pub global_files: Vec<PathBuf>,
+    /// More files whose `@revoked` lines count, and nothing else in them: those the config names
+    /// for another of the Mac's names, and other readings of a list of paths ssh prints with spaces.
+    pub revoking_too: Vec<PathBuf>,
+    /// The config's own lists of revoked keys (`RevokedHostKeys`), for each name asked about.
+    pub revoked_lists: Vec<PathBuf>,
+    /// The host names and aliases the config gives the Mac's other names asked about.
+    pub given: Vec<String>,
 }
 
 impl Target {
@@ -113,6 +185,30 @@ impl Target {
             .chain(&self.global_files)
             .cloned()
             .collect()
+    }
+
+    /// Every file whose `@revoked` lines count for this Mac.
+    fn revoking_files(&self) -> Vec<PathBuf> {
+        let mut files = self.files();
+        files.extend(self.revoking_too.iter().cloned());
+        files
+    }
+
+    /// Counts what the config revokes for `other`, another of the Mac's names, as well.
+    fn revoke_too(&mut self, other: Target) {
+        self.known_hosts_command |= other.known_hosts_command;
+        self.given.push(other.host.clone());
+        self.given.extend(other.alias.clone());
+        for file in other.revoking_files() {
+            if !self.revoking_files().contains(&file) {
+                self.revoking_too.push(file);
+            }
+        }
+        for list in other.revoked_lists {
+            if !self.revoked_lists.contains(&list) {
+                self.revoked_lists.push(list);
+            }
+        }
     }
 }
 
@@ -129,16 +225,19 @@ fn known_name(reach: &WorkerReach, target: &Target) -> String {
     }
 }
 
-/// Whether the person's own files hold a key ssh would check this Mac by. On a port other than 22
+/// The keys in the person's own files that ssh would check this Mac by. On a port other than 22
 /// with no alias, ssh also accepts a matching key saved under the bare host name.
-fn saved_by_person(link: &dyn Link, reach: &WorkerReach, target: &Target) -> Result<bool> {
-    if link.known(&known_name(reach, target), &target.user_files)? {
-        return Ok(true);
-    }
+fn persons_keys(link: &dyn Link, reach: &WorkerReach, target: &Target) -> Result<Vec<HostKey>> {
+    let mut keys = link.known(&known_name(reach, target), &target.user_files)?;
     let aliased = reach.alias.is_some() || target.alias.is_some();
-    Ok(!aliased
-        && target.port != 22
-        && link.known(&target.host.to_ascii_lowercase(), &target.user_files)?)
+    if !aliased && target.port != 22 {
+        keys.extend(link.known(&target.host.to_ascii_lowercase(), &target.user_files)?);
+    }
+    Ok(keys)
+}
+
+fn saved_by_person(link: &dyn Link, reach: &WorkerReach, target: &Target) -> Result<bool> {
+    Ok(!persons_keys(link, reach, target)?.is_empty())
 }
 
 /// What the authorize script prints when it added the line, so a line already there is never
@@ -236,46 +335,170 @@ fn not_stopped(link: &dyn Link) -> Result<()> {
 
 const KINDS: [&str; 3] = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"];
 
-/// The ssh target, the name its key goes under, and each offered `(line, kind)`.
-type Offers = (Target, String, Vec<(String, String)>);
+/// What a Mac offers, and where ssh connects for it.
+struct Offers {
+    /// With what the config revokes for every name of the Mac that can be told.
+    target: Target,
+    /// The name ssh checks the Mac's key under.
+    name: String,
+    keys: Vec<HostKey>,
+    /// Whether `keys` is every key it offers. Never for a Mac the ssh config reaches through
+    /// another machine, whose key a scan would read instead.
+    all_read: bool,
+}
 
-/// The key lines the Mac offers, under the name ssh checks them by, ed25519 first. A Mac the
-/// ssh config reaches through another machine is refused: keyscan would read that one's key.
-fn offers(link: &dyn Link, reach: &WorkerReach) -> Result<Offers> {
-    let target = link.target(&reach.address)?;
-    if target.proxied {
-        return Err(refused("Your ssh config reaches that Mac through another machine, so Yoke can't read its key itself."));
-    }
+/// The keys the Mac offers, of any type, with what is revoked here for each name it goes by.
+fn offers(link: &dyn Link, host: &str, reach: &WorkerReach) -> Result<Offers> {
+    let mut target = link.target(host, reach)?;
     let name = known_name(reach, &target);
-    let mut lines: Vec<(String, String)> = link
-        .scan(&target.host, target.port)?
+    if target.proxied {
+        return Ok(Offers {
+            target,
+            name,
+            keys: vec![],
+            all_read: false,
+        });
+    }
+    let (mut keys, all_read) = link.scan(&target.host, target.port).unwrap_or_default();
+    keys.retain(|k| is_key(&k.key));
+    follow_names(link, host, reach, &mut target, &keys)?;
+    Ok(Offers {
+        target,
+        name,
+        keys,
+        all_read,
+    })
+}
+
+/// Adds to `target` what the ssh config revokes for the Mac's other names: those ssh connects by,
+/// each name a known_hosts line gives one of its keys (`keys`, or one saved for it, since the login
+/// can show another key than the scan), the host name and alias the config gives any of these, and
+/// the short form of each.
+fn follow_names(
+    link: &dyn Link,
+    host: &str,
+    reach: &WorkerReach,
+    target: &mut Target,
+    keys: &[HostKey],
+) -> Result<()> {
+    let mut keys = keys.to_vec();
+    keys.extend(persons_keys(link, reach, target)?);
+    let bare = |name: &str| crate::bridge::ssh_hostname(name).to_string();
+    // `Link::target` asked about these, but not about their short forms.
+    // With each name, whether what the config gives it is asked about in turn. Not for a name that
+    // came that way itself: `HostName %h.lan` under `Host *` gives a longer one every time.
+    let mut asked: Vec<(String, bool)> = [Some(host), Some(&reach.address), reach.alias.as_deref()]
         .into_iter()
-        .filter_map(|l| {
-            let mut parts = l.split_whitespace();
-            let (_, kind, key) = (parts.next()?, parts.next()?, parts.next()?);
-            valid_key(kind, key).then(|| (format!("{name} {kind} {key}"), kind.to_string()))
-        })
+        .flatten()
+        .map(|n| (bare(n), true))
         .collect();
-    lines.sort_by_key(|(_, kind)| KINDS.iter().position(|k| k == kind));
-    if lines.is_empty() {
+    let is_new = |asked: &[(String, bool)], (name, follow): &(String, bool)| {
+        can_ask(name) && !asked.iter().any(|(n, f)| n == name && f >= follow)
+    };
+    let mut names = asked.clone();
+    names.push((bare(&target.host), true));
+    names.extend(target.alias.as_deref().map(|n| (bare(n), true)));
+    loop {
+        let on_lines = names_of(&target.revoking_files(), &keys);
+        names.extend(on_lines.into_iter().map(|n| (n, true)));
+        let given = std::mem::take(&mut target.given);
+        names.extend(given.iter().map(|n| (bare(n), false)));
+        let short = |(n, follow): &(String, bool)| Some((short_name(n)?, *follow));
+        let short: Vec<_> = names.iter().filter_map(short).collect();
+        names.extend(short);
+        names.retain(|n| is_new(&asked, n));
+        if names.is_empty() {
+            return Ok(());
+        }
+        // What one name's settings add can hold more names for the same key.
+        for name in std::mem::take(&mut names) {
+            if is_new(&asked, &name) {
+                let mut other = link.config_for(&crate::bridge::with_user(host, &name.0))?;
+                if !name.1 {
+                    (other.host, other.alias) = (String::new(), None);
+                }
+                target.revoke_too(other);
+                asked.push(name);
+            }
+        }
+    }
+}
+
+/// The host names on the lines of `files` that hold one of `keys`. A hashed name can't be read back,
+/// and a pattern names no one host.
+fn names_of(files: &[PathBuf], keys: &[HostKey]) -> Vec<String> {
+    let mut found = vec![];
+    for file in files {
+        let bytes = std::fs::read(file).unwrap_or_default();
+        for entry in lines(&String::from_utf8_lossy(&bytes)) {
+            let Some(line) = known_line(entry).filter(|l| keys.iter().any(|k| l.holds(k))) else {
+                continue;
+            };
+            for name in line.names.split(',') {
+                // `[name]:port` for a port other than 22.
+                let name = name
+                    .strip_prefix('[')
+                    .and_then(|n| n.split_once("]:"))
+                    .map_or(name, |(n, _)| n);
+                if !name.starts_with(['!', '|']) && !name.contains(['*', '?']) {
+                    found.push(name.to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// `mini` for `mini.local` or `mini.tail1234.ts.net`; None for an address or a name with no dot.
+fn short_name(name: &str) -> Option<String> {
+    let (short, _) = name.split_once('.')?;
+    let address = name.parse::<std::net::IpAddr>().is_ok();
+    (!address && !short.is_empty()).then(|| short.to_string())
+}
+
+/// Whether ssh takes `name` as a host at all; one it refuses has no settings to read.
+fn can_ask(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains(|c: char| {
+            c.is_control() || c.is_whitespace() || "@'`\"$\\;&<>|(){},".contains(c)
+        })
+}
+
+/// The keys in `keys` of a type Yoke can save for a Mac, ed25519 first.
+fn trustable(mut keys: Vec<HostKey>) -> Result<Vec<HostKey>> {
+    keys.retain(|k| KINDS.contains(&k.kind.as_str()));
+    keys.sort_by_key(|key| KINDS.iter().position(|k| *k == key.kind));
+    if keys.is_empty() {
         return Err(refused(
             "That Mac didn't offer a key Yoke can check. Make sure Remote Login is on there.",
         ));
     }
-    Ok((target, name, lines))
+    Ok(keys)
 }
 
-/// The key to show: the preferred one the Mac offers, its kind and fingerprint.
-fn offered(link: &dyn Link, reach: &WorkerReach) -> Result<(String, String, String)> {
-    let (_, _, lines) = offers(link, reach)?;
-    let (line, kind) = lines.into_iter().next().unwrap_or_default();
-    let fingerprint = link.fingerprint(&line)?;
-    Ok((line, kind, fingerprint))
+/// Whether the Mac is seen to offer a key revoked here, under any name.
+fn any_revoked(link: &dyn Link, offers: &Offers) -> Result<bool> {
+    let files = offers.target.revoking_files();
+    for key in &offers.keys {
+        if saved(&files, &offers.name, key) == Saved::Revoked {
+            return Ok(true);
+        }
+        for list in &offers.target.revoked_lists {
+            if link.listed_revoked(list, key)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn valid_key(kind: &str, key: &str) -> bool {
-    KINDS.contains(&kind)
-        && !key.is_empty()
+    KINDS.contains(&kind) && is_key(key)
+}
+
+fn is_key(key: &str) -> bool {
+    !key.is_empty()
         && key
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
@@ -291,14 +514,20 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
         address: reach.address.clone(),
         fingerprint: None,
         key_type: None,
+        known_key: false,
+        known_as: None,
         undo: undoable(link, host),
     };
     match reach.step {
         ReachStep::Ready => {}
         ReachStep::Login => {
             // The same checks `authorize` makes, so the window never asks for a password it refuses.
-            let target = link.target(&reach.address)?;
-            contact.no_password = no_password(link, &reach, &target)?;
+            let offers = offers(link, host, &reach)?;
+            if any_revoked(link, &offers)? {
+                contact.step = "revoked";
+                return Ok(contact);
+            }
+            contact.no_password = no_password(link, &reach, &offers)?;
             contact.step = if contact.no_password.is_some() {
                 "own_key"
             } else {
@@ -306,21 +535,287 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
             };
         }
         ReachStep::Unreachable => contact.step = "unreachable",
+        // ssh itself said so, which also covers a Mac whose keys Yoke can't read.
+        ReachStep::HostKey if reach.revoked => contact.step = "revoked",
         ReachStep::HostKey => {
-            let target = link.target(&reach.address)?;
-            if link.known(&known_name(&reach, &target), &target.files())? {
-                contact.step = "changed";
+            let offers = offers(link, host, &reach)?;
+            let target = &offers.target;
+            if !link.known(&offers.name, &target.files())?.is_empty() {
+                // A revoked key it offers is told as revoked, not as a key that changed.
+                contact.step = if any_revoked(link, &offers)? {
+                    "revoked"
+                } else {
+                    "changed"
+                };
             } else if target.proxied {
                 contact.step = "proxied";
             } else {
-                let (_, kind, fingerprint) = offered(link, &reach)?;
+                if any_revoked(link, &offers)? {
+                    contact.step = "revoked";
+                    return Ok(contact);
+                }
+                let keys = trustable(offers.keys.clone())?;
+                if !offers.all_read {
+                    return Err(refused(TRUST_KEYS_UNREAD));
+                }
+                let files = target.files();
+                // A key already trusted under another name is shown first, whatever its type, so
+                // Trust saves that same key under the new name.
+                let saved: Vec<Saved> = keys
+                    .iter()
+                    .map(|k| saved(&files, &offers.name, k))
+                    .collect();
+                // A Mac with a key Yoke can't check is never called trusted: it might be revoked.
+                let doubtful =
+                    target.known_hosts_command || revocations(&target.revoking_files()).is_err();
+                let known = keys.iter().zip(saved).find_map(|(key, s)| match s {
+                    Saved::Trusted(name) if !doubtful => Some((key, name)),
+                    _ => None,
+                });
+                // trustable() refuses a Mac that offers none.
+                let key = known.as_ref().map_or(&keys[0], |(key, _)| *key);
                 contact.step = "trust";
-                contact.fingerprint = Some(fingerprint);
-                contact.key_type = Some(kind);
+                contact.fingerprint = Some(link.fingerprint(key)?);
+                contact.key_type = Some(key.kind.clone());
+                contact.known_key = known.is_some();
+                contact.known_as = known.and_then(|(_, name)| name);
             }
         }
     }
     Ok(contact)
+}
+
+/// What the known_hosts files ssh reads say about one key.
+#[derive(Debug, PartialEq)]
+enum Saved {
+    /// A file that exists couldn't be read, so it might revoke the key.
+    Unreadable,
+    /// A `@revoked` line holds it. ssh applies one only to the names it lists; Yoke takes a key
+    /// revoked under any name as untrusted, which is stricter.
+    Revoked,
+    /// A plain line trusts it: under a host name when one does, else a pattern (`*.lan`), else
+    /// `None` when only hashed entries hold it.
+    Trusted(Option<String>),
+    Unknown,
+}
+
+/// Whether a known_hosts pattern (`*` any run, `?` any one character) matches `name`, in any case.
+fn pattern_matches(pattern: &str, name: &str) -> bool {
+    fn at(p: &[u8], n: &[u8]) -> bool {
+        match (p.first(), n.first()) {
+            (None, _) => n.is_empty(),
+            (Some(b'*'), _) => at(&p[1..], n) || (!n.is_empty() && at(p, &n[1..])),
+            (Some(b'?'), Some(_)) => at(&p[1..], &n[1..]),
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) && at(&p[1..], &n[1..]),
+            (Some(_), None) => false,
+        }
+    }
+    at(pattern.as_bytes(), name.as_bytes())
+}
+
+/// The lines of a known_hosts file. ssh reads each only as far as a NUL.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|l| l.split('\0').next())
+}
+
+/// The fields of a known_hosts line. ssh parts them at spaces and tabs alone.
+fn fields(entry: &str) -> Vec<&str> {
+    entry.split([' ', '\t']).filter(|w| !w.is_empty()).collect()
+}
+
+/// One line of a known_hosts file.
+struct KnownLine<'a> {
+    /// `@revoked` or `@cert-authority`.
+    marker: Option<&'a str>,
+    names: &'a str,
+    kind: &'a str,
+    key: String,
+}
+
+impl KnownLine<'_> {
+    /// Whether the line is about `key`. ssh counts a revoked certificate for the key inside it.
+    fn holds(&self, key: &HostKey) -> bool {
+        same_key(&self.key) == same_key(&key.key)
+            || (self.marker == Some("@revoked") && certifies(&self.key, &key.key))
+    }
+}
+
+/// What `entry` says; None for a comment or a line with no key.
+fn known_line(entry: &str) -> Option<KnownLine<'_>> {
+    let fields = fields(entry);
+    let (marker, rest) = match fields.first()? {
+        m if m.starts_with('@') => (Some(*m), &fields[1..]),
+        f if f.starts_with('#') => return None,
+        _ => (None, &fields[..]),
+    };
+    let &[names, kind, key, ..] = rest else {
+        return None;
+    };
+    let key = if marker == Some("@revoked") {
+        letters(key)
+    } else {
+        bare(key)
+    };
+    Some(KnownLine {
+        marker,
+        names,
+        kind,
+        key,
+    })
+}
+
+/// The key in a known_hosts field, without the other blanks ssh skips inside one.
+fn bare(key: &str) -> String {
+    key.split_ascii_whitespace().collect()
+}
+
+/// The key in a `@revoked` line, with nothing in it but what a key is written in: a blank or a byte
+/// that ssh passes over must not hide a revocation.
+fn letters(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        .collect()
+}
+
+/// `key` (base64) in the one form every spelling of the same key shares: ssh reads an RSA key's
+/// numbers whatever zero bytes lead them. A key that can't be read is its own form.
+fn same_key(key: &str) -> String {
+    match parts(key) {
+        Some((parts, true)) if kind_in(key).as_deref() == Some("ssh-rsa") => {
+            format!("{parts:02x?}")
+        }
+        _ => key.to_string(),
+    }
+}
+
+/// Whether `certificate` is one for `key` (both base64). A certificate names the key's type with
+/// `-cert-v01@openssh.com` on it, then holds a random part, the key's own parts, and the rest.
+fn certifies(certificate: &str, key: &str) -> bool {
+    let kind = kind_in(certificate).unwrap_or_default();
+    let (Some((kind, _)), Some(of)) = (kind.split_once("-cert-v"), kind_in(key)) else {
+        return false;
+    };
+    let (Some((certificate, _)), Some((key, true))) = (parts(certificate), parts(key)) else {
+        return false;
+    };
+    of.strip_suffix("@openssh.com").unwrap_or(&of) == kind
+        && key.len() > 1
+        && certificate.get(2..key.len() + 1) == Some(&key[1..])
+}
+
+/// The parts of a key's data (base64), without the zero bytes that lead them, and whether they are
+/// all of it: a certificate goes on with something else.
+fn parts(key: &str) -> Option<(Vec<Vec<u8>>, bool)> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(key).ok()?;
+    let (mut rest, mut parts) = (&bytes[..], vec![]);
+    while let Some((length, after)) = rest.split_first_chunk::<4>() {
+        let Some((part, after)) = after.split_at_checked(u32::from_be_bytes(*length) as usize)
+        else {
+            break;
+        };
+        let zeros = part.iter().take_while(|b| **b == 0).count();
+        parts.push(part[zeros..].to_vec());
+        rest = after;
+    }
+    Some((parts, rest.is_empty()))
+}
+
+/// The type a key's own data names, which ssh goes by; None when it can't be read.
+fn kind_in(key: &str) -> Option<String> {
+    use base64::Engine;
+    // The name's length and the name come first, and no type's name is near this long.
+    let start = &key.as_bytes()[..key.len().min(88) / 4 * 4];
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(start)
+        .ok()?;
+    let length = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let name = std::str::from_utf8(bytes.get(4..)?.get(..length)?).ok()?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@' | b'.');
+    (!name.is_empty() && name.bytes().all(plain)).then(|| name.to_string())
+}
+
+/// Whether reading a file failed because there is none, one under a path that isn't a folder too.
+fn is_absent(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The type and key of each `@revoked` line in `files`, or the first that exists and
+/// can't be read. The type is the key's own, whatever the line calls it.
+fn revocations(files: &[PathBuf]) -> std::result::Result<Vec<(String, String)>, PathBuf> {
+    let mut found = vec![];
+    for file in files {
+        let bytes = match std::fs::read(file) {
+            Err(e) if is_absent(&e) => continue,
+            read => read.map_err(|_| file.clone())?,
+        };
+        for entry in lines(&String::from_utf8_lossy(&bytes)) {
+            if let Some(line) = known_line(entry).filter(|l| l.marker == Some("@revoked")) {
+                let kind = kind_in(&line.key).unwrap_or_else(|| line.kind.to_string());
+                found.push((kind, line.key));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What `files` say about `key` for the Mac ssh knows as `mac`. A line counts only when its name
+/// list matches some host, so one of only negated names (`!old-mini`) doesn't, and a pattern in a
+/// list that leaves this Mac out (`*.local,!mini.local`) doesn't either; a `@cert-authority` line
+/// trusts keys signed by it, not the key itself.
+fn saved(files: &[PathBuf], mac: &str, key: &HostKey) -> Saved {
+    // The best name so far, ranked host name (2), pattern (1), hashed (0).
+    let mut best: Option<(u8, Option<String>)> = None;
+    // A file that can't be read leaves the answer open, but a revocation in a later one still
+    // settles it.
+    let mut unreadable = false;
+    for file in files {
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if is_absent(&e) => continue,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
+        };
+        for entry in lines(&String::from_utf8_lossy(&bytes)) {
+            let Some(line) = known_line(entry).filter(|l| l.holds(key)) else {
+                continue;
+            };
+            match line.marker {
+                // Under any type: ssh also reads an RSA key's as a signature's (`rsa-sha2-512`).
+                Some("@revoked") => return Saved::Revoked,
+                None if line.kind == key.kind => {
+                    let left_out = line
+                        .names
+                        .split(',')
+                        .filter_map(|n| n.strip_prefix('!'))
+                        .any(|n| pattern_matches(n, mac));
+                    for name in line.names.split(',').filter(|n| !n.starts_with('!')) {
+                        let rank = if name.starts_with('|') {
+                            (0, None)
+                        } else if name.contains(['*', '?']) {
+                            if left_out {
+                                continue;
+                            }
+                            (1, Some(name.to_string()))
+                        } else {
+                            (2, Some(name.to_string()))
+                        };
+                        if best.as_ref().is_none_or(|(b, _)| rank.0 > *b) {
+                            best = Some(rank);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if unreadable {
+        return Saved::Unreadable;
+    }
+    best.map_or(Saved::Unknown, |(_, name)| Saved::Trusted(name))
 }
 
 /// The Mac an address reaches, as the log's entries are compared for it: without the account
@@ -365,22 +860,38 @@ fn undoable(link: &dyn Link, host: &str) -> Vec<&'static str> {
 pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> {
     not_stopped(link)?;
     let reach = link.reach(host)?;
-    if reach.step != ReachStep::HostKey {
+    if reach.step != ReachStep::HostKey || reach.revoked {
         return look(link, host);
     }
-    let (target, name, lines) = offers(link, &reach)?;
-    if link.known(&name, &target.files())? {
+    let offers = offers(link, host, &reach)?;
+    let (target, name) = (&offers.target, &offers.name);
+    if target.proxied {
+        return Err(refused("Your ssh config reaches that Mac through another machine, so Yoke can't read its key itself."));
+    }
+    if !link.known(name, &target.files())?.is_empty() {
         return look(link, host);
+    }
+    // Checked again here, so a window drawn before a key was revoked can't save it.
+    if any_revoked(link, &offers)? {
+        return look(link, host);
+    }
+    let keys = trustable(offers.keys.clone())?;
+    if !offers.all_read {
+        return Err(refused(TRUST_KEYS_UNREAD));
+    }
+    // ssh parts a known_hosts line at its blanks, so it would never find such a name there.
+    if name.contains(char::is_whitespace) {
+        return Err(refused("Your ssh config gives that Mac a HostKeyAlias with a space in it, which ssh can't find a saved key by. Take the space out, then check again."));
     }
     let file = target.user_files.first().ok_or_else(|| {
         refused("Your ssh config saves no host keys (UserKnownHostsFile none), so Yoke can't trust that Mac's key for it.")
     })?;
-    // Any key the Mac offers with the fingerprint shown, so one key type answering slowly
-    // never swaps in another.
+    // Any key the Mac offers with the fingerprint shown, so the order its keys are read in never
+    // swaps in another.
     let mut chosen = None;
-    for (line, _) in lines {
-        if link.fingerprint(&line)? == fingerprint {
-            chosen = Some(line);
+    for key in keys {
+        if link.fingerprint(&key)? == fingerprint {
+            chosen = Some(format!("{name} {}", key.text()));
             break;
         }
     }
@@ -419,8 +930,11 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
     if reach.step != ReachStep::Login {
         return look(link, host);
     }
-    let target = link.target(&reach.address)?;
-    if let Some(why) = no_password(link, &reach, &target)? {
+    let offers = offers(link, host, &reach)?;
+    if any_revoked(link, &offers)? {
+        return Err(refused(PASSWORD_REVOKED));
+    }
+    if let Some(why) = no_password(link, &reach, &offers)? {
         return Err(why.refusal());
     }
     // The add must be recordable before anything changes there, or it couldn't be undone.
@@ -431,7 +945,7 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
         record(link, host, "make key", &public, Path::new(MADE_KEY), None)?;
     }
     let script = authorize_script(&line);
-    let added = match link.with_password(&reach, &target, password, &script) {
+    let added = match link.with_password(&reach, &offers.target, password, &script) {
         Ok(out) => out.lines().any(|l| l.trim() == ADDED),
         // The script may have run before the login broke off. If this Mac's key now logs in,
         // the line wasn't working before, so this attempt is what added it.
@@ -514,14 +1028,45 @@ fn unauthorize_script(line: &str) -> String {
     )
 }
 
-/// That Mac turned the password down, so the script never ran there.
+/// That Mac turned the password down, or ssh never sent it, so the script never ran there.
 fn refused_password(e: &BridgeError) -> bool {
-    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS))
+    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS) || m == PASSWORD_REVOKED || m.starts_with(CANT_READ))
 }
+
+/// What Yoke says when it is asked for a password login on a Mac whose key is revoked here.
+pub(crate) const PASSWORD_REVOKED: &str = "A key that Mac offers is marked revoked on this Mac, so Yoke won't send it your password. Find out why it was revoked before you connect it.";
+
+/// What Yoke says when `file`, a known_hosts file it can't read, may mark the Mac's key revoked.
+pub(crate) fn cant_check(file: &Path) -> String {
+    if file.is_dir() {
+        return format!(
+            "{CANT_READ} {} as a file of host keys: it's a folder. So it can't tell whether that Mac's key was revoked, and won't send it your password. Move that folder or change your ssh config, and check again, or choose I'll set up the key myself.",
+            file.display()
+        );
+    }
+    format!(
+        "{CANT_READ} {}, one of the files ssh uses on this Mac, so it can't tell whether that Mac's key was revoked, and won't send it your password. Make that file readable and check again, or choose I'll set up the key myself.",
+        file.display()
+    )
+}
+const CANT_READ: &str = "Yoke can't read";
 
 /// Why the password isn't used for a Mac the ssh config reaches through another machine: the login
 /// follows no proxy from that config, so it would dial some other machine or none.
 pub(crate) const PASSWORD_PROXIED: &str = "Your ssh config reaches that Mac through another machine, so Yoke won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used when a command in the ssh config may mark the Mac's key revoked: the
+/// login runs nothing from that config.
+pub(crate) const PASSWORD_COMMAND: &str = "Your ssh config gets host keys from a command (KnownHostsCommand), which Yoke doesn't run, so it can't tell whether that Mac's key was revoked, and won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used when the ssh config names more lists of revoked keys than ssh takes.
+pub(crate) const PASSWORD_LISTS: &str = "Your ssh config names several lists of revoked keys (RevokedHostKeys) for that Mac that Yoke can't check together, so it won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used when the Mac may offer a key Yoke didn't get to check.
+pub(crate) const PASSWORD_KEYS_UNREAD: &str = "Yoke couldn't read every key that Mac offers, so it can't tell whether one was revoked, and won't send it your password. Check again, or choose I'll set up the key myself.";
+
+/// Why no key is offered for trust when the Mac may offer another that Yoke didn't get to check.
+const TRUST_KEYS_UNREAD: &str = "Yoke couldn't read every key that Mac offers, so it can't tell whether one was revoked. Check again.";
 
 /// Why the password isn't used for a Mac whose host key only the shared list, or some other
 /// source in the ssh config, vouches for: the login checks the person's own files alone.

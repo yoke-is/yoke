@@ -1,13 +1,18 @@
-// Reply threads, worked out from what each message quotes. A message that answers another carries a
-// quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
-import { decodeReply } from "./replyLogic";
+// Reply threads, worked out from what each message answers. One a person sends carries a quote of
+// what it answers (replyLogic.ts), so an older quoted reply is in a thread too; one an agent posts
+// unasked names it.
+import { lineAbout } from "./imessageLogic";
+import { decodeReply, quoteText } from "./replyLogic";
+import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
-import type { Author, ChatEvent, Turn } from "./thread";
+import { mentionsAny } from "./peopleMentionLogic";
+import { goneFrom, isMine, onlyRoomMarker, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
 
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
+/** Page and draw one authored message at a time, while every recipient keeps its own turn. `firstId`
+ *  also places what answers Yoke's note that a send may not have arrived: with that message. */
 export function groupTurns(turns: Turn[]) {
   const groups: TurnGroup[] = [];
   const byGroup = new Map<string, TurnGroup>();
@@ -22,6 +27,7 @@ export function groupTurns(turns: Turn[]) {
       if (t.group_id) byGroup.set(t.group_id, next);
       groups.push(next);
     }
+    if (t.unconfirmed) firstId.set(t.unconfirmed, (group ?? [t])[0].id);
   }
   return { groups, firstId };
 }
@@ -35,7 +41,7 @@ export interface Threads {
   goesTo: (context: string | undefined) => string | null;
 }
 
-/** `groups` sorted into threads. One whose quoted message isn't among them stands on its own. */
+/** `groups` sorted into threads. One that answers a message not among them stands on its own. */
 export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<string, string>): Threads {
   const at = new Map(groups.map(([first]) => [first.id, first]));
   const roots = new Map<string, string>();
@@ -45,16 +51,17 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
     return roots.get(first) ?? first;
   };
   // Help is a talk in the channel itself, so nothing hangs from it.
-  const parentOf = (context: string | undefined) => {
-    const ref = decodeReply(context);
-    const above = ref && at.get(firstId.get(ref.id) ?? ref.id);
+  const parent = (id: string | undefined) => {
+    const above = id ? at.get(firstId.get(id) ?? id) : undefined;
     return above && !isHelpTurn(above) ? above : null;
   };
+  const parentOf = (context: string | undefined) => parent(decodeReply(context)?.id);
   for (const group of groups) {
     const [first] = group;
-    const above = parentOf(first.context);
-    // Only what came before can be answered.
-    if (!above || above === first || above.at > first.at) continue;
+    const above = first.posted ? parent(first.answers) : parentOf(first.context);
+    // Only what came before can be answered. A post's was checked when it was made, by a Mac whose
+    // clock can be behind an invited person's.
+    if (!above || above === first || (!first.posted && above.at > first.at)) continue;
     const root = top(above.id);
     if (root === first.id) continue;
     roots.set(first.id, root);
@@ -67,6 +74,17 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
+/** Whether an agent's words in `t` are under `root`, the message its thread hangs from: a posted
+ *  message there is one of its replies. */
+export const underRoot = (t: Turn, root: string): boolean => (t.posted ? t.id !== root : answersInThread(t));
+
+/** Whether reply `r` to `t`, the first message of a thread, shows in the thread. The front line's shows
+ *  under the message in the channel. */
+export const replyInThread = (t: Turn, r: { front?: boolean } | undefined): boolean => answersInThread(t) && !r?.front;
+
+/** The first message of a thread with only the replies that show in the thread. */
+export const rootInThread = (group: TurnGroup): TurnGroup =>
+  group.map((t) => (t.replies.some((r) => r.front) ? { ...t, replies: t.replies.filter((r) => !r.front) } : t)) as TurnGroup;
 
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
@@ -79,22 +97,26 @@ export interface ThreadSummary {
   /** When the newest came, and the newest that `mine` didn't write. */
   last: number;
   lastOther: number;
+  /** The newest message under the first, and who wrote it. */
+  newest: { by: Participant; text: string; own: boolean } | null;
 }
 
-export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean): ThreadSummary | null {
-  const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0 };
-  const said: { at: number; key: string; by: Participant; own: boolean }[] = [];
+/** `project` is the one the thread is in, whose Concierge posts there. */
+export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
+  root = rootInThread(root);
+  const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
+  const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
     const [first] = group;
-    if (group !== root) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first) });
-    for (const t of group) for (const r of answersInThread(t) ? t.replies : []) {
-      if (r.note) continue;
+    if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
+    for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
+      if (r.note || onlyRoomMarker(r.text)) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;
       }
       const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false });
+      said.push({ at: r.at, key: `a|${t.posted ? project : t.to}|${agent || t.bot || ""}`, by: { agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -104,11 +126,59 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
     if (!seen.has(s.key)) sum.who.push(s.by);
     seen.add(s.key);
     sum.last = s.at;
+    sum.newest = { by: s.by, text: s.text, own: s.own };
     if (!s.own) sum.lastOther = s.at;
   }
   sum.count = said.length;
   return sum;
 }
+
+/** One thread the viewer is in or follows, for the list of them all. `named`: when someone else last @-mentioned
+ *  them there, 0 for never. */
+export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
+
+/** When someone else last @-mentioned `viewer`, by one of the handles `me`, in `turns`; 0 for never. */
+const lastNamed = (turns: readonly Turn[], viewer: Author, me: readonly string[]): number =>
+  Math.max(0, ...turns.flatMap((t) => [!isMine(t, viewer) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0))]));
+
+/** Whether a thread made of `turns` is the viewer's without following it: they wrote in it or are named there. */
+export const takesPart = (turns: readonly Turn[], viewer: Author, me: readonly string[]): boolean =>
+  turns.some((t) => isMine(t, viewer)) || lastNamed(turns, viewer, me) > 0;
+
+/** The threads with replies that `viewer` started, wrote in, was @-mentioned in (by one of the
+ *  handles `me`) or follows (`followed`, by first message), in every channel of `view`, the one with
+ *  the newest reply first. `project` is the one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, followed: ReadonlySet<string> = new Set()): MyThread[] {
+  const byChannel = new Map<string, Turn[]>();
+  for (const t of turns) {
+    const channel = channelOf(t, view);
+    const there = byChannel.get(channel);
+    if (there) there.push(t);
+    else byChannel.set(channel, [t]);
+  }
+  const mine = (t: Turn) => isMine(t, viewer);
+  const out: MyThread[] = [];
+  for (const [channel, there] of byChannel) {
+    const { groups, firstId } = groupTurns(there);
+    const { top, under } = threadsIn(groups, firstId);
+    for (const group of groups) {
+      const [root] = group;
+      if (top(root.id) !== root.id || isHelpTurn(root)) continue;
+      const replies = under.get(root.id) ?? [];
+      const sum = summarize(group, replies, mine, project);
+      const turns = [group, ...replies].flat();
+      const named = lastNamed(turns, viewer, me);
+      if (sum?.count && (named || turns.some(mine) || followed.has(root.id))) out.push({ root, turns, channel, sum, named });
+    }
+  }
+  return out.sort((a, b) => b.sum.last - a.sum.last);
+}
+
+/** `all`, already newest reply first, with those that @-mention the viewer before the rest, the newest mention first. */
+export const mentionsFirst = (all: readonly MyThread[]): MyThread[] => [...all].sort((a, b) => b.named - a.named);
+
+/** The rows of a list that shows `count` at first: every later one that `keep` says matters shows too. */
+export const pageOf = <T>(all: readonly T[], count: number, keep: (x: T) => boolean): T[] => all.filter((x, i) => i < count || keep(x));
 
 /** A whole thread's secret link is a message's, under its first message's id with this before it. */
 const THREAD_LINK = "thread-";
@@ -118,16 +188,47 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes or answers one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+    const is = (id: string | undefined) => ids!.has(id ?? "");
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || is(decodeReply(e.context)?.id) : is(lineAbout(e)) || (e.type === "posted" && is(e.answers))) ids.add(e.id);
   }
   return ids;
 }
+
+/** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
+export const THREAD_NAME_MAX = 140;
+const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
+/** A block of code, where the mark is only an example. */
+const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;
+
+/** `text` on one line, in at most `THREAD_NAME_MAX` characters, cut after a whole word if it can be. */
+function short(text: string): string {
+  const line = text.replace(/[\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, " ").replace(/\s+/g, " ").trim();
+  const chars = [...line];
+  if (chars.length <= THREAD_NAME_MAX) return line;
+  const cut = chars.slice(0, THREAD_NAME_MAX - 1).join("");
+  return `${cut.replace(/\s+\S*$/, "") || cut}…`;
+}
+
+/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
+ *  answer never renames what someone is reading. An answer only the host may see gives none, since
+ *  the name goes where the thread does, and neither does one that was deleted. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+  for (const e of events) {
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
+    const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
+    if (name) return name;
+  }
+  return "";
+}
+
+/** What a thread is called until it has a name: the first words of its first message. */
+export const firstWords = (text: string): string => short(quoteText(text).split("\n").find((line) => line.trim()) ?? "") || "Thread";
 
 /** When a message in a shared thread was written, with the zone, since anyone may read it. */
 export const threadTime = (at: number): string =>

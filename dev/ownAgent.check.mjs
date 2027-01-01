@@ -33,7 +33,7 @@ try {
   await openProjectMenu(page);
   await page.getByRole('navigation', { name: 'Projects' }).locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
-  await page.getByRole('button', { name: 'Add agents', exact: true }).first().click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.locator('.dialog');
   const mine = dialog.locator('form[aria-label="Your own agent"]');
   await mine.waitFor();
@@ -46,31 +46,73 @@ try {
   assert.equal(await page.locator('.owner-offer').count(), 0, 'none is in the project by itself');
   await dialog.getByRole('button', { name: 'Add Atlas' }).click();
   await running.filter({ hasText: 'Sent' }).waitFor();
+  const place = mine.locator('[name="own-project"]');
+  if (tag === 'after') {
+    assert.equal(await place.locator('option:checked').innerText(), 'A new folder for Launch', 'opens on a folder for Launch, not a project of their own');
+    assert.deepEqual(await place.locator('optgroup').evaluateAll((all) => all.map((g) => g.label)), ['For Launch', 'Your own projects']);
+    const [row, box] = [await mine.boundingBox(), await mine.getByRole('button', { name: 'Choose a folder on this Mac' }).boundingBox()];
+    assert.ok(box.width > 40 && box.x + box.width <= row.x + row.width + 1, 'Choose… fits beside the list');
+  }
   await mine.locator('[name="own-agent"]').fill('builder-sam');
   await mine.getByRole('button', { name: 'Start on this Mac' }).click();
   await mine.getByText('Started builder-sam on this Mac').waitFor();
   assert.equal(await dialog.locator('.held-agents li').count(), 0, 'nothing waits for the host');
   await dialog.screenshot({ path: join(output, `own-agent-started-${tag}.png`), animations: 'disabled' });
 
+  if (tag === 'after') assert.equal(await place.locator('option:checked').innerText(), 'Launch (/Users/sam/Projects)', 'the next one works there too');
+
+  // The next one runs on Codex, picked with its tile.
+  if (tag === 'after') {
+    const kinds = mine.getByRole('list', { name: 'Kind of your agent' });
+    assert.equal(await kinds.getByRole('button', { name: 'Claude' }).getAttribute('aria-pressed'), 'true');
+    await kinds.getByRole('button', { name: 'Codex' }).click();
+    await mine.locator('[name="own-agent"]').fill('builder-kai');
+    await dialog.screenshot({ path: join(output, `own-agent-codex-${tag}.png`), animations: 'disabled' });
+    await mine.getByRole('button', { name: 'Start on this Mac' }).click();
+    await mine.getByText('Started builder-kai on this Mac').waitFor();
+  }
+
   // The host's Mac is a choice apart, and still waits for the host.
-  await dialog.locator('.agent-there summary').click();
-  const there = dialog.locator('form[aria-label="New agent"]');
+  await dialog.locator('.where-tile', { hasText: 'Ask for one on' }).click();
+  const there = dialog.locator('form[aria-label="Request an agent"]');
   await there.locator('[name="cook"]').fill('helper');
-  await there.getByRole('button', { name: 'Add', exact: true }).click();
+  await there.getByRole('button', { name: 'Send request' }).click();
   await dialog.locator('.held-agents li').filter({ hasText: 'helper waits' }).waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-there-${tag}.png`), animations: 'disabled' });
+  // A host whose name is one long word, such as an email address, leaves both choices the same width.
+  const widths = await dialog.locator('.add-where').evaluate((group) => {
+    for (const words of group.querySelectorAll('.where-host :is(.label, .blurb)')) words.textContent = words.textContent.replace(/Marlow/g, 'someone.with.a.long.name@example-company');
+    return [...group.children].map((tile) => ({ box: tile.getBoundingClientRect().width, spill: tile.scrollWidth - tile.clientWidth }));
+  });
+  assert.equal(widths.length, 2);
+  assert.ok(Math.abs(widths[0].box - widths[1].box) < 1 && widths.every((w) => w.spill <= 0), `a long host name keeps the tiles even: ${JSON.stringify(widths)}`);
+  await dialog.locator('.add-where').screenshot({ path: join(output, `own-agent-long-name-${tag}.png`), animations: 'disabled' });
   await page.keyboard.press('Escape');
 
   const row = page.locator('.owner-offer').filter({ hasText: 'builder-sam' });
   await row.waitFor();
-  assert.deepEqual((await page.locator('.owner-offer .name').allInnerTexts()).sort(), ['Atlas', 'builder-sam']);
+  assert.deepEqual((await page.locator('.owner-offer .name').allInnerTexts()).sort(), ['Atlas', ...(tag === 'after' ? ['builder-kai'] : []), 'builder-sam']);
+  // Each shows the kind it runs on.
+  const kind = (name) => page.locator('.owner-offer').filter({ hasText: name }).locator('.kind').getAttribute('aria-label');
+  assert.equal(await kind('builder-sam'), 'Claude Code');
+  if (tag === 'after') assert.equal(await kind('builder-kai'), 'Codex');
   assert.match((await row.innerText()).replace(/\s+/g, ' '), /In this project\./);
   await page.locator('.owner-agents-group').screenshot({ path: join(output, `own-agent-listed-${tag}.png`), animations: 'disabled' });
 
-  // A Mac with no project of its own says so.
+  // It shows with Stop where its person sees the project's agents.
+  if (tag === 'after') {
+    const node = page.locator('.node-agent', { hasText: 'builder-sam' });
+    await node.getByRole('button', { name: 'Stop' }).click();
+    await node.getByText('Stopped').waitFor();
+    assert.equal(await page.locator('.node-agent', { hasText: 'builder-kai' }).count(), 1, 'the one on Codex is there too');
+    assert.equal(await page.locator('.node-agent').count(), 2, "none of their other projects' agents");
+    await page.locator('aside.panel').screenshot({ path: join(output, `own-agent-panel-${tag}.png`), animations: 'disabled' });
+  }
+
+  // A Mac with no project of its own can add one too.
   await open({ mode: 'guest' });
-  await page.getByRole('button', { name: 'Add agents', exact: true }).first().click();
-  await dialog.getByRole('button', { name: 'Add a project on this Mac' }).waitFor();
+  await page.locator('.panel-add-agent').click();
+  if (tag === 'after') assert.equal(await place.locator('option').count(), 1);
   await dialog.screenshot({ path: join(output, `own-agent-no-project-${tag}.png`), animations: 'disabled' });
   assert.deepEqual(errors, []);
   console.log('ok');

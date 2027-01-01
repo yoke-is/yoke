@@ -62,7 +62,7 @@ try {
   await sent.screenshot({ path: `${out}/4-sent-thumbnails.png` });
   await names.first().click();
   await page.waitForFunction(() => (window.__revealed ?? []).length === 1);
-  assert.match(await page.evaluate(() => window.__revealed[0]), /^\//, 'the host reveals the file by its path');
+  assert.match(await page.evaluate(() => window.__revealed[0]), /^\//, 'the owner reveals the file by its path');
   // A redraw builds the file names anew; the one with keyboard focus keeps it.
   await names.first().focus();
   await names.first().evaluate((el) => { el.dataset.old = '1'; });

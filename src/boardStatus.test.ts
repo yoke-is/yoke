@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openBead, stopBoard } from "./board";
+import type { Bead } from "./boardLogic";
 import { hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer } from "./boardTestFixtures";
 
 afterEach(() => stopBoard());
@@ -23,8 +25,11 @@ describe("the host's card panel and moves", () => {
   ])("a card dragged from %s to %s sets the status, comments and tells the Concierge", async (from, to, status, ticket) => {
     const { el, writes, tell } = setup(from === "backlog" ? "open" : from, { assignee: "eng1" });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     drag(el, to);
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    expect(counted).toEqual(["task_moved"]);
     expect(writes).toEqual([{ kind: "status", status }, { kind: "comment", text: `Moved to ${{ backlog: "Backlog", in_progress: "In progress", done: "Done" }[to]} by DROdio` }]);
     expect(tell.mock.calls[0][0]).toMatch(ticket);
     await vi.waitFor(() => expect(el.querySelector(`[data-column="${to}"] [data-bead="yoke-5si.6"]`)).not.toBeNull());
@@ -68,6 +73,102 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] [data-bead="yoke-5si.6"]')).not.toBeNull());
   });
 
+  const undo = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".board-toast button")].find((b) => b.textContent === "Undo");
+  const said = (el: HTMLElement) => el.querySelector(".board-toast")?.textContent;
+
+  it.each([
+    ["Backlog", "in_progress", "open", {}, [{ kind: "status", status: "open" }]],
+    ["In progress", "backlog", "in_progress", {}, [{ kind: "status", status: "in_progress" }]],
+    ["Done", "backlog", "closed", {}, [{ kind: "status", status: "closed" }]],
+    // It asked something of its person, and does again.
+    ["Blocked", "done", "in_progress", { labels: ["needs-you"] }, [{ kind: "status", status: "in_progress" }, { kind: "label", label: "needs-you" }]],
+    // The web app's move leaves that mark on.
+    ["Blocked", "in_progress", "open", { labels: ["needs-you"] }, [{ kind: "status", status: "open" }, { kind: "label", label: "needs-you" }], ["needs-you"]],
+    // Nobody is Responsible, so In progress would be refused.
+    ["Backlog", "done", "in_progress", { assignee: null }, [{ kind: "status", status: "open" }]],
+    ["Blocked", "done", "in_progress", { assignee: null, labels: ["needs-you"] }, [{ kind: "status", status: "open" }, { kind: "label", label: "needs-you" }]],
+  ])("Undo of a move out of %s to %s puts the task back as it was, and tells the Concierge", async (from, to, status, over, back, left: string[] = []) => {
+    const { el, writes, tell, bead } = setup(status, { assignee: "eng1", ...over });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, to);
+    await vi.waitFor(() => expect(undo(el)).toBeDefined());
+    bead.labels = left;
+    writes.length = 0;
+    undo(el)!.click();
+    await vi.waitFor(() => expect(said(el)).toBe(`Moved task-5si.6 back to ${from}.`));
+    expect(writes).toEqual([...back, { kind: "comment", text: `Moved to ${from} by DROdio: undone` }]);
+    expect(tell).toHaveBeenCalledTimes(2);
+    expect(tell.mock.calls[1][0]).toContain(`to ${from} on the board.`);
+  });
+
+  it.each([
+    ["someone moved it since", (b: Bead) => { b.status = "closed"; }],
+    ["someone else has it since", (b: Bead) => { b.assignee = "eng2"; }],
+    ["it needs its person since", (b: Bead) => { b.labels = ["needs-you"]; }],
+    // Its column doesn't change.
+    ["it needs its person since, in Done", (b: Bead) => { b.labels = ["needs-you"]; }, "done"],
+  ])("Undo leaves the task alone when %s", async (_when, change, to = "in_progress") => {
+    const { el, writes, bead } = setup("open", { assignee: "eng1" });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, to);
+    await vi.waitFor(() => expect(undo(el)).toBeDefined());
+    change(bead);
+    writes.length = 0;
+    undo(el)!.click();
+    await vi.waitFor(() => expect(said(el)).toBe("task-5si.6 was left as it is: it changed since you moved it."));
+    expect(writes).toEqual([]);
+  });
+
+  it("says so when Undo can't put back that the task needs its person", async () => {
+    const { el, call, bead } = setup("in_progress", { assignee: "eng1", labels: ["needs-you"] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(undo(el)).toBeDefined());
+    bead.labels = [];
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, args) => {
+      if ((args?.write as { kind?: string })?.kind === "label") throw { kind: "failed", message: "no" };
+      return answer(cmd, args);
+    });
+    undo(el)!.click();
+    await vi.waitFor(() => expect(said(el)).toBe("Moved task-5si.6 back, but couldn't mark that it needs you again."));
+  });
+
+  it("puts the card back and says why when the move fails", async () => {
+    const { el, call, tell } = setup("open", { assignee: "eng1" });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, args) => { if (cmd === "bead_write") throw { kind: "refused", message: "This task is closed to changes." }; return answer(cmd, args); });
+    drag(el, "done");
+    await vi.waitFor(() => expect(said(el)).toBe("Couldn't change task-5si.6: This task is closed to changes."));
+    expect(undo(el)).toBeUndefined();
+    expect(el.querySelector('[data-column="backlog"] [data-bead="yoke-5si.6"]:not(.lifted)')).not.toBeNull();
+    expect(tell).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when a card is dropped in its own column", async () => {
+    const { el, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, "backlog");
+    await new Promise((r) => setTimeout(r, 0));
+    expect([writes, said(el)]).toEqual([[], undefined]);
+  });
+
+  it("moves a task from the open card's Status, without a mouse, with the same Undo", async () => {
+    const { el, writes } = setup("open", { assignee: "eng1" });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const status = drawer(el)!.querySelector<HTMLSelectElement>(".task-status select")!;
+    expect(status.value).toBe("backlog");
+    status.focus();
+    status.value = "done";
+    status.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(undo(el)).toBeDefined());
+    expect(writes[0]).toEqual({ kind: "status", status: "closed" });
+    const now = drawer(el)!.querySelector<HTMLSelectElement>(".task-status select")!;
+    expect([now.value, document.activeElement === now]).toEqual(["done", true]);
+  });
+
   it("opens the card on a click, not after a drag, and leaves a press with ⌥ to drag-to-ask", async () => {
     const { el, writes } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
@@ -83,16 +184,5 @@ describe("the host's card panel and moves", () => {
     card(el).click();
     expect(drawer(el)).not.toBeNull();
     expect(writes.length).toBe(2);
-  });
-
-
-  it("names the status by its column alone, bd's word for it only in the tooltip", async () => {
-    const { el } = setup("open");
-    await vi.waitFor(() => expect(card(el)).not.toBeNull());
-    await openBead("yoke-5si.6");
-    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
-    const status = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Status")!.nextElementSibling as HTMLElement;
-    expect(status.textContent).toBe("Backlog");
-    expect(status.title).toBe("bd status: open");
   });
 });

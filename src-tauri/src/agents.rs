@@ -7,7 +7,7 @@
 use crate::account_launch;
 use crate::accounts;
 use crate::asks::{self, Ask};
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, IfIdle, KitchenBridge, Result};
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,6 @@ const FILE: &str = "agents.json";
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
-/// Longest `--expect` text taken from a prompt's screen.
-const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 pub(crate) const MAX_LINE: usize = 500;
 
@@ -47,6 +45,9 @@ pub fn set_alias(store: &Store, project: &str, cook: &str, alias: &str) -> Resul
     let _g = store.lock();
     let mut a = load_aliases(store)?;
     let names = a.projects.entry(project.to_string()).or_default();
+    if alias != cook && names.get(cook).is_none_or(|had| had != alias) {
+        crate::preamble::refuse_help(alias)?;
+    }
     if alias.is_empty() || alias == cook {
         names.remove(cook);
     } else {
@@ -226,7 +227,9 @@ pub fn type_line(
     }
     let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        return Err(BridgeError::NotDelivered(format!(
+            "{cook}'s screen is empty."
+        )));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(
@@ -262,27 +265,67 @@ pub fn type_line(
 /// window's status may be old) is refused, so it can ask again. The sous (the
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
-    check_cook(cook)?;
-    match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
-        Some(a) if a.role == "sous" => {
-            return Err(BridgeError::Invalid(
-                "The Concierge can't be retired.".into(),
-            ))
+    let idle = check_retire(b, project, cook, warned)?;
+    // Kitchen's own check takes only an idle cook, so a paused or exited one goes without it.
+    if idle && !warned {
+        if clock_out_idle(b, project, cook, &|| false)? {
+            return Ok(());
         }
-        Some(a)
-            if !warned
-                && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) =>
-        {
-            return Err(BridgeError::Invalid(format!(
-                "{cook} has work now: look again before retiring it."
-            )))
-        }
-        Some(_) => {}
+        return Err(BridgeError::Invalid(format!(
+            "{cook} just got work, or a turn it was released from still runs. Try again once that ends."
+        )));
     }
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
+}
+
+/// Clocks out `cook`, which the caller has just checked with `check_idle` or `check_retire`.
+/// False when Kitchen says it isn't idle after all. A Kitchen too old to say is asked for its
+/// status once more, and `held` (a Stop or Keep) read again after it: false when that kept the cook.
+pub(crate) fn clock_out_idle(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    held: &dyn Fn() -> bool,
+) -> Result<bool> {
+    let k = b.kitchen_of(project)?;
+    match b.clock_out_if_idle(&k.host, &k.name, cook)? {
+        IfIdle::Retired => return Ok(true),
+        IfIdle::NotIdle => return Ok(false),
+        IfIdle::TooOld => {}
+    }
+    check_idle(b, project, cook)?;
+    if held() {
+        return Ok(false);
+    }
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(true)
+}
+
+/// Refuses unless `cook` is an agent of this swarm, other than the Concierge, with no work now.
+pub(crate) fn check_idle(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_retire(b, project, cook, false).map(drop)
+}
+
+/// Whether `cook`, which may be retired, reads as idle.
+fn check_retire(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<bool> {
+    check_cook(cook)?;
+    match b.status(project)?.agents.iter().find(|a| a.name == cook) {
+        None => Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
+        Some(a) if a.role == "sous" => Err(BridgeError::Invalid(
+            "The Concierge can't be retired.".into(),
+        )),
+        Some(a)
+            if !warned
+                && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) =>
+        {
+            Err(BridgeError::Invalid(format!(
+                "{cook} has work now: look again before retiring it."
+            )))
+        }
+        Some(a) => Ok(a.state == "idle"),
+    }
 }
 
 /// What hiring a cook from Add agent came to: hired (it starts in the
@@ -341,6 +384,27 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
+    let to = (name, folder, backend, account);
+    hire_if(b, project, to, profile, &|| Ok(()))
+}
+
+/// [`hire`], unless `may_start`, asked once every check has passed and just before kitchen starts
+/// the cook, says why not.
+pub(crate) fn hire_if(
+    b: &KitchenBridge,
+    project: &Project,
+    (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    profile: &Profile,
+    may_start: &dyn Fn() -> Result<()>,
+) -> Result<Hire> {
+    // Not for `hire_as`: a replacement is the same agent, and may take its old name back.
+    if let Err(e) = crate::preamble::refuse_help(name) {
+        return Ok(Hire::Problem {
+            message: e.to_string(),
+            commands: vec![],
+            setup: None,
+        });
+    }
     let hire = hire_in(
         b,
         project,
@@ -348,6 +412,7 @@ pub fn hire(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        may_start,
     )?;
     // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
@@ -388,6 +453,7 @@ pub fn hire_as(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        &|| Ok(()),
     )
 }
 
@@ -512,6 +578,46 @@ pub(crate) fn name_taken_text(name: &str) -> String {
     format!("{name} is already used or reserved here: choose another name.")
 }
 
+/// Which saved Codex accounts an agent of a project can be hired on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CodexAccounts {
+    /// The project's swarm runs Codex agents on saved accounts.
+    pub supported: bool,
+    /// Accounts whose login folder agents can't run on
+    /// ([`account_launch::codex_login_usable`]): they need a fresh sign-in.
+    pub sign_in_again: Vec<String>,
+}
+
+pub fn codex_accounts(b: &KitchenBridge, project: &Project) -> Result<CodexAccounts> {
+    codex_accounts_in(b, project, &account_launch::kitchen_root())
+}
+
+fn codex_accounts_in(b: &KitchenBridge, project: &Project, root: &Path) -> Result<CodexAccounts> {
+    if !project.is_local() {
+        return Ok(CodexAccounts::default());
+    }
+    let k = b.kitchen_of(project)?;
+    let supported = (b.list_kitchens(LOCAL)?.iter())
+        .find(|x| x.name == k.name || x.id == k.name)
+        .is_some_and(|x| account_launch::supervisor_runs_codex_accounts(root, &x.id))
+        && account_launch::hire_help_has_account(&b.kitchen_call(
+            &k.host,
+            &k.name,
+            &["hire", "--help"],
+        )?);
+    let logins = accounts::codex_root(b.store());
+    let unusable = |a: &accounts::Account| {
+        a.provider == "codex"
+            && !a.dir.is_empty()
+            && !account_launch::codex_login_usable(&logins, Path::new(&a.dir))
+    };
+    let saved = accounts::saved(b.store())?;
+    Ok(CodexAccounts {
+        supported,
+        sign_in_again: saved.into_iter().filter(unusable).map(|a| a.id).collect(),
+    })
+}
+
 /// [`hire`] with kitchen's root folder and the Keychain check passed in.
 fn hire_in(
     b: &KitchenBridge,
@@ -520,6 +626,7 @@ fn hire_in(
     profile: &Profile,
     root: &Path,
     has_token: fn(&str) -> bool,
+    may_start: &dyn Fn() -> Result<()>,
 ) -> Result<Hire> {
     check_cook(name)?;
     if !HIRE_BACKENDS.contains(&backend) {
@@ -554,15 +661,23 @@ fn hire_in(
                     acc.label
                 )));
             }
-            if backend != "claude" {
-                return problem(
-                    format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
-                );
-            }
             if !project.is_local() {
                 return problem(
                     format!("Saved accounts are for agents on this Mac; {} runs agents on its own login. Choose its login instead.", project.kitchen.host),
                 );
+            }
+            if backend == "codex" {
+                let codex = codex_accounts_in(b, project, root)?;
+                if !codex.supported {
+                    return problem(
+                        format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
+                    );
+                }
+                if codex.sign_in_again.contains(&acc.id) {
+                    return problem(
+                        format!("Agents can't use {} from the folder it was saved in. Sign in to it again from Add agents, then choose the new one.", acc.label),
+                    );
+                }
             }
             let signed_in = if acc.keychain {
                 has_token(&acc.id)
@@ -589,13 +704,7 @@ fn hire_in(
         k.host.clone()
     };
     // On a saved account the runtime's own login doesn't matter: only that it is installed.
-    let script = format!(
-        "set -- {} {} {}\n{HIRE_CHECK}",
-        sh_quote(backend),
-        sh_quote(folder),
-        if account.is_some() { "account" } else { "''" }
-    );
-    let out = b.run_script(&k.host, &script)?;
+    let out = hire_check(b, &k.host, backend, folder, account.is_some())?;
     if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
         // Host setup's sign-in runs the same claude the check found, wherever it is installed.
         if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
@@ -619,6 +728,13 @@ fn hire_in(
     if let Some(effort) = &profile.effort {
         args.extend(["--effort", effort]);
     }
+    let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
+    // A Codex cook's account is its login folder, which kitchen starts that login's daemon in.
+    if let Some(acc) = account.as_ref().filter(|a| a.provider == "codex") {
+        account_launch::set_kitchen_codex(root, &accounts::codex_root(b.store()), acc)
+            .map_err(fail)?;
+        args.extend(["--account", &acc.id]);
+    }
     // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
     // `--account` where kitchen has it, else through the `claude` shim in the kitchen's bin.
     // Cleanup for a cook hired on its usual login only matters once some cook was hired on an
@@ -641,16 +757,15 @@ fn hire_in(
     } else {
         None
     };
-    let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
     // The cook's route before this hire, put back if kitchen refuses the hire.
     let mut before = None;
-    if let Some(acc) = &account {
+    if let Some(acc) = account.as_ref().filter(|a| a.provider == "claude") {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
         // A project added since the accounts were last read is trusted before its first agent.
         accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(b.store(), root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -670,7 +785,7 @@ fn hire_in(
             None
         });
     }
-    let started = match &profile.role {
+    let started = may_start().and_then(|()| match &profile.role {
         // A kitchen role brings its own instructions.
         Some(role) => {
             args.extend(["--role", role, "--", name]);
@@ -680,7 +795,7 @@ fn hire_in(
             args.extend(["--", name]);
             crate::instructions::hire(b, &k, name, &args, &text)
         }
-    };
+    });
     if let Err(e) = started {
         // No cook started: its route goes back to what it was.
         if let Some(i) = &instance {
@@ -692,6 +807,39 @@ fn hire_in(
         return Err(e);
     }
     Ok(Hire::Hired)
+}
+
+/// Runs [`HIRE_CHECK`] on `host`.
+fn hire_check(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    folder: &str,
+    account: bool,
+) -> Result<crate::exec::Output> {
+    let script = format!(
+        "set -- {} {} {}\n{HIRE_CHECK}",
+        sh_quote(backend),
+        sh_quote(folder),
+        if account { "account" } else { "''" }
+    );
+    b.run_script(host, &script)
+}
+
+/// Why `backend` can't run on `host`'s own login, in a few words to put after its name; `None`
+/// when it can, or when it doesn't say.
+pub(crate) fn cant_run(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    place: &str,
+) -> Result<Option<String>> {
+    // "/" is always there, so only the runtime is asked about.
+    Ok(match hire_check(b, host, backend, "/", false)?.code {
+        Some(NO_RUNTIME) => Some(format!("not installed on {place}")),
+        Some(SIGNED_OUT) => Some(format!("not signed in on {place}")),
+        _ => None,
+    })
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
@@ -797,12 +945,13 @@ pub fn save_image(
 pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
     check_cook(cook)?;
     let k = b.kitchen_of(project)?;
-    let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
-        BridgeError::Failed(format!(
+    if b.tools(&k.host)?.kitchen.is_none() {
+        return Err(BridgeError::Failed(format!(
             "Yoke can't find the swarm runtime on {}.",
             where_(&k.host)
-        ))
-    })?;
+        )));
+    }
+    let kitchen = b.kitchen_program(&k)?;
     if k.host == LOCAL {
         return attach_line(LOCAL, None, &kitchen, &k.name, cook);
     }
@@ -1036,17 +1185,20 @@ fn redact_screen(lines: &[String]) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answered {
-    /// The option's number was pressed.
+    /// The option was picked. Where the menu asks for Return, the prompt has left the screen.
     Pressed,
     /// The prompt was no longer on screen (answered elsewhere, or a new one
     /// came up): nothing was pressed.
     Gone,
+    /// Everything was stopped before the option was picked: at most its row was highlighted.
+    Stopped,
 }
 
 /// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
 /// `option` (1-based). The screen is read again first and must still show that
 /// same prompt; kitchen then presses only while its most specific line (the
-/// command or file it asks about) is on screen. A pressed key can't be taken
+/// command or file it asks about) is on screen, and only while `running`, asked
+/// last, since the reads before it can be slow. A pressed key can't be taken
 /// back: the person's click on that option is the confirmation.
 pub fn answer_prompt(
     b: &KitchenBridge,
@@ -1054,13 +1206,37 @@ pub fn answer_prompt(
     cook: &str,
     ask: &str,
     option: usize,
+    running: &dyn Fn() -> bool,
 ) -> Result<Answered> {
     check_cook(cook)?;
-    let screen = peek(b, project, cook, false)?;
-    let Some(p) = asks::prompt(&screen.lines)
-        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
-        .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
-    else {
+    // No key has gone yet, so no failure here may read as one that might have, as a timeout does.
+    let unread = |e| match e {
+        BridgeError::Unreachable(_) | BridgeError::Invalid(_) => e,
+        _ => {
+            let why = crate::secrets::redact(&e.to_string());
+            crate::report::record(&format!("yoke: couldn't read {cook}'s prompt: {why}"));
+            BridgeError::Invalid(format!(
+                "Couldn't read {cook}'s screen, so nothing was pressed. Try again."
+            ))
+        }
+    };
+    let screen = peek(b, project, cook, false).map_err(unread)?;
+    let is_it = |p: &asks::Prompt| asks::prompt_ask(&project.id, cook, p).id == ask;
+    let mut missed = None;
+    let shown = asks::prompt(&screen.lines).map(|p| {
+        p.answerable(|| match b.status(project) {
+            Ok(s) => backend(&s.agents, cook),
+            Err(e) => {
+                missed = Some(e);
+                None
+            }
+        })
+    });
+    // Not knowing whose prompt it is isn't its having gone.
+    if let Some(e) = missed {
+        return Err(unread(e));
+    }
+    let Some(p) = shown.filter(is_it) else {
         return Ok(Answered::Gone);
     };
     if p.multi_select {
@@ -1071,24 +1247,48 @@ pub fn answer_prompt(
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
-    let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
-    let k = b.kitchen_of(project)?;
-    b.kitchen_call(
-        &k.host,
-        &k.name,
-        &[
-            "press",
-            &format!("--expect={expect}"),
-            "--",
-            cook,
-            &option.to_string(),
-        ],
-    )?;
-    crate::report::record(&format!(
-        "yoke: answered {cook}'s prompt in {}: {option}. {label}",
-        project.name
-    ));
-    Ok(Answered::Pressed)
+    let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
+    let k = b.kitchen_of(project).map_err(unread)?;
+    let press = |expect: &str, key: &str| {
+        let expect = format!("--expect={expect}");
+        b.kitchen_call(&k.host, &k.name, &["press", &expect, "--", cook, key])
+            .map(drop)
+    };
+    let read = || peek(b, project, cook, false).map(|s| s.lines);
+    let whose = format!("{cook}'s prompt in {}: {option}. {label}", project.name);
+    match asks::pick(
+        &whose,
+        &screen.lines,
+        option,
+        &expect,
+        &is_it,
+        &read,
+        &press,
+        running,
+    )? {
+        asks::Picked::Done => Ok(Answered::Pressed),
+        asks::Picked::Stopped => Ok(Answered::Stopped),
+        asks::Picked::Still => Err(BridgeError::Invalid(asks::STILL_UP.into())),
+        asks::Picked::Unseen => Err(BridgeError::Timeout(asks::UNSEEN.into())),
+    }
+}
+
+/// [`answer_prompt`] for the person's own click: its card stays, with these words, when everything
+/// was stopped first.
+pub fn answer_click(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+    running: &dyn Fn() -> bool,
+) -> Result<Answered> {
+    match answer_prompt(b, project, cook, ask, option, running)? {
+        Answered::Stopped => Err(BridgeError::Invalid(
+            "Everything was stopped before that answer went.".into(),
+        )),
+        done => Ok(done),
+    }
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
@@ -1123,7 +1323,7 @@ fn tail(s: &str, n: usize) -> String {
         .to_string()
 }
 
-fn parse_screen(stdout: &str) -> Result<Screen> {
+pub(crate) fn parse_screen(stdout: &str) -> Result<Screen> {
     serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen peek: {e}")))
 }
 
@@ -1587,6 +1787,24 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_on_an_agents_screen_is_hidden() {
+        let screen = lines(&[
+            "$ git grep --color=always AKIA",
+            "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31mAKIA\u{1b}[mABCDEFGHIJKLMNOP",
+        ]);
+        assert_eq!(
+            redact_screen(&screen),
+            [
+                screen[0].clone(),
+                format!(
+                    "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31m{}",
+                    crate::secrets::MARKER
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
         let screen = lines(&[
             "$ export TOKEN=sk-ant-api03-abcdefghijklmn",
@@ -1656,12 +1874,12 @@ mod tests {
             let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
             assert_eq!(found[0].question, "Do you want to proceed?");
             assert_eq!(!found[0].options.is_empty(), offered, "{backend}");
-            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1);
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1, &|| true);
             assert_eq!(answer.is_ok(), offered, "{backend}");
             // An id from before the prompt was cut off doesn't get through either.
             let whole = asks::prompt(&cut.map(String::from)).unwrap();
             let id = asks::prompt_ask(&p.id, "eng1", &whole).id;
-            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1).unwrap();
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1, &|| true).unwrap();
             assert_eq!(answer == Answered::Pressed, offered, "{backend}");
             let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
             assert_eq!(presses > 0, offered, "{backend}");
@@ -1685,7 +1903,7 @@ mod tests {
         let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
             .id
             .clone();
-        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap_err();
         assert!(
             matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
             "{err:?}"
@@ -1702,7 +1920,7 @@ mod tests {
             .id
             .clone();
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 2).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 2, &|| true).unwrap(),
             Answered::Pressed
         );
         let calls = rig.calls();
@@ -1726,22 +1944,176 @@ mod tests {
         show(&rig, &other.iter().map(String::as_str).collect::<Vec<_>>());
         let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap(),
             Answered::Gone
         );
         show(&rig, &["done"]);
         assert_eq!(
-            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1, &|| true).unwrap(),
             Answered::Gone
         );
         show(&rig, PROMPT);
         for bad in [0, 4] {
             assert!(matches!(
-                answer_prompt(&rig.bridge, &p, "sous", &ask, bad),
+                answer_prompt(&rig.bridge, &p, "sous", &ask, bad, &|| true),
                 Err(BridgeError::Invalid(_))
             ));
         }
         assert_eq!(presses(&rig), 1);
+    }
+
+    /// Codex 0.180.0's menu for a project whose hooks are new, with the highlight on row `at`.
+    fn hooks_menu(at: usize) -> Vec<String> {
+        let mut lines = lines(&[
+            "  Hooks need review",
+            "  4 hooks are new or changed.",
+            "  Hooks can run outside the sandbox after you trust them.",
+            "",
+            "",
+            "  1. Review hooks",
+            "  2. Trust all and continue",
+            "  3. Continue without trusting (hooks won't run)",
+            "",
+            "  enter confirm · esc skip",
+        ]);
+        lines[4 + at].replace_range(..2, "› ");
+        lines
+    }
+
+    /// A rig at that menu, which does what `press` says on each key: Codex acts on 1 and 3 at once,
+    /// and only moves the highlight to 2.
+    fn at_hooks_menu(press: &str) -> (Rig, Project, String) {
+        let rig = Rig::with_status(
+            &serde_json::json!({"kitchen_id": "k", "agents": [
+                {"name": "eng1", "role": "eng", "state": "busy", "backend": "codex"}]})
+            .to_string(),
+        );
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        for (name, lines) in [
+            ("peek.json", hooks_menu(1)),
+            ("two.json", hooks_menu(2)),
+            ("gone.json", lines(&["› Ask Codex to do anything"])),
+        ] {
+            let screen = serde_json::json!({"agent": "eng1", "state": "busy", "lines": lines});
+            std::fs::write(rig.dir.path().join(name), screen.to_string()).unwrap();
+        }
+        rig.kitchen_cases(&format!(
+            "  press) cd \"$(dirname \"$0\")\"; for key; do :; done; case $key in {press} esac; echo '{{\"ok\":true}}' ;;"
+        ));
+        let ask = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap()[0]
+            .id
+            .clone();
+        (rig, p, ask)
+    }
+
+    /// The keys pressed so far, each with what had to be on screen.
+    fn pressed(rig: &Rig) -> Vec<(String, String)> {
+        let calls = rig.calls().into_iter().filter(|c| c[0] == "press");
+        calls
+            .map(|c| (c[3].replace("--expect=", ""), c.last().unwrap().clone()))
+            .collect()
+    }
+
+    const CODEX: &str = "[13]|Enter) cp gone.json peek.json ;; 2) cp two.json peek.json ;;";
+
+    #[test]
+    fn a_menu_that_says_enter_confirm_gets_return_only_on_the_highlighted_option() {
+        let about = "Hooks can run outside the sandbox after you trust them.";
+        let of = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        for (option, keys) in [
+            (1, of(&[("› 1. Review hooks", "Enter")])),
+            (
+                2,
+                of(&[(about, "2"), ("› 2. Trust all and continue", "Enter")]),
+            ),
+            // It acted on its number, so Return would have gone to what came next.
+            (3, of(&[(about, "3")])),
+        ] {
+            let (rig, p, ask) = at_hooks_menu(CODEX);
+            assert_eq!(
+                answer_prompt(&rig.bridge, &p, "eng1", &ask, option, &|| true).unwrap(),
+                Answered::Pressed
+            );
+            assert_eq!(pressed(&rig), keys, "option {option}");
+            // A status that can't be read mustn't make the menu look gone, so none is.
+            let calls = rig.calls();
+            let first = calls.iter().position(|c| c[0] == "press").unwrap();
+            assert!(!calls[first..].iter().any(|c| c[0] == "status"));
+        }
+    }
+
+    #[test]
+    fn an_option_that_leaves_as_return_is_refused_was_answered() {
+        let (rig, p, ask) =
+            at_hooks_menu("2) cp two.json peek.json ;; Enter) cp gone.json peek.json; exit 1 ;;");
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap(),
+            Answered::Pressed
+        );
+        let (rig, p, ask) = at_hooks_menu("2) cp two.json peek.json ;; Enter) exit 1 ;;");
+        assert!(answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).is_err());
+    }
+
+    #[test]
+    fn a_prompt_still_on_screen_is_not_answered() {
+        // The highlight never moves; or it does, and Return changes nothing.
+        for (codex, keys) in [("*) ;;", 1), ("2) cp two.json peek.json ;;", 2)] {
+            let (rig, p, ask) = at_hooks_menu(codex);
+            let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+            assert!(
+                matches!(&err, BridgeError::Invalid(m) if m == asks::STILL_UP),
+                "{err:?}"
+            );
+            assert_eq!(pressed(&rig).len(), keys, "{codex}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_is_never_an_answer() {
+        // Its number went, and then nothing could be read: it may have acted on it.
+        let (rig, p, ask) = at_hooks_menu("2) echo cut > peek.json ;;");
+        let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+        assert!(matches!(err, BridgeError::Timeout(_)), "{err:?}");
+        assert_eq!(pressed(&rig).len(), 1);
+        // Whose prompt it is couldn't be read: nothing is pressed, and it hasn't gone.
+        for broken in ["status", "peek"] {
+            let (rig, p, ask) = at_hooks_menu(CODEX);
+            rig.kitchen_cases(&format!("  {broken}) echo 'no answer' >&2; exit 1 ;;"));
+            let err = answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap_err();
+            assert!(
+                matches!(&err, BridgeError::Invalid(m)
+                    if m == "Couldn't read eng1's screen, so nothing was pressed. Try again."),
+                "{broken}: {err:?}"
+            );
+            assert_eq!(pressed(&rig), []);
+        }
+    }
+
+    #[test]
+    fn stopped_while_the_option_is_only_highlighted_presses_no_return() {
+        let (rig, p, ask) = at_hooks_menu(
+            "2) cp two.json peek.json; touch stopped ;; Enter) cp gone.json peek.json ;;",
+        );
+        let running = || !rig.dir.path().join("stopped").exists();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "eng1", &ask, 2, &running).unwrap(),
+            Answered::Stopped
+        );
+        assert_eq!(pressed(&rig).len(), 1);
+        // The person's card says so, and stays.
+        let (rig, p, ask) = at_hooks_menu(CODEX);
+        let err = answer_click(&rig.bridge, &p, "eng1", &ask, 2, &|| false).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m == "Everything was stopped before that answer went."),
+            "{err:?}"
+        );
+        assert_eq!(pressed(&rig), []);
+        let done = answer_click(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap();
+        assert_eq!(done, Answered::Pressed);
     }
 
     #[test]
@@ -1904,7 +2276,7 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
             type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
-            Err(BridgeError::Failed(_))
+            Err(BridgeError::NotDelivered(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
@@ -1932,7 +2304,14 @@ mod tests {
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(
             rig.calls().last().unwrap(),
-            &["clock-out", "--kitchen", "chef", "--", "eng1"]
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "eng1"
+            ]
         );
         // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
         assert!(matches!(
@@ -1954,6 +2333,105 @@ mod tests {
                 rig.calls().last().unwrap(),
                 &["clock-out", "--kitchen", "chef", "--", cook]
             );
+        }
+    }
+
+    #[test]
+    fn an_older_kitchen_still_retires_an_idle_agent_after_one_more_look() {
+        let idle = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#;
+        let busy = r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy","active":"t9"}]}"#;
+        for refusal in [
+            "ERR_USAGE error: unexpected argument '--idle-only' found",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"clock-out-idle\".",
+        ] {
+            for (then, held, retired) in [
+                (idle, false, Ok(true)),
+                (idle, true, Ok(false)),
+                (
+                    busy,
+                    false,
+                    Err(BridgeError::Invalid(
+                        "eng1 has work now: look again before retiring it.".into(),
+                    )),
+                ),
+            ] {
+                let rig = Rig::with_status(idle);
+                let p = rig.project("box", "chef", "/work/chef");
+                let dir = rig.dir.path();
+                std::fs::write(dir.join("said"), format!("A shell warning\n{refusal}\n")).unwrap();
+                std::fs::write(dir.join("then"), then).unwrap();
+                rig.kitchen_cases(&format!(
+                    r#"  status) cat '{0}/then' ;;
+  clock-out) case "$*" in *--idle-only*) cat '{0}/said' >&2; exit 1 ;; esac ;;"#,
+                    dir.display()
+                ));
+                assert_eq!(
+                    clock_out_idle(&rig.bridge, &p, "eng1", &|| held),
+                    retired,
+                    "{refusal}"
+                );
+                let calls = rig.calls();
+                let plain = ["clock-out", "--kitchen", "chef", "--", "eng1"];
+                assert_eq!(
+                    calls.iter().filter(|c| **c == plain).count(),
+                    usize::from(retired == Ok(true)),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_failure_of_the_idle_check_retires_nothing() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        std::fs::write(rig.dir.path().join("clock-out-refused"), "ERR_KITCHEN disk").unwrap();
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "eng1", false),
+            Err(BridgeError::Failed(_))
+        ));
+        let calls = rig.calls();
+        assert_eq!(calls.iter().filter(|c| c[0] == "clock-out").count(), 1);
+    }
+
+    #[test]
+    fn a_paused_or_exited_agent_with_no_work_retires_without_the_idle_check() {
+        for state in ["paused", "exited", "blocked", "starting"] {
+            let rig = Rig::with_status(&format!(
+                r#"{{"kitchen_id":"i1","agents":[{{"name":"eng1","role":"eng","state":"{state}"}}]}}"#
+            ));
+            let p = rig.project("box", "chef", "/work/chef");
+            clock_out(&rig.bridge, &p, "eng1", false).unwrap();
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &["clock-out", "--kitchen", "chef", "--", "eng1"],
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_never_retired_unwarned() {
+        // Said on either stream, after a warning of the login shell's.
+        for to in ["&2", "&1"] {
+            let rig = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) echo 'A shell warning' >&2; echo 'ERR_KITCHEN not_idle: cook eng1 is not idle or has unfinished work' >{to}; exit 1 ;; esac ;;"#
+            ));
+            assert_eq!(
+                clock_out(&rig.bridge, &p, "eng1", false),
+                Err(BridgeError::Invalid(
+                    "eng1 just got work, or a turn it was released from still runs. Try again once that ends.".into(),
+                ))
+            );
+            let asked = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            assert_eq!(asked, 1, "no retirement without the idle check");
+            clock_out(&rig.bridge, &p, "eng1", true).unwrap();
         }
     }
 
@@ -1979,6 +2457,39 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+
+    #[test]
+    fn the_concierge_picker_greys_out_what_its_mac_cant_run() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let unavailable = || -> Vec<(&str, Option<String>)> {
+            let offer = crate::concierge_model::offer(&rig.bridge, &p).unwrap();
+            let picks = offer.picks.into_iter();
+            picks.map(|x| (x.id, x.unavailable)).collect()
+        };
+        let codex = ("codex", Some("can't run a Concierge yet".to_string()));
+        let claude = |why: Option<&str>| {
+            ["default", "opus", "fable"]
+                .map(|id| (id, why.map(String::from)))
+                .to_vec()
+        };
+        let with_codex = |mut picks: Vec<(&'static str, Option<String>)>| {
+            picks.push(codex.clone());
+            picks
+        };
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        let out = Some("not signed in on this Mac");
+        assert_eq!(unavailable(), with_codex(claude(out)));
+        // A runtime that can't say where it stands isn't greyed out, nor is one on a Mac that
+        // can't be reached: the pick is saved here.
+        std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        let away = rig.project("down", "chef", "/work/chef");
+        let offer = crate::concierge_model::offer(&rig.bridge, &away).unwrap();
+        assert!(offer.picks[..3].iter().all(|x| x.unavailable.is_none()));
     }
 
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.
@@ -2008,6 +2519,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| true,
+            &|| Ok(()),
         )
     }
 
@@ -2025,6 +2537,7 @@ mod tests {
                 profile,
                 &rig.dir.path().join("kroot"),
                 |_| true,
+                &|| Ok(()),
             )
             .unwrap()
         };
@@ -2397,6 +2910,129 @@ mod tests {
         assert!(!rig.dir.path().join("kroot/kitchens/i1/bin/claude").exists());
     }
 
+    /// Two saved Codex logins, each hired on: kitchen gets each one's own folder, and each one's
+    /// agents and usage are read back as its own.
+    #[test]
+    fn a_codex_cook_on_a_saved_account_runs_in_that_accounts_folder_on_a_swarm_that_can() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"cx1","role":"eng","state":"idle","active":null,"backend":"codex","account":"01one"},{"name":"cx2","role":"eng","state":"idle","active":null,"backend":"codex","account":"01two"},{"name":"cx3","role":"eng","state":"idle","active":null,"backend":"codex"}]}"#,
+        );
+        runtimes(&rig);
+        let root = rig.dir.path().join("kroot");
+        std::fs::create_dir_all(root.join("kitchens/i1")).unwrap();
+        std::fs::write(
+            root.join("kitchen.json"),
+            r#"{"accounts":{"mine":{"launcher":["/x"]}}}"#,
+        )
+        .unwrap();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let store = rig.bridge.store();
+        let logins = accounts::short_codex_root(store);
+        for (id, used) in [("01one", 12), ("01two", 88)] {
+            let day = logins.path().join(id).join("sessions/2026/12/23");
+            std::fs::create_dir_all(&day).unwrap();
+            let line = serde_json::json!({"payload": {"rate_limits": {"primary": {
+                "used_percent": used, "window_minutes": 300, "resets_at": 4_000_000_000_i64}}}});
+            std::fs::write(day.join("rollout-1.jsonl"), format!("{line}\n")).unwrap();
+            let dir = logins.path().join(id);
+            std::fs::write(dir.join("auth.json"), "{}").unwrap();
+            accounts::add_signed_in(store, id, "codex", id, dir.to_str().unwrap(), None, false)
+                .unwrap();
+        }
+        saved(&rig, "01deep", "codex", false, false);
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::write(outside.path().join("auth.json"), "{}").unwrap();
+        let dir = outside.path().to_str().unwrap();
+        accounts::add_signed_in(store, "01out", "codex", "01out", dir, None, false).unwrap();
+        let ready = || codex_accounts_in(&rig.bridge, &p, &root).unwrap();
+        let state = |v: u64| {
+            let state = format!(r#"{{"version":{v}}}"#);
+            std::fs::write(root.join("kitchens/i1/state.json"), state).unwrap();
+        };
+        let refused = |id: &str, name: &str| match hire_t(
+            &rig,
+            &p,
+            name,
+            &folder,
+            "codex",
+            Some(id),
+        )
+        .unwrap()
+        {
+            Hire::Problem { message, .. } => message,
+            Hire::Hired => panic!("hired"),
+        };
+        // An older supervisor, or an older kitchen command beside a new one, changes nothing.
+        state(10);
+        std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        assert!(!ready().supported);
+        assert!(refused("01one", "new1").contains("this Mac's Codex login for now"));
+        std::fs::remove_file(rig.dir.path().join("kitchen-accounts")).unwrap();
+        state(11);
+        assert!(!ready().supported);
+        std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        let deep = vec!["01deep".to_string(), "01out".to_string()];
+        assert_eq!(
+            ready(),
+            CodexAccounts {
+                supported: true,
+                sign_in_again: deep
+            }
+        );
+        for id in ["01deep", "01out"] {
+            assert!(refused(id, "new1").contains("Sign in to it again"));
+        }
+        let file = || {
+            let v: serde_json::Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+            v["accounts"].clone()
+        };
+        assert_eq!(file(), serde_json::json!({"mine": {"launcher": ["/x"]}}));
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "hire").count(),
+            4,
+            "--help only"
+        );
+
+        for (id, name) in [("01one", "new1"), ("01two", "new2")] {
+            let hire = hire_t(&rig, &p, name, &folder, "codex", Some(id)).unwrap();
+            assert_eq!(hire, Hire::Hired);
+            let sent = hired(&rig);
+            let at = sent.iter().position(|a| a == "--account").unwrap();
+            assert_eq!(&sent[at + 1..], [id, "--", name]);
+            assert!(sent.windows(2).any(|w| w == ["--backend", "codex"]));
+        }
+        let home = |id: &str| logins.path().join(id).to_str().unwrap().to_string();
+        assert_eq!(
+            file(),
+            serde_json::json!({"mine": {"launcher": ["/x"]},
+                "01one": {"codex_home": home("01one")}, "01two": {"codex_home": home("01two")}})
+        );
+        // This Mac's own login still goes without an account.
+        hire_t(&rig, &p, "new3", &folder, "codex", Some("codex-default")).unwrap();
+        assert!(!hired(&rig).contains(&"--account".to_string()));
+        // After a restart kitchen names each agent's account, and its usage is that folder's.
+        let mut st = rig.bridge.status(&p).unwrap();
+        crate::hired_on::stamp_in(store, &p, &mut st, &root).unwrap();
+        let on: Vec<_> = st.agents.iter().map(|a| a.account.as_deref()).collect();
+        assert_eq!(on, [Some("01one"), Some("01two"), None]);
+        // This Mac's own login is listed too, so its home is a stand-in with a reading of its own.
+        let mac = tempfile::tempdir().unwrap();
+        let day = mac.path().join(".codex/sessions/2026/12/23");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = serde_json::json!({"payload": {"rate_limits": {"primary": {
+            "used_percent": 41, "window_minutes": 300, "resets_at": 4_000_000_000_i64}}}});
+        std::fs::write(day.join("rollout-1.jsonl"), format!("{line}\n")).unwrap();
+        let no_keychain = |_: &str| panic!("a Codex login has no token");
+        let views = accounts::list_with(store, &[], no_keychain, 0, mac.path()).unwrap();
+        let used = |id: &str| {
+            let view = views.iter().find(|v| v.account.id == id).unwrap();
+            view.meter.as_ref().unwrap().windows[0].used_percent
+        };
+        assert_eq!((used("01one"), used("01two")), (12.0, 88.0));
+        assert_eq!(used("codex-default"), 41.0);
+    }
+
     #[test]
     fn a_hire_on_an_account_it_cant_run_on_says_so_and_hires_nothing() {
         let rig = Rig::new();
@@ -2454,6 +3090,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| false,
+            &|| Ok(()),
         ));
         assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
@@ -2638,6 +3275,75 @@ mod tests {
         }
         let names = load_aliases(rig.bridge.store()).unwrap().projects[&p.id].clone();
         assert_eq!(names, BTreeMap::from([("Atlas".into(), "Maple".into())]));
+    }
+
+    #[test]
+    fn no_agent_or_concierge_can_be_named_help() {
+        let (rig, p) = crowded();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let e = rename(&rig.bridge, &p, "eng1", name).unwrap_err();
+            assert_eq!(e, BridgeError::Invalid(why.clone()));
+            let e = rename_concierge(&rig.bridge, &p, name).unwrap_err();
+            assert_eq!(e, BridgeError::Invalid(why.clone()));
+            let hired = hire(
+                &rig.bridge,
+                &p,
+                name,
+                "/",
+                "claude",
+                None,
+                &Profile::default(),
+            );
+            let Ok(Hire::Problem { message, .. }) = hired else {
+                panic!("{name}: {hired:?}");
+            };
+            assert_eq!(message, why);
+        }
+        assert!(!rig.calls().iter().any(|c| c[0] == "hire"));
+        assert_eq!(rig.bridge.store().get_project(&p.id).unwrap().chief, "AD");
+        rename(&rig.bridge, &p, "eng1", "helper").unwrap();
+        let p = rename_concierge(&rig.bridge, &p, "Help desk").unwrap();
+        assert_eq!(p.chief, "Help desk");
+    }
+
+    #[test]
+    fn an_agent_or_concierge_already_named_help_keeps_the_name() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        std::fs::write(
+            store.dir().join(FILE),
+            format!(r#"{{"projects":{{"{}":{{"eng1":"Help"}}}}}}"#, p.id),
+        )
+        .unwrap();
+        let kept = rename(&rig.bridge, &p, "Atlas", "Oakley").unwrap();
+        assert_eq!(kept.projects[&p.id]["eng1"], "Help");
+        // Saving the same name again, or going back to an agent's own, isn't a new name.
+        rename(&rig.bridge, &p, "eng1", "Help").unwrap();
+        set_alias(store, &p.id, "help", "Ada").unwrap();
+        set_alias(store, &p.id, "help", "help").unwrap();
+
+        rename(&rig.bridge, &p, "eng1", "").unwrap();
+        let mut saved = store.load_projects().unwrap().unwrap();
+        saved.iter_mut().find(|x| x.id == p.id).unwrap().chief = "Help".into();
+        store.save_projects(&saved).unwrap();
+        let p = store.get_project(&p.id).unwrap();
+        assert_eq!(
+            rename_concierge(&rig.bridge, &p, "Help").unwrap().chief,
+            "Help"
+        );
+    }
+
+    #[test]
+    fn a_moved_agent_already_named_help_can_take_its_name_back() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        assert_eq!(
+            hire_t(&rig, &p, "help", &folder, "claude", None).unwrap(),
+            Hire::Hired
+        );
     }
 
     #[test]

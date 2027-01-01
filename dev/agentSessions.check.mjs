@@ -46,8 +46,8 @@ try {
   const others = await on.section.locator(`li[data-person]:not([data-person="${on.host}"]) .ship-sessions`).count();
   const tally = await on.mine.locator(".ship-person span").textContent();
   console.log(JSON.stringify({ host: on.host, rings, others, tally }));
-  assert.ok(rings > 20, "the host's row rings the days their sessions started");
-  assert.equal(others, 0, "only the host's row has sessions");
+  assert.ok(rings > 20, "the owner's row rings the days their sessions started");
+  assert.equal(others, 0, "only the owner's row has sessions");
   assert.match(tally, /agent sessions from this Mac$/);
   await on.section.screenshot({ path: join(output, `shipped-sessions-${tag}.png`) });
 
