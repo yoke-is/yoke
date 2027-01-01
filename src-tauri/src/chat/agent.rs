@@ -1191,10 +1191,10 @@ impl Threads {
     }
 
     /// Tickets the agent that asked with `answer` to its request `(id, words)`, and says whether
-    /// the swarm can be given the next one now. After an error or a
-    /// Stop, or when the swarm isn't open or can't be marked, nothing was sent and a later poll tries
-    /// again. One that may have arrived is only recorded: the answer is in the log, and there is
-    /// nothing for the person to do.
+    /// the swarm can be given the next one now. After an error or a Stop, or when the swarm isn't
+    /// open or can't be marked, nothing was sent and a later poll tries again. One that may have
+    /// arrived is only recorded: the answer is in the log, and there is nothing for the person to
+    /// do.
     fn hand_answer(
         &self,
         bridge: &KitchenBridge,
@@ -1204,12 +1204,13 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
     ) -> Result<bool> {
         bridge.kitchen_of(source)?;
-        // The ticket quotes the request. One that repeats what only the host sees goes, as the
-        // host's iMessage does, only to a swarm whose screens Memory never reads: the project may
-        // have changed swarms since it asked. No swarm is marked before the first iMessage.
+        // The ticket quotes the request, which can hold what an iMessage of the host's told the
+        // agent that wrote it, in whatever words. So once the project had one, its answers go as
+        // that did, only to a swarm whose screens Memory never reads: the project may have changed
+        // swarms since. No swarm is marked before the first iMessage.
         let held;
         let source = if !bridge.config().imessage_swarms.is_empty()
-            && repeats_private(&self.load(&source.id)?, request.1)
+            && self.load(&source.id)?.iter().any(private_to_host)
         {
             held = match bridge.hold_imessage_session(source) {
                 Ok(held) => held,
@@ -4427,32 +4428,37 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_whose_request_repeats_an_imessage_goes_only_to_a_swarm_kept_out_of_memory() {
+    fn once_a_project_had_an_imessage_answers_go_only_to_a_swarm_kept_out_of_memory() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
         told_by_imessage(&rig, &source, &t);
-        let held = || rig.bridge.config().imessage_swarms.clone();
-
-        // Any other request is quoted as ever, and marks no swarm.
+        // To the swarm by the id that was marked, never by its name, and quoted as ever.
         asked_and_answered(&rig, &source, &t, ("AD", "@AP is it green?", "Green."));
-        let sent = tickets_to(&rig, "ad");
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.contains("> @AP is it green?"), "{}", sent[0].1);
-        assert_eq!(held(), ["i8"]);
-
-        // To the swarm by the id that was marked, never by its name.
-        let ask = "@AP can you move the ZQXV launch?";
-        asked_and_answered(&rig, &source, &t, ("AD", ask, "Moved."));
-        assert_eq!(held(), ["i8", "i9"]);
-        assert_eq!(tickets_to(&rig, "ad").len(), 1);
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i8", "i9"]);
+        assert_eq!(tickets_to(&rig, "ad").len(), 0);
         let sent = tickets_to(&rig, "i9");
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.contains("> Moved."), "{}", sent[0].1);
+        assert!(sent[0].1.contains("> @AP is it green?"), "{}", sent[0].1);
+        assert!(sent[0].1.contains("> Green."), "{}", sent[0].1);
     }
 
     #[test]
-    fn an_answer_whose_request_repeats_an_imessage_waits_for_a_swarm_that_can_be_marked() {
+    fn an_imessage_in_another_project_marks_no_swarm_for_an_answer() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let other = rig.project("box", "ad", "/other");
+        let t = Threads::new(rig.bridge.store().dir());
+        told_by_imessage(&rig, &other, &t);
+        asked_and_answered(&rig, &source, &t, ("AD", "@AP is it green?", "Green."));
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i8"]);
+        let sent = tickets_to(&rig, "ad");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("> @AP is it green?"), "{}", sent[0].1);
+    }
+
+    #[test]
+    fn once_a_project_had_an_imessage_an_answer_waits_for_a_swarm_that_can_be_marked() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());

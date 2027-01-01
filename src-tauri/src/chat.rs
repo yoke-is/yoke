@@ -196,68 +196,6 @@ fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
         .any(|id| text.contains(id) || context.is_some_and(|c| c.contains(id)))
 }
 
-/// How many words in a row make `text` a repeat of a line in `repeats_private`.
-const REPEATED_WORDS: usize = 3;
-
-/// The words of `text`, however it is cased and punctuated. In a script written without spaces
-/// each character is one, and "can't" is one word.
-fn words_in(text: &str) -> Vec<String> {
-    use unicode_normalization::UnicodeNormalization;
-    static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        let unspaced = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}";
-        regex::Regex::new(&format!(
-            r"[{unspaced}]|[\p{{L}}\p{{M}}\p{{N}}--[{unspaced}]]+"
-        ))
-        .unwrap()
-    });
-    let text: String = text_only(text).nfkc().collect();
-    WORD.find_iter(&text.to_lowercase().replace(['\'', '’'], ""))
-        .map(|word| word.as_str().to_string())
-        .collect()
-}
-
-/// The codes and numbers in `text`, such as a booking code or a phone number: what stands
-/// between spaces without its punctuation, and each word, when it is long and has a digit.
-fn codes_in(text: &str) -> HashSet<String> {
-    use unicode_normalization::UnicodeNormalization;
-    let text: String = text_only(text).nfkc().collect();
-    let text = text.to_lowercase();
-    text.split_whitespace()
-        .map(|token| token.chars().filter(|c| c.is_alphanumeric()).collect())
-        .chain(words_in(&text.replace(['\'', '’'], " ")))
-        .filter(|code: &String| code.chars().count() > 4 && code.chars().any(char::is_numeric))
-        .collect()
-}
-
-/// Whether `text` repeats words of a line in `events` that stays with the host (`host_only`):
-/// `REPEATED_WORDS` of them in a row, all of a line of two, or a code (`codes_in`). The same thing
-/// said in other words isn't found.
-fn repeats_private(events: &[Event], text: &str) -> bool {
-    let said = words_in(text);
-    let codes = codes_in(text);
-    let ids = private_ids(events);
-    events
-        .iter()
-        .filter(|e| host_only(e, &ids))
-        .filter_map(|e| match e {
-            Event::Sent { text, .. } => Some(imessage_words(text)),
-            Event::Reply { text, .. }
-            | Event::AgentChat { text, .. }
-            | Event::Posted { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .any(|line| {
-            let repeats_code = !codes.is_disjoint(&codes_in(line));
-            let line = words_in(line);
-            let run = line.len().min(REPEATED_WORDS);
-            repeats_code
-                || (run > 1
-                    && line
-                        .windows(run)
-                        .any(|words| said.windows(run).any(|w| w == words)))
-        })
-}
-
 /// What a cancel notice quotes in place of the words of the host's iMessage.
 const IMESSAGE_CANCELLED: &str = "The owner's iMessage. Its words aren't repeated here.";
 
@@ -7834,68 +7772,6 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
-    }
-
-    #[test]
-    fn words_that_repeat_a_line_only_the_host_sees_are_found() {
-        let from = FromImessage {
-            chat: "c1".into(),
-            message: "i1".into(),
-            sent: None,
-        };
-        let sent = |id: &str, text: String| -> Event {
-            serde_json::from_value(serde_json::json!({
-                "type":"sent", "id":id, "at":1, "text":text, "to":"p", "label":"AP"
-            }))
-            .unwrap()
-        };
-        let reply = |id: &str, text: &str| -> Event {
-            serde_json::from_value(serde_json::json!({
-                "type":"reply", "id":id, "at":2, "text":text, "file":format!("{id}.md"),
-                "is_final":true
-            }))
-            .unwrap()
-        };
-        let events = [
-            sent("a", imessage_text(&from, "Book Dr. Vance, code zq4471")),
-            reply("a", "The clinic is booked for noon."),
-            sent("b", imessage_text(&from, "Yes")),
-            sent("c", imessage_text(&from, "Zorn Blick")),
-            sent("i", imessage_text(&from, "QV2490’s late")),
-            sent("j", imessage_text(&from, "予約番号はkw8812です")),
-            sent("g", imessage_text(&from, "Can't.")),
-            sent("h", imessage_text(&from, "Don't tell Mira")),
-            sent("f", imessage_text(&from, "Call me on 555-0123 by 4")),
-            sent("d", imessage_text(&from, "明日は病院です")),
-            sent("e", "Ship the blue button today".into()),
-            reply("e", "The blue button has shipped."),
-        ];
-        for repeated in [
-            "please book **DR. VANCE**",
-            "the code is ZQ4471.",
-            "noon/zq4471",
-            "chase zq4471's booking",
-            "is qv2490 here?",
-            "chase KW8812",
-            "I hear the clinic is\nbooked",
-            "ring (555-0123), please",
-            "ask zorn blick",
-            "so don’t tell Mira",
-            "彼は病院です",
-        ] {
-            assert!(repeats_private(&events, repeated), "{repeated}");
-        }
-        for other in [
-            "",
-            "Yes",
-            "Is the clinic open?",
-            "Is it 4 yet?",
-            "I can't find it",
-            "Ship the blue button today",
-            "The blue button has shipped.",
-        ] {
-            assert!(!repeats_private(&events, other), "{other}");
-        }
     }
 
     #[test]
