@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod caller;
 mod front;
 mod wake;
 mod work;
@@ -80,6 +82,17 @@ fn node_keyed(
     timing: Timing,
     new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
 ) -> Node {
+    node_checking(yoke, kitchen, timing, new_key, super::caller::allowed)
+}
+
+/// [`node_keyed`], taking an agent's start or message only from a caller `may_start` allows.
+fn node_checking(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -92,6 +105,7 @@ fn node_keyed(
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        may_start,
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
         talks: Mutex::default(),
@@ -162,6 +176,21 @@ impl Client {
         self.next(&move |m| matches!(m, Message::Response { id: i, .. } if *i == id))
     }
 
+    /// [`Client::ask`] about an agent that ended, again while the answer is that it `may_run`. The
+    /// node says so while any process on this Mac can't be read, as one that is exiting can't,
+    /// whoever's it is, and remembers no such answer. Only a few times over: a node that is slow
+    /// to let go of an ended agent gives the same answer, and has to fail the test.
+    fn ask_once_ended(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: &Value,
+        may_run: &dyn Fn(&Value) -> bool,
+    ) -> Message {
+        let ask = |_| self.ask(id, method, params.clone());
+        once_read(ask, |r| may_run(&body(r)))
+    }
+
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
         // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
         // a busy Mac has held those up for over 5 s.
@@ -203,6 +232,20 @@ impl Client {
 
 fn body(m: &Message) -> Value {
     m.to_value()
+}
+
+/// What `answer` gives, asked again, up to 20 times, while it is `unread`: that some process on this
+/// Mac couldn't be read, as one that is exiting can't, whoever's it is. `answer` is told which try
+/// this is, since the node remembers a failed Stop under its request id.
+fn once_read<T>(mut answer: impl FnMut(usize) -> T, unread: impl Fn(&T) -> bool) -> T {
+    for n in 1..20 {
+        let r = answer(n);
+        if !unread(&r) {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    answer(20)
 }
 
 fn event(m: &Message) -> bool {
@@ -892,12 +935,21 @@ fn agent_node(home: &Path) -> Node {
 }
 
 fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
+    agent_node_checking(home, kitchen, super::caller::allowed)
+}
+
+fn agent_node_checking(
+    home: &Path,
+    kitchen: Arc<StandInKitchen>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-    node(home, kitchen, Timing::default())
+    let key = || Ok(super::key::for_test());
+    node_checking(home, kitchen, Timing::default(), key, may_start)
 }
 
 /// `f` once it ends with a newline. A stand-in that writes a file of several lines for this to
@@ -958,6 +1010,9 @@ fn file_written_within(f: &Path, wait: Duration) -> String {
 fn pid_in(f: &Path) -> i32 {
     file_when_written(f).trim().parse().unwrap()
 }
+
+/// The error of a start whose id may be a running agent's.
+const MAY_RUN: &str = "An agent with this id may still be running. Start it under another id.";
 
 fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
@@ -3056,25 +3111,103 @@ fn post(ws: &mut ServerSide, v: Value) {
 
 /// Accept the node's connection within a few seconds.
 fn accept(l: &std::net::TcpListener) -> ServerSide {
-    l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => panic!("the node didn't connect: {e}"),
-        }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(HANG)).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
+    let (path, ws) = accept_ws(l);
     assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    ws.get_ref().set_read_timeout(Some(HANG)).unwrap();
     ws
+}
+
+#[test]
+fn stand_in_accepts_skip_a_connection_dropped_before_the_handshake() {
+    for any_path in [false, true] {
+        let (l, url) = stand_in_server();
+        let stale = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        drop(stale);
+        // one-shot: read the live connection's frame, then end.
+        let client = std::thread::spawn(move || {
+            let url = format!(
+                "{}/api/nodes/connect?user=user_abc",
+                url.replacen("http", "ws", 1)
+            );
+            let (mut ws, _) = tungstenite::connect(url).unwrap();
+            assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+        });
+        let mut ws = if any_path {
+            accept_ws(&l).1
+        } else {
+            accept(&l)
+        };
+        ws.send(tungstenite::Message::text("live")).unwrap();
+        client.join().unwrap();
+    }
+}
+
+#[test]
+fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
+    let (l, url) = stand_in_server();
+    let url = format!(
+        "{}/api/nodes/connect?user=user_abc",
+        url.replacen("http", "ws", 1)
+    );
+    let tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let live_addr = l.local_addr().unwrap();
+    let (dropped, closed) = std::sync::mpsc::channel();
+    // one-shot: time out once, reconnect and read the frame, then end.
+    let client = std::thread::spawn(move || {
+        assert!(tungstenite::client(url.as_str(), tcp).is_err());
+        dropped.send(()).unwrap();
+        let tcp = std::net::TcpStream::connect(live_addr).unwrap();
+        tcp.set_read_timeout(Some(HANG)).unwrap();
+        let (mut ws, _) = tungstenite::client(url.as_str(), tcp).unwrap();
+        assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+    });
+    std::thread::sleep(Duration::from_millis(10_500));
+    closed.recv_timeout(HANG).unwrap();
+    let mut ws = accept(&l);
+    ws.send(tungstenite::Message::text("live")).unwrap();
+    client.join().unwrap();
+}
+
+#[test]
+fn stand_in_accepts_wait_for_a_live_connection_with_a_slow_handshake() {
+    use std::io::{Read, Write};
+    let runs = [false, true].map(|any_path| {
+        // one-shot: one helper takes one slow connection, then ends.
+        std::thread::spawn(move || {
+            let (l, _) = stand_in_server();
+            let mut tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            // one-shot: send the request in two parts, read the frame, then end.
+            let client = std::thread::spawn(move || {
+                tcp.set_read_timeout(Some(HANG)).unwrap();
+                tcp.write_all(b"GET /api/nodes/connect?user=user_abc HTTP/1.1\r\nHost: local\r\n")
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(5_500));
+                tcp.write_all(
+                    b"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                      Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                )
+                .unwrap();
+                let mut got = Vec::new();
+                let mut byte = [0];
+                while !got.ends_with(b"live") {
+                    tcp.read_exact(&mut byte).unwrap();
+                    got.push(byte[0]);
+                }
+                assert!(got.starts_with(b"HTTP/1.1 101 "));
+            });
+            let mut ws = if any_path {
+                accept_ws(&l).1
+            } else {
+                accept(&l)
+            };
+            ws.send(tungstenite::Message::text("live")).unwrap();
+            client.join().unwrap();
+        })
+    });
+    for run in runs {
+        run.join().unwrap();
+    }
 }
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
@@ -4185,23 +4318,77 @@ fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
 /// Accept the node's next connection, whichever endpoint it is for: its path, and the socket.
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+    let start = Instant::now();
+    // 10 s for a first connection; once one arrives, HANG in all to finish a handshake.
+    let mut until = start + Duration::from_secs(10);
+    loop {
+        let tcp = match l.accept() {
+            Ok((tcp, _)) => tcp,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             Err(e) => panic!("the node didn't connect: {e}"),
+        };
+        until = start + HANG;
+        // Short waits, so a peer that sends nothing can't hold the loop far past `until`.
+        let timeout = Duration::from_secs(1);
+        tcp.set_nonblocking(false).unwrap();
+        tcp.set_read_timeout(Some(timeout)).unwrap();
+        tcp.set_write_timeout(Some(timeout)).unwrap();
+        let mut path = String::new();
+        let mut shaken =
+            tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+                path = r.uri().to_string();
+                Ok(a)
+            });
+        // A timed-out read keeps what already arrived, so a slow peer's handshake resumes.
+        while Instant::now() < until {
+            match shaken {
+                Err(tungstenite::HandshakeError::Interrupted(mid)) => shaken = mid.handshake(),
+                _ => break,
+            }
         }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
-    (path, ws)
+        match shaken {
+            Ok(ws) => {
+                // The upgrade write can succeed even after the peer timed out and closed.
+                ws.get_ref().set_nonblocking(true).unwrap();
+                let peek = ws.get_ref().peek(&mut [0]);
+                ws.get_ref().set_nonblocking(false).unwrap();
+                match peek {
+                    Ok(0) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        continue
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("the node's upgraded connection failed: {e}"),
+                }
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                ws.get_ref().set_write_timeout(None).unwrap();
+                return (path, ws);
+            }
+            // A slow setup can leave the node's timed-out connection ahead of its next try.
+            Err(tungstenite::HandshakeError::Failure(ref e))
+                if Instant::now() < until
+                    && matches!(e,
+                    tungstenite::Error::Io(e) if matches!(e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof)) => {}
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::HandshakeIncomplete,
+            ))) if Instant::now() < until => {}
+            Err(e) => panic!("the node didn't complete its handshake: {e}"),
+        }
+    }
 }
 
 /// Check the node's signature over `message` with `key`.
@@ -4779,6 +4966,199 @@ fn raising_a_concierges_autonomy_asks_the_person_every_time_and_lowering_doesnt(
     assert_eq!(n.confirm.asked(), 2);
 }
 
+/// Asks to start agent `id` in `folder` as `role` at `level`: the node's answer.
+fn start_at(c: &mut Client, id: &str, folder: &Path, role: &str, level: &str) -> Value {
+    let params = json!({"name": id, "project": "p1", "folder": folder, "prompt": "work",
+                        "role": role, "autonomy": level});
+    body(&c.ask(id, "agent.start", params))
+}
+
+/// The ids of every agent the node has a row for.
+fn agent_ids(n: &Node) -> Vec<String> {
+    let list = n.shared.lock().agents.list();
+    list.into_iter().map(|a| a.id).collect()
+}
+
+#[test]
+fn a_start_at_any_level_asks_nobody() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    // Anyone asked would say no.
+    n.confirm.answer(false);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    for role in ["agent", "concierge"] {
+        for level in ["intern", "apprentice", "teammate", "senior", "yolo"] {
+            let r = start_at(&mut c, &format!("{role}-{level}"), &work, role, level);
+            assert_eq!(r["ok"], true, "{role} at {level}: {r}");
+        }
+    }
+    assert_eq!(n.confirm.asked(), 0);
+}
+
+/// `stub`, a stand-in `claude`, whose sign-in check says it began at `checking` in `home`, then
+/// waits for `go` there: how a test does something while an agent is starting.
+fn checks_slowly(stub: &str, home: &Path) -> String {
+    let auth = "[ \"$1\" = auth ] && {";
+    let (checking, go) = (home.join("checking"), home.join("go"));
+    let wait = format!(
+        "{auth} touch '{}'; until [ -e '{}' ]; do sleep 0.05; done;",
+        checking.display(),
+        go.display()
+    );
+    let slow = stub.replacen(auth, &wait, 1);
+    assert_ne!(slow, stub);
+    slow
+}
+
+#[test]
+fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
+    let all = ("stop", json!({"agents_only": true}));
+    let one = ("agent.stop", json!({"agent": "a1"}));
+    for (stop, resumed, why) in [
+        (&all, false, super::ALL_STOPPED),
+        (&all, true, super::ALL_STOPPED),
+        (&one, false, super::CANCELLED),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let slow = checks_slowly(FAKE_CLAUDE, home.path());
+        fs::write(home.path().join("bin/claude"), slow).unwrap();
+        let mut c = Client::connected(&n);
+        let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
+        c.send(&Message::request("a1", "agent.start", params));
+        let (method, params) = stop;
+        let r = c.ask("s1", method, params.clone());
+        assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
+        if resumed {
+            c.ask("s2", "resume", json!({}));
+        }
+        fs::write(home.path().join("go"), "").unwrap();
+        let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
+        assert_eq!(body(&r)["error"], why, "{method}: {r:?}");
+        assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+        assert!(!work.join("root.pid").exists(), "{method}: it started");
+    }
+}
+
+#[test]
+fn a_folder_swapped_while_an_agent_starts_starts_nothing_there() {
+    for link in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let claude = home.path().join("bin/claude");
+        fs::write(&claude, checks_slowly(FAKE_CLAUDE, home.path())).unwrap();
+        let mut c = Client::connected(&n);
+        let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
+        c.send(&Message::request("a1", "agent.start", params));
+        let checking = home.path().join("checking");
+        wait_for("the runtime's check", &|| checking.exists());
+        // As an agent that may write beside it could: a link in its place, or another folder.
+        fs::rename(&work, home.path().join("moved")).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&elsewhere, &work).unwrap();
+        } else {
+            fs::create_dir(&work).unwrap();
+        }
+        fs::write(home.path().join("go"), "").unwrap();
+        let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
+        assert_eq!(body(&r)["error"], agents::FOLDER_MOVED, "{r:?}");
+        assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
+        if !link {
+            continue;
+        }
+
+        // Asked for through the link, one works in the folder it points to, by its real path.
+        let r = start_at(&mut c, "a2", &work, "agent", "teammate");
+        assert_eq!(r["ok"], true, "{r}");
+        let saved = n.shared.lock().agents.get("a2").unwrap().folder.clone();
+        assert_eq!(Path::new(&saved), fs::canonicalize(&elsewhere).unwrap());
+
+        // A Concierge's start goes only where that Concierge works.
+        let params = json!({"name": "h1", "project": "p1", "folder": work, "prompt": "help",
+                            "autonomy": "intern"});
+        let (state, why) =
+            super::start_agent(&n.shared, "h1", params.as_object().unwrap(), Some("a2"));
+        assert_eq!(state, super::done::State::Failed);
+        assert_eq!(why, agents::FOLDER_MOVED);
+    }
+}
+
+#[test]
+fn a_concierges_start_never_asks_and_never_goes_above_its_own_level() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    // By its real path, as the node keeps the Concierge's folder.
+    let work = fs::canonicalize(&work).unwrap();
+    let r = start_at(&mut c, "con", &work, "concierge", "teammate");
+    assert_eq!(r["ok"], true, "{r}");
+    // As its connection asks it, whatever level reaches the start.
+    let start = |id: &str, by: &str, level: &str| {
+        let params = json!({"name": id, "project": "p1", "folder": work, "prompt": "help",
+                            "autonomy": level});
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        super::start_agent(&n.shared, id, &params, Some(by))
+    };
+    use super::done::State;
+    for (id, by, level) in [
+        ("h1", "con", "senior"),
+        ("h2", "con", "yolo"),
+        ("h3", "nobody", "intern"),
+    ] {
+        let (state, why) = start(id, by, level);
+        assert_eq!(
+            (state, why.as_str()),
+            (State::Failed, super::ABOVE_CONCIERGE)
+        );
+    }
+    assert_eq!(agent_ids(&n), ["con"]);
+    let (state, why) = start("h4", "con", "teammate");
+    assert_eq!(state, State::Done, "{why}");
+    // Lowered between its asking and the start: held to the level it has now.
+    let down = json!({"agent": "con", "autonomy": "intern"});
+    assert_eq!(body(&c.ask("down", "agent.autonomy", down))["ok"], true);
+    let (state, why) = start("h5", "con", "teammate");
+    assert_eq!(
+        (state, why.as_str()),
+        (State::Failed, super::ABOVE_CONCIERGE)
+    );
+    assert_eq!(n.confirm.asked(), 0, "a Concierge's start asked the person");
+}
+
+#[test]
+fn a_stop_of_one_start_that_cant_be_saved_still_ends_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Server::open(d.path(), None).unwrap();
+    let p = json!({"name": "a1", "project": "p1", "folder": d.path(), "prompt": "work", "autonomy": "teammate"});
+    let step = s.handle("a1", "agent.start", p.as_object().unwrap());
+    assert!(matches!(step, Ok(Step::Run { .. })), "{step:?}");
+    // A folder in its place: no request can be saved.
+    let done = d.path().join("yoked/done.jsonl");
+    fs::remove_file(&done).unwrap();
+    fs::create_dir(&done).unwrap();
+    let stop = json!({"agent": "a1"});
+    let r = s.handle("s1", "agent.stop", stop.as_object().unwrap());
+    assert!(r.is_err());
+    assert!(s.start_cancelled("a1"));
+    assert!(!s.start_stopped("a1"), "only that start was stopped");
+}
+
 #[test]
 fn a_raise_confirmed_after_its_concierge_stopped_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -5093,43 +5473,47 @@ fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     // Of this test run alone, so another checkout's run of it can't end this one's processes.
     let tag = &format!("{id}.{}", std::process::id());
     unconfirmed(home.path(), id, Some(tag));
-    let mut spawned = tagged_sleep(home.path(), tag);
-    let guard = Kill(spawned.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().life, Life::Unconfirmed);
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
-    let survived = spawned.try_wait().unwrap().is_none();
-    let _ = spawned.kill();
-    let _ = spawned.wait();
-    // Reaped: its pid may belong to someone else now.
-    std::mem::forget(guard);
-    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
-    assert!(
-        !survived,
-        "what an unconfirmed agent's spawn started outlived Stop"
-    );
+    let stop = |_| {
+        let mut spawned = tagged_sleep(home.path(), tag);
+        let guard = Kill(spawned.id() as i32);
+        let stopped = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+        let survived = spawned.try_wait().unwrap().is_none();
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+        // Reaped: its pid may belong to someone else now.
+        std::mem::forget(guard);
+        assert!(
+            !survived,
+            "what an unconfirmed agent's spawn started outlived Stop, which answered {stopped:?}"
+        );
+        stopped
+    };
+    let stopped = once_read(stop, |r| *r == (Outcome::Cancelled, false));
+    assert_eq!(stopped, (Outcome::Cancelled, true));
 }
 
 #[test]
 fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
     use super::agents::Outcome;
-    ends_a_tagged_session("t-unconfirmed-session", None, Outcome::Cancelled);
+    let stop = |_| ends_a_tagged_session("t-unconfirmed-session", None);
+    let stopped = once_read(stop, |r| *r == (Outcome::Cancelled, false));
+    assert_eq!(stopped, (Outcome::Cancelled, true));
 }
 
 #[test]
 fn stop_of_an_agent_that_ended_ends_the_whole_session_it_left_elsewhere() {
     use super::agents::Outcome;
     // No process has this pid: past the most macOS and Linux give out.
-    ends_a_tagged_session(
-        "t-exited-session",
-        Some(99_999_999),
-        Outcome::AlreadyFinished,
-    );
+    let stopped = ends_a_tagged_session("t-exited-session", Some(99_999_999));
+    assert_eq!(stopped, (Outcome::AlreadyFinished, true));
 }
 
 /// Stop the agent `id`, saved as unconfirmed or, with a `pid`, as exited, while a session of
-/// its own that isn't `pid`'s runs with its tag, and check that all of that session ends.
-fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Outcome) {
+/// its own that isn't `pid`'s runs with its tag, and check that all of that session ends. Answers
+/// what the Stop did.
+fn ends_a_tagged_session(id: &str, pid: Option<i32>) -> (super::agents::Outcome, bool) {
     use super::agents::{self, Agents};
     use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();
@@ -5167,7 +5551,7 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
     let mut leader = cmd.spawn().unwrap();
     let guard = Kill(-(leader.id() as i32));
     let untagged = pid_in(&home.path().join("untagged.pid"));
-    pid_in(&home.path().join("tagged.pid"));
+    let tagged = pid_in(&home.path().join("tagged.pid"));
     // One it started, tagged too, leads a session of its own: newer, so it is listed first.
     let apart = pid_in(&home.path().join("apart.pid"));
     let _apart = Kill(apart);
@@ -5190,18 +5574,20 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
         std::thread::sleep(Duration::from_millis(10));
     }
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let stopped = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let left = [leader.id() as i32, tagged, apart].map(super::tree::running);
     let survived = super::tree::running(untagged);
     let _ = leader.wait();
     drop(guard);
     if survived {
         unsafe { libc::kill(untagged, libc::SIGKILL) };
     }
-    assert_eq!((outcome, ended), (expected, true));
     assert!(
         !survived,
-        "Stop left an untagged process in the agent's session"
+        "Stop left an untagged process in the agent's session and answered {stopped:?}"
     );
+    assert_eq!(left, [false; 3], "leader, tagged, apart: {stopped:?}");
+    stopped
 }
 
 #[test]
@@ -5254,12 +5640,32 @@ fn global_stop_ends_what_an_agent_that_may_not_have_started_left_running() {
 }
 
 #[test]
+fn a_failed_stop_of_an_agent_that_may_not_have_started_is_logged_and_keeps_its_row() {
+    use super::agents::{Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    unconfirmed(home.path(), "t-left", Some("t-left.t1"));
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
+    // The node can go on trying every second: a second failure says no more.
+    for _ in 0..2 {
+        super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    }
+    let s = n.shared.lock();
+    assert_eq!(s.agents.get("t-left").unwrap().life, Life::Unconfirmed);
+    let log = s.events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.not_stopped"]);
+}
+
+#[test]
 fn global_stop_counts_no_agent_it_found_nothing_of() {
     let home = tempfile::tempdir().unwrap();
     unconfirmed(home.path(), "t-none-global", Some("t-none-global.t1"));
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
-    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    let stop = |n| c.ask(&format!("x{n}"), "stop", json!({"agents_only": true}));
+    let unread = "May still be running: t-none-global.";
+    let r = once_read(stop, |r| body(r)["error"] == unread);
     assert_eq!(body(&r)["result"], "Stopped 0 agents.", "{r:?}");
     assert_eq!(life_of(&mut c, "t-none-global"), "stopped");
 }
@@ -5270,7 +5676,7 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     // It ran: its own process's end is recorded, and something in its session outlived the Stop.
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60 & echo $! > child.pid; wait\n");
-    pid_in(&home.path().join("child.pid"));
+    let child = pid_in(&home.path().join("child.pid"));
     let guard = Kill(-pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
@@ -5293,7 +5699,9 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     }
     assert_eq!(life_of(&mut c, "a1"), "running", "its session still runs");
     let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    let survived = super::tree::running(child);
     drop(guard);
+    assert!(!survived, "Stop left its session running: {r:?}");
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
     let saved = || n.shared.lock().agents.get("a1").unwrap().life.clone();
     assert_eq!(saved(), Life::Stopped);
@@ -5308,10 +5716,128 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
         .agents
         .set("a1", Life::Running, None, code)
         .unwrap();
-    let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
+    let stop = |n| c.ask(&format!("again{n}"), "agent.stop", json!({"agent": "a1"}));
+    let r = once_read(stop, |r| body(r)["error"] == super::agents::UNREAD_LEFT);
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
     assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
+}
+
+#[test]
+fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let [root, left, apart] = ["root.pid", "bg.pid", "setsid.pid"].map(|f| pid_in(&work.join(f)));
+    let _guards = [Kill(left), Kill(apart)];
+    let logged = |kind: &str| {
+        let log = n.shared.lock().events_after(0).unwrap();
+        log.iter().filter(|m| body(m)["kind"] == kind).count()
+    };
+    // The Stop finds the agent, then can't list what it started. A second one says no more.
+    let only_this = || Some(vec![super::tree::info(std::process::id() as i32)?]);
+    n.shared.lock().agents.set_listing(only_this);
+    super::tree::with_listing(unlisted, || {
+        for _ in 0..2 {
+            let (state, why) = super::stop_agent(&n.shared, "a1");
+            assert_eq!(state, super::State::Failed);
+            assert_eq!(why, super::contract::STILL_RUNNING);
+        }
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let mut row = || body(&c.ask("l", "agent.list", json!({})))["agents"][0].clone();
+    let said = |a: &Value| (a["life"].clone(), a["unstopped"].clone());
+    // An older node or app reads `running` and skips the rest.
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    assert_eq!(logged("agent.not_stopped"), 1);
+    // Its own process is killed from outside Yoke: what it started is still there to stop.
+    drop(Kill(root));
+    wait_for("its exit", &|| logged("agent.exited") == 1);
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    let r = Client::connected(&n).ask("s1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
+    assert!(!super::tree::running(left), "global Stop skipped it");
+    assert_eq!(said(&row()), (json!("stopped"), Value::Null));
+}
+
+/// A node restarted after a Stop left agent `id`, saved with `edit`, suspended: with its pid.
+fn half_stopped(id: &str, edit: Value) -> (Node, i32, EndSession, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let (pid, _) = survivor_as(home.path(), id);
+    // SAFETY: kill only sends a signal, to a process the test started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id]["unstopped"] = json!(true);
+    (saved[id].as_object_mut().unwrap()).extend(edit.as_object().unwrap().clone());
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let s = n.shared.clone();
+    // one-shot: a test's loop, which ends with the test process.
+    std::thread::spawn(move || super::work::work_loop(&s, &NEVER));
+    (n, pid, EndSession(pid), home)
+}
+
+#[test]
+fn a_stop_that_failed_partway_is_gone_on_with_after_a_restart_up_to_a_limit() {
+    let (n, pid, _end, _home) = half_stopped("t-retry", json!({}));
+    let next = |at| (n.shared.lock().retries.values_mut()).for_each(|r| r.1 = at);
+    let tries = || (n.shared.lock().retries.values()).any(|r| r.0 >= super::RETRIES);
+    n.shared.lock().agents.set_listing(unlisted);
+    wait_for("its last try", &tries);
+    let row = body(&Client::connected(&n).ask("l", "agent.list", json!({})));
+    assert_eq!(row["agents"][0]["unstopped"], true, "{row}");
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    next(Instant::now());
+    std::thread::sleep(n.shared.grace * 2);
+    assert!(super::tree::running(pid), "it went on past its limit");
+    // A person's Stop that fails too is gone on with again.
+    super::tree::with_listing(unlisted, || {
+        let (state, _) = super::stop_agent(&n.shared, "t-retry");
+        assert_eq!(state, super::State::Failed);
+    });
+    wait_for("its end", &|| !super::tree::running(pid));
+}
+
+#[test]
+fn a_stop_gone_on_with_ends_nothing_it_cant_tell_is_that_agents() {
+    // No start or tag saved, or a pid that another program has now.
+    for edit in [
+        json!({"started": null}),
+        json!({"tag": null}),
+        json!({"started": 1}),
+    ] {
+        let (n, pid, _end, _home) = half_stopped("t-unsure", edit.clone());
+        std::thread::sleep(n.shared.grace * 4);
+        assert!(super::tree::running(pid), "{edit}");
+    }
+}
+
+#[test]
+fn a_try_under_way_changes_nothing_of_a_persons_stop_or_an_agent_started_since() {
+    let id = "t-since";
+    let (n, _, _end, home) = half_stopped(id, json!({}));
+    let old = n.shared.lock().agents.get(id).cloned().unwrap();
+    assert_eq!(super::stop_agent(&n.shared, id).0, super::State::Done);
+    super::record_stop(&n.shared, &old, agents::Outcome::Cancelled, true);
+    let log = n.shared.lock().events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.stopped"]);
+    // Started again, under the same id.
+    let start = json!({"name": id, "project": "p1", "folder": "/", "prompt": "go"});
+    let start = serde_json::from_value(start).unwrap();
+    let tag = n.shared.lock().agents.begin(id, &start).unwrap();
+    let pid = tagged_sleep(home.path(), &tag).id() as i32;
+    let _new = EndSession(pid);
+    let set = |life| n.shared.lock().agents.set(id, life, Some(pid), None);
+    set(Life::Running).unwrap();
+    super::retry_stop(&n.shared, &old);
+    assert!(super::tree::running(pid), "it ended another agent");
+    assert_eq!(n.shared.lock().agents.get(id).unwrap().life, Life::Running);
 }
 
 #[test]
@@ -5483,9 +6009,9 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
         Some("t-unconfirmed-none.t1"),
     );
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let outcome =
-        agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500)).unwrap();
-    assert_eq!(outcome, (Outcome::AlreadyFinished, true));
+    let stop = |_| agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500));
+    let stopped = once_read(stop, |r| *r == Err(agents::UNREAD));
+    assert_eq!(stopped, Ok((Outcome::AlreadyFinished, true)));
     // Saved before each spawn had a tag of its own: its bare id could be another agent's, here or
     // on another node, so a process carrying it is left alone.
     let id = "t-unconfirmed-untagged";
@@ -5922,6 +6448,7 @@ fn an_agent(id: &str) -> Agent {
         started: None,
         boot: None,
         code: None,
+        unstopped: false,
         model: None,
         effort: None,
         session: None,
@@ -6356,11 +6883,12 @@ fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_for
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let concierge = |n: &Node| {
-        let r = Client::connected(n).ask(
+        let r = Client::connected(n).ask_once_ended(
             "con",
             "agent.start",
-            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
-                   "role": "concierge", "autonomy": "teammate"}),
+            &json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                    "role": "concierge", "autonomy": "teammate"}),
+            &|r| r["error"] == MAY_RUN,
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         n.shared.lock().agents.get("con").cloned().unwrap()
@@ -6641,7 +7169,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     assert_eq!(live(&agents), ["a1"]);
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
-    assert!(live(&agents).is_empty());
+    wait_for("its place to be free", &|| live(&agents).is_empty());
     // With no tag saved, its bare id may be another node's agent: it takes no place for good.
     unconfirmed(home.path(), "old", None);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
@@ -6672,7 +7200,9 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
-    assert_eq!(tools.used(&con, "w1"), Some(false));
+    wait_for("w1 to have ended", &|| {
+        tools.used(&con, "w1") == Some(false)
+    });
 }
 
 /// A listing that skipped every process but this one, as one does a process it can't read.
@@ -6744,7 +7274,8 @@ fn a_stop_ends_a_running_agent_the_listing_skipped() {
     assert_eq!(stop(), Ok((Outcome::Cancelled, true)));
     assert!(!super::tree::running(pid));
     // Once it has ended, the same listing says so.
-    assert_eq!(stop(), Ok((Outcome::AlreadyFinished, true)));
+    let stopped = once_read(|_| stop(), |r| *r == Err(agents::UNREAD_LEFT));
+    assert_eq!(stopped, Ok((Outcome::AlreadyFinished, true)));
 }
 
 #[test]
@@ -6816,18 +7347,22 @@ fn a_stop_ends_an_agent_that_may_not_have_started_though_the_listing_skipped_it(
     let id = "t-unconfirmed-skipped";
     let tag = &format!("{id}.{}", std::process::id());
     unconfirmed(home.path(), id, Some(tag));
-    let mut spawned = tagged_sleep(home.path(), tag);
-    let _end = EndSession(spawned.id() as i32);
     let n = node(home.path(), Arc::default(), Timing::default());
     // Every listing of this Stop skips it, the one that looks for its leader included.
     let skipping = || Some(vec![super::tree::info(std::process::id() as i32)?]);
     n.shared.lock().agents.set_listing(skipping);
-    let mut stopped = String::new();
-    super::tree::with_listing(skipping, || stopped = super::stop_agent(&n.shared, id).1);
-    let survived = spawned.try_wait().unwrap().is_none();
-    let _ = spawned.kill();
-    let _ = spawned.wait();
-    assert!(!survived, "Stop left it running and answered {stopped:?}");
+    let stop = |_| {
+        let mut spawned = tagged_sleep(home.path(), tag);
+        let _end = EndSession(spawned.id() as i32);
+        let mut stopped = String::new();
+        super::tree::with_listing(skipping, || stopped = super::stop_agent(&n.shared, id).1);
+        let survived = spawned.try_wait().unwrap().is_none();
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+        assert!(!survived, "Stop left it running and answered {stopped:?}");
+        stopped
+    };
+    let stopped = once_read(stop, |r| r == super::contract::STILL_RUNNING);
     assert_eq!(stopped, "cancelled");
     let life = n.shared.lock().agents.get(id).unwrap().life.clone();
     assert_eq!(life, super::agents::Life::Stopped);
@@ -6898,7 +7433,10 @@ fn an_unconfirmed_agent_the_listing_skipped_may_still_run() {
     assert_eq!(runs(&agents), [true; 4]);
     spawned.kill().unwrap();
     spawned.wait().unwrap();
-    assert_eq!(runs(&agents), [false; 4]);
+    // Any other process on this Mac that can't be read just then makes it count again.
+    for i in 0..4 {
+        wait_for(&format!("answer {i} to be no"), &|| !runs(&agents)[i]);
+    }
 }
 
 #[test]
@@ -6948,6 +7486,55 @@ fn a_stop_never_says_a_running_agent_ended_while_its_process_is_exiting() {
     let got = agents::stop_reading(after.get(id), grace, listed, exiting);
     assert_eq!(got, Err(agents::UNREAD));
     assert!(super::tree::running(pid));
+}
+
+#[test]
+fn a_stop_ends_what_an_ended_agent_left_though_the_listing_skipped_it() {
+    use super::agents::{self, Agents, Life, Outcome};
+    for (life, outcome) in [
+        (Life::Running, Outcome::Cancelled),
+        (Life::Exited, Outcome::AlreadyFinished),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let id = "t-skipped-left";
+        let (pid, tag) = survivor_as(home.path(), id);
+        let mut left = tagged_sleep(home.path(), &tag);
+        let _end = EndSession(left.id() as i32);
+        let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+        super::tree::end(pid, None, Duration::ZERO);
+        agents.set(id, life.clone(), None, None).unwrap();
+        let grace = Duration::from_millis(500);
+        let got = agents::stop_listing(agents.get(id), grace, listed_only_this);
+        let survived = left.try_wait().unwrap().is_none();
+        let _ = left.kill();
+        let _ = left.wait();
+        assert!(!survived, "{life:?}: Stop left it and answered {got:?}");
+        assert_eq!(got, Ok((outcome, true)), "{life:?}");
+    }
+}
+
+#[test]
+fn a_stop_that_cant_read_what_an_ended_agent_left_never_says_it_ended() {
+    use super::agents::{self, Agents};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unread-left";
+    let (pid, tag) = survivor_as(home.path(), id);
+    let mut left = tagged_sleep(home.path(), &tag);
+    let left_pid = left.id() as i32;
+    let _end = EndSession(left_pid);
+    let agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    let unread = |p| super::tree::info(p).filter(|_| p != left_pid);
+    let grace = Duration::from_millis(500);
+    let got = agents::stop_reading(agents.get(id), grace, listed_only_this, unread);
+    let survived = left.try_wait().unwrap().is_none();
+    let _ = left.kill();
+    let _ = left.wait();
+    assert!(survived);
+    assert_eq!(
+        got,
+        Err("Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.")
+    );
 }
 
 /// Save agent `id` as having no start time, so its pid alone can't tell its process from another's.
@@ -7026,11 +7613,7 @@ fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
     let mut c = Client::connected(&n);
     let start = json!({"name": "again", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
-    assert_eq!(
-        body(&r)["error"],
-        "An agent with this id may still be running. Start it under another id.",
-        "{r:?}"
-    );
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     assert_eq!(n.shared.lock().agents.get(id).unwrap().pid, Some(pid));
 }
 
@@ -7193,7 +7776,14 @@ fn the_node_records_stopped_an_agent_that_may_not_have_started_once_nothing_of_i
         agents.into_iter().find(|a| a["id"] == id).unwrap()["life"].clone()
     };
 
-    let r = c.ask("s1", "agent.stop", json!({"agent": "t-gone"}));
+    let stop = |n| {
+        c.ask(
+            &format!("gone{n}"),
+            "agent.stop",
+            json!({"agent": "t-gone"}),
+        )
+    };
+    let r = once_read(stop, |r| body(r)["error"] == super::agents::UNREAD);
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     // Its Stop has nothing more to end, so it isn't offered again.
     assert_eq!(life(&mut c, "t-gone"), "stopped");
@@ -7507,9 +8097,8 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         .set("a1", saved.clone(), None, None)
         .unwrap();
     let mut left = tagged_sleep(home.path(), &tag);
-    let refused = "An agent with this id may still be running. Start it under another id.";
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     // Untouched, so a Stop still finds it by its tag.
     let a = n.shared.lock().agents.get("a1").cloned().unwrap();
     assert_eq!((a.tag.as_deref(), a.life), (Some(tag.as_str()), saved));
@@ -7518,10 +8107,19 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     left.wait().unwrap();
     n.shared.lock().agents.set_listing(unlisted);
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
-    // Refused, not remembered: once nothing of it runs, the same id starts an agent.
-    n.shared.lock().agents.set_listing(super::tree::listed);
-    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
+    // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
+    // agent. The first three looks can't, so it is asked for again.
+    fn listed_from_the_fourth_look() -> Option<Vec<super::tree::Proc>> {
+        use std::sync::atomic::AtomicUsize;
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        (LOOKS.fetch_add(1, Ordering::SeqCst) >= 3).then(super::tree::listed)?
+    }
+    n.shared
+        .lock()
+        .agents
+        .set_listing(listed_from_the_fourth_look);
+    let r = c.ask_once_ended("a1", "agent.start", &start, &|r| r["error"] == MAY_RUN);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),

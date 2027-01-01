@@ -18,7 +18,10 @@ try {
   const panel = page.locator('aside.panel');
   const ad = panel.locator('.agent:not(.remote-cook):has(.name:text-is("AD"))');
   await ad.waitFor();
-  assert.match(await ad.getAttribute('class'), /mark-red/, 'AD is red for its question');
+  // The row is drawn first and turns red a moment later.
+  await ad.and(page.locator('.mark-red')).waitFor().catch((e) => {
+    throw new Error('AD is red for its question', { cause: e });
+  });
   // Yoke's own pause note is said apart, and isn't one of the questions counted.
   if (!before) assert.equal(await ad.locator('.thread-paused').count(), 1);
   await page.waitForTimeout(400);

@@ -5,9 +5,10 @@ import { talkKeyShort } from "./talkKey";
 
 export const BACKGROUND = "Paused while Yoke is in the background";
 export const ELSEWHERE = "Paused. Click this box to talk here";
-export const SPEAK_TIP = "Talk hands-free.";
+export const OUTPUT_PAUSED = "Paused while Yoke speaks";
+export const SPEAK_TIP = "Talk hands-free. Replies are read aloud and use credits, unless you turn that off in Settings.";
 
-export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";
+export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn" | "responding";
 
 export interface BarState {
   visible: boolean;
@@ -48,6 +49,7 @@ export function barState(v: VoiceView): BarState {
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
   if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
+  if (v.outputPlaying) return { visible: true, caption: "Responding", tone: "responding", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };

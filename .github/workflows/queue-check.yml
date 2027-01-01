@@ -1,0 +1,71 @@
+name: Queue check
+
+# Would this pull request still pass on the main of right now? Its own CI ran against the main of its
+# last push. Main moves on, so a pull request can merge without a conflict and still fail a test
+# main has gained or changed since, and the merge queue then drops it after its wait. Just before
+# queueing one, start this by giving it the label queue-check. If it has the label already, take that
+# off first, or rerun its last run (`gh run rerun ID`), which takes main as it is by then:
+#
+#   gh pr edit N --remove-label queue-check
+#   gh pr edit N --add-label queue-check
+#
+# The result shows among the pull request's checks. To read the newest one for one head commit:
+#
+#   gh run list --workflow queue-check.yml --limit 50 --json displayTitle,status,conclusion,createdAt,url \
+#     --jq 'map(select(.displayTitle == "Queue check #N at FULL_SHA" and .conclusion != "skipped"))[0]'
+#
+# A failed run's failed step says which it was: the merge, the type-check or a test. The run's summary
+# names the main it was tested on. GitHub starts nothing for a pull request that already conflicts
+# with main. It runs no Rust, script or browser check, and it isn't a required check.
+on:
+  # Not workflow_dispatch: this runs code that hasn't landed, and a run on main shares main's caches,
+  # which release builds restore. A pull request's run can write only caches of its own.
+  pull_request:
+    types: [labeled]
+
+run-name: "Queue check #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}"
+
+permissions:
+  contents: read
+
+concurrency:
+  # The label too, so that adding another one, which runs nothing, doesn't cancel a check under way.
+  group: queue-check-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.label.name == 'queue-check'
+    # The pull request's own code runs here, so only on GitHub's throwaway machines.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge with current main
+        id: merge
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci/queue-check-merge.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install packages
+        id: install
+        run: npm ci
+      - name: Type-check
+        run: npx tsc --noEmit
+      - name: UI tests that use what the pull request changes
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          MAIN: ${{ steps.merge.outputs.main }}
+        run: npm run test:affected -- --ui --base "$MAIN"

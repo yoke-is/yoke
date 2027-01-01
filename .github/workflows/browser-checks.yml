@@ -46,6 +46,9 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then bash scripts/screenshots/install-chromium.sh webkit
           else npx playwright-core install chromium webkit; fi
+      # dev/naturalLevels.check.mjs makes its recordings with it.
+      - run: sudo apt-get install -y --no-install-recommends ffmpeg
+        if: runner.os == 'Linux'
       # The web app's checks read the built app.
       - run: npm run build:web
       - name: Run this share of the checks

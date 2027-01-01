@@ -1,6 +1,9 @@
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
+/** Announced on the document with each AI Enabled status read or saved, for whatever follows it. */
+export const AI_STATUS_EVENT = "yoke-ai-status";
+
 export interface AiStatus {
   enabled: boolean;
   active: boolean;
@@ -11,6 +14,8 @@ export interface AiStatus {
 
 export const NO_CREDITS_NOTICE = "Credit-based AI is paused: no credits left. It resumes when credits are added.";
 export const AI_OFF_NOTICE = "AI Enabled is off on this Mac.";
+/** As the core words it for the Credits section (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
+export const VERIFY_EMAIL_NOTICE = "To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.";
 export const CREDITS_UNREADABLE_NOTICE = "Can't read your credits. Try again shortly.";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -39,6 +44,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       if (disposed || current !== revision) return;
       status = result;
       readProblem = "";
+      document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: result }));
     } catch {
       if (disposed || current !== revision) return;
       readProblem = CREDITS_UNREADABLE_NOTICE;
@@ -60,6 +66,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       await call("set_ai_enabled", { on });
       if (disposed) return;
       if (status) status = { ...status, enabled: on, active: on && status.balance_units !== null && status.balance_units > 0 };
+      document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: status ?? { enabled: on } }));
       message = on ? "AI Enabled is on." : AI_OFF_NOTICE;
     } catch {
       if (disposed) return;

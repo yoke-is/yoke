@@ -6,6 +6,8 @@ vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
 vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {}, back: () => {} }) }));
+const readNewReply = vi.fn();
+vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
 afterEach(async () => {
   app.state.status.clear(); app.state.projects = []; app.state.role = "host";
   const { chat } = await import("../chat");
@@ -220,28 +222,47 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   expect(chatView(project).querySelector('[data-msg="a#0"]')).toBe(before);
 });
 
-it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
-  const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
-  const first = msg("w")!;
-  const wait = (m: HTMLElement) => m.parentElement?.textContent ?? "";
-  const was = wait(first);
-  vi.setSystemTime(Date.now() + 10 * 60_000);
+it("moves only the clock of a waiting message when a redraw lands on a new second", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
   try {
-    const now = msg("w")!;
-    expect(wait(now)).not.toBe(was);
-    expect(now).not.toBe(first);
+    const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
+    const first = msg("w")!;
+    const wait = () => first.parentElement!.querySelector<HTMLElement>(".working")!;
+    const line = wait();
+    const clock = line.querySelector("[data-since]")!;
+    expect(clock.textContent).toBe("1 s");
+    vi.setSystemTime(1_700_000_002_000);
+    expect(msg("w")).toBe(first);
+    expect(wait()).toBe(line);
+    expect(line.querySelector("[data-since]")).toBe(clock);
+    expect(clock.textContent).toBe("3 s");
+    // Words beside the clock that change still draw the message again.
+    const { chat } = await import("../chat");
+    chat.pollError.set("w", "offline");
+    try {
+      const again = msg("w")!;
+      expect(again).not.toBe(first);
+      expect(again.parentElement!.textContent).toContain("can't check for a reply right now (offline)");
+    } finally {
+      chat.pollError.delete("w");
+    }
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("still gives the prompt rail every kept turn on each draw", async () => {
+it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
   const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
   railUpdates.length = 0;
+  readNewReply.mockClear();
   const first = msg("b");
   const second = msg("b");
   expect(second).toBe(first);
   expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
+  const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
+  // Every final reply, on both draws.
+  expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
+  expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
 });
 
 it("leaves out what was said inside an Inbox card, and shows the message that took it to the main chat", async () => {
@@ -261,6 +282,13 @@ it("leaves out what was said inside an Inbox card, and shows the message that to
   const shown = el.querySelector<HTMLElement>('[data-msg="m"]');
   expect(shown).not.toBeNull();
   expect(el.textContent).toContain("From an Inbox card");
+});
+
+it("reads a new answer aloud from the open thread, where the person sees it", async () => {
+  await setup([asked("a", 1, "First ask"), answer("a", 2, "Done")]);
+  const body = () => (readNewReply.mock.calls.filter((c) => c[2] === "p:a#0").at(-1)![3] as () => Element | null)();
+  document.body.innerHTML = '<div class="thread-panel"><div class="thread-list"><div data-msg="a#0"><div class="reply-body">Done</div></div></div></div>';
+  expect(body()).toBe(document.querySelector(".reply-body"));
 });
 
 it("shows the viewer's own photo and name on their messages, also on ones drawn before they signed in", async () => {

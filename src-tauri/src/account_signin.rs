@@ -100,7 +100,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Session>> {
 }
 
 /// Start `program args` with a new pseudo-terminal as its controlling terminal and stdio.
-fn spawn_pty(
+pub(crate) fn spawn_pty(
     program: &str,
     args: &[&str],
     env: &[(String, String)],
@@ -225,7 +225,7 @@ pub fn claude_token(screen: &str) -> Option<String> {
 
 /// Stop the CLI and anything it started: it leads its own process group (`setsid`). Once the
 /// CLI has been reaped its id may belong to someone else, so the group is signalled only before.
-fn stop_child(child: &mut Child) {
+pub(crate) fn stop_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: the child is not yet reaped, so its id still names its own process group.
         unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
@@ -235,7 +235,7 @@ fn stop_child(child: &mut Child) {
 }
 
 /// Overwrite a token's bytes before it is dropped; volatile, so the writes aren't optimized away.
-fn wipe(token: &mut String) {
+pub(crate) fn wipe(token: &mut String) {
     // SAFETY: zero bytes are valid UTF-8, and each write stays inside the string's bytes.
     unsafe {
         for b in token.as_bytes_mut() {
@@ -614,25 +614,54 @@ fn finish_target(store: &Store, s: &mut Session, token: &str) -> Signin {
     let Some(target) = s.target.clone() else {
         return Signin::Idle;
     };
-    let end = file_for(
+    let end = file_in(
+        store,
+        &account_launch::kitchen_root(),
         &target,
-        &s.provider,
-        folder_email(&s.dir),
+        &s.dir,
         token,
-        |id, label, token| {
-            account_launch::store_token(id, label, token)?;
-            // A renewal whose switch then fails still has this token, so its date counts now.
-            if let Err(e) = accounts::note_token_filed(store, id) {
-                eprintln!("account sign-in: recording when {id}'s token was filed: {e}");
-            }
-            Ok(())
-        },
-        |id| accounts::use_token(store, id),
-        account_launch::delete_token,
+        (
+            account_launch::store_token,
+            account_launch::token_filed,
+            account_launch::delete_token,
+        ),
     );
     let _ = std::fs::remove_dir_all(&s.dir);
     s.end = Some(end.clone());
     end
+}
+
+/// [`file_for`] with a Claude sign-in made in the folder `dir`, recording whose the token is. The
+/// Keychain's part is passed in: save a token, when it last took one, and delete it.
+fn file_in(
+    store: &Store,
+    kitchen_root: &Path,
+    target: &Account,
+    dir: &Path,
+    token: &str,
+    (save, filed, delete): (
+        impl FnOnce(&str, &str, &str) -> io::Result<()>,
+        impl Fn(&str) -> Option<Option<i64>>,
+        impl FnOnce(&str),
+    ),
+) -> Signin {
+    file_for(
+        target,
+        &target.provider,
+        folder_email(dir),
+        token,
+        |id, label, token| {
+            let save = || save(id, label, token);
+            accounts::file_token(store, kitchen_root, id, dir, save, || filed(id))?;
+            // A renewal whose switch then fails still has this token, so its date counts now.
+            if let Err(e) = accounts::note_token_filed(store, id) {
+                eprintln!("account sign-in: recording when a token was filed: {e}");
+            }
+            Ok(())
+        },
+        |id| accounts::use_token_in(store, id, kitchen_root),
+        delete,
+    )
 }
 
 /// File `token`, signed in as `got`, for `target` with `keep` and switch the account onto it with
@@ -711,8 +740,8 @@ pub fn name(store: &Store, label: &str) -> io::Result<Signin> {
     Ok(end)
 }
 
-/// Send the code a sign-in page showed back to Claude's sign-in.
-pub fn code(code: &str) -> io::Result<()> {
+/// The code a sign-in page showed, as pasted: one line, with nothing a terminal would act on.
+pub(crate) fn pasted_code(code: &str) -> io::Result<&str> {
     let code = code.trim();
     if code.is_empty() || code.len() > 512 || code.chars().any(|c| c.is_control()) {
         return Err(io::Error::new(
@@ -720,6 +749,12 @@ pub fn code(code: &str) -> io::Result<()> {
             "Paste the whole code from the sign-in page",
         ));
     }
+    Ok(code)
+}
+
+/// Send the code a sign-in page showed back to Claude's sign-in.
+pub fn code(code: &str) -> io::Result<()> {
+    let code = pasted_code(code)?;
     let mut g = lock();
     let s = g
         .as_mut()
@@ -880,6 +915,55 @@ mod tests {
         assert!(
             matches!(end, Signin::Failed { ref message, .. } if message == "kitchen.json is read-only")
         );
+    }
+
+    #[test]
+    fn a_renewal_marks_the_account_before_the_keychain_and_records_who_signed_in() {
+        use crate::store::{read_json, write_json};
+        use serde_json::{json, Value};
+        let t = tempfile::tempdir().unwrap();
+        let (store, root) = (Store::new(t.path().join("yoke")), t.path().join("kroot"));
+        let signs_in = |dir: &str, email: Option<&str>| {
+            let dir = t.path().join(dir);
+            let who = json!({ "oauthAccount": { "emailAddress": email } });
+            write_json(&dir.join(".claude.json"), &who).unwrap();
+            dir
+        };
+        let dir = signs_in("work", Some("sam@zqxv.com"));
+        let email = Some("sam@zqxv.com".to_string());
+        let dir = dir.to_str().unwrap();
+        let acc = accounts::add_signed_in(&store, "01w", "claude", "Work", dir, email, true);
+        let acc = acc.unwrap();
+        let launcher = account_launch::launcher_of(&store, &acc);
+        account_launch::set_kitchen_account(&store, &root, &acc, &launcher).unwrap();
+        let identity = || {
+            let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+            v["accounts"]["01w"]["identity"].to_string()
+        };
+        let old = identity();
+        let tok = "fake_token_0123456789abcdef";
+        let renew = |email: Option<&str>| {
+            let save = |id: &str, _: &str, token: &str| {
+                assert_eq!((id, token), ("01w", tok));
+                assert_ne!(identity(), old);
+                Ok(())
+            };
+            let keychain = (save, |_: &str| Some(Some(1)), |_: &str| panic!("deleted"));
+            file_in(&store, &root, &acc, &signs_in("new", email), tok, keychain)
+        };
+        assert!(matches!(renew(Some("sam@zqxv.com")), Signin::Saved { .. }));
+        assert_eq!(identity(), old);
+        // Another person's is refused before anything is marked or filed.
+        assert!(matches!(renew(Some("kim@zqxv.com")), Signin::Failed { .. }));
+        assert_eq!(identity(), old);
+        assert!(matches!(renew(None), Signin::Saved { .. }));
+        assert_ne!(identity(), old);
+        // Nothing Yoke wrote for kitchen or its token log says who, or holds the token.
+        let log = store.dir().join("account-tokens.jsonl");
+        for file in [root.join("kitchen.json"), log] {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(!text.contains("zqxv") && !text.contains(tok), "{text}");
+        }
     }
 
     #[test]

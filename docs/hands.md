@@ -29,6 +29,8 @@ This is a quality convenience, not an authorization boundary.
 A Concierge has one review ticket at a time. While it hasn't read or answered it, no other
 goes, and tasks that need a review meanwhile share the next one. What doesn't fit in a
 ticket (about 100 KB of task text) goes in a later one, longest-waiting first.
+A ticket shows each task's latest Unblock whole and up to 8 KB of the newest comments after it,
+2 KB of each (6 KB of the newest when there is no Unblock). It marks a comment it cuts, counts those it leaves out and says how to read them.
 If it read the ticket but hasn't answered an hour after Yoke sees that, or the swarm no longer
 has the ticket, the next one asks about those tasks once more. A task waits 17 minutes at
 most: then it goes on without its review, and a verdict that comes later still counts.
@@ -36,6 +38,11 @@ most: then it goes on without its review, and a verdict that comes later still c
 Reviews are recorded in `reply-reviews/`, and the ticket in `review-tickets.json`, before it
 goes, so a restart doesn't send one twice. Stop and AI Enabled off pause them.
 `no_reply_review: true` in config.json turns them off.
+
+Before a verdict says nothing waits on the person, the reviewer looks for a step only
+they can do in the task's comments (its Log notes too), the tasks it names or depends on,
+and its earlier reviews (`review_policy` in `risk.rs`). This is an instruction to the
+reviewer; Yoke doesn't check that it was followed.
 
 Earlier versions could hold a reply until a reviewer answered, and asked the person
 here to restore the reviewer. Yoke publishes each such reply and clears its item.
@@ -93,8 +100,9 @@ Personal details are never placed in a public Board task by this code.
 
 Priority changes also request a fresh review. Whole notes of at most 4,000 characters
 among the three latest audit-log notes accompany the ask as evidence, without changing
-its review identity. Longer notes are omitted rather than clipped; read the full task
-when needed. A reviewed P0 human action also shows a warning if its verdict omitted urgency.
+its review identity. A longer note is omitted rather than clipped, and so is every note
+older than it, which it may have reversed; read the full task when needed. A reviewed P0
+human action also shows a warning if its verdict omitted urgency.
 
 The reviewer can propose a corrected Unblock with `replacement_basis`, quoting the exact
 latest Unblock comment or an attached evidence note. The reviewer must explain how that
@@ -111,7 +119,7 @@ an audit Log alone does not repeat one.
 Rejected tasks keep their original Unblock, including while a quoted proposal waits for
 its author. Proposed steps do not replace the original action until the author posts a
 verified correction and it passes review. Old checklist items retire so the current task
-appears directly in Inbox, rather than being hidden by obsolete or handled steps. The
-original question keeps needs-answer attention; internal attention markers are removed
-from proposed tracker comments. A rejected P0 request keeps urgent attention. Closed or
-unlabelled tasks still leave the list. A checklist item that cannot be saved is retried.
+appears directly in Inbox, rather than being hidden by obsolete or handled steps.
+Internal attention markers are removed from proposed tracker comments. A rejected P0
+request keeps urgent attention. Closed or unlabelled tasks still leave the list. A
+checklist item that cannot be saved is retried.

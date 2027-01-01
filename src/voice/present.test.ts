@@ -16,6 +16,7 @@ const base: VoiceView = {
   starting: false,
   listening: true,
   speaking: false,
+  outputPlaying: false,
   pttHeld: false,
   micFailed: false,
   levels: [],
@@ -129,4 +130,9 @@ describe("heldLine", () => {
     const once = heldLine({ ...base, held: { text: "Bye, five.", count: 1, unchecked: "measure" } });
     expect(once).toBe("Couldn't check the latest was your voice. Held, not sent: “Bye, five.”");
   });
+});
+
+it("shows responding from actual output playback", () => {
+  const speaking = { ...base, outputPlaying: true, listening: false };
+  expect(barState(speaking)).toMatchObject({ caption: "Responding", tone: "responding", levels: false });
 });

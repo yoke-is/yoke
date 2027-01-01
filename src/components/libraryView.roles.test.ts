@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "DROdio", added_at: 1 };
+const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "Marlow", added_at: 1 };
 /** The host's answers unless a test swaps in its own. */
 const answer = async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown;
 const call = vi.fn(answer);
@@ -21,7 +21,9 @@ async function page(role: "host" | "guest", access?: string) {
   vi.resetModules();
   app.state.role = role;
   app.state.joined = access ? [{ room: "p", access }] : [];
-  const { libraryView } = await import("./libraryView");
+  const { libraryView, leaveLibrary } = await import("./libraryView");
+  // Its list is read again every 10 seconds until it is left, so in a later test too.
+  onTestFinished(leaveLibrary);
   libraryView(p as never);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_list", { id: "p" }));
   await new Promise((r) => setTimeout(r));

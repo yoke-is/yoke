@@ -9,7 +9,8 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
-import { noteDeployed, readSite, type DeployEntry, type SiteState } from "./sitePreview";
+import { noteDeployed, readSite, type SiteState } from "./sitePreview";
+import { deployWithKeys } from "./workerKeys";
 import type { PageAccess } from "./pagePreview";
 
 export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAccess, "deploy" | "publications"> {
@@ -42,6 +43,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       deploy.textContent = reading ? "Reading settings…" : busy ? "Sharing…" : deployed ? "Retry sharing" : "Deploy and share";
       close.textContent = deployed ? "Close without sharing" : "Close";
     }
+    const notDeployed = "The preview wasn't deployed. Try again.";
     const shareFailed = "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again.";
     const withRetry = (text: string) => deployed ? `${text} ${shareFailed}` : text;
     async function load() {
@@ -70,9 +72,9 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       try {
         if (!deployed) {
           // Even a deploy that failed may have reached the relay: other copies read it again.
-          const entry = await call<DeployEntry>("site_deploy", { id: project.id }).finally(() => noteDeployed(project.id));
+          const entry = await deployWithKeys(project.id).finally(() => noteDeployed(project.id));
           if (cancelled) return;
-          if (!entry.ok || !entry.url) throw new Error(entry.reason ?? "The preview wasn't deployed.");
+          if (!entry.ok || !entry.url) { status.textContent = entry.reason || notDeployed; return; }
           deployed = entry.url;
         }
         if (cancelled || !connectionsRunning()) return;
@@ -83,7 +85,9 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!events.some(e => e.type === "posted" && e.id === event.id)) replaceThread(project.id, [...events, event]);
         render(); finish();
       } catch (error) {
-        if (!cancelled) status.textContent = deployed ? shareFailed : (error as Error)?.message || "The preview wasn't deployed. Try again.";
+        const err = error as { kind?: string; message?: string } | null;
+        const why = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : notDeployed;
+        if (!cancelled) status.textContent = deployed ? shareFailed : why;
       } finally { busy = false; if (!cancelled) controls(); }
     }
     dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });

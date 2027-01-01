@@ -132,9 +132,9 @@ classify_case merge_group docs/ci.md false false
 classify_case merge_group AGENTS.md false false
 classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
-# The legs build-and-test runs then: both Rust feature sets with the script tests on one of them, or
-# one leg of script tests with no Rust when only scripts, other workflows or package files changed.
-rust_legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
+# The legs build-and-test runs then: both Rust feature sets and the script tests, or
+# the script tests alone when only scripts, other workflows or package files changed.
+rust_legs='[{"name":"default features","rust":true,"rest":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"},{"name":"scripts","ui":true}]'
 script_legs='[{"name":"scripts","ui":true}]'
 legs_case() { # event, changed paths, want macos, want macos_legs
   : > "$output"
@@ -177,11 +177,16 @@ step_case() { # step, want condition
     fail=1
   fi
 }
-for step in "Rust build" "Install bd" "Rust tests" Clippy; do step_case "$step" matrix.rust; done
+for step in "Rust build" "Install bd" "List this build's Rust tests" actions/upload-artifact@v4 Clippy; do
+  step_case "$step" matrix.rust
+done
 step_case Swatinem/rust-cache@v2 "matrix.rust && runner.environment == 'github-hosted'"
+# Between them these two run in every leg with Rust.
+step_case "Rust tests" matrix.rest
+step_case "Rust tests of the voice leg" "matrix.rust && !matrix.rest"
 for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
 # The tests that mount real disk images run in one step of one leg, and nothing else switches them on.
-step_case "Private image on the real hdiutil" "matrix.ui && matrix.rust"
+step_case "Private image on the real hdiutil" matrix.rest
 switches=$(grep -rn 'YOKE_REAL_HDIUTIL' .github | grep -v '^[^:]*:[0-9]*:[[:space:]]*#')
 if [ "$(grep -c . <<<"$switches")" = 1 ] && grep -q "^.github/workflows/ci.yml:.*YOKE_REAL_HDIUTIL: '1'" <<<"$switches"; then
   echo "ok   one step switches the real hdiutil tests on"
@@ -402,8 +407,8 @@ fi
 
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down. The sixth
 # argument is how the package download, tried before the install, ends (124 or 137: cut short).
-# The seventh changes the runner: no-mirrors (no mirror file), azure-only, or stuck (an apt-get that
-# can't be ended).
+# The seventh changes the runner: no-mirrors (no mirror file), azure-only, stuck (an apt-get that
+# can't be ended), or stopped (the script is stopped during the download).
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
@@ -422,6 +427,8 @@ chromium_install() (
       "env PATH=$PATH APT_CONFIG="*" timeout -s KILL 90 npx playwright-core install-deps chromium${browsers:+ $browsers}")
         local config="${3#APT_CONFIG=}"
         grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
+        echo "$config" > "$apt_fixture/config"
+        [ "$runner" != stopped ] || kill -TERM $$
         touch "$apt_fixture/downloaded"
         # On the runner, timeout ends npx but the apt-get it started lives on, holding apt's lock.
         [ "$download_status" = 0 ] || touch "$apt_fixture/apt-running"
@@ -477,6 +484,12 @@ chromium_install() (
   [ -n "$install" ] || exit 1
   status=0
   bash -eu -c "$install" || status=$?
+  # The script's own temporary file is gone, however it ended.
+  [ ! -e "$apt_fixture/config" ] || [ ! -e "$(cat "$apt_fixture/config")" ] || exit 1
+  if [ "$runner" = stopped ]; then
+    [ "$status" = 143 ] && [ -s "$apt_fixture/config" ] && [ ! -f "$apt_fixture/attempted" ]
+    exit
+  fi
   if [ "$runner" = stuck ]; then
     [ "$status" = 100 ] && [ ! -f "$apt_fixture/spun" ]
     exit
@@ -532,6 +545,13 @@ if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 stuc
   echo "ok   an apt-get that can't be ended fails the install instead of holding the job"
 else
   echo "FAIL an apt-get that can't be ended must fail the install, not hold the job"
+  fail=1
+fi
+
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 0 stopped 2>/dev/null; then
+  echo "ok   a stopped install leaves no temporary file"
+else
+  echo "FAIL a stopped install must remove its temporary file"
   fail=1
 fi
 

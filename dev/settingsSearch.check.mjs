@@ -23,6 +23,7 @@ try {
   const autonomy = nav.getByRole('button', { name: 'Autonomy', exact: true });
   const updates = nav.getByRole('button', { name: 'Updates', exact: true });
   await autonomy.waitFor();
+  await nav.getByRole('button', { name: 'Read aloud', exact: true }).waitFor();
   const screenshot = () => page.screenshot({ path: `${out}/settings-search-${tag}.png`, animations: 'disabled' });
 
   if (tag === 'before') {
@@ -38,9 +39,12 @@ try {
 
     await page.keyboard.press('Meta+f');
     assert.ok(await search.evaluate(input => document.activeElement === input), 'Cmd-F focuses Settings search');
-    await search.fill('uNpAiR aLl');
-    await results.getByRole('button', { name: /Unpair all phones/i }).waitFor();
+    await search.fill('gOoGlE NaTuRaL');
+    const naturalVoice = results.getByRole('button', { name: /Use Google natural voice/i });
+    await naturalVoice.waitFor();
     assert.equal(await updates.isVisible(), false, 'typing filters the unfiltered sections');
+    await search.fill('prepared reply text');
+    await naturalVoice.waitFor();
     await search.fill('cuts off every phone');
     await results.getByRole('button', { name: /Unpair all phones/i }).waitFor();
     await search.fill('moment noise');
@@ -127,14 +131,14 @@ try {
 
     // ⌘F is on the shortcut sheet.
     await page.keyboard.press('Meta+/');
-    await page.getByText('Search Settings, while it is open').waitFor();
+    await page.getByText('Find, or search Settings while it is open').waitFor();
     await page.keyboard.press('Meta+/');
 
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'view' }));
     await search.waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true,
-    }))), true, 'Settings leaves Cmd-F alone when closed');
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press('Meta+f');
+    await page.getByRole('combobox', { name: 'Search commands' }).waitFor();
   }
 
   assert.deepEqual(errors, []);

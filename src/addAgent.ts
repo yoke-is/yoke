@@ -159,32 +159,50 @@ export function modelText(model?: string | null, effort?: string | null): string
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
 
-/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
-export type GuestHire = { state: "added" | "waiting"; name: string };
+/** What an Owner guest's `guest_hire` came to: started, starting by itself, or waiting for the
+ *  host's Approve, which an older Yoke on their Mac asks for. */
+export type GuestHire = { state: "added" | "starting" | "waiting"; name: string };
 
-/** An Owner guest's new agent the host kept for their Approve, and how it went. */
-export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+/** An Owner guest's new agent the host kept until it starts, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "starting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
-  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
+  if (x.state === "starting") return `${x.name} starts on the owner's Mac when it's its turn.`;
+  if (x.state === "room") return `${x.name} waits for room on the owner's Mac and starts by itself.`;
+  if (x.state === "added") return `Added ${x.name} on the owner's Mac. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
 export function guestHireText(r: GuestHire): string {
+  if (r.state === "starting") return `${r.name} starts by itself on the owner's Mac. How it went shows here.`;
   return r.state === "added"
     ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
     : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
+/** The two places an Owner guest's new agent can run: their own Mac, or the host's, which is a request. */
+export const whoseMac = {
+  mine: ["On my Mac", "Runs here, on your own Claude or Codex login. Nobody has to approve it."],
+  theirs: ["Ask for one on the owner's Mac", "A request. It runs there, on the owner's login, not yours."],
+  request: "This sends the owner a request for an agent on their Mac, not on yours. It would run there on their Claude or Codex login, and their Yoke notes that you asked. It starts by itself, or once their Mac has room for it. If their Yoke asks them first, this window says so.",
+} as const;
+
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
-  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
+  return `Your own agent runs on this Mac, on your own Claude or Codex login, in the folder you pick. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
 }
 
-/** What Add agents says once `name` has started in the person's own project `at`. */
+/** A folder as Works in lists it: its own name first, which a narrow list still shows. */
+export function folderLabel(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  const name = parts.pop();
+  return name ? `${name} (/${parts.join("/")})` : path;
+}
+
+/** What Add agents says once `name` has started in `at`, a folder or a project of the person's own. */
 export function ownAgentStarted(name: string, at: string, project: string): string {
   return `Started ${name} on this Mac, in ${at}. It shows in ${project} under your name once the Yoke that runs ${project} takes it in. `;
 }
@@ -206,6 +224,8 @@ export type Signin =
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
   | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
+  /** Signed in on another of the person's Macs, which now has `logins` Claude logins. */
+  | { state: "saved_there"; host: string; logins: number }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -366,6 +386,8 @@ export function signinText(s: Signin, codexUsable = false): string {
       return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "saved_there":
+      return `Signed in on ${s.host}. It now has ${s.logins} Claude logins its agents can start on.`;
     case "failed":
       return s.message;
   }

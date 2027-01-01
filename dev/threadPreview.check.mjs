@@ -2,7 +2,7 @@
 // Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it scrolls to
 // the rest of them and of a long one, draws ids as the chat's pills, fits
 // the window beside the line, stays while the pointer moves onto it, never moves the chat, leaves the
-// thread unread, and a press on it opens the thread.
+// thread unread, and a press on it opens the thread. A thread's count in the Threads list does the same.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -60,21 +60,21 @@ async function run(engine) {
       await page.waitForTimeout(500);
     };
     // What is wrong with the way the preview lies.
-    const lies = (root) => page.evaluate((root) => {
+    const lies = (root, at = `.thread .thread-bar[data-thread="${root}"]`, view = '.thread') => page.evaluate(([at, view]) => {
       const c = document.querySelector('.thread-preview');
-      const [r, l] = [c.getBoundingClientRect(), document.querySelector(`.thread .thread-bar[data-thread="${root}"]`).getBoundingClientRect()];
+      const [r, l] = [c.getBoundingClientRect(), document.querySelector(at).getBoundingClientRect()];
       const list = c.querySelector('.thread-preview-list');
       const box = list.getBoundingClientRect();
       const off = [];
       if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) off.push('outside the window');
-      if (innerWidth > 1000 && r.right > document.querySelector('.thread').getBoundingClientRect().right) off.push('over what is beside the chat');
+      if (innerWidth > 1000 && r.right > document.querySelector(view).getBoundingClientRect().right) off.push('over what is beside the chat');
       if (r.bottom > l.top && r.top < l.bottom) off.push('over its line');
       if (Math.min(Math.abs(r.top - l.bottom), Math.abs(l.top - r.bottom)) > 6) off.push('away from its line');
       if (c.scrollWidth > c.clientWidth || list.scrollWidth > list.clientWidth) off.push('wider than it shows');
       if (box.bottom > r.bottom + 0.5) off.push('its replies run out of it');
       if (!list.classList.contains('more-below') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
       return off;
-    }, root);
+    }, [at, view]);
 
     for (const [root, at] of [['few', 0.8], ['few', 0.1], ['many', 0.5], ['many', 0.9], ['long', 0.15], ['long', 0.7]]) {
       await put(root, at);
@@ -139,14 +139,26 @@ async function run(engine) {
     await page.evaluate(async ([id, e]) => {
       const { chat, replaceThread } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      const line = document.querySelector('.thread .thread-bar[data-thread="few"]');
-      window.oldLine = line;
-      // From the page itself, so it lands within the rest however slow this Mac is.
-      line.addEventListener('pointerenter', () => setTimeout(() => {
-        window.openedFirst = !!document.querySelector('.thread-preview');
-        replaceThread(id, [...chat.threads.get(id), e]);
-        render();
-      }, 50), { once: true });
+      // From the page itself, so it lands within the rest however slow this Mac is, and by whichever line the
+      // pointer finds: a redraw still due from the last step can replace the one there now.
+      document.addEventListener('pointerenter', function entered({ target, clientX: x, clientY }) {
+        if (!target.matches?.('.thread .thread-bar[data-thread="few"]')) return;
+        document.removeEventListener('pointerenter', entered, true);
+        window.oldLine = target;
+        // The chat redraws once it is still, which can take longer than the rest: until the line is replaced,
+        // small moves on it start the rest over. The last ends where the pointer is.
+        const hold = () => {
+          window.openedFirst ||= !!document.querySelector('.thread-preview');
+          if (!target.isConnected) return;
+          for (const clientX of [x + 1, x]) target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX, clientY }));
+          setTimeout(hold, 50);
+        };
+        setTimeout(() => {
+          replaceThread(id, [...chat.threads.get(id), e]);
+          render();
+          hold();
+        }, 50);
+      }, true);
     }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
     await bar('few').hover();
     await card.getByText('And on the phone.').waitFor();
@@ -156,10 +168,12 @@ async function run(engine) {
     await away();
 
     // From the keyboard. WebKit's Tab goes to buttons only with Option held.
+    // Asked in one step: a line found first could be replaced before it is compared.
+    const focused = (root) => page.evaluate((root) => document.activeElement.matches(`.thread .thread-bar[data-thread="${root}"]`), root);
     const tabTo = async (root) => {
       await page.evaluate((root) => { const all = [...document.querySelectorAll('.thread button, .thread summary, .thread a')]; const i = all.findIndex((b) => b.matches(`[data-thread="${root}"]`)); all.slice(0, i).filter((b) => b.checkVisibility()).at(-1).focus({ preventScroll: true }); }, root);
-      for (let i = 0; i < 8 && !(await bar(root).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
-      assert.ok(await bar(root).evaluate((el) => el === document.activeElement), 'Tab reaches the line');
+      for (let i = 0; i < 8 && !(await focused(root)); i++) await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
+      assert.ok(await focused(root), 'Tab reaches the line');
     };
     await tabTo('few');
     await card.waitFor();
@@ -196,7 +210,7 @@ async function run(engine) {
     }, [ID, answer('few2', soon + 2.5, 'And in the footer.')]);
     await page.waitForFunction(() => !window.oldLine.isConnected);
     await page.waitForTimeout(800);
-    assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'focus stays on the line');
+    assert.ok(await focused('few'), 'focus stays on the line');
     assert.equal(await card.count(), 0, 'no preview for a line out of view');
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = window.back; });
     await page.waitForTimeout(500);
@@ -274,6 +288,40 @@ async function run(engine) {
     await card.waitFor({ state: 'detached' });
     await page.waitForFunction(() => !document.querySelector('.thread .thread-bar[data-thread="few"]').classList.contains('unread'));
     await shot('opened');
+
+    // In the Threads list, from the count and its New badge: the first row, and the last at the window's edge.
+    await page.locator('.thread-panel .side-panel-close').click();
+    await page.evaluate(async ([id, more]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), ...more]);
+      (await import('/src/app.ts')).render();
+    }, [ID, [answer('few2', soon + 20, 'And in the app.'), ...Array.from({ length: 12 }, (_, i) => answer(`late${i}`, soon + 21 + i, `Answer ${i}.`))]]);
+    await page.locator('.threads-row').click();
+    const count = (root) => `.threads-item[data-thread="${root}"] .threads-count`;
+    for (const [root, badge] of [['late11', false], ['few', true]]) {
+      const at = page.locator(count(root));
+      await at.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      await (badge ? at.locator('.threads-new') : at).hover();
+      await card.waitFor();
+      assert.match(await card.innerText(), badge ? /And in the app\.$/ : /^1 reply[\s\S]*Answer 11\.$/);
+      assert.deepEqual(await lies(root, count(root), '.threads-list'), [], `${root} in the Threads list`);
+      await shot(`list-${root}`);
+      assert.equal(await at.locator('.threads-new').count(), 1, 'looking left it unread');
+      await page.evaluate(() => { const list = document.querySelector('.threads-list'); list.scrollTop += list.scrollTop ? -300 : 300; });
+      await card.waitFor({ state: 'detached' });
+      await page.mouse.move(4, 4);
+    }
+    // Tab from row to row opens each one's, and closes it on the way to anything else.
+    await page.locator('.threads-picks button').last().focus();
+    const tab = name === 'webkit' ? 'Alt+Tab' : 'Tab';
+    for (const [key, n] of [[tab, 11], [tab, 10], [tab, 9], [`Shift+${tab}`, 10], [`Shift+${tab}`, 11]]) {
+      await page.keyboard.press(key);
+      await card.getByText(`Answer ${n}.`, { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.thread), `late${n}`);
+    }
+    await page.keyboard.press(`Shift+${tab}`);
+    await card.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {
