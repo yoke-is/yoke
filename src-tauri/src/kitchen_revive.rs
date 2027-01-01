@@ -74,6 +74,7 @@ static FAILED: Mutex<Option<HashMap<(PathBuf, String), Instant>>> = Mutex::new(N
 /// unfinished or failed is asked once more.
 static ASKED: Mutex<Option<HashSet<(PathBuf, String, String)>>> = Mutex::new(None);
 
+/// `k` as its row in the file names it: a project can name the same kitchen by its id.
 fn asked(dir: &Path, k: &KitchenRef) -> bool {
     let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     let key = (dir.to_path_buf(), k.host.clone(), k.name.clone());
@@ -483,7 +484,7 @@ pub fn on_down(
             }
             reopen(b, stop, &mut seen, i, Some(now))
         }
-        Phase::Reopening { .. } | Phase::Failed { .. } if !asked(&dir, k) => {
+        Phase::Reopening { .. } | Phase::Failed { .. } if !asked(&dir, &seen[i].kitchen()) => {
             reopen(b, stop, &mut seen, i, None)
         }
         Phase::Reopening { since } => {
@@ -564,7 +565,7 @@ fn agents_gone(
             };
             (restarted || !seen[i].agents_ran).then(|| reopen(b, stop, &mut seen, i, booted_now))
         }
-        _ if !asked(&dir, k) => Some(reopen(b, stop, &mut seen, i, None)),
+        _ if !asked(&dir, &seen[i].kitchen()) => Some(reopen(b, stop, &mut seen, i, None)),
         Phase::Reopening { .. } => None,
         Phase::Failed { problem } => Some(Down::Failed(problem)),
     }
@@ -877,16 +878,24 @@ fn brought_back(
             started => break started,
         }
     };
+    tried(started)
+}
+
+/// A lead that is up but not ready isn't slow to start, and asking again doesn't change it: it
+/// reads as starting until `STARTING_FOR` is over, and then as failed.
+fn tried(started: crate::agents_start::Started) -> Tried {
+    use crate::agents_start::Started;
     let failed = |why: String| BridgeError::Failed(why);
     match started {
         Started::Up { .. } => Tried::Ended(Ok(())),
+        Started::Refused { code, .. } if code == "lead_not_ready" => Tried::Ended(Ok(())),
         Started::Stopped => Tried::Stopped,
         Started::Busy { .. } => Tried::Slow(failed(
             "Something else is still starting these agents.".into(),
         )),
         Started::Refused { code, text } => {
             let why = failed(if text.is_empty() { code.clone() } else { text });
-            if matches!(code.as_str(), "start_timed_out" | "lead_not_ready") {
+            if code == "start_timed_out" {
                 Tried::Slow(why)
             } else {
                 Tried::Ended(Err(why))
@@ -2126,6 +2135,69 @@ esac
             until("it reads as running", || read(&f, &k).is_ok());
             assert_eq!(f.opens(), 1, "{left}");
         }
+    }
+
+    #[test]
+    fn a_kitchen_named_by_its_id_is_asked_once_too() {
+        for up in [false, true] {
+            let (f, k) = restarted_slow("local", 0);
+            fs::write(f.path("gone"), "").unwrap();
+            if up {
+                fs::write(f.path("super"), "").unwrap();
+            }
+            let by_id = KitchenRef {
+                name: "i1".into(),
+                ..k.clone()
+            };
+            let project = (f.b.store())
+                .add_project("Q", "/work/chef-too", by_id.clone())
+                .unwrap();
+            let read = || status(&f.b, &f.stop, &project).map(drop);
+            let mut seen = load(f.b.store().dir());
+            seen[0].phase = Phase::Failed {
+                problem: "slow".into(),
+            };
+            save(f.b.store().dir(), &seen);
+            assert!(matches!(read(), Err(Down::Starting)));
+            until("it is refused", || {
+                matches!(phase(&f.b, &by_id), Some(Phase::Failed { .. }))
+            });
+            for _ in 0..3 {
+                assert!(matches!(read(), Err(Down::Failed(_))), "{up}");
+            }
+            assert_eq!(f.opens(), 1, "{up}");
+        }
+    }
+
+    #[test]
+    fn only_a_start_that_was_too_slow_is_tried_again() {
+        use crate::agents_start::Started;
+        let refused = |code: &str| Started::Refused {
+            code: code.into(),
+            text: String::new(),
+        };
+        let slow = |s: Started| matches!(tried(s), Tried::Slow(_));
+        assert!(slow(refused("start_timed_out")));
+        assert!(slow(Started::Unknown {
+            problem: "timed out".into()
+        }));
+        assert!(slow(Started::Failed {
+            problem: format!("ERR_KITCHEN {SLOW_SUPERVISOR}; see the log")
+        }));
+        // Up, with a lead that isn't ready: the window soon says so and offers Start agents.
+        assert!(matches!(
+            tried(refused("lead_not_ready")),
+            Tried::Ended(Ok(()))
+        ));
+        for code in ["not_signed_in", "closed", "nothing_saved"] {
+            assert!(
+                matches!(tried(refused(code)), Tried::Ended(Err(_))),
+                "{code}"
+            );
+        }
+        assert!(!slow(Started::Failed {
+            problem: "no such file".into()
+        }));
     }
 
     #[test]
