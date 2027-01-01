@@ -492,7 +492,9 @@ describe("the thread panel", () => {
     expect(needs()!.closest(".threads-item")).toBeNull();
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    const shown = vi.spyOn(app, "inboxShown").mockReturnValueOnce(false);
     needs()!.click();
+    shown.mockRestore();
     await flush();
     call.mockImplementation(usual);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
@@ -1873,13 +1875,41 @@ describe("the thread panel", () => {
     expect(list.scrollTop).toBe(4 * 60 - 8);
   });
 
+  it.each(["chat", "thread"])("goes to the end of the %s as Send is pressed, even for one that waits, and leaves a reader who scrolls up after", async (where) => {
+    const { list } = await laidOut();
+    const feed = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperties(feed, { scrollHeight: { get: () => 1000 }, clientHeight: { get: () => 100 } });
+    feed.scrollBy = ((o: ScrollToOptions) => { feed.scrollTop += o.top!; }) as never;
+    if (where === "chat") (await import("../threadOpen")).dropThread();
+    app.render();
+    const [here, other] = where === "chat" ? [feed, list] : [list, feed];
+    const up = () => [here, other].forEach((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+    const answers: ((ok: boolean) => void)[] = [];
+    call.mockImplementation((cmd, a) => cmd !== "chat_send" ? Promise.resolve(null) : new Promise((yes, no) => answers.push((ok) => ok ? yes(sent("n", 9, String(a!.text))) : no({ kind: "send", message: "offline" }))));
+    for (const press of [() => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), () => document.querySelector<HTMLButtonElement>(".vc-send")!.click()]) {
+      await flush();
+      up();
+      write("One more thing");
+      press();
+      expect([here.scrollTop >= here.scrollHeight - 100, other.scrollTop]).toEqual([true, 0]);
+    }
+    await flush();
+    up();
+    // The first goes, then the one that waited for it, which fails.
+    for (const ok of [true, false]) {
+      answers.shift()!(ok);
+      await flush();
+      expect(here.scrollTop).toBe(0);
+    }
+  });
+
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
     const { scrollTo, arrive, offer } = await laidOut();
     const { chat } = await import("../chat");
     scrollTo(0);
     await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
     expect(inPanel()).toContain("mine");
-    expect(offer()).toBeNull();
+    expect([offer(), document.querySelector(".thread-list")!.scrollTop]).toEqual([null, 0]);
     await arrive(post("f", 7));
     expect(offer()).toBe("1 new reply");
     chat.threads.set("p", events as never);

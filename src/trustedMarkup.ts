@@ -1,14 +1,17 @@
 import canvas from "./assets/canvas.svg?raw";
 import chatBubble from "./assets/chat-bubble-left.svg?raw";
 import exportIcon from "./assets/export.svg?raw";
+import facebookLogo from "./assets/facebook-logo.svg?raw";
 import helpSquare from "./assets/help-square.svg?raw";
 import lightBulb from "./assets/light-bulb.svg?raw";
+import linkedinLogo from "./assets/linkedin-logo.svg?raw";
 import memory from "./assets/memory.svg?raw";
 import screenRecord from "./assets/screen-record.svg?raw";
 import shareBox from "./assets/share-box.svg?raw";
 import sketching from "./assets/sketching.svg?raw";
 import sketchPencil from "./assets/sketch-pencil.svg?raw";
 import swarm from "./assets/swarm.svg?raw";
+import xLogo from "./assets/x-logo.svg?raw";
 import antigravity from "./assets/kinds/antigravity.svg?raw";
 import claude from "./assets/kinds/claudecode.svg?raw";
 import codex from "./assets/kinds/codex.svg?raw";
@@ -38,10 +41,12 @@ const bundled = new Map(
     DemoPen,
     DemoPointer,
     exportIcon,
+    facebookLogo,
     gemini,
     grok,
     helpSquare,
     lightBulb,
+    linkedinLogo,
     memory,
     muse,
     plow,
@@ -50,6 +55,7 @@ const bundled = new Map(
     sketching,
     sketchPencil,
     swarm,
+    xLogo,
   ].map((markup) => [markup, svgElement(markup)]),
 );
 const safeSvg = new Set(bundled.values());
