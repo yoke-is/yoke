@@ -9,13 +9,24 @@ export const MAX_JSON_BYTES = 16 * 1024;
  * through with replacement characters).
  */
 export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): Promise<{ body: T | null } | Response> {
+  const read = await textWithin(request, limit);
+  if (read instanceof Response) return read;
+  try {
+    return { body: read.text === null ? null : JSON.parse(read.text) as T };
+  } catch {
+    return { body: null };
+  }
+}
+
+/** The same bounded read, before any parsing: `text` is null without a body, or when it isn't UTF-8. */
+export async function textWithin(request: Request, limit: number): Promise<{ text: string | null } | Response> {
   const declared = request.headers.get("content-length");
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
     void request.body?.cancel().catch(() => {});
     return tooLarge();
   }
   const reader = request.body?.getReader();
-  if (!reader) return { body: null };
+  if (!reader) return { text: null };
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
   let size = 0, text = "";
   try {
@@ -26,9 +37,9 @@ export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): P
       if (size > limit) return tooLarge();
       text += decoder.decode(value, { stream: true });
     }
-    return { body: JSON.parse(text + decoder.decode()) as T };
+    return { text: text + decoder.decode() };
   } catch {
-    return { body: null };
+    return { text: null };
   } finally {
     void reader.cancel().catch(() => {});
   }

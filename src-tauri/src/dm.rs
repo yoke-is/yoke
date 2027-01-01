@@ -81,6 +81,9 @@ pub enum Sealed {
         /// It also takes messages for that person's own agents (`Ask`).
         #[serde(default)]
         asks: bool,
+        /// It is a browser, which runs no agents: its `asks` says nothing of that person's Mac.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browser: bool,
     },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),
@@ -164,6 +167,14 @@ pub struct SharedChannels {
     /// Message id → channel, for messages the room was sent before each said its own.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub placed: std::collections::BTreeMap<String, String>,
+    /// Messages moved to another channel since they were sent: where they are is what `placed`
+    /// says, General when it says nothing, whatever channel they came with.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub moved: std::collections::BTreeSet<String>,
+    /// A thread's first message → the name the host gave it, for threads in General and in those
+    /// channels.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub threads: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -404,6 +415,60 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// The accounts this Mac's direct messages were sent or received as: who each note to self is by, its
+/// deletes included, and in each project the one of a message's two people its file isn't named for.
+/// Only the ids are taken from a line. Anything that can't be read fails it.
+pub fn accounts(app_dir: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Between {
+        from: Option<String>,
+        to: Option<String>,
+    }
+    let list = |dir: &Path| match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.path()))
+            .collect::<io::Result<Vec<_>>>(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for project in list(&app_dir.join("dm"))? {
+        // A stray file, such as Finder's .DS_Store, holds no conversation.
+        if !project.is_dir() {
+            continue;
+        }
+        let to_self = project.file_name().is_some_and(|n| n == SELF);
+        let deleted = list(&project.join("deleted"))?;
+        for path in list(&project)?.into_iter().chain(deleted) {
+            let name = path.file_name().and_then(|n| n.to_str());
+            let Some(name) = name.and_then(|n| n.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            let changes = name == "changes";
+            // A deleted copy is named for the person and when: `user_2abc.1700000000000`.
+            let other = name.split('.').next().unwrap_or(name);
+            if to_self && !changes {
+                found.insert(other.to_string());
+                continue;
+            }
+            // A project's own log of deletes names only the other person.
+            if changes && !to_self {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path)?.lines() {
+                if changes {
+                    found.insert(serde_json::from_str::<Change>(line)?.with);
+                    continue;
+                }
+                let Between { from, to } = serde_json::from_str(line)?;
+                let mine = [from, to].into_iter().flatten().filter(|id| id != other);
+                found.extend(mine.filter(|id| id.starts_with("user_")));
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn file_name_ok(id: &str) -> bool {
     crate::seal::valid_id(id)
 }
@@ -590,6 +655,21 @@ impl Store {
             .collect();
         out.sort_by_key(|s| s.message.when());
         Ok(out)
+    }
+
+    /// [`Self::conversation`] without the picture of each message in `have`: the asker has those,
+    /// and a kept message never changes.
+    pub fn conversation_beyond(
+        &self,
+        me: &str,
+        other: &str,
+        have: &[String],
+    ) -> io::Result<Vec<Shown>> {
+        let mut shown = self.conversation(me, other)?;
+        for s in shown.iter_mut().filter(|s| have.contains(&s.message.id)) {
+            s.message.picture = None;
+        }
+        Ok(shown)
     }
 
     /// Whether `other` has written to this person: what lets a Viewer answer.
@@ -1294,6 +1374,33 @@ mod tests {
             bo.conversations("bo").unwrap()[0].last.message.picture,
             None
         );
+    }
+
+    #[test]
+    fn a_picture_the_window_has_isnt_read_to_it_again() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        let send = |n: u64| {
+            let m = compose("ada", "bo", &format!("sketch {n}"), n)
+                .unwrap()
+                .with_picture(Some(format!("data:image/png;base64,AAA{n}")))
+                .unwrap();
+            bo.keep("bo", &m, n).unwrap();
+            m.id
+        };
+        let have: Vec<String> = (0..30).map(send).collect();
+        let pictures = |have: &[String]| -> Vec<String> {
+            let shown = bo.conversation_beyond("bo", "ada", have).unwrap();
+            assert!(shown.iter().all(|s| s.message.text.starts_with("sketch ")));
+            shown
+                .into_iter()
+                .filter_map(|s| s.message.picture)
+                .collect()
+        };
+        assert_eq!(pictures(&[]).len(), 30);
+        assert_eq!(pictures(&have), Vec::<String>::new());
+        send(30);
+        assert_eq!(pictures(&have), ["data:image/png;base64,AAA30"]);
     }
 
     #[test]

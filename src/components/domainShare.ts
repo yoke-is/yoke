@@ -8,7 +8,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roleName } from "../roleNames";
-import { ROLES } from "../room";
+import { letIn, ROLES } from "../room";
 import { domainHelp, joinedLabel, NOT_SET_UP, removeQuestion, removedNote, typedDomain, type SharingDomain, type SharingDomains } from "../domainShareLogic";
 
 /** Project id → its domains; "off" when it isn't on the server; null while a first read failed. */
@@ -50,6 +50,7 @@ async function add(p: Project, typed: string) {
   render();
   try {
     const added = await call<SharingDomain>("room_domain_add", { id: p.id, domain: typed.trim(), role: roles.get(p.id) ?? "collaborator" });
+    letIn(p.id);
     drafts.delete(p.id);
     notes.set(p.id, { text: `Shared with ${added.domain} as ${roleName(added.role)}.`, alert: false });
   } catch (e) {
@@ -136,6 +137,13 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   // The domains it is open to stay listed, so they can still be removed.
   const top = list.not_set_up ? h("div", { class: "room-note domains-not-set-up" }, NOT_SET_UP, " ", button("Check again", () => void read(p.id), "link domains-check")) : form(p);
   return [top, ...list.domains.map((d) => row(p, d)), noted];
+}
+
+/** The folded row's title: how many domains project `p` is open to, or that they couldn't be read. */
+export function domainsTitle(p: Project): string {
+  const list = lists.get(p.id);
+  if (list === null) return "Share with a domain: couldn't check";
+  return `Share with a domain${list && list !== "off" && list.domains.length ? ` (${list.domains.length})` : ""}`;
 }
 
 /** Forget what was read (tests). */

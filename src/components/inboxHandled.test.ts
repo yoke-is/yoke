@@ -119,8 +119,8 @@ it("Undo and Put back each return the item to the list and the count", async () 
   }
 });
 
-it("a Mark handled that isn't saved leaves the item listed and offers no Undo", async () => {
-  world.items = [item("one", "reply/one", "Finish sign-in")];
+it.each(["reply/one", "task/p/t-1"])("a Mark handled that isn't saved leaves the item listed and offers no Undo (%s)", async (source) => {
+  world.items = [item("one", source, "Finish sign-in")];
   await launch();
   world.refuse = true;
   press("Mark handled");

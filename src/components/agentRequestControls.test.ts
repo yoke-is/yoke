@@ -85,6 +85,15 @@ it("shows definitive rejection copy after rechecking the request",async()=>{
   await vi.waitFor(()=>expect(document.body.textContent).toContain('Requests are paused. Resume before resending.'));
 });
 
+it("says under Resend, once, that a failed resend's sender may not have been told",async()=>{
+  await setup();
+  const again={...event,id:'fresh',at:event.at+1,resend_of:'request'};
+  app.call.mockImplementation(cmd=>cmd==='chat_agent_action'?Promise.reject({kind:'invalid',message:'the resend was not delivered and its sender could not be told'}):Promise.resolve({events:[event,again],errors:[],agent_requests:[request('uncertain',{can_resend:false,resend_id:'fresh'}),request('finished',{id:'fresh',can_cancel:false,can_resend:false})]}));
+  control('resend').click();control('acknowledge').click();control('confirm').click();
+  await vi.waitFor(()=>expect(document.querySelector('.agent-request-error')?.textContent).toBe('The resend wasn’t delivered, and Yoke couldn’t confirm that the agent that sent the request was told. Check with it yourself.'));
+  expect(document.querySelectorAll('.agent-request-error')).toHaveLength(1);expect(document.body.textContent).toContain('Resent as a new request');expect(control('resend')).toBeNull();expect(actionCalls()).toHaveLength(1);
+});
+
 it("sends the thread's cursor with an action and adds only the lines after it",async()=>{
   const {chat}=await setup(request("open",{can_resend:false}));
   const cancelled={type:"cancelled" as const,id:"request",at:Date.now()};

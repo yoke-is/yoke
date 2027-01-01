@@ -51,7 +51,8 @@ try {
     await hands.locator('[data-hands-id="sign-in"]').waitFor();
     assert.equal(await handled.count(), 0);
     await tasks.locator('.inbox-item').first().click();
-    await page.locator('main.board').waitFor();
+    await page.locator('.task-panel .drawer').waitFor();
+    assert.equal(await page.locator('main.inbox').count(), 1, 'the task opens over the Inbox');
     await page.screenshot({ path: `${out}/${width}-4-task-opened${tag}.png` });
     assert.deepEqual(errors, []);
     await page.close();

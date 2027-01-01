@@ -23,7 +23,7 @@ const events = [
   // Quoted replies from before threads: of the answer, and of that reply.
   ask('b', 4, 'I can write the FAQ today.', { author: sam, context: quote('a', 'reply|a|a-2.md', 'Concierge', 'Yes. Two things are left.') }),
   ask('c', 6, 'Great, and make the discount 20%.', { context: quote('b', 'message|b', 'Sam Lee', 'I can write the FAQ today.') }),
-  answer('c', 7, 'Done: the yearly plan shows 20% off.'),
+  answer('c', 7, 'Done: the yearly plan shows 20% off.\n\n<!-- yoke:thread-name Pricing page launch -->'),
   // Later, unasked, in the thread of the message it names.
   { type: 'posted', id: 'f', at: now + 8 * 60_000, file: 'f.md', text: 'The new pricing page is live.', answers: 'c' },
   { type: 'posted', id: 'p', at: now + 10 * 60_000, file: 'p.md', text: 'The nightly backup finished.' },
@@ -76,7 +76,44 @@ async function run(engine) {
     await box(panel).waitFor();
     await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));
     assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
+    const heading = panel.locator('.thread-name h3');
+    assert.equal(await heading.innerText(), 'Pricing page launch', 'the name its answer gave it');
+    // Its pencil shows only under the pointer (or the keyboard's focus, below), and moves nothing as it comes.
+    const rename = panel.getByRole('button', { name: 'Rename thread' });
+    const pencil = () => rename.evaluate((el) => getComputedStyle(el).opacity);
+    const places = async () => JSON.stringify([await heading.boundingBox(), await rename.boundingBox()]);
+    await page.mouse.move(5, 5);
+    assert.equal(await pencil(), '0', 'no pencil until the name is pointed at');
+    const resting = await places();
     await shot('thread');
+    await heading.hover();
+    assert.equal(await pencil(), '1', 'the pencil, with the name pointed at');
+    assert.equal(await places(), resting, 'nothing moves as the pencil shows');
+    await shot('thread-pointed-at');
+
+    // The host's own name for it, and its Undo.
+    const before = await panel.locator('.side-panel-head').boundingBox();
+    await rename.click();
+    const field = panel.getByRole('textbox', { name: 'Thread name' });
+    assert.equal(await field.evaluate((el) => el === document.activeElement), true);
+    assert.ok(Math.abs((await panel.locator('.side-panel-head').boundingBox()).height - before.height) <= 2, 'the box takes the place of the name');
+    await shot('thread-renaming');
+    await field.fill('Pricing, before the holidays');
+    await field.press('Enter');
+    await panel.getByText('Renamed.').waitFor();
+    assert.equal(await heading.innerText(), 'Pricing, before the holidays');
+    await shot('thread-renamed');
+    await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.thread-name h3')?.textContent === 'Pricing page launch');
+    await rename.click();
+    await page.mouse.move(5, 5);
+    await field.press('Escape');
+    await rename.waitFor();
+    assert.equal(await rename.evaluate((el) => el === document.activeElement), true);
+    assert.equal(await pencil(), '1', 'the pencil, with the keyboard on it');
+    await rename.evaluate((el) => el.blur());
+    assert.equal(await pencil(), '0', 'no pencil once the keyboard leaves it');
+    assert.equal(await panel.count(), 1, 'Escape leaves the box, not the thread');
 
     // A reply stays in the thread, and the channel's own words come back.
     await box(panel).fill('And on the monthly plan?');
@@ -122,6 +159,7 @@ async function run(engine) {
     await page.waitForFunction(() => window.shared);
     const shared = await page.evaluate(() => window.shared);
     assert.equal(shared.target.id, 'thread-a');
+    assert.match(JSON.stringify(shared), /Pricing page launch · Thread started by /);
     for (const words of ['new pricing page', 'Two things are left', '**Sam Lee** · ', 'yearly plan shows 20% off', 'pricing page is live', 'monthly plan']) assert.ok(shared.text.includes(words), `${words} is in the link`);
     assert.ok(!/nightly backup|broke the build/.test(shared.text), 'nothing from outside the thread is');
     if (out) writeFileSync(`${out}/thread-link-${name}.json`, JSON.stringify(shared));
@@ -136,9 +174,83 @@ async function run(engine) {
     await panel.locator('[data-msg="f#0"].shown').waitFor();
     await shot('post-in-thread');
     assert.deepEqual(errors, []);
+    for (const [width, colorScheme] of [[1280, 'light'], [700, 'dark']]) await move(browser, `${name}-${colorScheme}`, { viewport: { width, height: 700 }, colorScheme });
     console.log(`${name}: ok`);
   } finally {
     await browser.close();
   }
+}
+/** Move to channel: a thread's first message takes its replies along, and Undo brings them back. */
+async function move(browser, name, window) {
+  const page = await browser.newPage(window);
+  page.setDefaultTimeout(15_000);
+  await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&demochannels&joinchannel`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const shows = (keys) => page.waitForFunction((keys) => [...document.querySelectorAll('.thread [data-msg]')].map((m) => m.dataset.msg).join() === keys, keys).catch(async (e) => { throw new Error(`${name}: ${await page.locator('.thread [data-msg]').evaluateAll((all) => all.map((m) => m.dataset.msg))} is not ${keys}`, { cause: e }); });
+  const row = (channel) => page.locator(`.channel-row[data-channel="${channel}"]`);
+  const menu = (key, at = '.thread') => page.locator(`${at} [data-msg="${key}"] .msg-menu`), more = (key, at) => menu(key, at).locator('> summary');
+  const item = page.locator('.msg-menu[open] .move-message'), list = page.getByRole('group', { name: 'Move to channel' });
+  const said = page.locator('.thread-moved'), panel = page.locator('.thread-panel');
+  const shot = (n) => out ? page.screenshot({ path: `${out}/move-${n}-${name}.png` }) : null;
+  await shows('a,p#0,e,d');
+  await page.locator('.thread-bar[data-thread="a"]').click();
+  await panel.locator('.vc-text').fill('Half written');
+  await more('b', '.thread-panel').click();
+  await menu('b', '.thread-panel').getByText('Draft in…').waitFor();
+  assert.equal(await item.isVisible(), false, 'a reply goes only with its thread');
+  await more('a', '.thread-panel').click();
+  await menu('a', '.thread-panel').locator('.move-message').click();
+  await list.waitFor();
+  assert.deepEqual(await list.getByRole('menuitem').allInnerTexts(), ['#launch', '#engineering'], 'no private channel, nor its own');
+  await shot('list');
+  await list.getByText('#launch').click();
+  await panel.waitFor({ state: 'detached' });
+  await shows('p#0,e,d');
+  assert.match(await said.innerText(), /^Moved to #launch\./);
+  await shot('moved');
+  await row('c-launch').click();
+  await shows('a,01MSGLAUNCH1,01MSGLAUNCH2');
+  assert.match(await page.locator('.thread-bar[data-thread="a"]').innerText(), /5 replies/);
+  await shot('there');
+  await page.locator('.thread-bar[data-thread="a"]').click();
+  await page.waitForFunction(() => /Half written/.test(document.querySelector('.thread-panel .vc-text')?.textContent));
+  await shot('half-written');
+  await panel.locator('.side-panel-close').click();
+  await row('c-design').click();
+  // In a small window Project details can lie over the button.
+  await more('01MSGDESIGN1').press('Enter');
+  await menu('01MSGDESIGN1').getByText('Draft in…').waitFor();
+  assert.equal(await item.isVisible(), false, 'nothing leaves a private channel');
+  await row('general').click();
+  await shows('p#0,e,d');
+  await said.getByRole('button', { name: 'Undo' }).click();
+  await shows('a,p#0,e,d');
+
+  // From the keyboard, and refused.
+  await page.evaluate(() => {
+    const internals = window.__TAURI_INTERNALS__, invoke = internals.invoke.bind(internals);
+    internals.invoke = (cmd, ...rest) => cmd === 'thread_move' && !window.refused ? Promise.reject(window.refused = { message: 'Not yet.' }) : invoke(cmd, ...rest);
+  });
+  for (const then of [page.locator('.channel-error', { hasText: 'Not yet.' }), said]) {
+    await more('d').press('Enter');
+    await item.waitFor();
+    await item.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await more('d').evaluate((el) => el === document.activeElement && !el.parentElement.open), true, 'Escape closes the list');
+    await more('d').press('Enter');
+    await item.waitFor();
+    assert.equal(await list.count(), 0, 'the menu starts over');
+    await item.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await then.waitFor();
+    await page.waitForFunction((el) => { const r = el.getBoundingClientRect(); return r.bottom <= el.closest('.channels').getBoundingClientRect().bottom + 1; }, await then.elementHandle());
+  }
+  assert.match(await said.innerText(), /#engineering/);
+  await page.waitForFunction(() => document.activeElement?.matches('.thread-moved-undo'));
+  await page.keyboard.press('Enter');
+  await shows('a,p#0,e,d');
+  await page.close();
 }
 await Promise.all([chromium, webkit].map(run));

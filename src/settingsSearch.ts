@@ -1,10 +1,12 @@
+import { appModals } from "./components/modal";
 import { Search, X } from "lucide";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import { findSettings, isSettingsStatus, type Result } from "./settingsSearchLogic";
 
-/** Settings search uses the live labels, including settings loaded by integrations. */
-export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], selected: (name: string) => void) {
+/** Settings search uses the live labels, including settings loaded by integrations. `selected` hears the
+ *  section a chosen result is in, and whether the result is the whole section, not one setting in it. */
+export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], selected: (name: string, whole: boolean) => void) {
   const input = h("input", {
     type: "search", placeholder: "Search settings", "aria-label": "Search settings", "aria-keyshortcuts": "Meta+F", spellcheck: "false",
   });
@@ -43,8 +45,9 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
     highlighted = item.row;
     item.row.classList.add("settings-search-highlight");
     timer = window.setTimeout(clearHighlight, 2000);
-    selected(item.sectionName);
-    if (item.target.matches("h2")) item.section.scrollIntoView({ block: "start" });
+    const whole = item.target.matches("h2");
+    selected(item.sectionName, whole);
+    if (whole) item.section.scrollIntoView({ block: "start" });
     else item.row.scrollIntoView({ block: "center", inline: "nearest" });
     item.target.focus({ preventScroll: true });
     if (document.activeElement !== item.target) {
@@ -89,7 +92,7 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
   }
 
   /** A dialog, menu or sheet on screen over Settings (they leave the keyboard where it was). */
-  const overlaid = () => [...document.querySelectorAll('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')]
+  const overlaid = () => appModals('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')
     .some((el) => !el.contains(input) && !el.closest("[hidden], details:not([open])") && !el.matches(".update-prompt"));
   input.addEventListener("input", refresh);
   input.addEventListener("keydown", (event) => {

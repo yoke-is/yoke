@@ -1,7 +1,7 @@
-import { spelled } from "./spelledName";
-
 // A project's audit log as the window shows it: one row per entry, newest first, in words.
 // The entries come from src-tauri/src/audit.rs.
+import type { ArciLetter } from "./arciLogic";
+import { spelled } from "./spelledName";
 
 export type Approval =
   | { mode: "not_required" }
@@ -40,9 +40,19 @@ export interface AuditLog {
   broken_at: number | null;
 }
 
+/** Part of a log, oldest first. `from`: how many older entries there are. `context`: the older ones
+ *  about the same things as those in `entries`, which say what those mean. */
+export interface AuditPage extends AuditLog { from: number; total: number; context: AuditEntry[] }
+
+/** A page's rows, newest first. */
+export function pageRows(page: AuditPage, projectName: (id: string) => string | undefined): AuditRow[] {
+  return auditRows({ ...page, entries: [...page.context, ...page.entries] }, projectName).slice(0, page.entries.length);
+}
+
 /** A stretch of an entry's words. `agents`: it may name agents; otherwise it is a person's name or
- *  plain words, even when an agent is called the same. */
-export interface Run { text: string; agents: boolean }
+ *  plain words, even when an agent is called the same. `letter`: the role of whoever is named next,
+ *  which the window draws as its square in place of `text`. */
+export interface Run { text: string; agents: boolean; letter?: ArciLetter }
 
 export interface AuditRow {
   id: string;
@@ -126,16 +136,34 @@ function actionRuns(e: AuditEntry, action: string): Run[] {
   return runs;
 }
 
+/** A new agent being added: the ask, the host's answer, or its withdrawal. */
+const adds = (e: AuditEntry) => !!e.agent && [` to add ${e.agent}`, ` adding ${e.agent} for `].some((s) => e.action.includes(s));
+
+/** The kinds of entry in which a person asks `agent` for work, or answers such an ask. */
+const ASKS = ["message", "steer", "interrupt", "request", "approval", "denial", "withdrawal"];
+
+/** The role an entry records for an agent it names besides whoever acted: Responsible for what it
+ *  was asked, or Informed of what Yoke told it. None for one it is only about, such as one that is
+ *  joining (`joining`) or stopped at a prompt. No one is Consulted: the log keeps that an agent
+ *  wrote to another, not whether it was to consult it. */
+function roleOf(e: AuditEntry, joining: boolean): ArciLetter | undefined {
+  // Yoke's line for the host alone names no agent, which the log keeps as the Concierge.
+  if (e.kind === "notice") return e.agent === "Concierge" ? undefined : "I";
+  return e.actor.kind === "person" && ASKS.includes(e.kind) && !joining ? "R" : undefined;
+}
+
 /** Who acted, whose agent, who asked and who is Accountable. */
-function whoRuns(e: AuditEntry): Run[] {
-  const words = (text: string): Run => ({ text, agents: false });
+function whoRuns(e: AuditEntry, joining: boolean): Run[] {
+  const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
   const owner = spelled(e.agent_owner?.name ?? "");
   const parts: Run[][] = [];
-  if (e.actor.name) parts.push([words("By "), { text: spelled(e.actor.name), agents: e.actor.kind === "agent" }]);
-  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent "), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
+  // An agent's prompt that left its screen is entered as its own, though someone else answered it.
+  const acted = e.actor.kind === "agent" && !(e.kind === "prompt" && e.actor.name === e.agent);
+  if (e.actor.name) parts.push([words("By "), ...(acted ? [words("", "R")] : []), { text: spelled(e.actor.name), agents: e.actor.kind === "agent" }]);
+  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent ", roleOf(e, joining)), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${spelled(e.requester)}`)]);
-  if (e.accountable) parts.push([words(`Accountable: ${spelled(e.accountable)}`)]);
+  if (e.accountable) parts.push([words("Accountable: ", "A"), words(spelled(e.accountable))]);
   return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
@@ -169,13 +197,18 @@ export function linkText(link: string | undefined): string {
   return `${word} ${id}`;
 }
 
+/** An entry's time in milliseconds. Yoke once wrote some entries' times in seconds, and the log's
+ *  lines can't be changed: a number this small is 1973 or earlier in milliseconds. */
+const inMs = (at: number) => (at < 1e11 ? at * 1000 : at);
+
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   // A reply names an agent of the project its message went to.
   const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
   // A withdrawn offer doesn't say it was one; it links to what the ask did.
   const offered = new Set(log.entries.filter((e) => e.link && offers(e)).map((e) => e.link));
+  const added = new Set(log.entries.filter((e) => e.link && adds(e)).map((e) => e.link));
   return log.entries.map((e) => {
-    const by = whoRuns(e);
+    const by = whoRuns(e, offers(e) || adds(e) || offered.has(e.link) || added.has(e.link));
     const who = by.map((r) => r.text).join("");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
     const message = linkedMessage(e.link);
@@ -185,7 +218,7 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
     const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true) || offers(e) || offered.has(e.link);
     // Older steers and interruptions, and agents' own chat, keep only the agent's name.
     const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
-    return { id: e.id, at: e.at, ...at, action: runs.map((r) => r.text).join(""), actionRuns: runs, whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
+    return { id: e.id, at: inMs(e.at), ...at, action: runs.map((r) => r.text).join(""), actionRuns: runs, whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 
@@ -210,10 +243,10 @@ export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], 
 }
 
 /** What to say when the log doesn't check out, or null when it does. */
-export function brokenText(log: AuditLog): string | null {
+export function brokenText(log: AuditLog, total = log.entries.length): string | null {
   if (log.broken_at === null) return null;
   const why = "a line was changed or removed after it was written, or cut short when Yoke stopped.";
   // A break past the last entry is a line that isn't one: cut short, or written over.
-  if (log.broken_at >= log.entries.length) return `This log doesn't check out after its last entry: ${why}`;
-  return `This log doesn't check out from entry ${log.broken_at + 1} of ${log.entries.length}: ${why}`;
+  if (log.broken_at >= total) return `This log doesn't check out after its last entry: ${why}`;
+  return `This log doesn't check out from entry ${log.broken_at + 1} of ${total}: ${why}`;
 }
