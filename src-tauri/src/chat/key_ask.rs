@@ -9,6 +9,9 @@ use crate::redact::is_invisible;
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// The first line of an outbox file that asks for a key.
+const MARKER: &str = "<!-- yoke:key -->";
+
 /// A request, as its outbox file states it after the marker.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,38 +24,73 @@ struct Request {
     why: String,
 }
 
-const UNREADABLE: &str = "Yoke can't read this request. Its first line is <!-- yoke:key --> and nothing else. The JSON after it takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else";
+const UNREADABLE: &str = "Yoke took this file for a request it can't read, so nobody saw it. If it was a chat post, write it again in a new file, with yoke:key only in the middle of a sentence and not as a comment, no fields named key with service, why or value, and no line that is only a key or an id. In a request, the first line is <!-- yoke:key --> and nothing else. The JSON after it takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else";
 /// Ends every refusal: a key can be in any field, and not every one can be told from a name.
-const NEVER: &str = "Never write a key itself in a file or a chat: if this file holds one, delete it from the outbox's sent folder";
+const NEVER: &str = "Never write a key itself in a file or a chat. Yoke clears this file in the outbox, in case it holds one: delete any copy of your own";
 const NOT_A_MEMBER: &str =
     "\"from\" must be the name of an agent of this project, or of a session connected to it";
 
-/// What follows the marker of an outbox file that asks for a key, and whether that is the marker. What
-/// is meant as it but isn't is a request too, to refuse: posted to the chat instead, it would show
-/// whatever the agent put in it.
+/// What follows the marker of an outbox file that asks for a key, and whether that is the marker. A
+/// file that only looks like a request is one too, to refuse: posted to the chat instead, it would
+/// show whatever the agent put in it. It looks like one when it has the marker's two words where a
+/// marker goes or, however its marker is spelled, when it has a request's fields or is one long word.
 pub(super) fn request(text: &str) -> Option<(&str, bool)> {
     static MARKER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[\s\p{Cf}\p{Cc}]*<!--\s*yoke:key\s*-->").unwrap());
-    // In a tag or comment, at the start of a line, or anywhere ahead of a request's own field.
+    // In a tag or comment, or at the start of a line. `keyboard` and `monkey` aren't the word.
     static NEAR: LazyLock<Regex> = LazyLock::new(|| {
-        let near = r#"<[\W_]*yoke[\W_]*[\w-]*key|(?m:^)[\W_]*yoke:[\w-]*key|yoke[\W_]+[\w-]*key.*"key"\s*:"#;
-        Regex::new(&format!("(?is){near}")).unwrap()
+        Regex::new(r"(?im)(?:<[\W_]*yoke|^[\W_]*yoke:)[\W_]*(?:[\w-]*[_-])?keys?(?:[^a-z]|$)")
+            .unwrap()
     });
     if let Some(marker) = MARKER.find(text) {
         return Some((&text[marker.end()..], true));
     }
     let seen = |c: &char| c.is_whitespace() || !is_invisible(*c);
-    let near = NEAR.is_match(&text.chars().filter(seen).collect::<String>());
+    let plain: String = text.chars().filter(seen).collect();
+    let near = NEAR.is_match(&plain) || has_fields(&plain) || is_one_word(&plain);
     near.then(|| (text.find('{').map_or("", |at| &text[at..]), false))
 }
 
-/// Keeps the request `body` of outbox file `file`, or leaves its sender the reason it was refused.
-/// Whether the file is done with: not once everything is stopped. An error is "couldn't check", and
-/// the file waits for the next read.
+/// Whether `text` has a field `key` and another of a request's, in JSON, YAML or the like.
+fn has_fields(text: &str) -> bool {
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        let field = r#"(?im)(?:^|[{,])[^\w\n{,]*(?:(key)|service|why|value)["'”’`*]*\s*[:=]"#;
+        Regex::new(field).unwrap()
+    });
+    let fields = FIELD.captures_iter(text);
+    let (key, other): (Vec<_>, Vec<_>) = fields.partition(|f| f.get(1).is_some());
+    !key.is_empty() && !other.is_empty()
+}
+
+/// Whether `text` is, below at most one line of words, a single word a key could be: a long one with
+/// a digit or a capital inside, and no link or `#`. A label such as `key:` may come before it.
+fn is_one_word(text: &str) -> bool {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>|```\w*").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^\W*(?:[\w-]*(?:key|value)\W*[:=]\W*)?([^\s#]{12,})\W*$").unwrap()
+    });
+    let text = TAG.replace_all(text, "\n");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let found = match lines[..] {
+        [line] | [_, line] => WORD.captures(line),
+        _ => None,
+    };
+    found.is_some_and(|word| {
+        let capital = |p: &[u8]| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase();
+        let mixed = word[1].as_bytes().windows(2).any(capital);
+        !word[1].contains("://") && (mixed || word[1].contains(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Keeps the request `body` of outbox file `file`, or leaves its sender the reason it was refused and
+/// clears the file. The sender is `known`, or else who the request says it is. Whether the file is
+/// done with: not once everything is stopped. An error is "couldn't check" or "couldn't clear", and the
+/// file waits for the next read.
 pub(super) fn take(
     bridge: &KitchenBridge,
     project: &Project,
     (file, body, marked): (&str, &str, bool),
+    known: Option<&str>,
     deliver: &dyn Fn() -> bool,
 ) -> Result<bool> {
     // Read by itself, so a session hears why even when the rest can't be read.
@@ -87,7 +125,10 @@ pub(super) fn take(
         return Ok(false);
     }
     let why = format!("The owner wasn't asked for a key: {why}. {NEVER}.");
-    agent::tell_session(bridge, project, &from, (file, None), &why, &|| true);
+    let from = known.unwrap_or(&from);
+    agent::tell_session(bridge, project, from, (file, None), &why, &|| true);
+    // What is left is refused again, and never shown, if Yoke quits before the file is moved.
+    bridge.replace_outbox(project, file, MARKER)?;
     Ok(true)
 }
 
@@ -140,14 +181,23 @@ pub(super) fn tell(
     let store = bridge.store();
     let unkept = |_| BridgeError::Failed("answers about keys couldn't be read or kept".into());
     let mut failed = None;
+    // Asked once for all the answers, and not at all for a session's.
+    let mut open = None;
     for (ask, app) in key_asks::untold(store, &project.id, key_asks::time()).map_err(unkept)? {
         let Some(text) = words(ask.state, &ask.key, &app) else {
             continue;
         };
+        if !deliver() {
+            break;
+        }
         let lead = ask.from == agent::chief(project);
-        // The lead is known without asking the swarm, which may not be open yet.
-        let open = lead.then(|| bridge.status(project)).transpose();
-        let member = match open.and_then(|_| agent::member(bridge, project, &ask.from)) {
+        if !crate::session_members::connected(store, &project.id, &ask.from) {
+            let status = || bridge.status(project).map_err(|e| failed = Some(e)).is_ok();
+            if !*open.get_or_insert_with(status) {
+                continue;
+            }
+        }
+        let member = match agent::member(bridge, project, &ask.from) {
             Ok(member) => member,
             Err(error) => {
                 failed.get_or_insert(error);

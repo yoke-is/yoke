@@ -300,10 +300,14 @@ pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
 }
 
-/// Kitchen found no supervisor to hand a call to, so it did nothing.
+/// Kitchen found no supervisor to hand a ticket to, or no running agent, so it did nothing.
 pub(crate) fn not_open(error: &BridgeError) -> bool {
-    matches!(error, BridgeError::Failed(said) | BridgeError::Unconfirmed(said)
-        if said.contains("supervisor unavailable: kitchen ") && said.contains(" is not open"))
+    let down = |said: &str| {
+        (said.contains("supervisor unavailable: kitchen ") && said.contains(" is not open"))
+            || said.contains("The sous isn't running")
+            || (said.contains("Cook ") && said.contains(" isn't running"))
+    };
+    matches!(error, BridgeError::Failed(said) | BridgeError::Unconfirmed(said) if down(said))
 }
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
@@ -3285,6 +3289,21 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Put `text` in place of what claimed outbox file `file` holds.
+    pub fn replace_outbox(&self, project: &Project, file: &str, text: &str) -> Result<()> {
+        check_id(&project.id)?;
+        if !outbox_name(file) {
+            return Err(BridgeError::Invalid(format!("not an outbox file: {file}")));
+        }
+        let args = [project.id.as_str(), file, text].map(sh_quote).join(" ");
+        let script = format!("set -- {args}\n{OUTBOX_REPLACE_SCRIPT}");
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed("clearing an outbox file".into()));
+        }
+        Ok(())
+    }
+
     /// Move posted outbox files into its `sent/` folder.
     pub fn ack_outbox(&self, project: &Project, files: &[String]) -> Result<()> {
         self.ack_outbox_noting(project, files, &[])
@@ -4202,6 +4221,13 @@ t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
+"#;
+
+/// `set -- PROJECT FILE TEXT`. Renamed over FILE, so a link's target is left alone.
+const OUTBOX_REPLACE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
+[ -e "$c/$2" ] || exit 0
+t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+printf '%s\n' "$3" > "$t" && mv -f "$t" "$c/$2" || { rm -f "$t"; exit 1; }
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a

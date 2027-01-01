@@ -203,6 +203,9 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
     let d = desk();
     let unreadable = format!("The owner wasn't asked for a key: {UNREADABLE}. {NEVER}.\n");
     let value = request_of(json!({ "value": KEY }));
+    fs::create_dir_all(d.outbox()).unwrap();
+    fs::write(d.outbox().join("v0.md"), &value).unwrap();
+    assert_eq!(holding(d.rig.dir.path(), KEY).len(), 1, "the search works");
     let (marker, body) = value.split_once('\n').unwrap();
     let mut files = vec![
         value.clone(),
@@ -218,6 +221,26 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
     files.extend(near.split('|').map(|near| value.replace("yoke:key", near)));
     let ahead = "```|Here it is:|<!-- yoke:quiet -->|<!-- yoke:channel keys -->";
     files.extend(ahead.split('|').map(|ahead| format!("{ahead}\n{value}")));
+    // However the marker is spelled: what is under it has a request's shape.
+    let odd =
+        "yoke:ask key|yoke:ask.key|yoke:stripe/key|yoke:ky|yok:key|y\u{43e}ke:key|yoke:secret|key";
+    let yaml = format!("key: STRIPE_KEY\nservice: Stripe\nvalue: {KEY}");
+    let quoted = format!("{{'key': 'STRIPE_KEY', 'why': '{KEY}'}}");
+    let fenced = format!("```\n{KEY}\n```");
+    let bodies = [
+        body,
+        &yaml,
+        &quoted,
+        &fenced,
+        KEY,
+        &format!("STRIPE_KEY={KEY}"),
+    ];
+    for odd in odd.split('|') {
+        for body in bodies {
+            files.push(format!("<!-- {odd} -->\n{body}"));
+            files.push(format!("Use this {odd}\n{body}"));
+        }
+    }
     for (i, text) in files.iter().enumerate() {
         let why = d.post(&format!("v{i}.md"), text);
         assert_eq!(why.as_deref(), Some(unreadable.as_str()), "{text:?}");
@@ -228,24 +251,43 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
         let text = request_of(json!({ field: key }));
         let why = d.post(&format!("{field}.md"), &text).unwrap();
         assert!(why.ends_with(&format!(". {NEVER}.\n")), "{why}");
-        files.push(text);
     }
-    // Only the files the agent wrote hold it: not the chat, the log, an inbox or a call.
-    let mut found = holding(d.rig.dir.path(), KEY);
-    found.sort();
-    assert_eq!(found.len(), files.len(), "{found:?}");
-    let sent = d.outbox().join("sent");
-    let own = |f: &PathBuf| f.parent() == Some(&sent) && f.extension().unwrap() == "md";
-    assert!(found.iter().all(own), "{found:?}");
+    // Nothing holds it any more: not the chat, the log, an inbox, a call or the agent's own file.
+    let found = holding(d.rig.dir.path(), KEY);
+    assert!(found.is_empty(), "{found:?}");
     assert!(d.t.load(&d.p.id).unwrap().is_empty());
     assert!(d.kept().is_empty() && d.tickets().is_empty());
 }
 
 #[test]
 fn a_post_that_only_mentions_keys_is_no_request() {
-    let quiet = "<!-- yoke:quiet -->\nThe Yoke keyboard shortcut works: {\"keys\": 1}";
-    let channel = "<!-- yoke:channel yoke-keys -->\nDone. A request starts with `yoke:key`.";
-    assert_eq!([request(quiet), request(channel)], [None, None]);
+    for post in [
+        "<!-- yoke:quiet -->\nThe Yoke keyboard shortcut works: {\"keys\": 1}",
+        "<!-- yoke:channel yoke-keys -->\nDone. A request starts with `yoke:key`.",
+        "See <Yoke keyboard shortcuts>",
+        "```\n<yoke-keyboard>\n```\nyoke:monkey is a joke",
+        "Yoke keyboard shortcuts are in the JSON: {\"key\": \"cmd+k\"}",
+        "The key: fix the test first.\nWhy: it blocks the rest.",
+        "<!-- yoke:attention -->\nUnderstood.",
+        "Merged:\nhttps://github.com/yoke-is/yoke/pull/3892",
+        "Merged:\nyoke-is/yoke#3892",
+    ] {
+        assert_eq!(request(post), None, "{post}");
+    }
+}
+
+#[test]
+fn a_session_hears_that_its_channel_post_was_shown_to_no_one() {
+    let d = desk();
+    let text = "Ask with <!-- yoke:key --> on the first line.";
+    let post = json!({"from": "Dragon", "text": text, "channel": "General"});
+    let why = d.post("p.md", &format!("{}\n{post}", agent::MARKER));
+    let left = inbox(&d.rig, &d.p, "Dragon");
+    assert_eq!(left.len(), 1, "{left:?}");
+    let said = left[0].1["text"].as_str().unwrap();
+    assert!(said.contains("nobody saw it. If it was a chat post, write it again in a new file"));
+    assert_eq!(why, Some(format!("{said}\n")));
+    assert!(d.t.load(&d.p.id).unwrap().is_empty());
 }
 
 #[test]
@@ -327,6 +369,14 @@ fn an_answer_goes_once_unless_it_surely_didnt_go() {
     d.read(true);
     d.read(true);
     assert_eq!(d.tickets().len(), 6, "refused, then told once");
+    // The swarm is open, and the agent isn't running.
+    d.ask_by("AD", "D", None, time(), State::Saved);
+    fails("ticket-fails", "The sous isn't running. Start it first.");
+    d.read(true);
+    works("ticket-fails");
+    d.read(true);
+    d.read(true);
+    assert_eq!(d.tickets().len(), 8);
 }
 
 #[test]
@@ -380,7 +430,14 @@ fn a_leads_answer_waits_until_its_swarm_has_reopened() {
     d.rig
         .kitchen_cases(&format!("  status|ticket) {refuses}; exit 99 ;;"));
     d.ask_by("AD", "A", None, time(), State::Saved);
+    d.ask_by("AD", "C", None, time(), State::Saved);
     d.ask_by("Dragon", "B", None, time(), State::Saved);
+    let looks = || d.rig.calls().iter().filter(|c| c[0] == "status").count();
+    let before = looks();
+    key_ask::tell(&d.rig.bridge, &d.p, &|| false).unwrap();
+    assert_eq!(looks(), before, "not asked while stopped");
+    let _ = key_ask::tell(&d.rig.bridge, &d.p, &|| true);
+    assert_eq!(looks(), before + 1, "asked once for both");
     // Resume lets answers go before the swarm is back.
     let reopens = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while std::time::Instant::now() < reopens {
@@ -395,7 +452,7 @@ fn a_leads_answer_waits_until_its_swarm_has_reopened() {
     fs::remove_file(&shut).unwrap();
     d.read(true);
     d.read(true);
-    assert_eq!(d.tickets().len(), 1);
+    assert_eq!(d.tickets().len(), 2);
 }
 
 #[test]

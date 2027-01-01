@@ -2870,7 +2870,8 @@ impl Threads {
                     if !deliver() {
                         continue;
                     }
-                    match key_ask::take(bridge, project, (&post.file, request, marked), deliver) {
+                    let request = (post.file.as_str(), request, marked);
+                    match key_ask::take(bridge, project, request, from.as_deref(), deliver) {
                         Ok(true) => files.push(post.file),
                         Ok(false) => {}
                         Err(error) => {
