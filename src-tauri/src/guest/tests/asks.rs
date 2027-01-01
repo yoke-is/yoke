@@ -506,8 +506,8 @@ fn after_a_restart_only_an_approve_starts_a_message_that_hadnt() {
     ] {
         let mut t = Two::new();
         let node = FakeNode::new(false);
-        // The node never heard of it.
-        *node.said.borrow_mut() = None;
+        // The node never had it.
+        *node.said.borrow_mut() = Some(Said::Nothing);
         let id = t.kim_asks("tidy up", None).unwrap();
         let path = t.g.lock().unwrap().path.clone();
         let mut file: serde_json::Value =
@@ -531,7 +531,7 @@ fn after_a_restart_only_an_approve_starts_a_message_that_hadnt() {
 #[test]
 fn an_owners_own_message_that_comes_back_after_a_restart_is_asked_about() {
     let mut t = Two::new();
-    let node = FakeNode::new(false);
+    let node = FakeNode::new(true);
     t.g.lock().unwrap().note_own_ask(&scout(), "mine");
     let path = {
         let g = t.g.lock().unwrap();
@@ -545,13 +545,21 @@ fn an_owners_own_message_that_comes_back_after_a_restart_is_asked_about() {
     std::fs::write(&path, file.to_string()).unwrap();
     t.sams_yoke_restarts();
     let sam = Author::guest("m1", "Sam");
-    let (_, sent) = (t.h)
+    let (id, sent) = (t.h)
         .ask_owner_agent(&sam, Some("m1"), &scout(), "mine", None, None, &t.sous)
         .unwrap();
     t.deliver(sent);
     t.step(&node);
-    assert!(node.words().is_empty());
+    assert!(node.words().is_empty(), "whatever scout's level");
     assert_eq!(t.waiting(), [("mine".into(), true)]);
+    t.g.lock().unwrap().answer_held(&id, true).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["mine"]);
+    let said = &node.messages.borrow()[0].2;
+    assert!(
+        said.starts_with("[From Sam, whose agent you are and who approved it,"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -562,6 +570,10 @@ fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
     t.kim_asks("tidy up", None).unwrap();
     t.step(&node);
     t.sams_yoke_restarts();
+    // While the node can't say, it stays as it was: it may be running.
+    *node.said.borrow_mut() = None;
+    assert!(t.step(&node).troubled);
+    assert_eq!(t.waiting(), [("tidy up".into(), false)]);
     node.answers("done");
     (0..2).for_each(|_| assert!(!t.step(&node).troubled));
     assert_eq!(node.words(), ["tidy up"], "sent once");
