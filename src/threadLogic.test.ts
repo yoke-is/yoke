@@ -72,12 +72,22 @@ describe("threads", () => {
 describe("a thread's name", () => {
   const named = (id: string, at: number, text: string, over: object = {}) => ({ ...said(id, at), text, ...over });
   const mark = (name: string) => `Done.\n\n<!-- yoke:thread-name ${name} -->`;
-  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a");
+  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", false);
+  const invited = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", true);
 
-  it("is the first one an answer in it gives, whatever later ones say", () => {
+  it("is the one its newest answer gives", () => {
     const first = [sent("a", 1), named("a", 2, "No name here."), sent("b", 3, of("a")), named("b", 4, mark("Checkout crash"))];
     expect(name(...first)).toBe("Checkout crash");
-    expect(name(...first, sent("c", 5, of("b")), named("c", 6, mark("Card payments")))).toBe("Checkout crash");
+    expect(name(...first, sent("c", 5, of("b")), named("c", 6, mark("Card payments")))).toBe("Card payments");
+    expect(name(...first, sent("c", 5, of("b")), named("c", 6, "Done, with no name."))).toBe("Checkout crash");
+  });
+
+  it("is replaced for an invited person only by one the host's Mac checked", () => {
+    const first = [sent("a", 1), named("a", 2, mark("Checkout crash")), sent("b", 3, of("a"))];
+    const checked = (words: string) => `${mark(words)}\n<!-- yoke:thread-name-checked -->`;
+    expect(invited(...first, named("b", 4, mark("Card payments")))).toBe("Checkout crash");
+    expect(invited(...first, named("b", 4, checked("Card payments")))).toBe("Card payments");
+    expect(invited(...first, named("b", 4, checked("Card payments")), named("b", 5, mark("Old cards")))).toBe("Card payments");
   });
 
   it("comes only from a finished answer in that thread", () => {
@@ -88,7 +98,11 @@ describe("a thread's name", () => {
   it("never comes from an answer only the host may see", () => {
     const secret = sent("i", 3, { ...of("a"), text: "<!-- yoke:imessage quoted -->\nPrivate words" });
     expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")))).toBe("");
-    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("Launch date");
+    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("");
+    // Nor from a later one, which sums up the private words too.
+    expect(name(sent("a", 1), named("a", 2, mark("Launch date")), secret, sent("b", 5, of("a")), named("b", 6, mark("Private plan")))).toBe("Launch date");
+    // One in another thread changes nothing here.
+    expect(name(sent("a", 1), { ...secret, context: undefined }, named("a", 4, mark("Launch date")))).toBe("Launch date");
     // Nor from one to a reply to Yoke's note about such a message, which hangs in this thread too.
     const note = { type: "posted", id: "n", at: 4, file: "send-unconfirmed-i.md", text: "Yoke couldn't confirm that AD got this message." };
     expect(name(sent("a", 1), secret, note, sent("b", 5, of("n")), named("b", 6, mark("Private plan")))).toBe("");
@@ -97,8 +111,8 @@ describe("a thread's name", () => {
   it("never comes from an answer that was deleted, nor from one to a deleted message", () => {
     const first = [sent("a", 1), named("a", 2, mark("Old plan")), sent("b", 3, of("a")), named("b", 4, mark("New plan"))];
     const deleted = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
-    expect(name(...first)).toBe("Old plan");
-    expect(name(...first, deleted("a/a-2.md"))).toBe("New plan");
+    expect(name(...first)).toBe("New plan");
+    expect(name(...first, deleted("b"))).toBe("Old plan");
     expect(name(...first, deleted("a/a-2.md"), deleted("b"))).toBe("");
   });
 
