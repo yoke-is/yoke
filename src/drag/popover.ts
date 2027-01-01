@@ -14,6 +14,7 @@ import { h } from "../dom";
 import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
+import { hostOnlyMark } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chiefLabel, deliveryDetail, elapsed, onlyRoomMarker, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { HELP, isHelpTurn, pendingTicket, toHelp, withoutTicket } from "../help";
@@ -105,13 +106,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
   const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, answerer(t));
+  const only = (t: Turn) => hostOnlyMark(chat.threads.get(p.id), t.id);
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
-    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled, unsure(t)]));
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled, unsure(t), only(t)]));
     if (key !== shown) {
       shown = key;
-      thread.replaceChildren(...turns.map((t) => turnEl(p, t, unsure(t))));
+      thread.replaceChildren(...turns.map((t) => turnEl(p, t, unsure(t), only(t))));
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
@@ -249,7 +251,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 /** Who answers `t`: the Concierge answers as Help when Help was asked. */
 const answerer = (t: Turn) => (isHelpTurn(t) ? HELP : t.label);
 
-function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
+function turnEl(p: Project, t: Turn, unsure: string | null, only: Record<string, string>): HTMLElement {
   const label = answerer(t);
   const parts: HTMLElement[] = [];
   if (!t.posted) {
@@ -283,7 +285,7 @@ function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
       ),
     );
   }
-  return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
+  return h("div", { class: "yk-pop-turn", "data-message": t.id, ...only }, ...parts);
 }
 
 /** Next to the rectangle, as tall as it would be uncapped plus `extra`, kept wholly on screen:

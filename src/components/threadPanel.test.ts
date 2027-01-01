@@ -96,11 +96,20 @@ describe("the thread panel", () => {
     expect(marked()).toEqual(["i", "i#0", "q", "q#0"]);
     const title = () => document.querySelector(".thread-panel .thread-name h3")!;
     expect([title().textContent, title().hasAttribute("data-host-only")]).toEqual(["Book the clinic", true]);
+    const rename = () => {
+      document.querySelector<HTMLButtonElement>(".thread-panel [aria-label='Rename thread']")!.click();
+      const box = document.querySelector<HTMLInputElement>(".thread-panel .thread-name input")!;
+      const only = box.hasAttribute("data-host-only");
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return only;
+    };
+    expect(rename()).toBe(true);
     expect(document.querySelector(".thread-panel")!.textContent).not.toContain("yoke:imessage");
     await to("a");
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
     expect(marked()).toEqual([]);
     expect(title().hasAttribute("data-host-only")).toBe(false);
+    expect(rename()).toBe(false);
   });
 
   it("pins a thread's first message, listed below Threads until unpinned, deleted or its channel is unread", async () => {

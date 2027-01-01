@@ -646,7 +646,7 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
         select(project);
         // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
         const card = cardOf({ project, key: message });
-        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
+        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true, ...hostOnlyMark(savedThread(project), message) }) : undefined);
       });
     })));
 }

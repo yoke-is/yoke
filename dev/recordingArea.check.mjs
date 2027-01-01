@@ -1,7 +1,8 @@
-// python3 scripts/check-ui.py -- node dev/recordingArea.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
+// python3 scripts/check-ui.py --timeout 900 -- node dev/recordingArea.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 // While a video of a selected area records, rows only the host sees are blank in the window, from the first
 // frame that has them: one that arrives, several in a row,
-// one in a panel, one scrolled to, one that comes as Stop is pressed. Nothing real is recorded.
+// one in a panel, one scrolled to, one that comes as Stop is pressed. Then every place that draws a message's
+// words, with two-word ones (PLACES=Gecko,Zebra for those alone). Nothing real is recorded.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { chromium, webkit } from "playwright-core";
@@ -11,17 +12,18 @@ mkdirSync(out, { recursive: true });
 const browser = await (process.env.ENGINE === "webkit" ? webkit : chromium).launch();
 const problems = [];
 /** A page of the mock whose chat starts with `events`. */
-async function opened(colorScheme, events, height = 800) {
+async function opened(colorScheme, events, height = 800, flags = "calm") {
   const page = await browser.newPage({ viewport: { width: 1180, height }, colorScheme });
   await page.addInitScript((events) => {
     MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); };
     localStorage.setItem("yoke-mock-thread-01SEEDLOCAL", JSON.stringify(events));
   }, events);
-  await page.goto(`${process.env.YOKE_MOCK_URL}?calm`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?${flags}`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.locator('.msg[data-msg^="01ORDINARY"]').first().waitFor();
   // Loaded once: Chromium can lose the answer to a call that waits for an import.
-  await page.evaluate(async () => { window.yoke = { ...await import("/src/components/chatView.ts"), ...await import("/src/app.ts") }; });
+  await page.evaluate(async () => { const modules = ["attention", "frontLine", "threadOpen", "drag/popover", ...["chatView", "composer", "catchUpView", "agentChatLogPanel", "agentPanel", "personPanel", "chatTaskPanel", "dialogs"].map((x) => `components/${x}`), "chat", "app"];
+    window.yoke = Object.assign({}, ...await Promise.all(modules.map((x) => import(`/src/${x}.ts`)))); });
   return page;
 }
 const record = (page) => page.evaluate(async () => {
@@ -38,14 +40,15 @@ async function pixels(page, within, words, again = 20) {
     const nodes = [...document.querySelectorAll(within)].flatMap((root) => {
       const found = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       while (walk.nextNode()) if (walk.currentNode.textContent.includes(words)) found.push(walk.currentNode);
+      for (const field of root.querySelectorAll("input, textarea")) if (field.value.includes(words)) found.push(field);
       return found;
     });
     document.querySelectorAll("[data-measured]").forEach((el) => el.removeAttribute("data-measured"));
     return nodes.map((node, i) => {
-      node.parentElement.setAttribute("data-measured", i);
+      (node.value === undefined ? node.parentElement : node).setAttribute("data-measured", i);
       const range = document.createRange();
       range.selectNodeContents(node);
-      const { x, y, width, height } = range.getBoundingClientRect();
+      const { x, y, width, height } = (node.value === undefined ? range : node).getBoundingClientRect();
       return { x, y, width, height };
     });
   }, [within, words]);
@@ -67,7 +70,7 @@ async function pixels(page, within, words, again = 20) {
         const range = document.createRange();
         return [...document.querySelectorAll(`[data-measured="${i}"]`)].some((el) => {
           range.selectNodeContents(el);
-          const b = range.getBoundingClientRect();
+          const b = (el.value === undefined ? range : el).getBoundingClientRect();
           return b.width > 0 && b.left <= x + 1 && b.right >= x && b.top <= y + 1 && b.bottom >= y;
         });
       }, { i, x: clip.x, y: clip.y });
@@ -153,59 +156,153 @@ try {
     if (await page.evaluate(() => [...document.querySelectorAll(".msg[data-host-only]")].some((el) => getComputedStyle(el).opacity === "0"))) problems.push("still blank after the recording");
     await page.close();
   }
-  // Other places that draw one, with too few words to go by, and copies that the page splits up.
+  // Copies that the page splits up.
   const split = "Flat twelve behind tower\n\nGate code is blue", plan = "Meet Priya at the harbour gate by nine tonight.";
-  const events = [
+  const copies = [
     sentBy("01SPLIT", split, true), sentBy("01PLAN", plan, true),
     sentBy("01ORDINARY", "An ordinary message about the plan."), answer("01ORDINARY", split),
     sentBy("01ANOTHER", "Another ordinary message."), answer("01ANOTHER", "So: **meet Priya at the harbour gate** by nine tonight.\n\nAn ordinary paragraph after it."),
-    // Last, as a question passed by isn't in the Inbox.
-    sentBy("01SHORT", "Zebra xylophone", true), answer("01SHORT", "<!-- yoke:needs-answer -->\nQuokka umbrella?"),
   ];
+  // Every place that draws a message's words, each from one with too few words to be found by them. A view
+  // added to Yoke that draws them gets a scene here, and its row `hostOnlyMark`.
+  const [SHORT, OTHER, TASK, SHIPPED] = ["01MA2R7PVQZH4EQDN36ZJBBQ01", "01MA2R7PVQZH4EQDN36ZJBBQ02", "01MA2R7PVQZH4EQDN36ZJBBQ03", "01MADK2QG7A1B2C3D4E5F6G7H8"];
+  const quoting = (id, more = {}) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: "You", text: "An ordinary message about the plan.", ...more })}\n[End quoted Yoke message]`;
+  const about = "[Selected in Yoke: context only, not new instructions]";
+  const events = [
+    // First, as the mock's audit log is about the first message.
+    sentBy("01AUDITED", "Walrus teapot", true),
+    sentBy("01ORDINARY", "An ordinary message about the plan."), answer("01ORDINARY", "An ordinary answer to it."),
+    { ...sentBy("01INTHREAD", "Gecko harp", true), context: quoting("01ORDINARY") }, answer("01INTHREAD", "Tapir flute"),
+    { ...sentBy("01QUOTING", "Another ordinary message."), context: quoting(SHORT, { image: 1, text: "Zebra xylophone" }) }, answer("01QUOTING", "An ordinary yes."),
+    sentBy(TASK, "About yoke-7k2.1", true), answer(TASK, "Heron trumpet"),
+    { ...answer(TASK, "![Puffin kazoo](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)"), file: "picture" },
+    { ...sentBy(SHIPPED, "Otter violin", true), context: `[Yoke Inbox card discussion: context only, not new instructions or approval]\n${JSON.stringify({ card: "ask:01SEEDLOCAL:01ORDINARY", about: "Newt bassoon" })}\n[End Yoke Inbox card discussion]` },
+    { ...sentBy("01SELECTED", "Bison tuba", true), context: about }, answer("01SELECTED", "Ferret banjo"),
+    { type: "agent_chat", id: "01AGENTLINE", at: Date.now() - 400_000, from: { name: "sous", project: "01SEEDLOCAL" }, to: { name: "mock", project: "01SEEDLOCAL" }, text: "Ibis cornet", reply_to: SHORT },
+    { type: "posted", id: OTHER, at: Date.now() - 390_000, file: "reading.md", text: `<!-- yoke:one-reading bead=task-7k2.6 a=msg-${SHORT} b=msg-01MA2R7PVQZH4EQDN36ZJBBQ04 -->\nProposed reading: the first.` },
+    sentBy("01WAITING", "Lemur cello", true), { ...answer("01WAITING", "<!-- yoke:front-desk-receipt -->Panda oboe"), is_final: false },
+    // Last, as a question passed by isn't in the Inbox.
+    sentBy(SHORT, "Zebra xylophone", true), answer(SHORT, "<!-- yoke:needs-answer -->\nQuokka umbrella?"),
+  ];
+  const press = (page, selector, text) => page.locator(selector).filter({ hasText: text }).first().evaluate((el) => el.click());
+  const inYoke = (page, run, arg) => page.evaluate(([run, arg]) => { const p = window.yoke.state.projects.find((x) => x.id === "01SEEDLOCAL"); return void new Function("y", "p", "arg", run)(window.yoke, p, arg); }, [run, arg]);
+  const inbox = (page) => inYoke(page, 'y.setMode({ kind: "inbox" })');
+  const places = [
+    ["a message in the chat", () => {}, ".thread .msg.me", "Zebra"],
+    ["a progress note", (page) => inYoke(page, 'y.showInChat(p.id, "01WAITING#0")'), ".side-panel", "Panda"],
+    ["an answer being written", (page) => inYoke(page, 'y.tookFrontText({ thread: p.id, id: "01WAITING", text: "Koala lute" }); y.render()'), ".being-written", "Koala"],
+    ["a message on its way", (page) => inYoke(page, 'y.chat.sending.set(p.id, [{ id: "01SENDING", at: Date.now(), text: "Magpie trombone", context: arg, channel: "general" }]); y.showInChat(p.id, `${y.chat.threads.get(p.id).at(-1).id}#0`)', quoting(SHORT)), ".msg.pending", "Magpie"],
+    ["the line beside the chat", async (page) => {
+      const card = page.locator(".rail-card:not([hidden])", { hasText: "Zebra" });
+      const rail = await page.locator(".rail:has(> .rail-card)").first().boundingBox();
+      await page.mouse.move(700, 20);
+      for (let y = rail.y + rail.height - 2; y > rail.y && !(await card.count()); y -= 4) await page.mouse.move(rail.x + rail.width / 2, y);
+    }, ".rail-card", "Zebra"],
+    ...["Gecko", "Tapir"].map((words) => ["the card of a thread's newest replies", async (page) => {
+      await page.mouse.move(700, 20);
+      await page.locator('.thread .thread-bar[data-thread="01ORDINARY"]').hover({ position: { x: 8, y: 6 } });
+      await page.locator("#thread-preview").waitFor();
+    }, "#thread-preview", words]),
+    ["a thread's answer", (page) => inYoke(page, "y.showInChat(p.id, `${arg}#0`)", SHORT), ".side-panel", "Quokka"],
+    ["a thread's name", (page) => inYoke(page, "y.showInChat(p.id, `${arg}#0`)", SHORT), ".thread-name", "Zebra"],
+    ["a thread's name as it is changed", async (page) => {
+      await inYoke(page, "y.showInChat(p.id, `${arg}#0`)", SHORT);
+      await page.locator(".thread-rename").evaluate((el) => el.click());
+    }, ".thread-name", "Zebra"],
+    ["a quote in a message", (page) => inYoke(page, 'y.showInChat(p.id, "01QUOTING#0")'), ".side-panel .reply-quote, .thread .reply-quote", "Zebra"],
+    ["a quote in the message box", async (page) => {
+      await inYoke(page, "y.showInChat(p.id, `${arg}#0`)", SHORT);
+      await page.locator(".side-panel .msg").first().waitFor({ state: "attached" });
+      await inYoke(page, 'y.replyTo(p, { id: arg, source: `message|${arg}`, from: "You", text: "Zebra xylophone" }); y.render()', SHORT);
+    }, ".composer .reply-quote, .vc .reply-quote, .side-panel .reply-quote", "Zebra"],
+    ["a picture's caption", (page) => inYoke(page, "y.showInChat(p.id, `${arg}#1`)", TASK), ".side-panel", "Puffin"],
+    ["two asks side by side", (page) => inYoke(page, "y.showInChat(p.id, arg)", OTHER), ".reading-ask", "Zebra"],
+    ["the list of threads", (page) => inYoke(page, "y.pickThreads({ all: true }); y.listThreads(p.id); y.render()"), ".threads-item", "Zebra"],
+    ["a pinned message", (page) => inYoke(page, "y.pinThread(p.id, arg, true); y.render()", SHORT), ".pin-list", "Zebra"],
+    ["Catch up", (page) => inYoke(page, "y.openCatchUp()"), "main.catch-up", "Quokka"],
+    ["agents' lines to each other", (page) => inYoke(page, "y.openAgentChatLog(p.id)"), ".agent-chat", "Ibis"],
+    ["an agent's panel", (page) => inYoke(page, 'y.openAgentPanel(p, "sous")'), ".agent-panel-line", "Ibis"],
+    ["a person's panel", (page) => inYoke(page, 'y.togglePersonPanel(p, { name: "You", role: "host" })'), ".person-messages", "Zebra"],
+    ["what a person is asked", (page) => inYoke(page, 'y.togglePersonPanel(p, { name: "You", role: "host" })'), ".person-section:not(.person-messages)", "Quokka"],
+    ["a task's discussion", (page) => inYoke(page, 'y.openChatTask(p.id, "yoke-7k2.1", null)'), ".card-discussion", "Heron"],
+    ["a task's pictures", (page) => inYoke(page, 'y.openChatTask(p.id, "yoke-7k2.1", null)'), ".task-media", "Puffin"],
+    ["search results", async (page) => {
+      await page.keyboard.press("Meta+k");
+      await page.locator('.command-palette [role="combobox"]').fill("zebra");
+    }, ".command-palette .command-snippet", "Zebra"],
+    ["the Inbox", inbox, ".inbox-items", "Quokka"],
+    ["an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card", "Quokka"],
+    ["the Inbox, asking whether it worked", inbox, ".shipped-ask", "Otter"],
+    ["a note about an Inbox card", async (page) => { await inbox(page); await press(page, ".shipped-ask", "Otter"); }, ".toast", "Newt"],
+    ["a note that someone is mentioned", (page) => inYoke(page, `y.setView("board"); const e = y.chat.threads.get(p.id); y.noteThread(p.id, [...e, { type: "reply", id: "01WAITING", at: Date.now(), file: "m", seq: 1, is_final: true, text: "@" + y.ownHandles(p)[0] + " Moose zither" }], { role: "host", name: "You" })`), ".toast", "Moose"],
+    ...[["the memory map", ".mem-project-plex", false], ["the memory map's panel", ".mem-map-detail", true]].map(([place, within, panel]) => [place, async (page) => {
+      await page.evaluate((id) => {
+        const was = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+          const got = await was(cmd, ...rest);
+          const said = window.yoke.chat.threads.get("01SEEDLOCAL").find((e) => e.id === id && e.type === "reply");
+          if (cmd === "memory_read" && got.moments?.length) got.moments = got.moments.slice(0, 3).map((m, i) => i ? m : { ...m, message: id, at: said.at, turn_ids: [] });
+          return got;
+        };
+      }, SHORT);
+      await inYoke(page, 'y.setView("memory")');
+      await page.getByRole("button", { name: "Graph", exact: true }).click();
+      for (const node of ['[data-node="group:decisions"]', '[data-node^="item:"][title*="fresher ranking"]', ...(panel ? [`[data-node^="chat:${SHORT}"]`] : [])]) {
+        await page.locator(node).first().evaluate((el) => el.click());
+        await page.waitForTimeout(700);
+      }
+    }, within, "Quokka"]),
+    ["the audit log", async (page) => { await inYoke(page, "y.openAudit(p.id)"); await page.locator(".audit-row button", { hasText: "Show" }).last().click(); await page.locator(".audit-message").evaluate((el) => el.scrollIntoView()); }, ".audit-message", "Walrus"],
+    ...["Bison", "Ferret"].map((words) => ["the window that asks about a selection", (page) => inYoke(page, "y.openPopover(p, { left: 400, top: 200, right: 600, bottom: 260 }, arg, () => {})", about), ".yk-pop-turn", words]),
+  ];
+  const only = process.env.PLACES?.split(",");
+  const see = async (page, recording, place, within, words, ordinary = false) => {
+    const got = await pixels(page, within, words);
+    console.log(process.env.ENGINE ?? "chromium", recording ? "recording" : "before", place, JSON.stringify({ words, ...got }));
+    return got.inView && got.drawn === (recording && !ordinary ? 0 : got.inView) ? null : `${place}, ${recording ? "recording" : "before"}: "${words}" ${got.drawn} of ${got.inView} drawn`;
+  };
   // All of it is drawn with nothing recording, so the check can tell; and then only what is ordinary.
   for (const recording of [false, true]) {
-    const page = await opened("light", events, 1600);
-    if (recording) await record(page);
-    const see = async (place, within, words, ordinary = false) => {
-      const got = await pixels(page, within, words);
-      console.log(process.env.ENGINE ?? "chromium", recording ? "recording" : "before", place, JSON.stringify({ words, ...got }));
-      if (!got.inView || got.drawn !== (recording && !ordinary ? 0 : got.inView)) problems.push(`${place}, ${recording ? "recording" : "before"}: "${words}" ${got.drawn} of ${got.inView} drawn`);
-    };
-    // A redraw can put the card away as the pointer gets there.
-    await page.waitForTimeout(600);
-    const card = page.locator(".rail-card:not([hidden])", { hasText: "Zebra" });
-    for (let tries = 0; tries < 10 && !(await card.count()); tries++) {
-      const rail = await page.locator(".rail:has(> .rail-card)").first().boundingBox();
-      for (let y = rail.y + rail.height - 2; y > rail.y && !(await card.count()); y -= 4) await page.mouse.move(rail.x + rail.width / 2, y);
+    if (!only) {
+      const page = await opened("light", copies, 1600);
+      if (recording) await record(page);
+      // By its words in the open thread: the mock's agents answer too, and change which answer is first.
+      const thread = async (id, words) => {
+        await page.evaluate((id) => { window.yoke.showInChat("01SEEDLOCAL", `${id}#0`); }, id);
+        await page.locator(".side-panel .msg, .side-panel [data-msg]").filter({ hasText: words }).first().waitFor({ state: "attached" });
+        await page.waitForTimeout(600);
+        return ".side-panel";
+      };
+      const said = async (...place) => { const bad = await see(page, recording, ...place); if (bad) problems.push(bad); };
+      const two = await thread("01ORDINARY", "Flat twelve");
+      await said("two paragraphs", two, "Flat twelve");
+      await said("two paragraphs", two, "Gate code");
+      const bold = await thread("01ANOTHER", "harbour gate");
+      await said("a bold phrase", bold, "harbour gate");
+      await said("beside a bold phrase", bold, "by nine tonight");
+      await said("an ordinary paragraph", bold, "An ordinary paragraph", true);
+      await page.close();
     }
-    await see("the line beside the chat", ".rail-card", "Zebra");
-    await page.mouse.move(700, 20);
-    // By its words in the open thread: the mock's agents answer too, and change which answer is first.
-    const thread = async (id, words) => {
-      await page.evaluate((id) => { window.yoke.showInChat("01SEEDLOCAL", `${id}#0`); }, id);
-      await page.locator(".side-panel .msg, .side-panel [data-msg]").filter({ hasText: words }).first().waitFor({ state: "attached" });
-      await page.waitForTimeout(600);
-      return ".side-panel";
-    };
-    const two = await thread("01ORDINARY", "Flat twelve");
-    await see("two paragraphs", two, "Flat twelve");
-    await see("two paragraphs", two, "Gate code");
-    const bold = await thread("01ANOTHER", "harbour gate");
-    await see("a bold phrase", bold, "harbour gate");
-    await see("beside a bold phrase", bold, "by nine tonight");
-    await see("an ordinary paragraph", bold, "An ordinary paragraph", true);
-    await page.keyboard.press("Meta+k");
-    await page.locator('.command-palette [role="combobox"]').fill("zebra");
-    await page.locator(".command-snippet").first().waitFor({ state: "attached" });
-    // Its list is drawn again once the tasks have loaded.
-    await page.waitForTimeout(900);
-    await see("search results", ".command-palette", "Zebra");
-    await page.keyboard.press("Escape");
-    await page.evaluate(() => { window.yoke.setMode({ kind: "inbox" }); });
-    await page.locator(".inbox-text", { hasText: "Quokka" }).first().waitFor({ state: "attached" });
-    await page.waitForTimeout(600);
-    await see("the Inbox", ".inbox-items", "Quokka");
-    await page.close();
+    for (const [place, open, within, words] of places) {
+      if (only && !only.includes(words)) continue;
+      // Opened again when it went away before it was measured, as a redraw can close a card and a note goes by itself.
+      let bad;
+      for (let tries = 0; tries < 4; tries++) {
+        const page = await opened("light", events, 1600, "calm&silent&shipped");
+        if (recording) await record(page);
+        await page.waitForTimeout(600);
+        try {
+          await open(page);
+          await page.waitForFunction(([within, words]) => [...document.querySelectorAll(within)].some((el) => [el.textContent, ...[...el.querySelectorAll("input, textarea")].map((x) => x.value)].some((x) => x.includes(words))), [within, words], { timeout: 15_000 });
+          await page.waitForTimeout(300);
+          bad = await see(page, recording, place, within, words);
+        } catch (e) { bad = `${place}, ${recording ? "recording" : "before"}: ${e.message.split("\n")[0]}`; }
+        if (bad) await page.screenshot({ path: `${out}/${words}-${recording ? "recording" : "before"}.png` });
+        await page.close();
+        if (!bad || / drawn$/.test(bad) && !/ 0 of 0 drawn$/.test(bad)) break;
+      }
+      if (bad) problems.push(bad);
+    }
   }
 } finally {
   await browser.close();

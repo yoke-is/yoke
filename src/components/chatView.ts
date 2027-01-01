@@ -32,7 +32,7 @@ import { isSelectionBlock } from "../drag/selection";
 import { openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
-import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, hostOnlyMark, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -1075,19 +1075,19 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
-  const rows: { key: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
-  const add = (key: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, who, at, words, progress });
+  const rows: { key: string; id: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (key: string, id: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, id, who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top && !first.posted) add(first.id, first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && !onlyRoomMarker(r.text)) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, t.id, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ key, id, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress, only: hostOnlyMark(chat.threads.get(p.id), id) })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
 export function lastReplyAt(at: number): string {
@@ -2072,7 +2072,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // One span: the line is a flex row, which would set each pill apart from the words around it.
     if (r.note) {
       let mentions: Mentionable[] | undefined;
-      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
+      return [h("div", { class: "working note", ...only }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
     }
     if (onlyRoomMarker(r.text)) return [];
     const out: Node[] = [];
@@ -2137,7 +2137,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(...nodes);
   }
   const partial = beingWritten(t);
-  if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined)));
+  if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined), only));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
@@ -2478,8 +2478,8 @@ function receivedLine(p: Project): HTMLElement {
 }
 
 /** The front line's reply as it is written. The thread has its own copy once it is whole. */
-function writingNow(p: Project, t: Turn, name: string, text: string, agent: AgentState | undefined): HTMLElement {
-  return h("div", { class: "msg spoken under-ask being-written", "aria-busy": "true" },
+function writingNow(p: Project, t: Turn, name: string, text: string, agent: AgentState | undefined, only: Record<string, string>): HTMLElement {
+  return h("div", { class: "msg spoken under-ask being-written", "aria-busy": "true", ...only },
     h("div", { class: "who" }, agentFace(kindOf(agent?.backend)), h("b", {}, name), h("span", { class: "who-at" }, time(Date.now()))),
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }

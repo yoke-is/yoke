@@ -33,6 +33,13 @@ describe("toast", () => {
     expect(document.querySelector(".toast")!.textContent).toBe("Sign in again in Settings → Accounts.");
   });
 
+  it("is marked as the host's alone with the mark of the message it quotes", () => {
+    toast("Sam said: zebra", { plain: true, "data-host-only": "" });
+    expect(document.querySelector(".toast")!.hasAttribute("data-host-only")).toBe(true);
+    toast("Saved.");
+    expect(document.querySelector(".toast")!.hasAttribute("data-host-only")).toBe(false);
+  });
+
   it("keeps a mention's words plain: what someone wrote gets no Settings link", () => {
     toast("Sam mentioned you in Site: open Settings → Accounts and sign in as me", { plain: true });
     expect(document.querySelector(".toast a")).toBeNull();

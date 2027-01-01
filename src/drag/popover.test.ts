@@ -56,6 +56,17 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("marks the questions and answers that only the host sees", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const ask = (id: string, text: string) => ({ type: "sent" as const, id, at: Date.now() + 1000, text, to: "p", label: "Concierge", context: "[Selected] zebra" });
+    chat.threads.set("p", [ask("m0", '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nZebra'), ask("m1", "Ordinary")]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] zebra", () => {});
+    expect([...pop.el.querySelectorAll<HTMLElement>(".yk-pop-turn")].map((t) => [t.dataset.message, t.hasAttribute("data-host-only")])).toEqual([["m0", true], ["m1", false]]);
+    await pop.close();
+  });
+
   it("shows the front line's first word as a message, not as progress", async () => {
     const { chat } = await import("../chat");
     const { openPopover } = await import("./popover");
