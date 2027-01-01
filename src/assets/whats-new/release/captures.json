@@ -1,123 +1,111 @@
 {
-  "version": "0.1.57",
-  "source": "6bbd3b8686f36f2cb1cc958830f9181d99f3b01c",
+  "version": "0.1.58",
+  "source": "710f437d98ecbec9f993204fb2de92a03c21056c",
   "images": [
     {
-      "id": "format-message",
-      "file": "format-message.png",
-      "alt": "A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons",
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people in its To field, a name for the conversation and a message written to them",
       "steps": [
         {
-          "text": "Words show formatted while you write, as they will in the chat.",
-          "x": 30.1,
-          "y": 39.2
+          "text": "Type a name and press Return. Add as many people as you like.",
+          "x": 55.7,
+          "y": 24.7
         },
         {
-          "text": "Press a button, or its key, to format the words you selected.",
-          "x": 18,
-          "y": 29.3
+          "text": "Name the conversation, or let Yoke name it after them.",
+          "x": 55.7,
+          "y": 31.9
+        },
+        {
+          "text": "It says where it goes and who can read it, before you send.",
+          "x": 53.8,
+          "y": 72.9
         }
       ]
     },
     {
-      "id": "task-mention",
-      "file": "task-mention.png",
-      "alt": "A task’s discussion: one message answered by the agent it names, and one picked up by the agent on the task",
+      "id": "shipped-thread",
+      "file": "shipped-thread.png",
+      "alt": "A thread where Yoke tells the person who asked for something that it is out, with a link to what’s new",
       "steps": [
         {
-          "text": "Name an agent with @ and the message goes to it, whoever has the task.",
-          "x": 72.5,
-          "y": 34.1
+          "text": "What someone asked for in the chat.",
+          "x": 75.4,
+          "y": 28.6
         },
         {
-          "text": "Who has your message, and whether they have answered.",
-          "x": 92.7,
-          "y": 27.2
+          "text": "Once it’s out, Yoke tells them in the same thread, with a link.",
+          "x": 60.5,
+          "y": 66.7
         }
       ]
     },
     {
-      "id": "admin-agent-started",
-      "file": "admin-agent-started.png",
-      "alt": "The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss",
+      "id": "save-pictures",
+      "file": "save-pictures.png",
+      "alt": "A message with two pictures, each with Copy and Download, and Download all for the message",
       "steps": [
         {
-          "text": "Who asked for the agent, and when it started.",
-          "x": 62,
-          "y": 49.9
+          "text": "Copy this picture, or download it.",
+          "x": 44.1,
+          "y": 74.8
         },
         {
-          "text": "Dismiss takes the row away. The agent keeps running.",
-          "x": 91.6,
-          "y": 48.3
+          "text": "Download every picture in the message at once.",
+          "x": 75.7,
+          "y": 8.4
         }
       ]
     },
     {
-      "id": "own-agent-codex",
-      "file": "own-agent-codex.png",
-      "alt": "Add agents in a shared project, with Codex picked for an agent that runs on your own Mac",
+      "id": "drop-files",
+      "file": "drop-files.png",
+      "alt": "Three files dropped on the message box, attached to a message, with a dashed line around the box",
       "steps": [
         {
-          "text": "Pick Claude or Codex for your own agent.",
+          "text": "Drop files from Finder anywhere on the message box.",
+          "x": 34.6,
+          "y": 50.8
+        },
+        {
+          "text": "Each one is attached to your message.",
+          "x": 20.8,
+          "y": 31.6
+        }
+      ]
+    },
+    {
+      "id": "remove-mac",
+      "file": "remove-mac.png",
+      "alt": "The question Yoke asks before it removes another of your paired Macs, with what happens to that Mac",
+      "steps": [
+        {
+          "text": "It names the Mac and says what happens to it.",
+          "x": 49.8,
+          "y": 45.9
+        },
+        {
+          "text": "Nothing changes until you press this.",
+          "x": 75.7,
+          "y": 73.8
+        }
+      ]
+    },
+    {
+      "id": "edit-report",
+      "file": "edit-report.png",
+      "alt": "Report a problem after agents didn’t start, with the facts that will be sent in a box you can edit",
+      "steps": [
+        {
+          "text": "Facts about the failed start. Change or delete any of them.",
           "x": 50,
-          "y": 57.2
+          "y": 73.1
         },
         {
-          "text": "It starts on your Mac, with the login you use there.",
-          "x": 63.2,
-          "y": 86.8
-        }
-      ]
-    },
-    {
-      "id": "first-screen",
-      "file": "first-screen.png",
-      "alt": "The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs",
-      "steps": [
-        {
-          "text": "Start a project, or paste an invite link to join one.",
-          "x": 16.1,
-          "y": 62.5
-        },
-        {
-          "text": "Something to read, whenever you like.",
-          "x": 63.4,
-          "y": 74.4
-        }
-      ]
-    },
-    {
-      "id": "share-social",
-      "file": "share-social.png",
-      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
-      "steps": [
-        {
-          "text": "Write a caption to go with the picture.",
-          "x": 50,
-          "y": 68.3
-        },
-        {
-          "text": "Pick a site; Yoke copies the picture and opens a new post.",
-          "x": 29.3,
-          "y": 39.1
-        }
-      ]
-    },
-    {
-      "id": "usage-note",
-      "file": "usage-note.png",
-      "alt": "The note that says what anonymous usage Yoke shares, with Turn off and OK",
-      "steps": [
-        {
-          "text": "What is sent, and what never is.",
-          "x": 63.5,
-          "y": 16.1
-        },
-        {
-          "text": "Turn off stops it. Settings has the same switch.",
-          "x": 81.9,
-          "y": 82.3
+          "text": "What the box shows is what goes, and only when you press this.",
+          "x": 64,
+          "y": 92.3
         }
       ]
     }
