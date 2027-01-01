@@ -378,6 +378,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.seq = Number(this.meta("seq") ?? 0);
     this.upgrade();
     this.logMembersOnce();
+    this.openBrowserMade();
   }
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
@@ -619,12 +620,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  project already, and their app said it can ask (`asks_name`). An app that can't would show them
    *  some other reason, so it lets them in as before. */
   private nameNeeded(user: string, person: Person, asks: unknown): boolean {
-    return asks === true && this.newNameless(user, person);
-  }
-
-  /** Whether Clerk's answer has no name for someone who isn't in the project yet. */
-  private newNameless(user: string, person: Person): boolean {
-    return !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
+    return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
   /** Deploy membership is project-scoped even for legacy organization rooms. `adminsOnly` refuses
@@ -828,17 +824,19 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** `caller`, for someone coming in to an older team's room: one Clerk's team list has no name for
-   *  goes by their username, which that list leaves out. When that can't be looked up they are told to
-   *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
+  /** `caller`, for someone coming in to an older team's room. Clerk's team list says neither whether
+   *  an account may be used nor its username, so until they are let in their account is looked up too:
+   *  one Clerk doesn't vouch for is refused, as in a newer project, and one the list has no name for
+   *  goes by its username. When it can't be looked up they are told to try again. */
   private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
     // Coming in asks Clerk now, not the last answer.
     const caller = await this.caller(request, true);
-    if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
+    if (caller instanceof Response || this.admitted(caller.user)) return caller;
     try {
       const found = await profile(this.env, caller.user, caller.person.issuer);
+      if (!found) return error("not_member", 403);
       // `addresses` too, so `endInvitesOnceIn` needn't ask for the same account again.
-      return { ...caller, person: { ...caller.person, name: found?.name ?? "", addresses: found?.addresses } };
+      return { ...caller, person: { ...caller.person, name: caller.person.name || found.name, addresses: found.addresses } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1556,9 +1554,10 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return;
         throw e;
       }
-      // Taken out while Clerk was being asked: what remains of them is for that to settle.
-      if (!this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length) return;
     }
+    // Taken out while their join was finishing: that ended the invites from before, so one waiting
+    // now was sent since.
+    if (!this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length) return;
     await this.unnote(this.endInvitesAt(addresses));
   }
 
@@ -1645,6 +1644,18 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("members_logged") || !this.meta("tasks_on_server") || this.meta("shares_closed")) return;
     this.log.members(this.letInMembers());
     this.setMeta("members_logged", "1");
+  }
+
+  /** A project made in the browser lets in whoever its creator invites, as one shared from a Mac does.
+   *  Older web apps didn't ask for that, so the room judged everyone invited by the creator's own team.
+   *  An older team's project looks the same but for what its Mac left here, and keeps its rule: the app
+   *  marks the room whenever it connects (every version that can move a project does), and the tasks it
+   *  brings keep their tracker's ids, never this log's `t-` and ten hex digits. */
+  private openBrowserMade() {
+    if (!this.meta("tasks_on_server") || this.meta("guest_scope") || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
+    if (this.meta("host_app") || this.meta("registry")) return;
+    if (this.sql.exec("SELECT 1 FROM tasks WHERE substr(id, 1, 2) != 't-' OR length(id) != 12 OR substr(id, 3) GLOB '*[^0-9a-f]*' LIMIT 1").toArray().length) return;
+    this.setMeta("guest_scope", "project");
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
@@ -1849,6 +1860,7 @@ export class Room extends DurableObject<RoomEnv> {
       // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
       const done = this.log.finishImport(author, fields, this.letInMembers());
       this.setMeta("tasks_on_server", "1");
+      this.openBrowserMade();
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
     });

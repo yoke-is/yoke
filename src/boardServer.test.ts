@@ -79,6 +79,24 @@ async function takenBoard(lease: object, answer: (cmd: string) => unknown = () =
 }
 const asked = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([cmd]) => String(cmd).startsWith("server_"));
 
+it.each([[true, ["closed", "open"]], [false, []]])("a drag to Done, and its Undo, for someone who may change a task (%s)", async (write, statuses) => {
+  let status = "open";
+  const call = vi.fn(async (cmd: string, args?: { write: { status?: string } }) => cmd === "beads_list" ? [{ ...beads[0], status }] : ((status = args!.write.status ?? status), "Vera"));
+  const el = boardView(room, call as never, true, async () => true, undefined, { mentions: () => [], show: () => {}, server: () => ({ write, people: [] }) } as never);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  document.body.append(el);
+  const ptr = (type: string, x: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x });
+  el.querySelector(".card")!.dispatchEvent(ptr("pointerdown", 0));
+  for (const type of ["pointermove", "pointerup"]) el.querySelector('[data-column="done"]')!.dispatchEvent(ptr(type, 40));
+  if (write) {
+    await vi.waitFor(() => expect(el.querySelector(".board-toast button")).not.toBeNull());
+    el.querySelector<HTMLElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")!.textContent).toContain("back to Backlog"));
+  }
+  expect(call.mock.calls.flatMap(([, a]) => a?.write?.status ?? [])).toEqual(statuses);
+  el.remove();
+});
+
 it("stops a Mac's work and allows it again, on the card and in the task, as each answer comes", async () => {
   const f = await takenBoard({ takeover: { at: Date.now() - 300_000, from: { agent: "app", owner: "Hana", mine: false } } });
   expect(f.card()).toBe("web on Vera's Mac took this over from app on Hana's Mac 5 min ago.");

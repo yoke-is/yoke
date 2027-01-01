@@ -30,6 +30,30 @@ it("says the draft is kept while its Send waits on a sign-in, then that the tick
   expect([note.hidden, note.textContent]).toEqual([false, "Ticket #42 is open here. To start another, copy its link, then close this panel."]);
 });
 
+it.each<[string, string, (box: HTMLTextAreaElement, again: (prefill: string) => void) => void]>([
+  ["once when left alone", "I need support for...", () => {}],
+  ["once when Create ticket puts the same words there", "I need support for...", (_box, again) => again("I need support for...")],
+  ["never once cleared", "", (box) => { box.value = ""; box.dispatchEvent(new Event("input")); }],
+  ["never once Create ticket puts others there", "Hi Ada Park, I need support for...", (_box, again) => again("Hi Ada Park, I need support for...")],
+])("sends the words the box starts with, pressed before a sign-in, %s", async (_name, holds, act) => {
+  const { startTicket, openTicket, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  app.call.mockReset().mockResolvedValue({ number: 42, subject: "", url: "", status: "", messages: [] });
+  const p = { id: "p1", name: "Site" } as never;
+  startTicket(p, "I need support for...");
+  const box = ticketPanel(p)!.querySelector("textarea")!;
+  ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-send")!.click();
+  act(box, (prefill) => { startTicket(p, prefill); ticketPanel(p); });
+  expect(box.value).toBe(holds);
+  signin.then!();
+  await new Promise((r) => setTimeout(r));
+  const goes = holds === "I need support for...";
+  expect(app.call.mock.calls).toEqual(goes ? [["support_ticket_create", { message: holds }]] : []);
+  expect([box.value, openTicket()!.error]).toEqual(goes ? ["", null] : [holds, "This wasn't sent. Press Create ticket to send it."]);
+  resetTicket();
+});
+
 it("copies the link by a button that says so, through a redraw, and says when it couldn't", async () => {
   const { startTicket, sendTicket, resetTicket } = await import("../supportTicket");
   const { ticketPanel } = await import("./ticketPanel");

@@ -15,6 +15,8 @@
 #     and APPLE_API_KEY_PATH (or the APPLE_ID trio), as scripts/notary.sh takes them. The keychain
 #     profile can't be read while the screen is locked; a key file can. So a run with no terminal
 #     (an agent's, or a background job) uses the profile only if NOTARY_PROFILE names it;
+#   - optional: HOG_PERSONAL_API_KEY (PostHog, scope error_tracking:write) and HOG_PROJECT_ID, with
+#     PostHog's `hog` installed, to upload the build's symbol files
 #   - the updater signing key, ~/.yoke-release/updater.key unless TAURI_SIGNING_PRIVATE_KEY_PATH
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
@@ -173,6 +175,8 @@ env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
   -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  -u HOG_PERSONAL_API_KEY \
+  CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed CARGO_PROFILE_RELEASE_STRIP=symbols \
   APPLE_SIGNING_IDENTITY="$identity" CI=true \
   npx tauri build --features voice --config src-tauri/tauri.bundle-tmux.json ${test_config:+--config "$test_config"}
 
@@ -185,6 +189,28 @@ app="${apps[0]}" dmg="${dmgs[0]}"
 
 echo "==> Checking the signature…"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
+
+# The app carries no function names, so a crash can be read only with these files, each kept under
+# its program's build id. They hold this Mac's folder paths: never put them with a release's files.
+echo "==> Keeping the symbol files…"
+build_id() { dwarfdump --uuid "$1" | awk '{ print $2 }'; }
+symbols="$HOME/.yoke-release/symbols" folders=()
+for program in yoke yoke-session yoked; do
+  dsym="src-tauri/target/release/$program.dSYM"
+  id="$(build_id "$app/Contents/MacOS/$program")" || id=""
+  [ -n "$id" ] && [ "$id" = "$(build_id "$dsym")" ] || die "$dsym isn't the symbol file of the $program in the app"
+  dsym="$(cd -P "$dsym" && pwd)" # Cargo leaves a link to it
+  (umask 077 && mkdir -p "$symbols")
+  ditto -c -k --keepParent "$dsym" "$symbols/$id.zip"
+  folders+=("$(dirname "$dsym")")
+done
+if [ -n "$test_build" ] || [ -z "${HOG_PERSONAL_API_KEY:-}" ]; then
+  echo "release-local: WARNING: symbol files not uploaded to PostHog (a test build, or no HOG_PERSONAL_API_KEY); they're only in $symbols" >&2
+else
+  for folder in "${folders[@]}"; do
+    hog error-tracking upload "$folder" || echo "release-local: WARNING: PostHog didn't get the symbol files. To try again before the next build: hog error-tracking upload $folder" >&2
+  done
+fi
 
 echo "==> Notarizing with the ${notary_desc}…"
 if ! err="$(notary history 2>&1 >/dev/null)"; then
