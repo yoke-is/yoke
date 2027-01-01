@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import wholeNames from "../test-fixtures/whole-name-mentions.json";
-import { agentWords, mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import { agentWords, mentionAuthor, mentionsAny, personMentions, spacedNameRuns, wholeNameMentions } from "./peopleMentionLogic";
 import { authoredMentions, cookMentionables } from "./thread";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
@@ -160,6 +160,16 @@ describe("whose side panel a person's mention opens", () => {
     expect(mentionAuthor({ name: "Ana Lee", self: true }, true)).toBeNull();
     expect(mentionAuthor({ id: "m1", name: "Mark Smith" }, true)).toBeNull();
   });
+  it("reads a list of people once, and again when one of them is renamed, added or removed, keeping only the last", () => {
+    const read = (...names: string[]) => wholeNameMentions("p", names.map((name) => ({ name })));
+    const first = read("Mark Ku", "Ana Lee");
+    expect(read("Mark Ku", "Ana Lee")).toBe(first);
+    const found = (...names: string[]) => [true, false].map((bare) => spacedNameRuns("@Mark Ku @Ana Lee @Mark Kuo", read(...names), bare).flatMap((r) => (typeof r === "string" ? [] : [r.text])).join());
+    for (const names of [["Mark Ku", "Ana Lee"], ["Mark Kuo", "Ana Lee"], ["Mark Kuo", "Ana Lee", "Mark Ku"], ["Mark Kuo", "Ana Lee"]])
+      expect(found(...names)).toEqual(Array(2).fill(["Mark Ku", "Ana Lee", "Mark Kuo"].filter((n) => names.includes(n)).map((n) => `@${n}`).join()));
+    expect(read("Mark Ku", "Ana Lee")).not.toBe(first);
+    expect(wholeNameMentions("p", [{ name: "Mark Ku", photo: "new" }, { name: "Ana Lee" }])[0].person.photo).toBe("new");
+  });
 });
 
 describe("agentWords", () => {
@@ -170,6 +180,16 @@ describe("agentWords", () => {
     const words = agentWords(text, people(...wholeNames.people), agents(...wholeNames.agents));
     expect(words).toHaveLength(text.length);
     expect(authoredMentions(words)).toEqual(mentions);
+  });
+
+  it("works out the names of a list of people once, not for each message", () => {
+    let read = 0;
+    const list = personMentions("p", [{ get name() { return read++, "Dragon Lee"; } }], []);
+    const named = () => authoredMentions(agentWords("@Dragon Lee and @Dragon", list, agents("dragon")));
+    expect(named()).toEqual(["dragon"]);
+    const once = read;
+    expect(named()).toEqual(["dragon"]);
+    expect(read).toBe(once);
   });
 
   it("blanks out a whole name in one word or with a hyphen, and none that an agent has or that is longer", () => {

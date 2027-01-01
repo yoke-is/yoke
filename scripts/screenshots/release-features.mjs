@@ -140,7 +140,8 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());
     await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-    await page.locator('html[data-mock-ready] .window').waitFor();
+    // The first screens, before there is a project, are drawn without the app's window frame.
+    await page.locator('html[data-mock-ready] :is(.window, main.first-run)').waitFor();
     return page;
   } catch (e) {
     await context.close();

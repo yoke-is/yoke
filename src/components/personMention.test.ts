@@ -441,6 +441,70 @@ describe("@-mentioning the project's people", () => {
       expect(await to({ chief: "Dragon Lee" })).toEqual(["dragon"]);
     });
 
+    it.each(["host", "guest"])("goes to no agent from the New chat page either (%s)", async (role) => {
+      app.state.role = role;
+      members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+      if (role === "guest") app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Dragon Lee"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng" }] });
+      try {
+        const { newChatPage, openNewChat } = await import("./newChat");
+        await import("./chatView");
+        const draw = () => document.body.replaceChildren(newChatPage(p as never));
+        app.render.mockImplementation(draw);
+        await openNewChat(p as never);
+        await settle();
+        const write = (el: HTMLInputElement | HTMLTextAreaElement, words: string) => {
+          el.value = words;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const to = async (words: string) => {
+          const find = document.querySelector<HTMLInputElement>(".new-chat-find")!;
+          write(find, "general");
+          find.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+          write(document.querySelector<HTMLTextAreaElement>(".new-chat-page textarea")!, words);
+          call.mockClear();
+          document.querySelector(".new-chat-page form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+          await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1));
+          // Sent, the page is empty again, for the next one.
+          await vi.waitFor(() => expect(document.querySelector(".new-chat-tag")).toBeNull());
+          const [, a] = call.mock.calls.find(([cmd]) => cmd === "chat_send")!;
+          expect(a!.text).toBe(words);
+          return a!.cook ?? "Concierge";
+        };
+        expect(await to("@Dragon Lee can you look?")).toBe("Concierge");
+        expect(await to("@Dragon ask @Dragon Lee")).toBe("dragon");
+      } finally {
+        members.splice(3);
+      }
+    });
+
+    it("holds in every line of a long message, and for the name a person has now", async () => {
+      app.state.role = "guest";
+      const named = (name: string) => (app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: [name], access: "collaborator", admitted: true, outbox: [], held: [] }]);
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng", backend: "claude" }] });
+      const { sendMessage } = await import("../chat");
+      const { knownMentions, sentWords } = await import("./chatView");
+      const LINES = 120;
+      const read = async (name: string) => {
+        const text = Array.from({ length: LINES }, (_, i) => `@${name} has part ${i}, **then** someone else.`).join("\n\n");
+        call.mockClear();
+        await sendMessage(p as never, text);
+        const drawn = document.createElement("div");
+        drawn.append(...sentWords(p as never, text, knownMentions(p as never), "s"));
+        const pills = (kind: string) => [...drawn.querySelectorAll(kind)].map((m) => m.textContent!.replace(/^.*@/, ""));
+        return { to: call.mock.calls.find(([cmd]) => cmd === "chat_send")![1]!.cook ?? "Concierge", people: pills(".person-mention"), agents: pills(".agent-pill") };
+      };
+      const person = (name: string) => ({ to: "Concierge", people: Array(LINES).fill(name), agents: [] });
+      const agent = { to: "dragon", people: [], agents: Array(LINES).fill("dragon") };
+      named("Dragon Lee");
+      expect(await read("Dragon Lee")).toEqual(person("Dragon Lee"));
+      expect(await read("Dragon Moss")).toEqual(agent);
+      // Renamed: the new name is theirs, and the old one is the agent's first word again.
+      named("Dragon Moss");
+      expect(await read("Dragon Moss")).toEqual(person("Dragon Moss"));
+      expect(await read("Dragon Lee")).toEqual(agent);
+    });
+
     it("stays whole in the message sent with a task it is about", async () => {
       app.state.role = "guest";
       app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Dragon Lee"], access: "collaborator", admitted: true, outbox: [], held: [] }];
