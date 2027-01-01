@@ -924,24 +924,39 @@ const openWithPrs = async (note: string, pr: (a: { repo: string | null; number: 
 };
 const linksIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-part button.link")].map((b) => b.textContent);
 
-const DEPLOY = "\nThe blocker: PR #901 had to merge before the site could go live.\nProposed fix: Deploy the site from main.\nWhat you can do: Approve the deploy.";
-const BUY = "\nThe blocker: The plan is full, so PR #901 can't merge.\nProposed fix: Buy 5 more seats for $40 a month.\nWhat you can do: Approve buying the seats.";
 const inState = (state: string) => () => ({ repo: "yoke-is/yoke", state, url: "" });
 
-it("a deploy or a purchase that mentions a merged or closed pull request can be approved, and says what was checked", async () => {
-  for (const note of [DEPLOY, BUY]) for (const state of ["merged", "closed", "open"]) {
-    await openWithPrs(note, inState(state));
-    await vi.waitFor(async () => expect((await shown()).textContent).toContain(`yoke-is/yoke #901 · ${state}`));
-    const el = await shown();
-    expect(actions(el)[0]).toEqual(["Approve", "approve"]);
-    expect(el.textContent).toContain("Only its state was checked. Approve is for the request above, not for merging it.");
-    expect(el.textContent).not.toContain("nothing to merge");
+it("a request for more than a merge is checked first, then can be approved, and the card says only what was checked", async () => {
+  for (const note of [
+    "\nThe blocker: PR #901 had to merge before the site could go live.\nProposed fix: Deploy the site from main.\nWhat you can do: Approve the deploy.",
+    "\nThe blocker: The plan is full, so PR #901 can't merge.\nProposed fix: Buy 5 more seats for $40 a month.\nWhat you can do: Approve buying the seats.",
+    "\nThe blocker: The site waits.\nProposed fix: Merge PR #901, then deploy.\nWhat you can do: Approve merging PR #901.",
+    "Approve the post-merge deploy of PR #901.",
+    "Approve merging PR #901. Then deploy it.",
+    "Approve merging PR #901 and deploying it.",
+    "Approve the deploy now that tests pass and merge PR #901.",
+    "Approve the release without waiting and merge PR #901.",
+    "Approve the deploy before Friday and merge PR #901.",
+    "Approve reverting the menu by merging PR #901.",
+    "Approve the release. The merge of PR #901 is included.",
+    "Approve the release so PR #901 merges.",
+    "Approve the deploy since CI is green merge PR #901.",
+    "Approve desplegar la web sin hacer merge de PR #901.",
+  ]) for (const [state, says] of [["merged", "yoke-is/yoke #901 is already merged"], ["closed", "yoke-is/yoke #901 is already closed"], ["open", "yoke-is/yoke #901 · open"]]) {
+    let answer!: (x: unknown) => void;
+    await openWithPrs(note, () => new Promise((r) => (answer = r)));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+    expect(buttonNamed(await shown(), "Approve"), note).toBeUndefined();
+    answer(inState(state)());
+    await vi.waitFor(async () => expect((await shown()).textContent, note).toContain(`${says}. Yoke checked only that.`));
+    expect(actions(await shown())[0], `${note} ${state}`).toEqual(["Approve", "approve"]);
+    expect((await shown()).textContent).not.toMatch(/nothing to merge|Approve is/);
   }
   buttonNamed(await shown(), "Approve")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "yoke-9", write: { kind: "comment", text: "Approved. Go ahead." } }));
 });
 
-it("a merge of a merged or closed pull request can't be approved, however it is asked", async () => {
+it("a request for nothing but a merge can't be approved once none is open", async () => {
   for (const note of [
     "approve merging PR #901.",
     "Approve PR #901. It merges the new menu.",
@@ -951,24 +966,6 @@ it("a merge of a merged or closed pull request can't be approved, however it is 
     await openWithPrs(note, inState(state));
     await vi.waitFor(async () => expect((await shown()).textContent).toContain(`${state}, so there's nothing to merge`));
     expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
-  }
-});
-
-it("a merge and a deploy: once merged, Approve is for the rest; closed, there is none", async () => {
-  await openWithPrs("approve merging PR #901 and deploying it.", inState("merged"));
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("merged, so there's nothing to merge. Approve is for the rest of the request."));
-  expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
-  await openWithPrs("approve merging PR #901 and deploying it.", inState("closed"));
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("closed, so there's nothing to merge"));
-  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
-  expect((await shown()).textContent).not.toContain("Approve is for");
-});
-
-it("when the words don't say whether it is a merge, Approve names no merge and the card says so", async () => {
-  for (const state of ["merged", "open"]) {
-    await openWithPrs("approve desplegar la web sin hacer merge de PR #901.", inState(state));
-    await vi.waitFor(async () => expect((await shown()).textContent).toContain("Only its state was checked. The words don't make clear whether this asks to merge it, so read them before approving."));
-    expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
   }
 });
 

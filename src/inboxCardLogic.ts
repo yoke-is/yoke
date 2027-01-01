@@ -158,36 +158,15 @@ export function mergePrs(card: InboxCard): { repo: string | null; number: number
   return named.size ? [...named.values()] : null;
 }
 
-/** A merge that isn't asked for: one the rest waits on or is told apart from ("once #12 merges", "without
- *  merging it", "#12 can't merge yet"), one to undo, or one said to be over ("the merge of #12 is done"). */
-const MERGE_ASIDE =
-  /\b(?:after|once|when|until|before|since|because|if|while|as|now that|without|instead of|rather than|not|never|cannot|(?:do|does|ca|wo|is)n['’]t|revert(?:ing)?|undo(?:ing)?|roll(?:ing)? back)\b[^,;:.]*|#\d+\s+merges\b|\bthe merge\b[^,;:.]*\b(?:is|was|has)\b/gi;
-const ACTION = String.raw`(?:(?:re)?deploy(?:s|ing|ments?)?|releas(?:e|es|ing)|publish(?:es|ing)?|roll(?:s|ing)?[\s-]?(?:out|back)|revert(?:ing)?|undo(?:ing)?|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing|ments?)?|spend(?:s|ing)?|subscri(?:be|bing|ption)|renew(?:s|ing|al)?|upgrad(?:e|es|ing))\b(?!\s+(?:PRs?|pull requests?|branch)\b)`;
-/** What an approval can be for besides a merge, unless it only names the pull request ("the release PR"). */
-const OTHER_ACTION = new RegExp(String.raw`\b${ACTION}`, "i");
-/** Such an action asked for along with a merge, not one that only says what is merged ("merging the Vite upgrade"). */
-const BESIDE_MERGE = new RegExp(String.raw`^(?:(?:the|a|an)\s+)?${ACTION}|(?:\b(?:and|then)|[&+])\s+(?:then\s+)?(?:(?:the|a|an)\s+)?${ACTION}`, "i");
-/** Words that say nothing of what is approved: "it", "the proposed fix", "landing this PR". */
-const SAYS_NOTHING = /\b(?:it|this|that|these|the|a|an|my|our|please|to|and|proposed|recommended|recommendation|above|fix|changes?|plan|PRs?|pull requests?|land(?:ing)?|ship(?:ping)?)\b/gi;
-/** A sign of another language, whose "after" and "without" aren't known here. */
-const NOT_ENGLISH = /(?![a-z])\p{L}|\b(?:el|la|los|las|del|de|para|una|que|le|les|du|avec|et|der|das|und|dem|mit|eine|nach|uma|il)\b/iu;
-const LEADING_MERGE = /^(?:(?:the|a|el|la|le|il|der|das)\s+)?merg(?:e|es|ing)\b/i;
+/** A merge of the pull requests named (each a `#` here) and nothing else, which may say what it waits
+ *  for and go on to say what it does. */
+const ONLY_MERGE = /^(?:(?:the )?merg(?:e|ing)(?: of)? )?(?:the )?(?:(?:PRs?|pull requests?) )?(?:it|this|#(?:(?:,? and|,) #)*)(?: (?:once|when|if) (?:(?!\b(?:and|then)\b)[^.,;:&+])*)?(?:[.;] (?:it|this|a revert)\b.*)?[.!]?$/is;
 
-/** What a card whose words speak of merging (`mergePrs`) asks for: the `merge` itself; `both` a merge
- *  and something else; `other`, where a merge is only mentioned; or `unclear`, when the words don't
- *  settle it, as in a language not read here. Only a `merge` may be approved as one. */
-export function mergeAsk(card: Pick<InboxCard, "needs" | "recommend">): "merge" | "both" | "other" | "unclear" {
-  const asks = (text: string) => MERGE_VERB.test(text.replace(MERGE_ASIDE, " "));
-  const opening = (text: string) => text.split(/[.;!?](?=\s|$)|\n/)[0].replace(/^\W*approve\b[\s:,]*/i, "");
-  const says = (text: string) => /\p{L}/u.test(prReferences(text, true).map((r) => (r.kind === "pr" ? "" : r.text)).join(" ").replace(SAYS_NOTHING, " "));
-  let ask = opening(card.needs);
-  if (!says(ask)) {
-    // "Approve PR #12." is for that pull request; "Approve." is for what is recommended.
-    if (prReferences(ask, true).some((r) => r.kind === "pr")) return "merge";
-    ask = opening(card.recommend);
-  }
-  const english = !NOT_ENGLISH.test(ask);
-  if (asks(ask)) return english || LEADING_MERGE.test(ask) ? (BESIDE_MERGE.test(ask) ? "both" : "merge") : "unclear";
-  if (asks(card.needs) || asks(card.recommend)) return english ? "both" : "unclear";
-  return OTHER_ACTION.test(ask) ? "other" : "unclear";
+/** Whether a card whose words speak of merging (`mergePrs`) asks for nothing but that merge. Only words
+ *  known to say just that count: any other request may be for something else too, so it isn't one. */
+export function mergeOnly(card: Pick<InboxCard, "needs" | "recommend">): boolean {
+  const [needs, recommend] = [card.needs, card.recommend].map((text) =>
+    prReferences(text, true).map((r) => (r.kind === "pr" ? "#" : r.text)).join("").trim().replace(/^approve\b[\s:,]*/i, ""));
+  const silent = (text: string) => /^(?:the (?:proposed fix|recommendation)|No recommendation was given)?\.?$/i.test(text);
+  return (ONLY_MERGE.test(needs) && (silent(recommend) || ONLY_MERGE.test(recommend))) || (silent(needs) && ONLY_MERGE.test(recommend));
 }
