@@ -68,7 +68,8 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
     if (cmd === 'auth_sign_in') {
       dropSignInLinks(authEnv.session);
       if (selectedInvite) keepSignInLink(authEnv.session, selectedInvite.link, selectedInvite.join);
-      try { return await auth.answer(cmd, selectedInvite ? { ...args, invited: selectedInvite.invited } : args) as T; }
+      // The sign-in page says it goes on to join, so it hears only of an invite that does.
+      try { return await auth.answer(cmd, selectedInvite?.join ? { ...args, invited: selectedInvite.invited } : args) as T; }
       catch (error) { dropSignInLinks(authEnv.session); throw error; }
     }
     if (cmd === 'auth_cancel_sign_in') {

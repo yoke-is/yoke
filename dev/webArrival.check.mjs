@@ -369,9 +369,15 @@ async function check(name, browser, viewport) {
         assert.equal(await page.locator('.web-start-join .error').innerText(), "Yoke's sign-in service isn't working right now. Try again in a minute.");
         assert.deepEqual(seen.redeem, [], `${when}: nothing joined`);
       } else {
-        const joined = await hold('**/redeem');
+        const [configured, listed, joined] = [await hold('**/web-config.json'), await hold('**/api/projects'), await hold('**/redeem')];
         await page.goto(invite);
-        await page.getByText('Opening your project…').waitFor();
+        // Nothing of the app is drawn yet in either wait.
+        for (const [says, answer] of [['Opening your invite…', configured], ['Opening your project…', listed]]) {
+          await page.getByText(says).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the page doesn't say ${says}`));
+          assert.equal(await page.locator('#app > *').count(), 0, `${when}: ${says} comes before the app`);
+          answer();
+        }
+        await page.locator('.web-join-return').getByText('Opening your project…').waitFor();
         await page.waitForTimeout(1000);
         assert.equal(await box(page).count(), 0, `${when}: no form while it joins`);
         joined();
@@ -495,6 +501,27 @@ async function check(name, browser, viewport) {
       await done();
     }
     {
+      // A link that can't be used, opened while an earlier join still waits, leads to the form too.
+      const when = 'invite for another server, an earlier join waiting';
+      const { open, done } = await profile(browser, viewport, 1797500000, { redeem: 'fails' });
+      const page = await open();
+      await page.goto(invite);
+      await pressContinue(page);
+      await holds(page, when);
+      await page.waitForLoadState('networkidle');
+      await page.goto(invite.replace(`relay=${relay}`, 'relay=https://elsewhere.example'));
+      const notice = page.locator('.web-join-return');
+      await notice.getByText('This invite names an untrusted server. Ask the owner for a new link.').waitFor({ timeout: 15_000 });
+      await fits(page, notice, when);
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-refused-while-joining.png` });
+      await notice.getByRole('button', { name: 'Use another link' }).click();
+      await holds(page, `${when}, asked for the form`);
+      await page.locator('.web-start-join .error').getByText('This invite names an untrusted server.').waitFor();
+      assert.equal(await notice.count(), 0, `${when}: the notice goes`);
+      await shot(page, 'invite-another-link');
+      await done();
+    }
+    {
       // Back can show the page as it was left. The sign-in page never answers here, so this one stays.
       const when = 'invite, page restored';
       const { open, seen, done, context } = await profile(browser, viewport, null);
@@ -531,6 +558,8 @@ async function check(name, browser, viewport) {
       if (!refuse) await shot(page, 'invite-signed-out');
       await page.locator(pick, { hasText: 'Sign up or log in' }).click();
       await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).isVisible(), false, `${when}: the sign-in page promises no join, as none follows`);
       await pressContinue(page);
       if (refuse) await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
       else await signedIn(page);

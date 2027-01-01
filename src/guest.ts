@@ -398,22 +398,30 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
 }
 
 /** Join with the invite this tab was opened with, or was opening when it went to sign in. One that
- *  fails goes in the Join form with its reason, or over an open project stays here for a retry. */
+ *  fails goes in the Join form with its reason. Over an open project, or one still being joined, it
+ *  stays here for a retry, with a way to that form. */
 export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
   const status = h("p", { role: "status" }, "Opening your project…");
   const fallback = button("Open Yoke", () => void open(), "btn primary");
   const notice = h("aside", { class: "web-join-return" }, status, fallback);
-  const stopped = (why: string) => {
-    if (state.role !== "fresh") return void (status.textContent = why);
+  const toForm = (why: string) => {
     notice.remove();
     linkField().value = invite;
     joinError = why;
     webStep = "join";
-    render();
+    if (state.role === "fresh") render();
+    else setMode({ kind: "add" });
+  };
+  const another = button("Use another link", () => toForm(status.textContent ?? ""), "btn");
+  const stopped = (why: string) => {
+    if (state.role === "fresh") return toForm(why);
+    status.textContent = why;
+    notice.append(another);
   };
   async function open() {
     if (busy || fallback.disabled) return;
     fallback.disabled = true;
+    another.remove();
     status.textContent = "Opening your project…";
     await joinRoom(invite, () => {
       notice.remove();

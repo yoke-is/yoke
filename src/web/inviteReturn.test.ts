@@ -104,6 +104,47 @@ it("puts an invite that fails in the Join form with its reason when no project i
   expect(joins).toEqual([{ link: invite, name: "Sam" }]);
 });
 
+it("offers the Join form for a link that fails while an earlier join still waits", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const waiting = "1".repeat(32), why = "This invite names an untrusted server. Ask the owner for a new link.";
+  const invite = `https://yoke.is/join/${"2".repeat(32)}#k=fixture&i=synthetic`;
+  const joining = { room: waiting, member: "", name: "Sam", connected: false, host_online: false, admitted: false, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  let refuse!: (error: unknown) => void;
+  const join = vi.fn<() => Promise<GuestView>>();
+  join.mockRejectedValueOnce({ kind: "invalid", message: why });
+  join.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [joining] };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "guest_view": return joining;
+      case "web_resume_join": return invite;
+      case "guest_join": return join();
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const notice = () => document.querySelector(".web-join-return");
+  const press = (label: string) => [...notice()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  await vi.waitFor(() => expect(notice()?.textContent).toBe(`${why}Open YokeUse another link`));
+  // Trying the same link again takes the other way off until that fails too.
+  press("Open Yoke").click();
+  await vi.waitFor(() => expect(join).toHaveBeenCalledTimes(2));
+  expect(notice()!.textContent).toBe("Opening your project…Open Yoke");
+  refuse({ kind: "invalid", message: why });
+  await vi.waitFor(() => expect(press("Use another link")).toBeDefined());
+  press("Use another link").click();
+  expect(notice()).toBeNull();
+  expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why);
+  const box = document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")!;
+  expect(box.value).toBe(invite);
+});
+
 it.each([
   { asked: "before joining", name: "", tried: 0 },
   { asked: "after the relay found no name", name: "Sam", tried: 1 },
