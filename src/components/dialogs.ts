@@ -307,8 +307,23 @@ function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
   return box;
 }
 
+/** The Claude and Codex tiles, `picked` pressed to begin with; `pick` hears each choice. */
+function runtimeTiles(picked: HireBackend, pick: (runtime: HireBackend) => void): HTMLButtonElement[] {
+  const tiles = AGENT_TYPES.flatMap((t) => {
+    if (t.action.kind !== "hire") return [];
+    const runtime = t.action.backend;
+    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
+      pick(runtime);
+    }, "type-tile");
+    b.setAttribute("aria-pressed", String(runtime === picked));
+    return [b];
+  });
+  return tiles;
+}
+
 /** The person's own agent, for joined project `p`: started on this Mac's node, on their own Claude
- *  login, in a folder for `p` or a project of their own, and added to `p`, where it joins unasked. */
+ *  or Codex login, in a folder for `p` or a project of their own, and added to `p`, where it joins unasked. */
 function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const places = ownProjects().filter((x) => x.kitchen.host === "local");
   // A name offered before keeps how it stood (withdrawn, say), and every agent of this Mac's own
@@ -326,6 +341,10 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
     for (const n of all) taken.add(n);
     if (name.value === suggested) name.value = nextCookName(taken);
   });
+  let backend: HireBackend = "claude";
+  const kinds = h("ul", { class: "agent-types", "aria-label": "Kind of your agent" }, ...runtimeTiles(backend, (runtime) => {
+    backend = runtime;
+  }).map((t) => h("li", {}, t)));
   // A folder for `p` comes first, never a project of their own: the one their last agent there
   // worked in, else a new one.
   const forShared = h("optgroup", { label: `For ${p.name}` }, h("option", { value: "" }, `A new folder for ${p.name}`));
@@ -346,7 +365,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const start = h("button", { type: "submit", class: "btn primary" }, "Start on this Mac");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, text, ...more));
-  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), h("span", { class: "row" }, place, choose)), h("div", { class: "actions" }, start), out);
+  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), kinds, h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), h("span", { class: "row" }, place, choose)), h("div", { class: "actions" }, start), out);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -360,8 +379,8 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
     out.replaceChildren(h("p", { class: "muted" }, `Starting ${n}…`));
     try {
       const { agent, folder } = own
-        ? { agent: await call<string>("node_agent_start", { id: own.id, name: n, folder: own.folder }), folder: own.folder }
-        : await call<{ agent: string; folder: string }>("guest_own_agent_start", { id: p.id, name: n, folder: picked });
+        ? { agent: await call<string>("node_agent_start", { id: own.id, name: n, folder: own.folder, backend }), folder: own.folder }
+        : await call<{ agent: string; folder: string }>("guest_own_agent_start", { id: p.id, name: n, folder: picked, backend });
       taken.add(n);
       name.value = nextCookName(taken);
       if (!own) {
@@ -415,16 +434,9 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
   const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
   let backend: HireBackend = "claude";
-  const tiles = AGENT_TYPES.flatMap((t) => {
-    if (t.action.kind !== "hire") return [];
-    const runtime = t.action.backend;
-    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
-      backend = runtime;
-      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
-      name.focus();
-    }, "type-tile");
-    b.setAttribute("aria-pressed", String(runtime === backend));
-    return [b];
+  const tiles = runtimeTiles(backend, (runtime) => {
+    backend = runtime;
+    name.focus();
   });
   const add = h("button", { type: "submit", class: "btn primary" }, "Send request");
   const out = h("div", { class: "hire-status", role: "status" });

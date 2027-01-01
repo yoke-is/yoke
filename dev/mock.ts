@@ -4237,7 +4237,7 @@ mockIPC(async (cmd, args) => {
       };
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
-      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: a.backend ?? "claude", at: Date.now() });
       return `mock-${a.name}`;
     }
     // As guest.rs work_in: the folder picked, or a new one named after the project, kept for the next.
@@ -4245,7 +4245,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 400));
       const folder = a.folder || "/Users/sam/Projects/Launch";
       ownFolders.set(a.id, folder);
-      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: a.backend ?? "claude", at: Date.now() });
       return { agent: `mock-${a.name}`, folder };
     }
     case "guest_own_agent_stop":

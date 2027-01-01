@@ -9813,13 +9813,13 @@ async fn agent_hire(
 }
 
 /// Start `name` through this Mac's node for project `id`, in `folder`, with the default
-/// instructions, and log it: the agent's id.
+/// instructions, on `backend` (Claude Code when none is named), and log it: the agent's id.
 fn start_on_node(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
-    (model, effort): (Option<&str>, Option<&str>),
+    (backend, model, effort): (Option<&str>, Option<&str>, Option<&str>),
     by: audit::Actor,
     unstopped: &dyn Fn() -> bool,
 ) -> R<String> {
@@ -9833,6 +9833,7 @@ fn start_on_node(
         id,
         name,
         folder,
+        backend.unwrap_or("claude"),
         &prompt,
         model,
         effort,
@@ -9863,15 +9864,18 @@ async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAcco
     .await
 }
 
-/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
-/// the node, without kitchen, with the default instructions. The agent's id.
+/// Add agent on this Mac's node: start an agent on `backend` (Claude Code when none is named) in a
+/// local project's folder through the node, without kitchen, with the default instructions. The
+/// agent's id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn node_agent_start(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
@@ -9895,7 +9899,7 @@ async fn node_agent_start(
             &id,
             &name,
             folder,
-            (model.as_deref(), effort.as_deref()),
+            (backend.as_deref(), model.as_deref(), effort.as_deref()),
             host_actor(b),
             &unstopped,
         )
@@ -10095,8 +10099,8 @@ struct OwnStarted {
 }
 
 /// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
-/// own Claude login, in the `folder` they picked or a new one named after the project. The project
-/// hears of it only once they offer it.
+/// own Claude or, when `backend` says so, Codex login, in the `folder` they picked or a new one
+/// named after the project. The project hears of it only once they offer it.
 #[tauri::command]
 async fn guest_own_agent_start(
     b: State<'_, Bridge>,
@@ -10105,6 +10109,7 @@ async fn guest_own_agent_start(
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
 ) -> R<OwnStarted> {
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
@@ -10112,7 +10117,8 @@ async fn guest_own_agent_start(
         let me = from_room(g.with(&id, own_actor))?;
         let _held = g.own_agents();
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
+        let on = (backend.as_deref(), None, None);
+        let agent = start_on_node(b, &id, &name, &folder, on, me, &unstopped)?;
         from_room(g.with(&id, |r| r.worked_in()))?;
         Ok(OwnStarted { agent, folder })
     })
