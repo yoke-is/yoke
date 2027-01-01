@@ -91,7 +91,7 @@ impl OwnNode for FakeNode {
 pub(super) struct Two {
     pub d: tempfile::TempDir,
     pub h: HostRoom,
-    pub g: Arc<Mutex<GuestRoom>>,
+    pub g: Mutex<GuestRoom>,
     pub relay: crate::room::tests::FakeMembers,
     pub sous: FakeSous,
     pub seq: u64,
@@ -113,14 +113,14 @@ impl Two {
         h.on_frame(hello, &sous, &relay);
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         g.offer("scout", &[("scout".into(), "claude".into())])
             .unwrap();
         g.pin_offer("scout", Some("node-1".into()));
         let mut two = Two {
             d,
             h,
-            g: Arc::new(Mutex::new(g)),
+            g: Mutex::new(g),
             relay,
             sous,
             seq: 0,
@@ -167,9 +167,9 @@ impl Two {
         let mut g = load_first(&self.d.path().join("guest")).unwrap().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         let said = g.say_reads();
-        self.g = Arc::new(Mutex::new(g));
+        self.g = Mutex::new(g);
         said.into_iter().collect()
     }
 
@@ -185,7 +185,11 @@ impl Two {
         for f in kept {
             g.on_frame(f.clone(), Instant::now());
         }
-        g.caught_up = all.then(Instant::now);
+        g.caught_up = None;
+        if all {
+            let refusal = r#"{"type":"error","error":"bad_type"}"#;
+            g.on_frame(serde_json::from_str(refusal).unwrap(), Instant::now());
+        }
     }
 
     /// Kim's message to scout, as the host's app takes it from Kim's.
@@ -476,7 +480,7 @@ fn a_message_sent_twice_and_a_restart_run_it_once() {
     t.step(&node);
     // Sam's Yoke restarts while the agent works.
     let g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    t.g = Arc::new(Mutex::new(g));
+    t.g = Mutex::new(g);
     {
         let mut g = t.g.lock().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
@@ -604,6 +608,104 @@ fn a_kept_message_waits_for_the_rooms_own_answer_not_a_pong() {
         run(&t.g, &tokens(), &url, &AtomicBool::new(false), &|| {});
     });
     assert_eq!(seen, [(true, 0), (true, 0)]);
+}
+
+#[test]
+fn after_a_restart_only_a_public_message_goes_on_before_what_the_relay_kept_is_in() {
+    for case in 0..9 {
+        let how = ["queued", "waiting", "approved"][case / 3];
+        let end = ["over", "on", "offline"][case % 3];
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
+        let node = FakeNode::new(true);
+        let looks = |t: &Two| (0..5).for_each(|_| assert!(!t.step(&node).troubled));
+        t.kim_asks("first", None).unwrap();
+        looks(&t);
+        node.lets.set(how == "queued");
+        t.gets(&asked, true);
+        t.kim_asks("next", None).unwrap();
+        let id = t.kim_asks("public", None).unwrap();
+        looks(&t);
+        let mut g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
+        let plans = said(&g.ask_views()[1].id, "just us");
+        g.j.events.extend([(0, said(&id, "public")), (1, plans)]);
+        g.j.in_channel.insert(1, "plans".into());
+        node.lets.set(how != "approved");
+        let by_hand = how == "approved";
+        for a in g.ask_views().iter().filter(|a| a.waiting && by_hand) {
+            g.answer_held(&a.id, true).unwrap();
+        }
+        t.g = Mutex::new(g);
+        node.answers("done");
+        looks(&t);
+        assert_eq!(node.words(), ["first", "public"], "{how}, {end}");
+        match end {
+            "offline" => t.g.lock().unwrap().saved_until -= REPLAY_MOST,
+            _ => t.gets(&over, true),
+        }
+        looks(&t);
+        let ran = [&["just us", "next"][..], &["next"]][usize::from(end == "over")];
+        assert_eq!(node.words()[2..], *ran, "{how}, {end}");
+    }
+}
+
+#[test]
+fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught_up() {
+    for (end, starts) in [("over", 0), ("left", 0), ("on", 1)] {
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
+        let node = FakeNode::new(true);
+        *node.taken.borrow_mut() = Taken::Later;
+        t.gets(&asked, true);
+        t.step(&node);
+        let first = node.messages.take().remove(0).0;
+        t.g = Mutex::new(load_first(&t.d.path().join("guest")).unwrap().unwrap());
+        *node.taken.borrow_mut() = Taken::Yes;
+        node.answers("done");
+        t.step(&node);
+        assert!(node.words().is_empty(), "{end}: not caught up");
+        t.gets(&over, false);
+        if end == "left" {
+            t.g.lock().unwrap().j.offers.clear();
+        }
+        // In case the node did take it, one that is over is stopped at once.
+        t.step(&node);
+        assert_eq!(node.stopped.borrow().len(), 1 - starts, "{end}");
+        t.gets(&[], true);
+        (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        // Under the same id, by which the node runs it once.
+        let again: Vec<_> = node.messages.take().into_iter().map(|m| m.0).collect();
+        assert_eq!(again, vec![first; starts], "{end}");
+        assert!(t.waiting().is_empty(), "{end}: none is left");
+    }
+}
+
+#[test]
+fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
+    for (ran, restart) in [(0, false), (1, false), (0, true), (1, true)] {
+        let (mut t, asked, over) = asked_while_closed(true, ran == 0);
+        let node = FakeNode::new(false);
+        t.gets(&asked, restart);
+        if restart {
+            t.step(&node);
+            t.sams_yoke_restarts();
+        }
+        node.lets.set(true);
+        for (admitted, key, came, all, ran) in [
+            (false, true, &[][..], true, 0),
+            (true, false, &[], true, 0),
+            (true, true, &[], false, 0),
+            (true, true, &over, true, ran),
+        ] {
+            let mut g = t.g.lock().unwrap();
+            g.disconnected();
+            g.key_ask = (!key).then(crate::keywrap::GuestSecret::random);
+            g.hello(admitted, None, None);
+            assert_eq!(g.caught_up.is_some(), admitted);
+            drop(g);
+            t.gets(came, all);
+            t.step(&node);
+            assert_eq!(node.words().len(), ran, "{admitted} {key} {all} {restart}");
+        }
+    }
 }
 
 #[test]
@@ -761,17 +863,26 @@ fn an_owner_is_asked_about_one_message_at_a_time() {
         ..scout()
     };
     let kim = Author::guest("m2", "Kim");
-    let (_, frames) =
+    let (two, frames) =
         t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
             .unwrap();
     t.deliver(frames);
     t.step(&node);
+    t.step(&node);
+    // Let in again, a private one waits for what the relay kept, with its prompt still open.
+    {
+        let mut g = t.g.lock().unwrap();
+        g.j.events.insert(0, said(&two, "two"));
+        g.hello(false, None, None);
+        g.hello(true, None, None);
+    }
     t.step(&node);
     assert_eq!(
         node.words(),
         ["one", "one"],
         "rover's opened a second prompt"
     );
+    t.gets(&[], true);
     *node.taken.borrow_mut() = Taken::Yes;
     t.step(&node);
     assert_eq!(node.words(), ["one", "one", "one", "two"]);
@@ -822,7 +933,7 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Once Sam adds the one on this Mac, through the app's own call, it takes messages.
     let app = Guest::new(t.d.path().join("guest"));
     let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    let g = std::mem::replace(&mut t.g, Arc::new(Mutex::new(kept)));
+    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
     app.rooms.lock().unwrap().push(Live {
         id: ROOM.into(),
         path: t.d.path().join("guest").join(FILE),
@@ -851,7 +962,7 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     assert_eq!(why, "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.");
     g.lock().unwrap().j.offers[0].node = pinned;
     app.rooms.lock().unwrap().clear();
-    t.g = g;
+    t.g = Arc::into_inner(g).unwrap();
     let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
     assert_eq!(node_id.as_deref(), Some("node-1"));
     t.kim_asks("now run this", None).unwrap();
@@ -878,7 +989,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     );
     let app = Guest::new(t.d.path().join("guest"));
     let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
-    let g = std::mem::replace(&mut t.g, Arc::new(Mutex::new(kept)));
+    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
     app.rooms.lock().unwrap().push(Live {
         id: ROOM.into(),
         path: t.d.path().join("guest").join(FILE),
@@ -913,7 +1024,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
         (true, "codex")
     );
     app.rooms.lock().unwrap().clear();
-    t.g = g;
+    t.g = Arc::into_inner(g).unwrap();
     t.kim_asks("two", None).unwrap();
     t.step(&node);
     assert_eq!(node.words(), ["two"]);
@@ -1613,6 +1724,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     .unwrap();
     g.with(NEW_ROOM, |r| {
         r.j.access = Owner;
+        r.j.admitted = true;
         r.persist();
     })
     .unwrap();
@@ -1636,6 +1748,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     let again = opened(&g.dir);
     again.connect_saved();
     let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
+    kept.lock().unwrap().saved_until = Instant::now();
     node.answers("done");
     step(&kept, &node, &|| true);
     step(&kept, &node, &|| true);

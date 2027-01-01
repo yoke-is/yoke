@@ -1157,7 +1157,7 @@ Uploaded previews now run an access gate before every asset. The default is Perm
 
 The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member (an Admin, while it is `admins`) or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when nobody can open it. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
-A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link that was used, removed, expired or never made gets the same 403 `not_member`. The preview then opens for that account until the deployer removes the link or takes the preview down.
+A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link for several people gives that account one of its 25 places instead, for as long as it is open. A link that was used, full, closed, removed, expired or never made gets the same 403 `not_member`, and so does one for several people from someone taken off such a link to this preview before. The preview then opens for that account until the deployer removes the link, takes them off it, or takes the preview down.
 
 Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
@@ -1215,12 +1215,26 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
   preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
+- `POST /api/deploys/<project>/links` with `{ "shared": true }` makes one link for several people: up to 25 can
+  come in by it within 7 days. It counts as one of the 50. The answer adds `shared: true`; a relay
+  from before these links makes one for one person and answers without it.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
   Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
   goes with the next change to the preview's links, or its takedown.
+  One for several people adds `limit`, `taken` (the places given out, also to people since taken off) and
+  `people: [{ id, at, name }]`, who is in by it: `id` is the link's own for that person, never their account id, and
+  `name` the one on their Yoke account, asked of Clerk for each list, or null when Clerk doesn't know them or can't be
+  asked. No email address is ever in it. There `used` is when the first came in, and `expires` until when it lets
+  people in; the people stay past that. It leaves the list once it lets nobody in and nobody is in by it.
+- `POST /api/deploys/<project>/links/<id>/close` lets nobody new in by a link for several people and leaves in those
+  who are: 200 `{ ok: true }`, or 404 `no_link`, also for a link for one person.
+- `DELETE /api/deploys/<project>/links/<id>/people/<person>` takes one person off a link for several, with their
+  grants and sessions: 200 `{ ok: true }`, or 404 `no_person`. No link for several people to this preview lets that
+  account in again until the preview is taken down; one for one person does. This and `close` need only the
+  caller's sign-in, as removing a link does.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
-  of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
+  of whoever is in by it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
 - `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
@@ -1230,7 +1244,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
   previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
-  expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
+  expires, and, once used, when and by which account id (for several people: each of theirs, how many places are
+  taken, and apart from the links, which accounts were taken off one). Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of

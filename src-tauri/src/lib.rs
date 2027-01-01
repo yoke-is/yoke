@@ -18,6 +18,7 @@ pub mod agent_transport;
 pub mod agents;
 pub mod agents_start;
 pub mod ai;
+mod app_release;
 pub mod applog;
 pub mod arci_lists;
 pub mod asks;
@@ -59,6 +60,7 @@ pub mod devserver;
 pub mod dm;
 pub mod document;
 pub mod domains;
+pub mod drops;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
@@ -253,6 +255,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "deploy_note_save",
+    "dropped_paths",
     "fleet_read",
     "hand_out_work",
     "hands_list",
@@ -10662,6 +10665,12 @@ async fn chat_attach(
     .await
 }
 
+/// Where the files called `names`, just dropped on project `id`'s message box, are on this Mac.
+#[tauri::command]
+fn dropped_paths(g: GuestState<'_>, id: String, names: Vec<String>) -> Vec<Option<String>> {
+    drops::take(g.hosts(&id), &names)
+}
+
 /// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
 #[tauri::command]
 async fn pdf_pages(
@@ -11917,6 +11926,10 @@ pub fn run() {
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 keep_opened_links(app.handle(), &urls);
             }
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                drops::watch(&window)?;
+            }
             let opened = app.handle().clone();
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
@@ -12590,6 +12603,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             chat_attach,
+            dropped_paths,
             pdf_pages,
             document_read,
             reveal_file,

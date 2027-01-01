@@ -313,6 +313,7 @@
 //   worker-codex-waits  Worker setup: the Codex sign-in is never finished, so Yoke keeps checking
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
+//   worker-app-failed   Worker setup: every tool installs but the Yoke app
 //   worker-newer-kitchen  Worker setup: Yoke's own swarm engine there is newer than this Yoke's
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
@@ -2592,8 +2593,8 @@ mockIPC(async (cmd, args) => {
       const tree: Record<string,string[]> = {"/Users/marlow":["Desktop","Documents","Downloads","Projects"],"/Users/marlow/Projects":["shop-app","yoke","notes-site"],"/Users":["marlow","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/marlow"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false}], demo: true };
-    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true,...(params.has("worker-newer-kitchen") ? {kept:"newer than this Yoke's, so left as it is"} : {})},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke can install the missing tools on this Mac. The latest Yoke app goes in that Mac's Applications folder, unopened.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false},{id:"Yoke app",ready:false}], demo: true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true,...(params.has("worker-newer-kitchen") ? {kept:"newer than this Yoke's, so left as it is"} : {})},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true},{id:"Yoke app",ready:!params.has("worker-app-failed")}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
@@ -3262,7 +3263,7 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       keepHelpTicket((args as { help?: string }).help);
       await new Promise((r) => setTimeout(r, 600));
-      return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+      return { url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef", diagnostics_dropped: false };
     // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
     // Each answer of yours gets support's reply on the next read.
     case "support_ticket_create": {
@@ -4506,6 +4507,8 @@ mockIPC(async (cmd, args) => {
       if (!scene) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
       return scene;
     }
+    case "dropped_paths":
+      return (a.names as unknown as string[]).map((n) => (window as unknown as { __dropped?: string[] }).__dropped?.find((path) => path.endsWith(`/${n}`)) ?? null);
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.

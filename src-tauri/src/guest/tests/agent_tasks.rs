@@ -65,19 +65,36 @@ fn calls_in(
         tool: tool.into(),
         params: params.as_object().unwrap().clone(),
     };
-    let (g, node) = (Arc::clone(&two.g), node.clone());
-    // one-shot: one call, joined below.
-    let t = std::thread::spawn(move || {
-        let stop = AtomicBool::new(false);
-        answer(&g, projects, &node, &call, &stop, wait)
-    });
-    while !t.is_finished() {
-        two.trade();
-        let done = two.h.tasks_done();
-        two.deliver(done);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    t.join().unwrap()
+    let Two {
+        h,
+        g,
+        relay,
+        sous,
+        seq,
+        ..
+    } = two;
+    let g = &*g;
+    let node = node.clone();
+    std::thread::scope(|s| {
+        // one-shot: one call, joined below.
+        let t = s.spawn(move || {
+            let stop = AtomicBool::new(false);
+            answer(g, projects, &node, &call, &stop, wait)
+        });
+        while !t.is_finished() {
+            let out = g.lock().unwrap().outgoing(&HashSet::new());
+            let out = out.into_iter().map(|(_, f)| f).collect();
+            let mut back = h.tasks_done();
+            for f in relayed(out, "m1", seq) {
+                back.extend(h.on_frame(f, &*sous, &*relay));
+            }
+            for f in relayed(back, "host-1", seq) {
+                g.lock().unwrap().on_frame(f, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.join().unwrap()
+    })
 }
 
 /// Sam and the host, whose tasks are in a real tracker.
