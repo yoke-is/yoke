@@ -2,6 +2,7 @@
 // own windows there, with the microphone, until the person presses Stop here or the cap ends it.
 // The file stays on the Mac; Show in Finder is how the person reaches it.
 import { button, h } from "../dom";
+import { blankWhileRecording } from "./blankWhileRecording";
 import { type RecordingCamera, recordingCamera } from "./recordingCamera";
 import { type RecordingOutline, recordingOutline, withRoom } from "./recordingOutline";
 
@@ -54,6 +55,9 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
     bar.remove();
     if (current === mine) current = null;
   }, "btn screen-video-close");
+  const blank = h("p", { class: "screen-video-note" });
+  // From before the first frame until the recorder has stopped.
+  const showAgain = blankWhileRecording(() => { blank.textContent = "Your private iMessages, and words that repeat them, are blank in Yoke until this recording ends."; });
   let camera: RecordingCamera | undefined;
   let outline: RecordingOutline | undefined;
   let cap: number;
@@ -70,6 +74,7 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
   } catch (e) {
     camera?.close();
     outline?.close();
+    showAgain();
     bar.remove();
     current = null;
     say(startRefusal(e));
@@ -85,6 +90,7 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
     h("span", {}, sound ? "Recording Yoke in the area you selected, with the microphone "
       : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, press, toggle, stop,
     note,
+    blank,
     h("p", { class: "muted screen-video-note" }, "Only Yoke's windows are recorded, not other apps or notifications. The area stays where it was on screen if you move the window."));
   let ended = false;
   const tick = setInterval(() => {
@@ -117,13 +123,15 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
         const show = button("Show in Finder", () => {
           call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
         }, "btn screen-video-show");
-        bar.replaceChildren(said, show, close);
+        if (blank.textContent) blank.textContent = "Your private iMessages were blank in Yoke while it recorded.";
+        bar.replaceChildren(said, show, close, blank);
       }
     } catch {
       bar.replaceChildren(h("span", {}, "Couldn't save the video."), close);
     } finally {
       clearTimeout(off);
       cameraOff();
+      showAgain();
       mine.live = false;
       bar.classList.remove("live");
     }

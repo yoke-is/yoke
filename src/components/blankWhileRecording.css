@@ -1,0 +1,2 @@
+/* No fade: a row must be blank in the first frame that has it. No pointer: its hover text would show. */
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) { opacity: 0 !important; transition: none !important; pointer-events: none !important; }

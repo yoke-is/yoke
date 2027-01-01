@@ -48,23 +48,38 @@ const SHORT_LINE_WORDS = 3;
 /** In lower case, without punctuation. Scripts that don't space words apart count each character. */
 const wordsOf = (text: string): string[] =>
   text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
-const runsOf = (words: string[]): string[] => words.slice(COPIED_WORDS - 1).map((_, i) => words.slice(i, i + COPIED_WORDS).join(" "));
+const runsOf = (words: string[], length: number): string[] => words.slice(length - 1).map((_, i) => words.slice(i, i + length).join(" "));
+
+/** What copies the lines in `events` that only the host sees: each run of `COPIED_WORDS` words in one, or all
+ *  of a shorter one. Yoke's own notes don't count: their words are about any message, and what they quote is in
+ *  the message itself. */
+export function hostOnlyRuns(events: readonly ChatEvent[]): Set<string> {
+  let runs = copied.get(events);
+  if (!runs) {
+    const ids = hostOnlyIds(events);
+    copied.set(events, (runs = new Set(ids.size ? events.flatMap((e) => {
+      if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return [];
+      return readOnce(e, e.text, "copied", (text) => {
+        const line = wordsOf(withoutImessageMark(text).replace(/<!--[\s\S]*?-->/g, ""));
+        return line.length < SHORT_LINE_WORDS ? [] : runsOf(line, Math.min(line.length, COPIED_WORDS));
+      });
+    }) : [])));
+  }
+  return runs;
+}
+const copied = new WeakMap<readonly ChatEvent[], Set<string>>();
+
+/** Whether `said` has one of `runs` in it. */
+export function hasRun(runs: ReadonlySet<string>, said: string): boolean {
+  if (!runs.size) return false;
+  const words = wordsOf(said);
+  for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS; length++) if (runsOf(words, length).some((r) => runs.has(r))) return true;
+  return false;
+}
 
 /** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
- *  one, wherever in the window it was read. Yoke's own notes don't count: their words are about any
- *  message, and what they quote is in the message itself. */
-export function repeatsHostOnly(events: readonly ChatEvent[], said: string): boolean {
-  const ids = hostOnlyIds(events);
-  if (!ids.size) return false;
-  const words = wordsOf(said);
-  const all = ` ${words.join(" ")} `;
-  const runs = new Set(runsOf(words));
-  return events.some((e) => {
-    if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return false;
-    const line = wordsOf(withoutImessageMark(e.text).replace(/<!--[\s\S]*?-->/g, ""));
-    return line.length < COPIED_WORDS ? line.length >= SHORT_LINE_WORDS && all.includes(` ${line.join(" ")} `) : runsOf(line).some((r) => runs.has(r));
-  });
-}
+ *  one, wherever in the window it was read. */
+export const repeatsHostOnly = (events: readonly ChatEvent[], said: string): boolean => hasRun(hostOnlyRuns(events), said);
 
 /** On a row or card that only the host sees: words selected there make no new message,
  *  since they would go without what says they're private. */
