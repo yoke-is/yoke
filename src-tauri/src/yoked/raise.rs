@@ -29,18 +29,12 @@ pub fn ask(confirm: &dyn Confirm, app: &Path, a: &Agent, to: Autonomy) -> Result
     }
     let name = project_name(app, &a.project);
     let reason = reason(a, to, name.as_deref())?;
-    #[cfg(test)]
-    ASKED.lock().unwrap().push(reason.clone());
     confirm.confirm(&reason)?;
     if agents::folder_stays(&place).is_err() || project_name(app, &a.project) != name {
         return Err(CHANGED.into());
     }
     Ok(())
 }
-
-/// Every question [`ask`] asked in this test run.
-#[cfg(test)]
-pub static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// What the prompt says after "Yoke wants to". A project the app doesn't list has only its id.
 pub(super) fn reason(a: &Agent, to: Autonomy, name: Option<&str>) -> Result<String, String> {

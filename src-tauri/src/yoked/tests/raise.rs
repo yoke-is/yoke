@@ -52,13 +52,6 @@ impl Rig {
         body(&self.c.ask(request, "agent.autonomy", params))
     }
 
-    /// What it asked. Tests run side by side, so only what names this one's folders.
-    fn said(&self) -> Vec<String> {
-        let here = self.home.to_str().unwrap();
-        let all = raise::ASKED.lock().unwrap();
-        all.iter().filter(|s| s.contains(here)).cloned().collect()
-    }
-
     fn level(&self, id: &str) -> Option<Autonomy> {
         self.n.shared.lock().agents.get(id).unwrap().autonomy
     }
@@ -77,7 +70,7 @@ fn raising_two_concierges_of_one_name_names_each_ones_project_and_folder() {
         format!("let concierge act at Senior, with less asking you first, in project {project}, folder “{}”", folder.display())
     };
     assert_eq!(
-        r.said(),
+        *r.n.confirm.said.lock().unwrap(),
         [
             of("“Garden” (p1)", &folders[0]),
             of("“Shed” (p2)", &folders[1])
