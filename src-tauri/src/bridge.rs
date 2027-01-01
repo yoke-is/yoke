@@ -1738,6 +1738,12 @@ impl KitchenBridge {
         let view = crate::channels::view(self.store.dir(), thread)?;
         let written = crate::channels::written(self.store.dir(), thread)?.through(&view, &events);
         let left_out = crate::thread_context::left_out(&events, &view, &written, author);
+        // The same for an answer the file leaves out, which the host's window quotes.
+        if author.role == Role::Host
+            && crate::thread_context::quotes_left_out(&events, &left_out, context)
+        {
+            return Ok(None);
+        }
         let (root, mut data) =
             crate::thread_context::conversation(&events, &left_out, &view, &selected, id, author)?;
         let selection =

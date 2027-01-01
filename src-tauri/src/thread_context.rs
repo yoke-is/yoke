@@ -464,6 +464,19 @@ pub(crate) fn left_out(
         .collect()
 }
 
+/// Whether `context` quotes an answer whose line is one of `left_out`.
+pub(crate) fn quotes_left_out(
+    events: &[Event],
+    left_out: &HashSet<usize>,
+    context: Option<&str>,
+) -> bool {
+    let Some(source) = reference(context).and_then(|r| r["source"].as_str().map(String::from))
+    else {
+        return false;
+    };
+    (left_out.iter().filter_map(|at| source_row(&events[*at]))).any(|row| row.source == source)
+}
+
 pub(crate) fn conversation(
     events: &[Event],
     left_out: &HashSet<usize>,

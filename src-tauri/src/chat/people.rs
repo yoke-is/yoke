@@ -1003,6 +1003,64 @@ mod tests {
     }
 
     #[test]
+    fn the_host_can_write_under_an_answer_only_their_window_shows() {
+        let s = shared();
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let dir = b.store().dir();
+        let dana = Some(vec!["m1".to_string()]);
+        let (c, _) = crate::channels::add(dir, id, "Plans", None, dana, "Pat").unwrap();
+        // Written in private, and with two such times nothing kept which.
+        for people in [None, Some(vec!["m2".to_string()])] {
+            crate::channels::set_people(dir, id, &c.id, people, "Pat").unwrap();
+        }
+        let m = crate::channels::place_held(dir, id, Some(&c.id), true, None);
+        let m = m.unwrap().unwrap();
+        crate::channels::place(dir, id, "next", &c.id).unwrap();
+        let view = crate::channels::view(dir, id).unwrap();
+        assert!(view.host_only.contains_key(&m));
+        let at = crate::chat::now_ms() + 60_000;
+        let line = |v: serde_json::Value| -> Event { serde_json::from_value(v).unwrap() };
+        let events = [
+            line(
+                serde_json::json!({"type": "sent", "id": m, "at": 1, "text": "The plan?", "to": "p", "label": "AD"}),
+            ),
+            line(
+                serde_json::json!({"type": "reply", "id": m, "at": at, "file": "r.md", "seq": null, "is_final": true, "text": "Only for the host"}),
+            ),
+            line(
+                serde_json::json!({"type": "bot", "id": m, "at": at, "from": "AP", "alias": "AP", "role": "bot", "text": "Hi"}),
+            ),
+        ];
+        s.threads.add_from_server(id, &events).unwrap();
+        let context = |source: String, text: &str| {
+            quoted_as(serde_json::json!({
+                "id": m, "source": source, "from": "AD", "text": text, "thread": true, "unchosen": true
+            }))
+        };
+        let file = |context: &str| {
+            b.thread_context_for_ticket(
+                &s.project,
+                id,
+                "next",
+                Some(context),
+                &Author::default(),
+                &s.threads,
+            )
+            .unwrap()
+        };
+        // Sent with its ordinary quote, and no file.
+        let answer = context(format!("reply|{m}|r.md"), "Only for the host");
+        assert!(file(&answer).is_none());
+        let hash = "Hi".encode_utf16().fold(2_166_136_261u32, |h, c| {
+            (h ^ u32::from(c)).wrapping_mul(16_777_619)
+        });
+        let bot = context(format!("bot|{m}|{at}|\"AP\"|2:{hash}"), "Hi");
+        assert!(file(&bot).is_none());
+        // Under the message itself there is a file, without them.
+        assert!(file(&context(format!("message|{m}"), "The plan?")).is_some());
+    }
+
+    #[test]
     fn only_a_quote_of_the_message_itself_loses_its_words_even_one_that_cant_be_read() {
         let s = shared();
         let id = &s.project.id;
