@@ -228,6 +228,7 @@ fn sweep_ready(task: &Bead) -> bool {
                     | "risk:very-high"
                     | "one-reading"
                     | "discussion"
+                    | "ticket"
             )
         })
 }
@@ -262,9 +263,11 @@ const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
 preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
-reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
+reviewers, the Concierge and the improver on their existing duties. Give none to an agent
+reserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>. No such folder
+means nobody is; if it can't be read, hand out nothing. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, human-only, one-reading (on the task or any bead above it), discussion,
-yoke:idea and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
 Before each claim, run bd dolt pull --remote origin if `bd dolt remote list` shows origin; while that fails, claim nothing.
 Queue one specific task, and record the assignment in
@@ -318,12 +321,15 @@ One that may be private is yours to decide only if you can record the decision w
 it was about, and a question only if you can record the decision and its reason as a comment on the
 task it is about; otherwise it stays for the host.
 
-Each question is a message of the Concierge's, the project's lead agent: its id and how it starts.
-Only the Concierge can mark one settled. If any is settled, or you may decide it, record any
-decision as described above, then send the Concierge one short ticket covering all of those, with
-each id and what settled it; send none otherwise. Ask it to post one ordinary outbox message, even
-when nothing was decided. It holds <!-- yoke:resolved msg-<id> --> on a line of its own for each,
-then only:
+Each question is a message: its id and how it starts. Only the agent that asked can mark one settled:
+the one \"from\" names, else the Concierge, the project's lead agent. Never decide or resolve another
+agent's. If one with \"from\" looks settled, ask that agent once, naming only msg-<id>, to recheck it
+and post the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no
+agent has that name, it is the Concierge's, as the rest are. If any of the Concierge's is settled, or
+you may decide it, record any decision as described above, then send the Concierge one short ticket
+covering all of those, with each id and what settled it; send none otherwise. Ask it to post one
+ordinary outbox message, even when nothing was decided. It holds <!-- yoke:resolved msg-<id> --> on a
+line of its own for each, then only:
 No answer is needed any more.
 Pass this on too: everyone in the project may read that message and the question may have been
 private, so add nothing
@@ -433,7 +439,8 @@ trait Port {
     fn blocked_ids(&self, p: &Project) -> Result<BTreeSet<String>>;
     fn handoff_allowed(&self, p: &Project) -> bool;
     fn can_assign_work(&self, p: &Project) -> Result<bool>;
-    /// The project's reviewer agent that takes the next review, if it has one.
+    /// The project's reviewer agent that takes the next review, if it has one not kept for one
+    /// person.
     fn reviewer(&self, p: &Project) -> Result<Option<String>>;
     fn dispatch(&self, p: &Project, agent: &str, id: &str, text: &str) -> Result<()>;
     /// Whether the review has ended. Its answers about the Inbox count only while it is `current`,
@@ -987,8 +994,7 @@ impl Port for LivePort<'_> {
     }
     fn can_assign_work(&self, p: &Project) -> Result<bool> {
         let bridge = &self.live.bridge;
-        if !bridge
-            .status(p)?
+        if !crate::reserved::others(bridge, p)?
             .agents
             .iter()
             .any(|a| a.name != "improver" && crate::autoscale::free(a))
@@ -999,7 +1005,8 @@ impl Port for LivePort<'_> {
         Ok(ready.iter().any(|t| sweep_ready_in(t, &ready)))
     }
     fn reviewer(&self, p: &Project) -> Result<Option<String>> {
-        Ok(pick_reviewer(&self.live.bridge.status(p)?.agents))
+        let swarm = crate::reserved::others(&self.live.bridge, p)?;
+        Ok(pick_reviewer(&swarm.agents))
     }
     fn dispatch(&self, p: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
         self.live
@@ -1377,6 +1384,7 @@ mod tests {
             questions: (ids.iter())
                 .map(|id| hands::Question {
                     id: id.to_string(),
+                    from: None,
                     text: "Ship it?".into(),
                 })
                 .collect(),
@@ -1697,6 +1705,71 @@ Ship it?","by_concierge":true}),
         only_the_open_ones();
     }
     #[test]
+    fn a_sweep_has_no_one_to_give_work_when_the_idle_agent_is_reserved_for_one_person() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle","queued":0}]}"#,
+        );
+        let task = r#"[{"id":"a","status":"open","issue_type":"task"}]"#;
+        rig.kitchen_cases(&format!("  ready|list) echo '{task}' ;;"));
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let reserved = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let dir = bridge.store().dir().to_path_buf();
+        let reviews = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        // One shared agent is enough for a sweep, whose message says how to tell who isn't.
+        let handoff = full_prompt(&[], &Asks::default(), true, true);
+        assert!(handoff.contains("Give none to an agent\nreserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>."));
+        assert!(port.can_assign_work(&p).unwrap());
+        std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
+        assert!(!port.can_assign_work(&p).unwrap());
+        std::fs::remove_dir_all(&reserved).unwrap();
+        std::fs::write(&reserved, "").unwrap();
+        assert!(port.can_assign_work(&p).is_err());
+    }
+    #[test]
+    fn a_review_never_goes_to_a_reviewer_reserved_for_one_person() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"reviewer","state":"idle","queued":0},{"name":"cedar","role":"reviewer","state":"busy","queued":0}]}"#,
+        );
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let reserved = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let dir = bridge.store().dir().to_path_buf();
+        let reviews = Controller::new(
+            Arc::new(bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        assert_eq!(port.reviewer(&p).unwrap().as_deref(), Some("birch"));
+        std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
+        assert_eq!(port.reviewer(&p).unwrap().as_deref(), Some("cedar"));
+        std::fs::write(reserved.join("i1.cedar"), "m1").unwrap();
+        assert_eq!(port.reviewer(&p).unwrap(), None);
+        // While who is reserved can't be read, nobody gets it.
+        std::fs::remove_dir_all(&reserved).unwrap();
+        std::fs::write(&reserved, "").unwrap();
+        assert!(port.reviewer(&p).is_err());
+    }
+    #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {
         let crate::bridge::tests::Rig { dir: _dir, bridge } = crate::bridge::tests::Rig::new();
         let dir = bridge.store().dir().to_path_buf();
@@ -1785,8 +1858,10 @@ Ship it?","by_concierge":true}),
         assert_eq!(*port.sent_to.borrow(), vec!["late-reviewer".to_string()]);
         let text = &port.sent.borrow()[0].1;
         assert!(text.contains(r#""questions":[{"id":"A""#));
-        assert!(text.contains("Only the Concierge can mark one settled."));
-        assert!(text.contains("send the Concierge one short ticket covering all of those"));
+        // Another agent's own question goes back to that agent; the rest are the Concierge's.
+        assert!(text.contains("Only the agent that asked can mark one settled"));
+        assert!(text.contains("ask that agent once, naming only msg-<id>, to recheck it"));
+        assert!(text.contains("send the Concierge one short ticket\ncovering all of those"));
     }
 
     #[test]
@@ -2027,6 +2102,7 @@ Ship it?","by_concierge":true}),
             questions: (0..80)
                 .map(|n| hands::Question {
                     id: format!("question-{n}"),
+                    from: None,
                     text: "Only a person can do this.".into(),
                 })
                 .collect(),
@@ -2086,6 +2162,7 @@ Ship it?","by_concierge":true}),
         port.asks.borrow_mut().questions = (0..80)
             .map(|n| hands::Question {
                 id: format!("question-{n}"),
+                from: None,
                 text: "Only a person can do this.".into(),
             })
             .collect();
@@ -2238,6 +2315,7 @@ Ship it?","by_concierge":true}),
             questions: (0..400)
                 .map(|n| hands::Question {
                     id: format!("q-{n}"),
+                    from: None,
                     text: "A long question".repeat(500),
                 })
                 .collect(),
@@ -3060,7 +3138,7 @@ mod selection_tests {
             "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
         ));
         assert!(one_line.contains(
-            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea and risk:very-high"
+            "needs-you, human-only, one-reading (on the task or any bead above it), discussion, yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high"
         ));
         assert!(one_line.contains("Exclude epics, tasks with an open child, assigned work"));
     }
@@ -3079,6 +3157,7 @@ mod selection_tests {
             "one-reading",
             "discussion",
             "human-only",
+            "ticket",
         ] {
             assert!(!sweep_ready(&task("held", "open", &[label])));
         }

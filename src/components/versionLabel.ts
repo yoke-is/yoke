@@ -3,7 +3,7 @@
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { call, render } from "../app";
+import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
@@ -12,6 +12,7 @@ import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
+import { askingName } from "./joinName";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 const CONTRIBUTORS_URL = "https://yoke.is/contributors";
@@ -69,6 +70,15 @@ async function checkForUpdate() {
   }
   updates.state = afterCheck(updates.state, true, outcome);
   render();
+}
+
+/** Checks for an update as the account menu does, and says what it found; a ready one has its own prompt. */
+export async function checkAndSay() {
+  updates.dismissed = null;
+  await checkForUpdate();
+  const s = updates.state;
+  if (s.phase !== "done" || s.outcome.kind === "ready") return;
+  showNotice(s.outcome.kind === "error" ? `Yoke couldn't check for an update: ${s.outcome.message}` : "Yoke is up to date.");
 }
 
 async function restartToUpdate() {
@@ -152,7 +162,7 @@ export function upgradeNoticeOpen(): boolean {
 /** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
  *  then the dialog. True when What's new was open. */
 export function escapeWhatsNew(): boolean {
-  if (!updates.whatsNew) return false;
+  if (!updates.whatsNew || askingName()) return false;
   if (!closeDemo()) closeWhatsNew();
   return true;
 }
@@ -170,10 +180,12 @@ function closeWhatsNew() {
 // page and puts it back, and the browser resets the scroll of a box taken out.
 let built: { notes: WhatsNew; el: HTMLElement } | null = null;
 
-/** "What's new in Yoke vX", closed by its X, Escape or a click outside. */
+/** "What's new in Yoke vX", closed by its X, Escape or a click outside. It waits while the ask for
+ *  a missing name is open: both can come at launch. */
 export function whatsNewModal(): HTMLElement | null {
   const w = updates.whatsNew;
   if (!w) return (built = null);
+  if (askingName()) return null;
   if (built?.notes === w) {
     // Still in the page while the render builds: read where the reader is, and put it back
     // once the render (which attaches what this returns in the same task) has run.

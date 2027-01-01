@@ -2,13 +2,13 @@
 
 A reviewer agent already in the project reviews tasks explicitly marked blocked or needing a person. Plain dependency waits do not wake an ordinary review. If nothing needs review, no agent ticket is sent.
 
-The review never goes to the Concierge, so a person's message to the Concierge never waits behind one. Yoke picks an idle reviewer first, else a busy one that can still work through its queue, and never one that is paused, blocked or gone. A project with no such reviewer gets no review until it has one; Yoke does not start a reviewer for it.
+The review never goes to the Concierge, so a person's message to the Concierge never waits behind one. Yoke picks an idle reviewer first, else a busy one that can still work through its queue, and never one that is paused, blocked, gone or reserved for one person. A project with no such reviewer gets no review until it has one; Yoke does not start a reviewer for it.
 
 The reviews run in every project while Yoke is open, from launch, and pause under Stop.
 
 ## The host's Inbox
 
-The same review rechecks what else waits in the host's Inbox: checklist items that came from a reply or a post, and the Concierge's own questions the host hasn't answered. It goes at the intervals below even when no task waits. An item that leaves isn't a change; a new one is.
+The same review rechecks what else waits in the host's Inbox: checklist items that came from a reply or a post, and the agents' questions the host hasn't answered. It goes at the intervals below even when no task waits. An item that leaves isn't a change; a new one is.
 
 The reviewer is never sent an item or question from a private channel, the host's iMessages or a deleted message, or one whose message Yoke can't find. Those stay in the Inbox until the host or the agent that asked settles them.
 
@@ -20,7 +20,7 @@ For each checklist item the reviewer answers with a verdict and one line, which 
 | `decided` | Autonomy lets the agents decide it, and they did | The same, naming the decision. While Autonomy leaves agents nothing to decide, it stays |
 | `person` | Only the host can do it | Keeps it, with the line saying what to do |
 
-An item with no readable answer stays as it was. One the host put back with Undo is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 Inbox asks within its byte budget; the least recently rechecked items go first, including questions that still need a person. Overflow goes in later reviews at the usual interval. Only a completed review advances that order; an unreadable Inbox keeps it. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review: only the agent that asked can mark it, so the reviewer sends the Concierge one short ticket naming the questions it found settled or decided, and none when there are none. A review decides one only when it can record the decision in a comment on its task. The Concierge's post says only that no answer is needed any more, since everyone in the project may read it and the question may have been private. Another agent's question isn't rechecked: only that agent can mark it.
+An item with no readable answer stays as it was. One the host put back with Undo is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 Inbox asks within its byte budget; the least recently rechecked items go first, including questions that still need a person. Overflow goes in later reviews at the usual interval. Only a completed review advances that order; an unreadable Inbox keeps it. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review: only the agent that asked can mark it, so the reviewer sends the Concierge one short ticket naming the questions it found settled or decided, and none when there are none. A review decides one only when it can record the decision in a comment on its task. The Concierge's post says only that no answer is needed any more, since everyone in the project may read it and the question may have been private. When another agent's question looks settled, the reviewer asks that agent to recheck it and mark it itself; if no agent has that name any more, it counts as the Concierge's.
 
 ## Backlog sweeps
 

@@ -23,6 +23,13 @@ describe("agent counts", () => {
     expect(countsLabel(countMarks([]))).toBe("");
   });
 
+  it("counts agents whose state isn't known apart, never as idle", () => {
+    const two = { ...countMarks([]), unknown: 2 };
+    expect(countsLabel(two)).toBe("2 unknown");
+    expect(countsLabel(addCounts(countMarks(["green", "gray"]), two))).toBe("1 working, 1 idle, 2 unknown");
+    expect(countsLabel(addCounts(two, two))).toBe("4 unknown");
+  });
+
   it("calls the gray count stopped, never idle, when its agents are stopped", () => {
     expect(countsLabel(countMarks(["gray", "gray"], 2))).toBe("0 working, 2 stopped");
     expect(countsLabel(countMarks(["green", "gray", "gray"], 1))).toBe("1 working, 2 idle or stopped");
