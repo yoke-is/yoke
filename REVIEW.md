@@ -270,6 +270,10 @@ run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing
 reported as a finding. A reviewer may run such a command only when it just reads or tests;
 never run one that changes state to check it.
 
+A diff that changes which keys Yoke presses in another tool's screen, or how it tells that they worked, passes only when the PR body shows each option tried on the real tool: its version, the keys, and the screen after them.
+The screens in the tests are copied from that run, and an answer counts only once the screen has changed: on a made-up menu every number acted at once, while the real Codex waited for Return after one of its three.
+`sh dev/codex-hooks-menu.sh 2 Enter` opens a throwaway Codex at its hooks menu and prints the screen after each key.
+
 A task's Done-when can name parts that are not code, such as an answer posted to the person or a follow-up filed.
 Before reporting one missing, read the task's comments (`bd comments ID`), where the author logs them.
 An author names those parts, and where each one is, in the review request.
