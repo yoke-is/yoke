@@ -298,3 +298,17 @@ it("an approved blocked task leaves, not to come back as a task that needs you, 
   await settled();
   expect([text(".inbox-item .inbox-text"), inbox.inboxBadge(), inbox.inboxUnreadCount()]).toEqual([["Pick a colour. You're Accountable for it."], 1, 1]);
 });
+
+it("a task handled, then approved from its thread, is under Handled once, and Put back returns it", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12, done: true, handled_at: HANDLED_AT }];
+  const inbox = await launch();
+  const { taskApproved } = await import("./hands");
+  taskApproved("p", "t-1", "Show the total", ASK_12);
+  inbox.draw();
+  expect(text(".inbox-handled-about")).toEqual(["Show the totalYou approved this"]);
+  press("Put back", ".inbox-handled-note");
+  await settled();
+  expect([text(".merge-ask-title"), text(".inbox-handled"), inbox.inboxBadge()]).toEqual([["Show the total"], [], 1]);
+});

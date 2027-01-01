@@ -43,10 +43,16 @@ const handled = () => snapshot.items.filter(i => i.active && i.done && !reasked(
 
 /** What the person approved or marked handled that still asks only that, for the Inbox's Handled list. */
 export function handledHands(): Handled[] {
-  const approvals = approvedAsks().filter(a => approvedNow(a.project, a.id) && state.projects.some(p => p.id === a.project)).map((a): Handled => ({ key: approvalKey(a), title: a.title, where: projectNamed(a.project), approved: true, at: a.at, putBack: () => { dropApproved(a); render(); } }));
+  const approvals = approvedAsks().filter(a => approvedNow(a.project, a.id) && state.projects.some(p => p.id === a.project)).map((a): Handled => ({ key: approvalKey(a), title: a.title, where: projectNamed(a.project), approved: true, at: a.at, putBack: async () => {
+    dropApproved(a);
+    // Its checklist item may have been marked handled too: the row stands for both.
+    const item = handled().find(i => i.project === a.project && taskOf(i) === a.id);
+    if (item) await setDone(item);
+    else render();
+  } }));
   if (state.role !== "host") return approvals;
   // A gone project's items leave at the backend's next sweep; its merge approvals are listed as such.
-  return [...approvals, ...handled().filter(i => state.projects.some(p => p.id === i.project)).map(i => ({ key: `hands ${i.id}`, title: i.need.title, where: projectNamed(i.project), why: i.settled ?? undefined, at: i.handled_at ?? undefined, putBack: () => setDone(i) }))];
+  return [...approvals, ...handled().filter(i => state.projects.some(p => p.id === i.project) && !approvedNow(i.project, taskOf(i))).map(i => ({ key: `hands ${i.id}`, title: i.need.title, where: projectNamed(i.project), why: i.settled ?? undefined, at: i.handled_at ?? undefined, putBack: () => setDone(i) }))];
 }
 
 /** The person's approval of what this task asks now. */
