@@ -50,7 +50,7 @@ describe("what a command counts as", () => {
     const said = ["src/board.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/deployView.ts", "src/components/imageFeedback.ts", "src/components/inboxCard.ts", "src/components/newChat.ts", "src/drag/popover.ts", "src/guestOwner.ts", "src/room.ts", "src/voice/controller.ts"]
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bused\("([a-z_]+)"\)/g)].map((m) => m[1]));
     expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "job_changed", "message_sent", "person_invited", "project_shared", "task_changed", "task_moved", "voice_used"]);
-    expect(map.length).toBe(22);
+    expect(map.length).toBe(23);
     const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8");
     for (const [cmd, feature] of map) {
       expect(names, cmd).toContain(feature);

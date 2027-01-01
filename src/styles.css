@@ -640,6 +640,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-hash { color: var(--faint); font-weight: 400; }
 .channel-name, .dm-row-name, .threads-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.dm-row-people { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .channel-waiting, .dm-row-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
@@ -791,10 +792,11 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .attach-strip.sent .lib-tile { width: 120px; }
 .lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .person-message { margin-top: 4px; }
-/* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
+/* A direct message conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
 .dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
 .dm-to { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .dm-to-list { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+.dm-people { margin: 0 0 12px; }
 .dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .dm-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .dm-line.mine { align-self: flex-end; text-align: right; }

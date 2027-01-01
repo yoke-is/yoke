@@ -1,15 +1,19 @@
-//! Direct messages: one person's words to one other person in a shared project, the host
-//! included. Each travels as one `dm` frame sealed with the room key; the relay routes it by
+//! Direct messages: one person's words to one other person in a shared project, or to several who
+//! share one conversation, the host included. Each travels as one `dm` frame sealed with the room key; the relay routes it by
 //! member id to the recipient's Mac alone and keeps it a day for one who is offline. The
 //! recipient's app answers with a sealed receipt, so the sender can say "Delivered" rather than
 //! guess. Each Mac keeps its own copy in plain files, `dm/<project>/<other member>.jsonl`, apart
 //! from the project's thread: no agent, Memory, preamble or Away copy ever reads them.
+//! A conversation of several is its people ([`Group`]): its id comes from who they are, so the same
+//! people always share one and nobody can be added to it. Each message goes to each of them in a
+//! frame of their own, sealed with the list, and each answers with a receipt of their own.
 //! Deleting a conversation moves this Mac's copy into `deleted/` for [`KEEP_DELETED_MS`] so Undo
 //! can bring it back, and notes each delete and Undo in `deleted/changes.jsonl`.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +35,15 @@ pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
 pub const NOT_IN: &str = "Wait for the owner to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
+/// The most people in one conversation, the sender included.
+pub const MAX_PEOPLE: usize = 9;
+pub const TOO_MANY: &str = "A direct message can have 9 people at most, you included";
+pub const TOO_FEW: &str = "Choose at least two people for a shared conversation";
+/// The longest name of a conversation, in characters.
+pub const MAX_NAME: usize = 40;
+/// The longest name of a person a message carries, in characters.
+const MAX_PERSON_NAME: usize = 100;
+pub const BAD_NAME: &str = "Keep the conversation's name to 40 characters";
 pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
 
 /// How long a deleted conversation can still be brought back.
@@ -50,6 +63,10 @@ pub enum Sealed {
         /// kept the picture (v0.1.48) or dropped it (before that).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         picture: bool,
+        /// It kept the message in its conversation of several people. An older app says nothing
+        /// of it: there the message is one from its sender alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group: bool,
     },
     /// From the host's app: the project moved to room `room` on `relay`, and `secret` is the
     /// reusable link of this person's role there. The room key stays the same.
@@ -173,10 +190,132 @@ pub struct SharedChannels {
     pub threads: std::collections::BTreeMap<String, String>,
 }
 
+/// The people who share a conversation of three or more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    /// Everyone in it, the sender included: each once, sorted.
+    pub people: Vec<String>,
+    /// What the sender's app calls it. The newest message with a name names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What the sender's app calls each of them, by member id: an invited person's Yoke isn't told
+    /// who else is let in. A window goes by a name it knows itself first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
+}
+
+/// A message to several, as the window asks for one.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    /// The others in the conversation, by member id.
+    pub people: Vec<String>,
+    /// What the conversation is called from now on, if given.
+    pub name: Option<String>,
+    /// What the window calls each of them.
+    pub names: BTreeMap<String, String>,
+    pub text: String,
+    /// A data URL.
+    pub picture: Option<String>,
+}
+
+/// How the id of a conversation of several starts.
+const GROUP: &str = "dmg-";
+
+/// Whether `id` names a conversation of several people, not a member.
+pub fn is_group(id: &str) -> bool {
+    id.starts_with(GROUP)
+}
+
+impl Group {
+    /// `me`, whom the project calls `my_name`, and those `draft` is for.
+    pub fn of(me: &str, my_name: &str, draft: &Draft) -> Result<Group, String> {
+        let mut g = Group::new(me, &draft.people, draft.name.as_deref())?;
+        g.names = draft.names.clone();
+        g.names.insert(me.into(), my_name.trim().into());
+        g.names
+            .retain(|id, n| g.people.contains(id) && person_name_ok(n));
+        Ok(g)
+    }
+
+    /// `me` and `others`, checked for what any sender must keep to.
+    pub fn new(me: &str, others: &[String], name: Option<&str>) -> Result<Group, String> {
+        let mut people = others.to_vec();
+        people.push(me.into());
+        people.sort();
+        people.dedup();
+        if people.len() < 3 {
+            return Err(TOO_FEW.into());
+        }
+        if people.len() > MAX_PEOPLE {
+            return Err(TOO_MANY.into());
+        }
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        let g = Group {
+            people,
+            name: name.map(str::to_string),
+            names: BTreeMap::new(),
+        };
+        if !g.name_ok() {
+            return Err(BAD_NAME.into());
+        }
+        if !g.ok() {
+            return Err(NOT_MEMBER.into());
+        }
+        Ok(g)
+    }
+
+    /// Its id, which is its people's: a message that lists others is in another conversation.
+    pub fn id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let sum = Sha256::digest(self.people.join("\n").as_bytes());
+        let hex: String = sum[..16].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{GROUP}{hex}")
+    }
+
+    pub fn has(&self, person: &str) -> bool {
+        self.people.iter().any(|p| p == person)
+    }
+
+    pub fn others<'a>(&'a self, me: &'a str) -> impl Iterator<Item = &'a String> {
+        self.people.iter().filter(move |p| *p != me)
+    }
+
+    fn name_ok(&self) -> bool {
+        self.name.as_ref().is_none_or(|n| {
+            !n.trim().is_empty()
+                && n.chars().count() <= MAX_NAME
+                && !n.chars().any(char::is_control)
+        })
+    }
+
+    fn ok(&self) -> bool {
+        (3..=MAX_PEOPLE).contains(&self.people.len())
+            && self.people.windows(2).all(|w| w[0] < w[1])
+            && self
+                .people
+                .iter()
+                .all(|p| crate::seal::valid_id(p) && !is_group(p))
+            && self.name_ok()
+            && self
+                .names
+                .iter()
+                .all(|(id, n)| self.has(id) && person_name_ok(n))
+    }
+}
+
+/// Whether `name` can be a person's: one line, no longer than any the project shows.
+fn person_name_ok(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_PERSON_NAME
+        && !name.chars().any(char::is_control)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub from: String,
+    /// The person it goes to. In the sender's own copy of one to several, the conversation's id.
     pub to: String,
     pub text: String,
     /// Milliseconds since the epoch, by the sender's clock.
@@ -188,9 +327,35 @@ pub struct Message {
     /// A picture sent with the words, as a data URL. An app from before pictures shows the words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
+    /// Who shares it, when that is more than its two ends. An app from before these shows it as
+    /// one from its sender alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
 }
 
 impl Message {
+    /// The conversation it is in, on `me`'s Mac: the other person's id, or its people's.
+    fn place(&self, me: &str) -> String {
+        match &self.group {
+            Some(g) => g.id(),
+            None if self.from == me => self.to.clone(),
+            None => self.from.clone(),
+        }
+    }
+
+    /// One copy for each of `to`, as each one's frame carries it.
+    pub fn copies<'a>(
+        &'a self,
+        to: impl IntoIterator<Item = &'a String> + 'a,
+    ) -> impl Iterator<Item = Sealed> + 'a {
+        to.into_iter().map(|to| {
+            Sealed::Message(Message {
+                to: to.clone(),
+                ..self.clone()
+            })
+        })
+    }
+
     /// This message with `picture`, checked for what fits one frame.
     pub fn with_picture(mut self, picture: Option<String>) -> Result<Message, String> {
         self.picture = picture;
@@ -248,9 +413,16 @@ pub fn new_id(prefix: &str) -> String {
 /// A new message from `from` to `to`, checked for what any sender must keep to.
 pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
     let m = message(from, to, text, at)?;
-    if to.is_empty() || to == from {
+    if to.is_empty() || to == from || is_group(to) {
         return Err(NOT_MEMBER.into());
     }
+    Ok(m)
+}
+
+/// A new message from `from` to everyone else in `group`.
+pub fn compose_to_group(from: &str, group: Group, text: &str, at: u64) -> Result<Message, String> {
+    let mut m = message(from, &group.id(), text, at)?;
+    m.group = Some(group);
     Ok(m)
 }
 
@@ -270,6 +442,7 @@ fn message(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String>
         at,
         got: None,
         picture: None,
+        group: None,
     })
 }
 
@@ -328,7 +501,10 @@ pub fn open(
             if m.id != id
                 || m.text.trim().is_empty()
                 || m.text.chars().count() > MAX_TEXT
-                || !m.picture_ok() =>
+                || !m.picture_ok()
+                || m.group
+                    .as_ref()
+                    .is_some_and(|g| !g.ok() || !g.has(from) || !g.has(me)) =>
         {
             Err("a direct message that doesn't match its seal".into())
         }
@@ -375,6 +551,12 @@ enum Line {
         delivered: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         picture: bool,
+        /// In a conversation of several: whose app has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// That app kept it in the conversation, not as a message from this person alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group: bool,
     },
     /// The picture of message `picture_of`, which this Mac first kept without it.
     Picture {
@@ -388,8 +570,15 @@ enum Line {
 pub struct Shown {
     #[serde(flatten)]
     pub message: Message,
-    /// For one this person sent: the other person's app has it.
+    /// For one this person sent: the app of everyone it went to has it.
     pub delivered: bool,
+    /// For one this person sent to several: those whose app hasn't said it has it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+    /// For one this person sent to several: those whose Yoke is too old for a conversation of
+    /// several, where it shows as a message from this person alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<String>,
     /// For one this person sent with a picture: the other person's app has the words, and hasn't
     /// said it has the picture.
     pub picture_unconfirmed: bool,
@@ -400,9 +589,18 @@ pub struct Shown {
 /// One conversation in a project, for a list of them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Conversation {
+    /// The other person's id, or the conversation's when it has several.
     pub with: String,
+    /// In a conversation of several, everyone but this person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What those who wrote in it call its people, by member id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
     pub last: Shown,
-    /// Messages from the other person newer than what this person last read.
+    /// Messages from others newer than what this person last read.
     pub unread: usize,
 }
 
@@ -472,7 +670,7 @@ impl Store {
     /// Keeps `m`, unless it is already kept, stamping one from the other person with `now`.
     /// True when it is new.
     pub fn keep(&self, me: &str, m: &Message, now: u64) -> io::Result<bool> {
-        let other = if m.from == me { &m.to } else { &m.from };
+        let other = &m.place(me);
         let had = self
             .lines(other)?
             .iter()
@@ -490,14 +688,15 @@ impl Store {
     /// Yoke was too old to keep the picture, which is then added to the message kept.
     pub fn take(&self, me: &str, m: &Message, now: u64) -> io::Result<Sealed> {
         self.keep(me, m, now)?;
+        let place = m.place(me);
         if let Some(picture) = &m.picture {
             let bare = self
-                .conversation(me, &m.from)?
+                .conversation(me, &place)?
                 .iter()
                 .any(|s| s.message.id == m.id && s.message.picture.is_none());
             if bare {
                 self.append(
-                    &m.from,
+                    &place,
                     &Line::Picture {
                         picture_of: m.id.clone(),
                         picture: picture.clone(),
@@ -510,6 +709,7 @@ impl Store {
             from: me.into(),
             to: m.from.clone(),
             picture: m.picture.is_some(),
+            group: m.group.is_some(),
         })
     }
 
@@ -534,39 +734,158 @@ impl Store {
                 .any(|c| c.what == "delete" && c.with == other && c.wrote))
     }
 
-    /// Notes that `other`'s app has this person's message `of`, and whether with its `picture`.
-    pub fn delivered(&self, me: &str, other: &str, of: &str, picture: bool) -> io::Result<()> {
-        let lines = self.lines(other)?;
-        let mine = lines
-            .iter()
-            .any(|l| matches!(l, Line::Message(m) if m.id == of && m.from == me));
-        let noted = lines
-            .iter()
-            .any(|l| matches!(l, Line::Receipt { delivered, picture: had } if delivered == of && (*had || !picture)));
-        if mine && !noted {
-            self.append(
-                other,
-                &Line::Receipt {
-                    delivered: of.into(),
-                    picture,
-                },
-            )?;
+    /// The conversations of several people kept here, by id.
+    fn groups(&self) -> io::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for e in entries {
+            let name = e?.file_name();
+            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) {
+                if is_group(id) && file_name_ok(id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Notes that `by`'s app has this person's message `of`: with its `picture`, and in its
+    /// conversation of several (`group`). An older app names no conversation, so a message that
+    /// isn't in the one with `by` alone is looked for in each `by` shares.
+    pub fn delivered(
+        &self,
+        me: &str,
+        by: &str,
+        of: &str,
+        picture: bool,
+        group: bool,
+    ) -> io::Result<()> {
+        let alone = (!group).then(|| by.to_string());
+        for place in alone.into_iter().chain(self.groups()?) {
+            let lines = self.lines(&place)?;
+            let mine = lines.iter().find_map(|l| match l {
+                Line::Message(m) if m.id == of && m.from == me => Some(m),
+                _ => None,
+            });
+            let Some(m) = mine else { continue };
+            let several = match &m.group {
+                Some(g) if !g.has(by) => return Ok(()),
+                g => g.is_some(),
+            };
+            let line = Line::Receipt {
+                delivered: of.into(),
+                picture,
+                by: several.then(|| by.to_string()),
+                group: several && group,
+            };
+            // What it says may have been said already, with more.
+            let noted = lines.iter().any(|l| match (l, &line) {
+                (
+                    Line::Receipt {
+                        delivered: a,
+                        picture: p,
+                        by: b,
+                        group: g,
+                    },
+                    Line::Receipt { by, group, .. },
+                ) => a == of && b == by && (*p || !picture) && (*g || !group),
+                _ => false,
+            });
+            if !noted {
+                self.append(&place, &line)?;
+            }
+            return Ok(());
         }
         Ok(())
+    }
+
+    /// Who still has to take this person's message `id` to the conversation of several `with` in
+    /// whole: those whose app hasn't said it has it, there and with its picture.
+    pub fn unsure(
+        &self,
+        me: &str,
+        with: &str,
+        id: &str,
+    ) -> io::Result<Option<(Message, Vec<String>)>> {
+        let Some(m) = self.sent(me, with, id)? else {
+            return Ok(None);
+        };
+        let shown = self.conversation(me, with)?;
+        let Some(s) = shown.into_iter().find(|s| s.message.id == id) else {
+            return Ok(None);
+        };
+        let mut to = [s.waiting, s.apart].concat();
+        if s.picture_unconfirmed && to.is_empty() {
+            to = m.group.iter().flat_map(|g| g.others(me).cloned()).collect();
+        }
+        Ok(Some((m, to)))
+    }
+
+    /// Whether someone but this person has written in the conversation of several `id`: what lets
+    /// a Viewer answer in it.
+    pub fn group_heard(&self, me: &str, id: &str) -> io::Result<bool> {
+        Ok(self
+            .lines(id)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if m.from != me)))
+    }
+
+    /// Whether someone who `may_start` one has written in the conversation of several `id`: what
+    /// lets a Viewer's message in it in. One whose copy was deleted here was let in before.
+    pub fn group_started(&self, id: &str, may_start: impl Fn(&str) -> bool) -> io::Result<bool> {
+        Ok(self
+            .lines(id)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if may_start(&m.from)))
+            || self
+                .changes()
+                .iter()
+                .any(|c| c.what == "delete" && c.with == id))
+    }
+
+    /// The people and the name of the conversation of several `id`, by its messages.
+    pub fn group(&self, id: &str) -> io::Result<Option<Group>> {
+        let mut out: Option<Group> = None;
+        for l in self.lines(id)? {
+            if let Line::Message(Message { group: Some(g), .. }) = l {
+                let was = out.take();
+                let (name, mut names) = was.map(|o| (o.name, o.names)).unwrap_or_default();
+                names.extend(g.names);
+                out = Some(Group {
+                    people: g.people,
+                    name: g.name.or(name),
+                    names,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// The conversation with `other`, oldest first.
     pub fn conversation(&self, me: &str, other: &str) -> io::Result<Vec<Shown>> {
         let lines = self.lines(other)?;
-        // Message id → whether a receipt said its picture was kept.
-        let mut delivered = std::collections::HashMap::<&str, bool>::new();
+        // Message id → whose app has it (none named with one other person) → whether a receipt
+        // said its picture was kept, and that it is in the conversation of several.
+        type Said<'a> = std::collections::HashMap<Option<&'a str>, (bool, bool)>;
+        let mut delivered = std::collections::HashMap::<&str, Said>::new();
         let mut pictures = std::collections::HashMap::<&str, &String>::new();
         for l in &lines {
             match l {
                 Line::Receipt {
                     delivered: of,
                     picture,
-                } => *delivered.entry(of).or_default() |= picture,
+                    by,
+                    group,
+                } => {
+                    let said = delivered.entry(of).or_default();
+                    let said = said.entry(by.as_deref()).or_default();
+                    said.0 |= picture;
+                    said.1 |= group;
+                }
                 Line::Picture {
                     picture_of,
                     picture,
@@ -580,14 +899,36 @@ impl Store {
             .iter()
             .filter_map(|l| match l {
                 Line::Message(m) => {
-                    let receipt = delivered.get(m.id.as_str()).filter(|_| m.from == me);
+                    let said = delivered.get(m.id.as_str()).filter(|_| m.from == me);
+                    let from_one = |by: Option<&str>| said.and_then(|s| s.get(&by)).copied();
+                    let (mut waiting, mut apart) = (Vec::new(), Vec::new());
+                    let mut has_picture = true;
+                    match m.group.as_ref().filter(|_| m.from == me) {
+                        Some(g) => {
+                            for p in g.others(me) {
+                                match from_one(Some(p)) {
+                                    None => waiting.push(p.clone()),
+                                    Some((picture, group)) => {
+                                        has_picture &= picture;
+                                        if !group {
+                                            apart.push(p.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None => has_picture = from_one(None).is_some_and(|(p, _)| p),
+                    }
+                    let delivered = said.is_some() && waiting.is_empty();
                     let mut message = m.clone();
                     if message.from != me && message.picture.is_none() {
                         message.picture = pictures.get(m.id.as_str()).map(|p| p.to_string());
                     }
                     Some(Shown {
-                        delivered: receipt.is_some(),
-                        picture_unconfirmed: m.picture.is_some() && receipt == Some(&false),
+                        delivered,
+                        picture_unconfirmed: m.picture.is_some() && delivered && !has_picture,
+                        waiting,
+                        apart,
                         when: m.when(),
                         message,
                     })
@@ -663,13 +1004,22 @@ impl Store {
             let read = marks.get(other).copied().unwrap_or(0);
             let unread = shown
                 .iter()
-                .filter(|s| s.message.from == other && s.message.when() > read)
+                .filter(|s| s.message.from != me && s.message.when() > read)
                 .count();
             if let Some(mut last) = shown.last().cloned() {
                 // The list shows words alone and is read every few seconds.
                 last.message.picture = None;
+                let group = if is_group(other) {
+                    self.group(other)?
+                } else {
+                    None
+                };
+                let people = group.iter().flat_map(|g| g.others(me).cloned()).collect();
                 out.push(Conversation {
                     with: other.into(),
+                    people,
+                    names: group.as_ref().map(|g| g.names.clone()).unwrap_or_default(),
+                    name: group.and_then(|g| g.name),
                     last,
                     unread,
                 });
@@ -1106,7 +1456,7 @@ mod tests {
         else {
             panic!("not a receipt")
         };
-        ada.delivered("ada", "bo", &of, picture).unwrap();
+        ada.delivered("ada", "bo", &of, picture, false).unwrap();
         let c = ada.conversation("ada", "bo").unwrap();
         assert_eq!(c.len(), 1);
         (c[0].delivered, c[0].picture_unconfirmed)
@@ -1204,10 +1554,11 @@ mod tests {
             "a replay isn't kept twice"
         );
         assert!(!ada.conversation("ada", "bo").unwrap()[0].delivered);
-        ada.delivered("ada", "bo", &m.id, false).unwrap();
-        ada.delivered("ada", "bo", &m.id, false).unwrap();
+        ada.delivered("ada", "bo", &m.id, false, false).unwrap();
+        ada.delivered("ada", "bo", &m.id, false, false).unwrap();
         // A receipt for a message this person didn't send changes nothing.
-        ada.delivered("ada", "bo", "dm-other", false).unwrap();
+        ada.delivered("ada", "bo", "dm-other", false, false)
+            .unwrap();
         let c = ada.conversation("ada", "bo").unwrap();
         assert_eq!(c.len(), 1);
         assert!(c[0].delivered);
@@ -1512,5 +1863,191 @@ mod tests {
         assert!(!bo.kept("ada", 100).exists());
         assert!(bo.kept("cy", 100 + KEEP_DELETED_MS).exists());
         assert!(bo.forget("../x", 5).is_err());
+    }
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_conversation_of_several_is_its_people_however_they_are_picked() {
+        let g = Group::new("ada", &ids(&["cy", "bo"]), Some(" Lunch ")).unwrap();
+        assert_eq!(g.people, ids(&["ada", "bo", "cy"]));
+        assert_eq!(g.name.as_deref(), Some("Lunch"));
+        let of = |me: &str, others: &[&str]| Group::new(me, &ids(others), None).unwrap().id();
+        assert_eq!(g.id(), of("bo", &["ada", "cy", "cy"]));
+        assert_ne!(g.id(), of("ada", &["bo", "di"]));
+        assert_ne!(g.id(), of("ada", &["bo", "cy", "di"]));
+        assert!(crate::seal::valid_id(&g.id()) && is_group(&g.id()));
+
+        let refused = |others: &[&str], name| Group::new("ada", &ids(others), name).unwrap_err();
+        assert_eq!(refused(&["bo", "ada"], None), TOO_FEW);
+        let many = ["b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        assert_eq!(refused(&many, None), TOO_MANY);
+        assert!(Group::new("ada", &ids(&many[..8]), None).is_ok());
+        let long = "x".repeat(41);
+        assert_eq!(refused(&["bo", "cy"], Some(&long)), BAD_NAME);
+        assert_eq!(refused(&["bo", "../cy"], None), NOT_MEMBER);
+        assert_eq!(refused(&["bo", &g.id()], None), NOT_MEMBER);
+        assert_eq!(compose("ada", &g.id(), "hi", 1), Err(NOT_MEMBER.into()));
+    }
+
+    /// Ada's message to Bo and Cy, kept on her Mac.
+    fn to_bo_and_cy(ada: &Store, name: Option<&str>, picture: Option<&str>) -> Message {
+        let g = Group::new("ada", &ids(&["bo", "cy"]), name).unwrap();
+        let m = compose_to_group("ada", g, "lunch?", 1)
+            .unwrap()
+            .with_picture(picture.map(Into::into))
+            .unwrap();
+        ada.keep("ada", &m, 1).unwrap();
+        m
+    }
+
+    #[test]
+    fn a_message_whose_list_leaves_out_an_end_or_isnt_sorted_is_refused() {
+        let key = RoomKey::random();
+        let d = tmp();
+        let m = to_bo_and_cy(&Store::new(d.path(), "ada"), Some("Lunch"), None);
+        let opened = |people: &[&str], name: &str| {
+            let mut m = m.clone();
+            m.to = "bo".into();
+            m.group = Some(Group {
+                people: ids(people),
+                name: Some(name.into()),
+                names: BTreeMap::new(),
+            });
+            let body = seal(&key, Sender::Guest, "r1", &Sealed::Message(m)).body;
+            open(&key, Sender::Guest, "r1", "ada", "bo", &body.unwrap())
+        };
+        assert!(opened(&["ada", "bo", "cy"], "Lunch").is_ok());
+        for people in [
+            &["ada", "cy", "di"][..],
+            &["bo", "cy", "di"],
+            &["ada", "bo"],
+            &["bo", "ada", "cy"],
+            &["ada", "bo", "bo", "cy"],
+            &["../x", "ada", "bo"],
+        ] {
+            assert!(opened(people, "Lunch").is_err(), "{people:?}");
+        }
+        assert!(opened(&["ada", "bo", "cy"], &"x".repeat(41)).is_err());
+        assert!(opened(&["ada", "bo", "cy"], "a\nb").is_err());
+    }
+
+    #[test]
+    fn a_message_names_its_own_people_and_the_newest_name_for_each_stays() {
+        let d = tmp();
+        let ada = Store::new(d.path(), "ada");
+        let says = |cy: &str, extra: &str, at| {
+            let draft = Draft {
+                people: ids(&["bo", "cy"]),
+                names: [("bo", "Bo"), ("cy", cy), (extra, "Di")]
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .into(),
+                ..Default::default()
+            };
+            let g = Group::of("ada", " Ada ", &draft).unwrap();
+            let m = compose_to_group("ada", g.clone(), "hi", at).unwrap();
+            ada.keep("ada", &m, at).unwrap();
+            g
+        };
+        let g = says("Cy", "di", 1);
+        assert_eq!(g.names.len(), 3, "not Di, who isn't in it: {:?}", g.names);
+        assert_eq!(g.names["ada"], "Ada");
+        says("Cyd", "di", 2);
+        says("two\nlines", "di", 3);
+        let kept = &ada.conversations("ada").unwrap()[0].names;
+        assert_eq!((kept["bo"].as_str(), kept["cy"].as_str()), ("Bo", "Cyd"));
+
+        let mut other = g;
+        other.names.insert("di".into(), "Di".into());
+        assert!(!other.ok(), "a message can't name someone else");
+    }
+
+    #[test]
+    fn each_persons_receipt_counts_for_them_alone() {
+        let d = tmp();
+        let ada = Store::new(d.path(), "ada");
+        let m = to_bo_and_cy(&ada, None, Some(PICTURE));
+        let place = m.group.as_ref().unwrap().id();
+        let now = || {
+            let s = ada.conversation("ada", &place).unwrap().remove(0);
+            (s.delivered, s.waiting, s.apart, s.picture_unconfirmed)
+        };
+        let left = || ada.unsure("ada", &place, &m.id).unwrap().unwrap().1;
+        assert_eq!(now(), (false, ids(&["bo", "cy"]), vec![], false));
+        ada.delivered("ada", "bo", &m.id, true, true).unwrap();
+        ada.delivered("ada", "bo", &m.id, true, true).unwrap();
+        assert_eq!(now(), (false, ids(&["cy"]), vec![], false));
+        // Someone who isn't in it says nothing of it.
+        ada.delivered("ada", "di", &m.id, true, true).unwrap();
+        assert_eq!(now().1, ids(&["cy"]));
+        // An older Yoke, which kept it as one from Ada alone.
+        ada.delivered("ada", "cy", &m.id, false, false).unwrap();
+        assert_eq!(now(), (true, vec![], ids(&["cy"]), true));
+        assert_eq!(left(), ids(&["cy"]));
+        // Sent again once it was updated.
+        ada.delivered("ada", "cy", &m.id, true, true).unwrap();
+        assert_eq!(now(), (true, vec![], vec![], false));
+        assert!(left().is_empty());
+        let file = std::fs::read_to_string(d.path().join(format!("dm/ada/{place}.jsonl")));
+        assert_eq!(file.unwrap().lines().count(), 4);
+    }
+
+    #[test]
+    fn a_conversation_of_several_is_listed_counted_deleted_and_brought_back_as_one() {
+        let d = tmp();
+        let m = to_bo_and_cy(&Store::new(d.path(), "ada"), Some("Lunch"), None);
+        let bo = Store::new(d.path(), "bo");
+        let Some(Sealed::Message(mine)) = m.copies(&ids(&["bo"])).next() else {
+            panic!("no copy")
+        };
+        let receipt = bo.take("bo", &mine, 5).unwrap();
+        assert!(matches!(receipt, Sealed::Receipt { group: true, ref to, .. } if to == "ada"));
+        let g = Group::new("cy", &ids(&["ada", "bo"]), None).unwrap();
+        let place = g.id();
+        let mut from_cy = compose_to_group("cy", g, "yes", 6).unwrap();
+        from_cy.to = "bo".into();
+        bo.take("bo", &from_cy, 7).unwrap();
+
+        let all = bo.conversations("bo").unwrap();
+        assert_eq!(all.len(), 1, "not one with Ada and one with Cy");
+        assert_eq!((&all[0].with, all[0].unread), (&place, 2));
+        assert_eq!(all[0].people, ids(&["ada", "cy"]));
+        assert_eq!(
+            all[0].name.as_deref(),
+            Some("Lunch"),
+            "no name takes none away"
+        );
+        bo.mark_read(&place, 5).unwrap();
+        assert_eq!(bo.conversations("bo").unwrap()[0].unread, 1);
+
+        assert!(bo.forget(&place, 10).unwrap());
+        assert!(bo.conversations("bo").unwrap().is_empty());
+        assert!(bo.unforget(&place, 11).unwrap());
+        let back = bo.conversations("bo").unwrap();
+        assert_eq!(
+            (back[0].unread, back[0].last.message.text.as_str()),
+            (1, "yes")
+        );
+    }
+
+    #[test]
+    fn an_older_yoke_shows_one_to_several_as_one_from_its_sender() {
+        /// `Message` as Yoke had it before conversations of several.
+        #[derive(Deserialize)]
+        struct Old {
+            from: String,
+            to: String,
+            text: String,
+        }
+        let d = tmp();
+        let m = to_bo_and_cy(&Store::new(d.path(), "ada"), None, None);
+        let copy = serde_json::to_string(&m.copies(&ids(&["cy"])).next().unwrap()).unwrap();
+        let old: Old = serde_json::from_str(&copy).unwrap();
+        assert_eq!(
+            (old.from.as_str(), old.to.as_str(), old.text.as_str()),
+            ("ada", "cy", "lunch?")
+        );
     }
 }

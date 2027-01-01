@@ -1,4 +1,4 @@
-/** Direct messages between two people in a shared project, as the window shows them. The Rust side
+/** Direct messages between two or more people in a shared project, as the window shows them. The Rust side
  *  (dm.rs) keeps, orders and counts them; this decides what each line and the Inbox say. */
 
 /** One message as `dm_conversation` gives it. `when` is this Mac's clock: what `dm_read` takes. */
@@ -12,17 +12,28 @@ export interface DmMessage {
   /** A picture sent with the words, as a data URL; `dm_conversations` leaves it out, and
    *  `dm_conversation` does for the messages it is told the window has. */
   picture?: string;
-  /** For one this person sent: the other person's app has it. */
+  /** For one this person sent: the app of everyone it went to has it. */
   delivered: boolean;
+  /** For one this person sent to several: those whose app hasn't said it has it, by member id. */
+  waiting?: string[];
+  /** For one this person sent to several: those whose Yoke is too old for a conversation of several. */
+  apart?: string[];
   /** For one this person sent with a picture: the other person's app has the words, and hasn't said it has the picture. */
   picture_unconfirmed?: boolean;
   when: number;
 }
 
 export interface DmConversation {
+  /** The other person, or the conversation's own id when it has several. */
   with: string;
+  /** In a conversation of several: everyone but this person, by member id. */
+  people?: string[];
+  /** What it was named, if it was. */
+  name?: string;
+  /** What those who wrote in it call its people, by member id. */
+  names?: Record<string, string>;
   last: DmMessage;
-  /** Messages from the other person newer than what this person last read. */
+  /** Messages from others newer than what this person last read. */
   unread: number;
 }
 
@@ -44,12 +55,37 @@ export function deliveryOf(m: DmMessage, me: string | null): "Delivered" | "Deli
   return m.picture_unconfirmed ? "Delivered, but the picture isn't confirmed" : "Delivered";
 }
 
+/** What the window says under one message in a conversation of several: whose app hasn't got it, and
+ *  who sees it outside the conversation. Null for someone else's. */
+export function groupDeliveryOf(m: DmMessage, me: string | null, name: (member: string) => string): { said: string; again: boolean } | null {
+  if (!me || m.from !== me) return null;
+  const { waiting = [], apart = [] } = m;
+  const names = (ids: readonly string[]) => andList(ids.map(name));
+  const old = apart.length ? ` ${names(apart)} ${apart.length === 1 ? "needs" : "need"} to update Yoke: it shows there as a message from you alone.` : "";
+  const picture = !!m.picture_unconfirmed && !apart.length;
+  return {
+    said: (waiting.length ? `Not delivered to ${names(waiting)} yet` : picture ? "Delivered, but the picture isn't confirmed" : "Delivered") + (old && `.${old}`),
+    again: !!waiting.length || !!apart.length || picture,
+  };
+}
+
+/** Names as a sentence lists them: "Ada, Bo and Cy". */
+export const andList = (names: readonly string[]) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** Whether `id`, where a message went, is a conversation of several and not one person. */
+export const isGroupDm = (id: string) => id.startsWith("dmg-");
+
+/** The conversation in `list` with just `people` in it besides this person. */
+export const conversationWith = (list: DmList | undefined, people: readonly string[]): DmConversation | undefined =>
+  list?.conversations.find((c) => c.people?.length === people.length && people.every((id) => c.people!.includes(id)));
+
 /** Before this person's first message to someone, the window says a sent one can't be recalled. */
 export function firstSend(messages: readonly DmMessage[], me: string | null): boolean {
   return !messages.some((m) => m.from === me);
 }
 
-/** The `when` to mark read up to: the newest message from the other person, or null when there is
+/** The `when` to mark read up to: the newest message from someone else, or null when there is
  *  none newer than `read` (what was last marked). */
 export function readUpTo(messages: readonly DmMessage[], me: string | null, read = 0): number | null {
   let at = 0;
@@ -81,8 +117,11 @@ export function unreadDms(
 ): DmInboxItem[] {
   const out: DmInboxItem[] = [];
   for (const p of projects) {
-    for (const c of lists.get(p.id)?.conversations ?? []) {
-      if (c.unread > 0) out.push({ project: p.id, projectName: p.name, with: c.with, who: name(p.id, c.with), text: c.last.text, at: c.last.when, unread: c.unread });
+    const list = lists.get(p.id);
+    for (const c of list?.conversations ?? []) {
+      // With several people, the last words may be anyone's.
+      const by = c.people ? `${c.last.from === list?.me ? "You" : name(p.id, c.last.from)}: ` : "";
+      if (c.unread > 0) out.push({ project: p.id, projectName: p.name, with: c.with, who: name(p.id, c.with), text: by + c.last.text, at: c.last.when, unread: c.unread });
     }
   }
   return out.sort((a, b) => b.at - a.at);
@@ -129,6 +168,8 @@ export function guestDmPick(lists: ReadonlyMap<string, DmList>): { project: stri
 
 export interface DmRow {
   with: string;
+  /** How many people it has besides this person, when that is several. */
+  people?: number;
   unread: number;
   current: boolean;
 }
@@ -137,5 +178,5 @@ export interface DmRow {
 export function dmRows(list: DmList | undefined, open: string | null): DmRow[] {
   return [...(list?.conversations ?? [])]
     .sort((a, b) => b.last.when - a.last.when)
-    .map((c) => ({ with: c.with, unread: c.unread, current: c.with === open }));
+    .map((c) => ({ with: c.with, ...(c.people ? { people: c.people.length } : {}), unread: c.unread, current: c.with === open }));
 }

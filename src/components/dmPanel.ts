@@ -1,12 +1,12 @@
-// A two-person conversation in a project, beside its view: the messages, whether each of yours
-// arrived, and a box to write the next. Only the two people see it; no agent ever does.
+// A conversation with one or more people in a project, beside its view: the messages, whether each of
+// yours arrived, and a box to write the next. Only its people see it; no agent ever does.
 import { sendKeyHint, sendsNow } from "../sendKey";
-import { MessageCircle } from "lucide";
+import { MessageCircle, Users } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
 import { settingsInFront } from "../settingsFront";
-import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
-import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
+import { closeDm, dmDeleted, dmGroupPeople, dmName, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
+import { andList, deliveryOf, firstSend, groupDeliveryOf, isGroupDm, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { openViewer } from "./attachmentViewer";
 import { toPerson } from "../sendDm";
@@ -17,8 +17,14 @@ import { syncTo } from "./toRow";
 
 export const NO_RECALL = "Only you two see this conversation, and no agent does. A message you send can't be recalled.";
 
+export const GROUP_NO_RECALL = "Only the people in this conversation see it, and no agent does. A message you send can't be recalled.";
+
 interface Drawn {
   key: string;
+  /** Several people share it. */
+  group: boolean;
+  /** Who is in it, under the head of one with several people. */
+  who: HTMLElement;
   /** Whose words the box holds, for `unsent`. */
   draft: string;
   panel: HTMLElement;
@@ -108,16 +114,18 @@ function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-/** One message. Without `d`, the panel it is in, a message that didn't arrive isn't offered again. */
-export function dmLine(m: DmMessage, me: string | null, name: string, d?: Drawn): HTMLElement {
+/** One message; `name` says who a member id is. Without `d`, the panel it is in, a message that didn't
+ *  arrive isn't offered again. */
+export function dmLine(m: DmMessage, me: string | null, name: (member: string) => string, d?: Drawn): HTMLElement {
   const mine = m.from === me;
-  const status = deliveryOf(m, me);
-  const unconfirmed = status === "Delivered, but the picture isn't confirmed";
-  const again = d && (unconfirmed || status === "Not delivered yet")
+  const several = isGroupDm(m.to) ? groupDeliveryOf(m, me, name) : null;
+  const status = several?.said ?? deliveryOf(m, me);
+  const unconfirmed = !several && status === "Delivered, but the picture isn't confirmed";
+  const again = d && (several?.again || unconfirmed || status === "Not delivered yet")
     ? button("Send again", () => void resendDm(m.id).then((e) => showError(d, e)), "link dm-again")
     : null;
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
-    h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
+    h("div", { class: "dm-who muted" }, mine ? "You" : name(m.from), ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
     m.picture ? picture(m, m.picture) : null,
     status ? h("div", { class: "dm-status muted" }, status, unconfirmed ? ". If they don't see it, they need to update Yoke; then send it again." : null, again ? (unconfirmed ? " " : " · ") : null, again) : null);
@@ -142,17 +150,21 @@ function nameIt(d: Drawn, name: string) {
   d.panel.setAttribute("aria-label", `Conversation with ${name}`);
   d.box.placeholder = `Message ${name}`;
   d.box.setAttribute("aria-label", `Message to ${name}`);
-  d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
+  d.forget.title = forgetTitle(d);
 }
+
+const forgetTitle = (d: Drawn) => `Delete this conversation from this Mac. ${d.group ? "The others keep" : `${d.name} keeps`} theirs.`;
 
 function make(p: Project, other: string, name: string): Drawn {
   const box = h("textarea", { class: "dm-box", rows: "3", placeholder: `Message ${name}`, "aria-label": `Message to ${name}` }) as HTMLTextAreaElement;
   const list = h("ol", { class: "dm-lines", "aria-live": "polite" });
-  const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
+  const group = !!dmGroupPeople(p.id, other);
+  const notice = h("p", { class: "note dm-notice" }, group ? GROUP_NO_RECALL : NO_RECALL);
+  const who = h("p", { class: "note dm-people" });
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
   const key = `${p.id}|${other}`;
-  const d: Drawn = { key, draft: draftOf(key), panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, forget: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
+  const d: Drawn = { key, group, who, draft: draftOf(key), panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, forget: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -174,7 +186,7 @@ function make(p: Project, other: string, name: string): Drawn {
   };
   d.send = button("Send", go, "btn primary dm-send");
   d.forget = button("Delete my copy", () => void forgetDm().then((e) => showError(d, e)), "link dm-forget");
-  d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
+  d.forget.title = forgetTitle(d);
   box.addEventListener("keydown", (e) => {
     if (sendsNow(e)) {
       e.preventDefault();
@@ -182,7 +194,7 @@ function make(p: Project, other: string, name: string): Drawn {
     }
   });
   const form = h("div", { class: "dm-compose" }, notice, box, sendKeyHint(), h("div", { class: "dm-actions" }, d.forget, error, d.send));
-  d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: MessageCircle, title: name, onClose: closeDm }, list, form);
+  d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: group ? Users : MessageCircle, title: name, onClose: closeDm }, ...(group ? [who] : []), list, form);
   d.panel.classList.add("dm-panel");
   d.title = d.panel.querySelector<HTMLElement>(".side-panel-head h3") ?? h("h3");
   return d;
@@ -216,15 +228,16 @@ export function dmPanel(p: Project): HTMLElement | null {
   // A failed read shows until a read works; a send's error stays until the next send.
   if (t?.error && !t.got) showError(d, t.error, true);
   else if (d.readError) showError(d, null);
+  if (d.group) d.who.textContent = `You, ${andList((dmGroupPeople(p.id, other) ?? []).map((id) => dmName(p.id, id)))}`;
   syncTo(d.panel, toPerson(p.id, other));
   d.forget.hidden = !messages.length;
   const gone = dmDeleted(p.id, other)
-    ? h("li", { class: "note dm-deleted", role: "status" }, `Deleted your copy of this conversation. ${name} still has theirs. `,
+    ? h("li", { class: "note dm-deleted", role: "status" }, `Deleted your copy of this conversation. ${d.group ? "The others still have" : `${name} still has`} theirs. `,
       button("Undo", () => void unforgetDm().then((e) => showError(d, e)), "link dm-undo"))
     : null;
   d.list.replaceChildren(...(gone ? [gone] : []), ...(messages.length
-    ? messages.map((m) => dmLine(m, me, name, d))
-    : gone ? [] : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
+    ? messages.map((m) => dmLine(m, me, (id) => dmName(p.id, id), d))
+    : gone ? [] : [h("li", { class: "note" }, t ? d.group ? "No messages here." : `No messages with ${name} yet.` : "Loading…")]));
   // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down. So
   // does coming back to the page, where taking the panel off it left the list at its oldest.
   if (messages.length !== d.count || !d.panel.isConnected) {

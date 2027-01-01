@@ -615,6 +615,7 @@ const GUEST_SAFE: &[&str] = &[
     "dm_read",
     "dm_resend",
     "dm_send",
+    "dm_send_group",
     "dm_unforget",
     // A person's notes to themselves: a file on this Mac.
     "self_dm_add",
@@ -8180,8 +8181,27 @@ async fn dm_send(
     .await
 }
 
-/// Send this person's message `message` to `to` in project `id` again, for one the other Mac
-/// hasn't said it has. It keeps it once either way.
+/// Send `draft` from this person directly to the conversation they share with its people in project
+/// `id`. The same people always share one. Each gets it as `dm_send` sends to one.
+#[tauri::command]
+async fn dm_send_group(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    draft: dm::Draft,
+) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.dm_send_group(&id, &draft)
+        } else {
+            g.dm_send_group(&id, &draft)
+        }
+    })
+    .await
+}
+
+/// Send this person's message `message` to `to`, a person or a conversation of several, in project
+/// `id` again, for one another Mac hasn't said it has. Each keeps it once either way.
 #[tauri::command]
 async fn dm_resend(
     g: GuestState<'_>,
@@ -11948,6 +11968,7 @@ pub fn run() {
             dm_conversation,
             dm_read,
             dm_send,
+            dm_send_group,
             support_dm_block,
             support_dm_list,
             support_dm_send,

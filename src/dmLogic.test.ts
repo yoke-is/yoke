@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deliveryOf, dmRows, firstSend, guestDmPick, mayWrite, readUpTo, unreadDms, type DmList, type DmMessage } from "./dmLogic";
+import { conversationWith, deliveryOf, dmRows, firstSend, groupDeliveryOf, guestDmPick, mayWrite, readUpTo, unreadDms, type DmList, type DmMessage } from "./dmLogic";
 
 const msg = (from: string, when: number, delivered = false): DmMessage => ({ id: `dm-${from}-${when}`, from, to: from === "me" ? "ann" : "me", text: `from ${from} at ${when}`, at: when, delivered, when });
 
@@ -66,5 +66,26 @@ describe("direct messages", () => {
       { with: "b", last: msg("b", 7), unread: 0 },
     ] }]]);
     expect(guestDmPick(read)).toEqual({ project: "p", with: "b", unread: 0 });
+  });
+
+  it("says of a message to several whose Mac hasn't got it, and who sees it outside the conversation", () => {
+    const m = (over: Partial<DmMessage>): DmMessage => ({ id: "1", from: "me", to: "dmg-1", text: "hi", at: 1, when: 1, delivered: false, ...over });
+    const says = (over: Partial<DmMessage>) => groupDeliveryOf(m(over), "me", (id) => id.toUpperCase());
+    expect(says({ waiting: ["ann", "bo"] })).toEqual({ said: "Not delivered to ANN and BO yet", again: true });
+    expect(says({ delivered: true })).toEqual({ said: "Delivered", again: false });
+    expect(says({ delivered: true, apart: ["bo"], picture_unconfirmed: true })).toEqual({ said: "Delivered. BO needs to update Yoke: it shows there as a message from you alone.", again: true });
+    expect(says({ waiting: ["ann"], apart: ["bo", "cy"] })?.said).toBe("Not delivered to ANN yet. BO and CY need to update Yoke: it shows there as a message from you alone.");
+    expect(says({ delivered: true, picture_unconfirmed: true })).toEqual({ said: "Delivered, but the picture isn't confirmed", again: true });
+    expect(says({ from: "ann" })).toBeNull();
+  });
+
+  it("finds the conversation of just those people, and says who wrote last in the Inbox", () => {
+    const last = (from: string): DmMessage => ({ id: "1", from, to: "me", text: "Noon?", at: 1, when: 1, delivered: true });
+    const list: DmList = { me: "me", conversations: [{ with: "ann", last: last("ann"), unread: 0 }, { with: "dmg-1", people: ["ann", "bo"], last: last("bo"), unread: 1 }, { with: "dmg-2", people: ["ann", "bo", "cy"], last: last("me"), unread: 1 }] };
+    expect(conversationWith(list, ["bo", "ann"])?.with).toBe("dmg-1");
+    expect(conversationWith(list, ["ann"])).toBeUndefined();
+    expect(conversationWith(list, ["ann", "cy"])).toBeUndefined();
+    expect(unreadDms(new Map([["p", list]]), [{ id: "p", name: "P" }], (_, id) => id).map((i) => [i.who, i.text])).toEqual([["dmg-1", "bo: Noon?"], ["dmg-2", "You: Noon?"]]);
+    expect(dmRows(list, null).map((r) => r.people)).toEqual([undefined, 2, 3]);
   });
 });

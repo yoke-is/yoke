@@ -9,6 +9,7 @@ export type Page = View | "inbox" | "people" | "settings";
  *  time; every other command counts as nothing. What else is counted says so itself (`used`). */
 const FEATURES: Readonly<Record<string, string>> = {
   dm_send: "direct_message_sent",
+  dm_send_group: "direct_message_sent",
   screenshot_take: "screenshot_taken",
   selection_capture: "screenshot_taken",
   short_clip_record: "short_recorded",
