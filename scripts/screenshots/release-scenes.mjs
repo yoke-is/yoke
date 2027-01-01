@@ -7,6 +7,7 @@
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 
+import { openProjectMenu } from '../../dev/projectMenu.mjs';
 import { openReplies, record } from '../../dev/threadFixture.mjs';
 
 /** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
@@ -130,6 +131,70 @@ const selectPart = async (page) => {
 };
 
 export const SCENES = {
+  'format-message': {
+    alt: 'A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons',
+    query: 'silent=1&update=none',
+    steps: [
+      { text: 'Words show formatted while you write, as they will in the chat.', at: '.composer-wrap .vc-text .vc-is-heading:not(.vc-is-mark)' },
+      { text: 'Press a button, or its key, to format the words you selected.', at: '.composer-wrap .vc-format button[aria-label="Bold"]' },
+    ],
+    run: async ({ page }) => {
+      const box = page.locator('.composer-wrap .vc-text').first();
+      await box.click();
+      for (const [i, line] of ['## Open day plan', '**Saturday:** gates open at *ten*', '- Signs for the car park', 'Tea for 80 people'].entries()) {
+        if (i) await page.keyboard.press('Shift+Enter');
+        await page.keyboard.type(line);
+      }
+      await settled(page, '.composer-wrap .vc-box');
+      return { selector: '.composer-wrap .vc-box', pad: 60 };
+    },
+  },
+  'admin-agent-started': {
+    alt: 'The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss',
+    query: 'members&relay=up&startedhire&calm&silent=1&update=none',
+    steps: [
+      { text: 'Who asked for the agent, and when it started.', at: '.inbox-request .inbox-hire-added' },
+      { text: 'Dismiss takes the row away. The agent keeps running.', at: '.inbox-request:has(.inbox-hire-added) button:text-is("Dismiss")' },
+    ],
+    run: async ({ page }) => {
+      await page.getByRole('button', { name: /^Inbox/ }).first().click();
+      await settled(page, '.inbox-request:has(.inbox-hire-added)');
+      return { selector: '.inbox-request:has(.inbox-hire-added)', pad: 80 };
+    },
+  },
+  'own-agent-codex': {
+    alt: 'Add agents in a shared project, with Codex picked for an agent that runs on your own Mac',
+    query: 'access=owner&relay=up&joined=1&project=Launch&silent=1&update=none',
+    steps: [
+      { text: 'Pick Claude or Codex for your own agent.', at: '[aria-label="Kind of your agent"] button:has-text("Codex")' },
+      { text: 'It starts on your Mac, with the login you use there.', at: 'form[aria-label="Your own agent"] button:text-is("Start on this Mac")' },
+    ],
+    run: async ({ page }) => {
+      await openProjectMenu(page);
+      await page.getByRole('navigation', { name: 'Projects' }).locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
+      await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
+      await page.locator('.panel-add-agent').click();
+      const mine = page.locator('.dialog form[aria-label="Your own agent"]');
+      await mine.getByRole('list', { name: 'Kind of your agent' }).getByRole('button', { name: 'Codex' }).click();
+      await mine.locator('[name="own-agent"]').fill('builder-kai');
+      await settled(page, '.dialog form[aria-label="Your own agent"]');
+      return { selector: '.dialog', pad: 30 };
+    },
+  },
+  'first-screen': {
+    alt: 'The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs',
+    query: 'mode=fresh&update=none&relay=up',
+    steps: [
+      { text: 'Start a project, or paste an invite link to join one.', at: 'main.first-run button:text-is("Start a project")' },
+      { text: 'Something to read, whenever you like.', at: 'main.first-run .first-run-reading h2' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('main textarea[name=link]').waitFor();
+      await settled(page, 'main.first-run');
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'share-social': {
     alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
     steps: [
