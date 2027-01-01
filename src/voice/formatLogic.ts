@@ -793,7 +793,7 @@ function joinedAt(text: string, block: FormatSpan): { at: number; quote: string;
     const fences = formatSpans(apart).filter((s) => s.kind === "fence");
     const whole = fences.find((s) => s.start === block.start && s.close);
     // No language holds the fence's character. Without one, a fence then left open was held by a longer one.
-    if (whole && (after.includes(fence[0]) || fences.every((s) => s.close))) return { at, quote, end: whole.end };
+    if (whole && (after.includes(fence[0]) || fences.every((s) => s.close || s.start < block.start))) return { at, quote, end: whole.end };
   }
   return null;
 }
