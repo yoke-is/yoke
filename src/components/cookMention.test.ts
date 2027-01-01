@@ -564,6 +564,18 @@ describe("@ a cook", () => {
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
   });
 
+  it("still says an interrupted message gets no answer when nothing confirms that the waiting list sent it again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: true, retry: 0 };
+    m.chat.stillAsking.set("p", new Set());
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+    m.chat.threads.set("p", [sent, stop, { ...again, ticket: "t2" }] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).toBeNull();
+  });
+
   it("still says an agent interrupted while it was being asked again gives no answer", async () => {
     const m = await load();
     const sent = Date.now() - 60_000;

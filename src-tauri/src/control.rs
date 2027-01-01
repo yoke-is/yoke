@@ -58,7 +58,7 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
-    /// The agents of the project's swarm: the ones `held_screen` and `press` can reach.
+    /// The agents of the project's swarm: the ones `held_prompts` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
     /// The agents this Mac's own node may be running in each of `projects` that can have one, or
     /// why they couldn't be read. One read answers for them all.
@@ -3647,24 +3647,36 @@ mod tests {
         assert!(c.asks().is_empty());
     }
 
-    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
-    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
-    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
-        use crate::bridge::tests::Rig;
-        let rig = Rig::with_status(&format!(
+    /// A roster of `others`, then willow at a permission prompt.
+    fn with_willow(others: &str) -> String {
+        format!(
             r#"{{"kitchen_id":"i1","agents":[{others}{{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{{"reason":"permission prompt"}}}}]}}"#
-        ));
+        )
+    }
+
+    /// The app over `rig`, whose agents' screens show `PROMPT`, with its folder and its store's.
+    fn prompt_host(
+        rig: crate::bridge::tests::Rig,
+    ) -> (tempfile::TempDir, AppHost, std::path::PathBuf) {
         rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let lines: Vec<&str> = PROMPT.lines().collect();
         let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
         std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
         let store = rig.bridge.store().dir().to_path_buf();
-        let Rig { dir, bridge } = rig;
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
         let host = AppHost {
             bridge: Arc::new(bridge),
             threads: Arc::new(Threads::new(&store)),
             stop: Arc::new(crate::stop::Stop::load(&store)),
         };
+        (dir, host, store)
+    }
+
+    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
+    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
+    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
+        use crate::bridge::tests::Rig;
+        let (dir, host, store) = prompt_host(Rig::with_status(&with_willow(others)));
         let mut c = control(dir.path());
         let first = c.tick(&host);
         let kept = store.join("prompt-routes.json");
@@ -3683,6 +3695,83 @@ mod tests {
             out
         };
         [asked(first), asked(second)]
+    }
+
+    #[test]
+    fn a_prompt_on_the_phone_stays_while_its_projects_lead_cant_be_read() {
+        // A lead then takes it as the phone looks, or between two looks, with the status unreadable
+        // again at the second.
+        for between in [false, true] {
+            stays_until_a_lead_has_it(between);
+        }
+    }
+
+    fn stays_until_a_lead_has_it(between: bool) {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(&with_willow(""));
+        // Each look reads the agents, then the lead. In the look named `unread` only the first
+        // status read works; in the one named `led` a lead runs.
+        let dir = rig.dir.path().to_path_buf();
+        let led = with_willow(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
+        rig.kitchen_cases(&format!(
+            "  status) case \"$(cat {d}/look)\" in\n\
+             unread) [ ! -e {d}/agents-read ] || {{ echo broken >&2; exit 1; }}; : > {d}/agents-read ;;\n\
+             led) printf '%s\\n' '{led}'; exit 0 ;;\n\
+             esac; exit 99 ;;",
+            d = dir.display()
+        ));
+        let (_dir, host, store) = prompt_host(rig);
+        let mut c = control(&dir);
+        let mut look = |named: &str| -> Vec<(String, serde_json::Value)> {
+            std::fs::write(dir.join("look"), named).unwrap();
+            let out = c.tick(&host);
+            let of = |f: &&Wire| f.kind == "ask" || f.kind == "notify";
+            (out.iter().filter(of))
+                .map(|f| (f.kind.to_string(), open(&c, f)["open"].clone()))
+                .collect()
+        };
+        let none = serde_json::Value::Null;
+        let shown = [
+            ("ask".to_string(), true.into()),
+            ("notify".to_string(), none),
+        ];
+        assert_eq!(look("none"), shown, "no lead runs");
+        assert_eq!(look("unread"), [], "whether one runs isn't known");
+        assert!(
+            dir.join("agents-read").exists(),
+            "that look read the agents"
+        );
+        assert_eq!(look("none"), [], "still none");
+        let closed = [("ask".to_string(), false.into())];
+        if !between {
+            assert_eq!(look("led"), closed, "a lead took it");
+            return;
+        }
+        std::fs::write(dir.join("look"), "led").unwrap();
+        let project = host.project(&host.projects().unwrap()[0].0).unwrap();
+        let read = crate::prompt_route::read(&host.bridge, &project, &["willow".into()], &|| false);
+        let route = read.unwrap().prompts[0].route.clone();
+        assert_eq!(route, Some(crate::prompt_route::Route::Lead));
+        // Due to be sent to the lead again, so the next look asks who the lead is.
+        let file = store.join("prompt-routes.json");
+        let kept = || -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        let mut due = kept();
+        assert_eq!(due.len(), 1);
+        for k in due.values_mut() {
+            assert!(k["again"].as_u64().unwrap() > 1, "it was sent");
+            k["again"] = 1.into();
+        }
+        std::fs::write(&file, serde_json::to_string(&due).unwrap()).unwrap();
+        std::fs::remove_file(dir.join("agents-read")).unwrap();
+        assert_eq!(look("unread"), closed, "a lead has it");
+        assert!(dir.join("agents-read").exists());
+        assert_eq!(
+            kept(),
+            due,
+            "the lead couldn't be read, so nothing was sent"
+        );
     }
 
     #[test]
@@ -4408,6 +4497,19 @@ mod tests {
             "Filed. Your ticket is at https://yoke.is/support/t/#{secret}. The Yoke team replies."
         ));
         assert!(!sent.contains(secret), "{sent}");
+    }
+
+    #[test]
+    fn a_coloured_key_in_the_chat_never_reaches_the_phone() {
+        let sent =
+            phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\n(ok)");
+        assert_eq!(
+            sent,
+            format!(
+                "It printed:\n\u{1b}[31m{}\u{1b}[0m\n(ok)",
+                crate::secrets::MARKER
+            )
+        );
     }
 
     #[test]
