@@ -997,10 +997,11 @@ const posts = new WeakMap<Node, { id: string; key: string; name: string; agent: 
  *  the reader has on screen isn't folded: it would go while they read it. Nor is the one they come
  *  back to (`back`) in a channel or thread that was off the page, unless in a line they opened. */
 function withPostsFolded(s: Scroller, nodes: Node[], back: Anchor | null): Node[] {
-  const view = s.el.getBoundingClientRect();
+  // Off the page nothing is on screen, and its layout isn't the one it comes back in.
+  const view = s.el.isConnected ? s.el.getBoundingClientRect() : null;
   // By key, since a post whose note or reactions changed is drawn anew and isn't on the page yet.
   const reading = new Set([...s.el.querySelectorAll<HTMLElement>("[data-anchor]")].filter((m) => {
-    if (m.closest(".chat-fold")) return false;
+    if (!view || m.closest(".chat-fold")) return false;
     // The note that it was settled, below it, is part of it.
     const note = m.nextElementSibling?.classList.contains("settled") ? m.nextElementSibling : m;
     return note.getBoundingClientRect().bottom > view.top && m.getBoundingClientRect().top < view.bottom;
