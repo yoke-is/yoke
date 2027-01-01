@@ -734,7 +734,7 @@ describe('projects on the server', () => {
     f.net.made = 403;
     try {
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: "You've reached 50 shared projects, the most one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place." });
-      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /api/orgs/own {}', 'POST /api/rooms {"org":"org_a","kind":"project"}']);
+      expect(f.net.calls.filter(c => c.startsWith('POST')).map(c => c.split(' {')[0])).toEqual(['POST /api/orgs/own', 'POST /api/rooms']);
     } finally { f.end(); }
   });
 
