@@ -67,7 +67,6 @@ export function blankWhileRecording(said: () => void): () => void {
       if (el !== document.body && el !== root) parts.add(el);
     };
     if (!all) for (const node of changed) add(node);
-    // A field's value can change with nothing in the page to say so.
     for (const field of document.querySelectorAll<Field>(FIELDS)) {
       if (values.get(field) === shown(field)) continue;
       values.set(field, shown(field));
@@ -90,8 +89,11 @@ export function blankWhileRecording(said: () => void): () => void {
   check([]);
   seen.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [HOST_ONLY, "title", "placeholder"] });
   document.addEventListener("input", typed, true);
+  // A message can come, or a field be filled, with nothing else in the page changing.
+  const again = setInterval(typed, 500);
   return () => {
     seen.disconnect();
+    clearInterval(again);
     document.removeEventListener("input", typed, true);
     root.removeAttribute("data-blank-host-only");
     document.querySelectorAll(`[${REPEATS}]`).forEach((el) => el.removeAttribute(REPEATS));

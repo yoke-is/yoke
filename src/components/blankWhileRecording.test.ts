@@ -102,6 +102,14 @@ it("words already in the page are blank once a message with them comes", async (
   expect(blank(document.querySelector("#plain"))).toBe(true);
 });
 
+it("the same with nothing else changing, also while the recorder is stopping", async () => {
+  await record();
+  press("Stop");
+  await settle();
+  chat.threads.set("p", [...chat.threads.get("p")!, mine("C", "ordinary line about the plan")]);
+  await vi.waitFor(() => expect(blank(document.querySelector("#plain"))).toBe(true), { timeout: 1500 });
+});
+
 it("stays blank after Stop until the recorder has stopped, also for one that comes in the same moment", async () => {
   await record();
   app().insertAdjacentHTML("beforeend", `<p id="late">${WORDS}</p>`);
