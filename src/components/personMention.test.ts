@@ -98,6 +98,38 @@ describe("@-mentioning the project's people", () => {
     expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
   });
 
+  it("keeps a person's whole name whole when a format is pressed on part of it", async () => {
+    members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng" }] });
+    try {
+      const { text, type } = await composerOn();
+      const press = async (words: string, part: string) => {
+        await type(words);
+        const at = words.lastIndexOf(part);
+        text.setSelectionRange(at, at + part.length);
+        document.querySelector<HTMLButtonElement>('.vc-format [aria-label="Bold"]')!.click();
+        return text.value;
+      };
+      // Alone, "@Dragon" is the agent: here the draft is to it either way, and to Dragon Lee only whole.
+      expect(await press("@dragon and @Dragon Lee, please look", "Lee")).toBe("@dragon and @Dragon Lee, please look");
+      expect(await press("@dragon and @Dragon Lee, please look", "look")).toBe("@dragon and @Dragon Lee, please **look**");
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("leaves a person's name ahead of a code block, which would hide it", async () => {
+    const { text, type } = await composerOn();
+    for (const [words, now] of [
+      ["@Mark run npm ci", "@Mark\n```\nrun npm ci\n```"],
+      ["npm i @types/node", "```\nnpm i @types/node\n```"],
+    ]) {
+      await type(words);
+      document.querySelector<HTMLButtonElement>('.vc-format [aria-label="Code block"]')!.click();
+      expect(text.value).toBe(now);
+    }
+  });
+
   it("sends a message that mentions a person to the Concierge, as written", async () => {
     const { chat, sendMessage } = await import("../chat");
     chat.threads.set("p", []);

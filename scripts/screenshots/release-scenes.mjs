@@ -516,7 +516,10 @@ export const SCENES = {
       { text: 'Click a task’s pill to read the task.', at: 'main.chat .msg .task-id-pill' },
     ],
     run: async ({ page }) => {
-      await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+      await view(page, 'chat');
+      // The chat opens at its end, where the newest pill can be above the picture.
+      const pill = page.locator('main.chat .msg .task-id-pill').last();
+      await pill.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
       return { selector: 'main.chat .thread', pad: 0 };
     },
   },
