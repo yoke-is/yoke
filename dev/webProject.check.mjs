@@ -318,6 +318,115 @@ async function creator(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
+
+/** A leave already on its way keeps the join made by the same person elsewhere. */
+async function leaveAgain(name, type, viewport, host, visitor) {
+  const p = await project(host, 'collaborator');
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
+  const size = `${viewport.width}x${viewport.height}`;
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-leave-${what}.png` });
+  let release;
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.web-invites').getByRole('button', { name: 'Join Garden', exact: true }).click({ timeout: 20_000 });
+    await page.getByText('Welcome. The beds go in on Monday.', { exact: true }).waitFor({ timeout: 20_000 });
+    await shot('open');
+    let entered;
+    const asked = new Promise(r => { entered = r; });
+    const held = new Promise(r => { release = r; });
+    let first = true;
+    await page.route(`**/api/projects/${p.room}/leave`, async route => {
+      if (first) { first = false; entered(); await held; }
+      await route.fallback();
+    });
+    const leave = async () => {
+      const offer = page.getByRole('button', { name: 'Leave project…', exact: true });
+      if (await offer.count()) await offer.click();
+      await page.getByRole('button', { name: 'Leave project', exact: true }).click();
+    };
+    await leave();
+    await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the leave did not reach its gate')), 15_000))]);
+    await api(host, 'POST', `${p.at}/invites`, { email: 'vera@example.com', role: 'collaborator' });
+    const newer = await api(visitor, 'POST', `${p.at}/join`, {});
+    release();
+    await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
+    assert.equal((await api(visitor, 'GET', `${p.at}/members`)).membership, newer.membership);
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor();
+    await shot('joined-again');
+    await leave();
+    await until('the second leave removes that membership', async () => {
+      const members = (await api(host, 'GET', `${p.at}/members`)).members;
+      return !members.some(m => m.id === 'user_visitor');
+    });
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ state: 'detached' });
+    await shot('left');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the first Leave kept the newer join and showed why; the second left it.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw e; }
+  finally { release?.(); await close(); }
+}
+
+/** A waiting join survives a page reload, then a Leave held while the person joins elsewhere. */
+async function waitingLeave(name, type, viewport, host, visitor) {
+  const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
+  const at = `projects/${room}`;
+  const joinAgain = async () => {
+    const { secret } = await api(host, 'POST', `rooms/${room}/invites`, { role: 'collaborator', reusable: false });
+    return api(visitor, 'POST', `rooms/${room}/redeem`, { invite: secret, name: visitor.name });
+  };
+  const original = await joinAgain();
+  const imported = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
+  await api(host, 'POST', `${at}/import/finish`, imported);
+  await api(host, 'PATCH', `${at}/name`, { name: 'Garden' });
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${viewport.width}x${viewport.height}-waiting-leave-${what}.png` });
+  let release;
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Garden', exact: true }).click({ timeout: 20_000 });
+    await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
+    await page.reload();
+    await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
+    assert.equal((await api(visitor, 'GET', 'projects')).projects.find(p => p.project === room).admitted, false);
+    await shot('reopened');
+    let entered;
+    const asked = new Promise(r => { entered = r; });
+    const held = new Promise(r => { release = r; });
+    let first = true;
+    await page.route(`**/api/rooms/${room}/leave`, async route => {
+      if (first) { first = false; entered(); await held; }
+      await route.fallback();
+    });
+    const leave = async () => {
+      const offer = page.getByRole('button', { name: 'Leave project…', exact: true });
+      if (await offer.count()) await offer.click();
+      await page.getByRole('button', { name: 'Leave project', exact: true }).click();
+    };
+    await leave();
+    await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the waiting leave did not reach its gate')), 15_000))]);
+    const newer = await joinAgain();
+    assert.notEqual(newer.membership, original.membership);
+    const answered = page.waitForResponse(r => r.url().endsWith(`/api/rooms/${room}/leave`) && r.request().method() === 'POST');
+    release();
+    assert.equal((await answered).status(), 409, 'a reopened waiting Leave must refuse the newer join');
+    await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
+    assert.equal((await api(visitor, 'GET', 'projects')).projects.find(p => p.project === room).membership, newer.membership);
+    await shot('joined-again');
+    await leave();
+    await until('the second waiting Leave removes that membership', async () => !(await api(host, 'GET', `${at}/members`)).members.some(m => m.id === 'user_visitor'));
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ state: 'detached' });
+    await shot('left');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${viewport.width}x${viewport.height}: after reload, a waiting project's first Leave kept the newer join; the second left it.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw e; }
+  finally { release?.(); await close(); }
+}
+
+
 /** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
 async function landing(name, type, viewport, host, gus) {
   const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
@@ -427,10 +536,18 @@ try {
   let first = true;
   for (const [name, type] of Object.entries({ chromium, webkit }))
     for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }])
-      if (!only || only === `${name}-${viewport.width}`) {
+      if ((!only || only === `${name}-${viewport.width}`) && (!['leave', 'waiting-leave'].includes(process.env.PART) || viewport.width === 1280)) {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        if (process.env.PART === 'waiting-leave') {
+          await waitingLeave(name, type, viewport, host, { ...visitor, name: 'Vera Visitor' });
+          continue;
+        }
+        if (process.env.PART === 'leave') {
+          await leaveAgain(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
+          continue;
+        }
         await landing(name, type, viewport, { ...host, name: 'Hana Host' }, guest);
         if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
