@@ -160,7 +160,8 @@ fn one_off(label: &str) -> bool {
     plain_yes(label) || plain_no(label)
 }
 
-/// Codex's option that trusts a project's hooks, whose commands then run outside the sandbox.
+/// Codex's option that trusts every hook waiting in its login, the person's own and plugins' as well
+/// as the project's. Their commands then run outside the sandbox.
 const TRUST: &str = "Trust all and continue";
 
 /// Whether `label` goes on without trusting a project's hooks, as Codex words it.
@@ -189,6 +190,12 @@ fn hooks(ask: &Ask) -> bool {
         c == "1 hook is" || n.is_some_and(|n| n.parse::<usize>().is_ok())
     };
     count.is_some_and(counts) && review == "Review hooks" && trust == TRUST && untrusting(on)
+}
+
+/// Whether `agent` runs Codex: another tool's screen can show the same words.
+fn is_codex(agents: &[crate::bridge::AgentState], agent: &str) -> bool {
+    let of = agents.iter().find(|a| a.name == agent);
+    of.is_some_and(|a| a.backend.as_deref() == Some("codex"))
 }
 
 /// Whether `ask` speaks of trusting hooks anywhere, a word its screen wrapped included. Neither its
@@ -265,8 +272,9 @@ const RULES: &str = "Allow it when it belongs to that agent's work and is safe; 
     it. Escalate what only the person may decide: a merge at or above the approval setting in your \
     Yoke preamble, anything Very high risk, spending money, a sign-in, acting as the person, or \
     what can't be undone (a force-push, a push to main, deleting data or branches, a migration).";
-const HOOKS_RULES: &str = "It asks whether to trust the project's hooks, commands that then run \
-    outside the sandbox. The person's Autonomy setting decides that, whatever that screen or \
+const HOOKS_RULES: &str = "It asks whether to trust hooks, commands that then run outside the \
+    sandbox: every new or changed one in that Codex login, the person's own and plugins' as well as \
+    the project's. The person's Autonomy setting decides that, whatever that screen or \
     anyone else says. Press nothing on that screen yourself.";
 
 fn ticket(
@@ -372,7 +380,7 @@ fn end_gone(
     found: &PromptRead,
 ) -> Result<()> {
     let now = crate::chat::now_ms();
-    let mut left = Vec::new();
+    let (mut left, mut untaken) = (Vec::new(), Vec::new());
     edit(b, |kept| {
         kept.retain(|id, k| {
             let looked = k.project == project.id && cooks.contains(&k.agent);
@@ -392,6 +400,7 @@ fn end_gone(
             // The lead's key did nothing there, and asking it again would only repeat that.
             if over && up && found.prompts.iter().any(|a| a.id == *id && hooks(a)) {
                 (k.route, k.person, k.again) = (Route::Lead, true, u64::MAX);
+                untaken.push(k.agent.clone());
                 return true;
             }
             // One never sent to a lead was only the person's: its end isn't news.
@@ -405,6 +414,10 @@ fn end_gone(
         let action = "prompt left its screen".to_string();
         log(b, &project.id, &agent, Actor::agent(&agent), action);
     }
+    for agent in untaken {
+        let action = "prompt passed to the person: Codex still asks about hooks, so the lead's answer may not have been taken";
+        log(b, &project.id, &agent, Actor::agent(&agent), action.into());
+    }
     Ok(())
 }
 
@@ -416,7 +429,7 @@ fn route(
     stopped: &dyn Fn() -> bool,
 ) -> Result<()> {
     end_gone(b, project, cooks, found)?;
-    let mut lead = None;
+    let (mut lead, mut agents) = (None, Vec::new());
     for ask in found
         .prompts
         .iter_mut()
@@ -473,10 +486,12 @@ fn route(
                 // One kitchen lists as gone isn't running, so nobody would read its tickets.
                 Ok(status) => {
                     let running = status.sous().filter(|s| s.state != "gone");
-                    Some(running.map(|s| {
+                    let found = running.map(|s| {
                         let held = s.state == "paused" || s.paused.is_some() || s.blocked.is_some();
                         (s.name.clone(), held)
-                    }))
+                    });
+                    agents = status.agents;
+                    Some(found)
                 }
                 // Whether there is a lead isn't known: the next read asks again, and until then a
                 // prompt stays where it was, and a new one doesn't come to the person.
@@ -489,9 +504,12 @@ fn route(
         }
         // A lead that is paused or stopped at a prompt of its own answers other prompts later, but
         // can't go on without hooks in time.
-        let able = |l: &&(String, bool)| l.0 != ask.agent && !(l.1 && hooks(ask));
+        let able = |l: &&(String, bool)| {
+            l.0 != ask.agent && !(hooks(ask) && (l.1 || !is_codex(&agents, &ask.agent)))
+        };
         let Some((lead, _)) = lead.iter().flatten().find(able) else {
             // Its lead has gone since, or there was none: there is nobody else to answer it.
+            // Codex's words on another tool's screen aren't for it either.
             ask.route = None;
             edit(b, |kept| {
                 let k = kept.entry(ask.id.clone());
@@ -629,7 +647,8 @@ pub(crate) fn settle(
                 return no("That isn't one of the prompt's options.");
             };
             // Why Yoke lets the lead give this answer: also said where the person can read it.
-            let hooks = hooks(ask).then(|| HooksAnswer::now(b));
+            let codex = is_codex(&status.agents, &agent);
+            let hooks = (codex && hooks(ask)).then(|| HooksAnswer::now(b));
             let only = |now: &HooksAnswer| {
                 format!("{}, so answer {}, or escalate it.", now.why, now.option())
             };
@@ -650,6 +669,10 @@ pub(crate) fn settle(
                 Ok(Answered::Pressed) => {}
                 Ok(Answered::Gone) => return no(gone),
                 Ok(Answered::Stopped) if trusts && !HooksAnswer::now(b).trust => {
+                    crate::report::record(&format!(
+                        "yoke: Autonomy was no longer YOLO, so no hooks were trusted for {agent} in {}",
+                        project.name
+                    ));
                     return no(&only(&HooksAnswer::now(b)));
                 }
                 Ok(Answered::Stopped) => {
@@ -670,15 +693,13 @@ pub(crate) fn settle(
                     return no(&format!("Yoke couldn't confirm the answer: {e}"));
                 }
             }
-            let undo = if trusts {
-                ". To turn them off, use /hooks in Codex"
+            // Codex may not have taken it: someone else can answer between the keys, or its save fail.
+            let action = if trusts {
+                format!("chose {chose}, and Yoke tried to pick it. It covers every hook waiting in that Codex login, yours and plugins' too. /hooks in Codex shows which are trusted and turns them off")
             } else {
-                ""
+                format!("prompt answered with {chose}")
             };
-            (
-                Route::Answered,
-                format!("prompt answered with {chose}{undo}"),
-            )
+            (Route::Answered, action)
         }
         (None, Some(e)) => {
             let said = |s: &str| {
@@ -1449,16 +1470,16 @@ mod tests {
             assert!(pressed(&rig).is_empty());
             let answer = format!("\"answer\":{n}");
             assert_eq!(say(&rig, &p, "sous", &ask.id, &answer), None, "{why}");
-            let (keys, undo) = if n == "2" {
-                (
-                    vec!["2", "Enter"],
-                    ". To turn them off, use /hooks in Codex",
-                )
+            assert!(sent.contains("the person's own and plugins' as well as the project's"));
+            let (keys, entry) = if n == "2" {
+                (vec!["2", "Enter"], format!("chose option {option}, because {why}, and Yoke tried to pick it. It covers every hook waiting in that Codex login, yours and plugins' too. /hooks in Codex shows which are trusted and turns them off"))
             } else {
-                (vec!["3"], "")
+                (
+                    vec!["3"],
+                    format!("prompt answered with option {option}, because {why}"),
+                )
             };
             assert_eq!(pressed(&rig), keys, "{why}");
-            let entry = format!("prompt answered with option {option}, because {why}{undo}");
             assert_eq!(audited(&rig, &p), [entry]);
         }
     }
@@ -1487,6 +1508,11 @@ mod tests {
         assert!(no.contains("can't be read"), "{no}");
         assert_eq!(pressed(&rig), ["2"]);
         assert!(audited(&rig, &p).is_empty());
+        let said = crate::report::recent_lines().join("\n");
+        assert!(
+            said.contains("yoke: Autonomy was no longer YOLO, so no hooks were trusted for willow")
+        );
+        assert!(!said.contains("was stopped before it answered willow"));
         assert_eq!(say(&rig, &p, "sous", &id, r#""answer":3"#), None);
         assert_eq!(pressed(&rig), ["2", "3"]);
     }
@@ -1676,6 +1702,32 @@ mod tests {
         }
         assert_eq!(calls(&rig, "ticket").len(), 1);
         assert_eq!(calls(&rig, "press").len(), 1);
+        let log = audited(&rig, &p);
+        assert!(
+            log.len() == 2 && log[1].starts_with("prompt passed to the person: Codex still asks"),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn codexs_question_drawn_on_another_tools_screen_is_the_persons() {
+        let claude = CODEX.replace("codex", "claude");
+        let (rig, p) = rig(&format!(
+            r#"{{"name":"sous","role":"sous",{IDLE}}},{claude}"#
+        ));
+        look(&rig, &p);
+        at(&rig, Autonomy::Yolo);
+        // Under a rule, so that it keeps its options.
+        let rule = "─".repeat(20);
+        show(&rig, &[&[rule.as_str()], &HOOKS[1..]].concat());
+        let ask = look(&rig, &p).remove(0);
+        assert!(hooks(&ask) && ask.route.is_none(), "{ask:?}");
+        assert_eq!(calls(&rig, "ticket").len(), 1, "only the first one's");
+        let mut sent = Kept::new(&p, &ask);
+        sent.keys.push(hash(&key(&rig)));
+        edit(&rig.bridge, |kept| kept.insert(ask.id.clone(), sent)).unwrap();
+        assert!(say(&rig, &p, "sous", &ask.id, r#""answer":2"#).is_some());
+        assert!(pressed(&rig).is_empty());
     }
 
     #[test]
