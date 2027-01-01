@@ -18,6 +18,7 @@ afterEach(() => {
   document.body.replaceChildren();
   state.joined = [];
   state.projects = [];
+  state.status.clear();
 });
 
 /** A project of its own per test, so no test starts from another's remembered list. */
@@ -154,6 +155,16 @@ it.each([
   expect(now({ admitted: true, connected: true, host_online: true })).toContain("Loading tasks…");
   expect(now({ host_online: false })).toContain("Can't read this project's tasks.");
   expect(now({ host_online: true })).toContain("Loading tasks…");
+  // The host sends its tasks ahead of its agents, so it may have none to send.
+  state.status.set(p.id, { kind: "not_ready", message: "Not yet." });
+  expect(now({})).toContain("Loading tasks…");
+  state.status.set(p.id, { kind: "agents_closed", message: "Not running." });
+  expect(now({})).toContain("No tasks have come yet.");
+  state.status.delete(p.id);
+  expect(now({})).toContain("Loading tasks…");
+  state.status.set(p.id, { kitchen_id: "k", agents: [] } as never);
+  expect(now({})).toContain("No tasks have come yet.");
+  expect(now({ host_online: false })).toContain("Can't read this project's tasks.");
 });
 
 it("a joined project's tasks say they are loading, then show once the host sends them, an empty list included", async () => {
@@ -167,8 +178,9 @@ it("a joined project's tasks say they are loading, then show once the host sends
   const el = boardView(p, b.call as never, true);
   const says = () => el.querySelector(".board-state")?.textContent;
   await vi.waitFor(() => expect(says()).toBe("Loading tasks…This project hasn't sent its tasks to this Mac yet."));
+  state.status.set(p.id, { kitchen_id: "k", agents: [] } as never);
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
-  await vi.waitFor(() => expect(says()).toBe("Loading tasks…This project has sent its agents, but not its tasks."));
+  await vi.waitFor(() => expect(says()).toBe("No tasks have come yet.This project has sent its agents, but not its tasks."));
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
   await vi.waitFor(() => expect(el.textContent).toContain("No tasks. Ask the Concierge."));
   expect(says()).toBeUndefined();

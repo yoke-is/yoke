@@ -138,7 +138,7 @@ import { beadsRead } from "./beadsReads";
 import { spelled } from "./spelledName";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
-import { onItsWay } from "./components/waitingRoom";
+import { tasksAwaited } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
 import { mergePrs, taskCard } from "./inboxCardLogic";
 import { liveServerMove, liveServerMoveKey } from "./room";
@@ -443,8 +443,8 @@ class Board {
   private drawnMove: string | null = null;
   /** The open task's session line, as drawn. */
   private drawnSession: { of: Bead; html: string } | null = null;
-  /** Whether the drawn "not here yet" said its tasks were on their way. */
-  private drawnOnItsWay = false;
+  /** What the drawn "not here yet" said of tasks on their way; null when it said they can't come now. */
+  private drawnAwaited: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
@@ -583,7 +583,8 @@ class Board {
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
       if (!same) this.render();
-      this.missShared();
+      // Tasks the host hasn't sent yet may still come: `openShared` gives up by itself.
+      if (!this.room || err.kind !== "not_ready") this.missShared();
     } finally {
       if (this.inflight === token) this.inflight = null;
     }
@@ -3531,9 +3532,9 @@ class Board {
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
-    // The same refusal reads differently once this person is let in, or either end connects or drops.
-    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) {
-      this.drawnOnItsWay = onItsWay(this.project);
+    // The same refusal reads differently once this person is let in, either end connects or drops, or the agents come.
+    if (this.error?.kind === "not_ready" && this.drawnAwaited !== tasksAwaited(this.project)) {
+      this.drawnAwaited = tasksAwaited(this.project);
       return this.render();
     }
     if (this.startReason() !== this.drawnStartReason) {
@@ -3789,8 +3790,8 @@ class Board {
     const retry = h("button", { type: "button" }, "Try again");
     retry.addEventListener("click", () => this.refresh());
     // Just let in to someone's project: its tasks are still on their way.
-    this.drawnOnItsWay = onItsWay(this.project);
-    if (e.kind === "not_ready" && this.drawnOnItsWay) return this.state("Loading tasks…", e.message);
+    this.drawnAwaited = tasksAwaited(this.project);
+    if (e.kind === "not_ready" && this.drawnAwaited) return this.state(this.drawnAwaited, e.message);
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }

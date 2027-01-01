@@ -1,5 +1,6 @@
 // Headless check: on a Mac just let in to someone's project, its Board says the tasks are loading until
-// the host sends them, search and the Inbox still work, and the tasks then show by themselves.
+// the host sends them, search and the Inbox still work, a shared link to a task waits for them, and the
+// tasks then show by themselves.
 //   python3 scripts/check-ui.py -- node dev/guestBoardLoading.check.mjs OUT_DIR    (ENGINE=webkit for WebKit)
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -42,9 +43,34 @@ try {
     await palette.locator('[aria-label="Tasks"] .command-option').first().waitFor();
     await page.keyboard.press('Escape');
 
+    // Agents without tasks: the host may have none to send.
+    await page.evaluate(() => window.__sendAgents());
+    await state.filter({ hasText: 'No tasks have come yet.' }).filter({ hasText: 'ask the person who shared it' }).waitFor({ timeout: 15_000 });
+    await page.screenshot({ path: `${out}/board-agents-only-${colorScheme}${tag}.png` });
+
+    // A shared link opened now waits for the task, past a read that is refused.
+    const missing = page.getByText("This item isn't available in the project.");
+    const opened = await page.evaluate(async () => {
+      const call = window.__TAURI_INTERNALS__.invoke;
+      window.__refused = 0;
+      window.__TAURI_INTERNALS__.invoke = (cmd, args, options) => call(cmd, args, options).catch((e) => {
+        if (cmd === 'beads_list' && e.kind === 'not_ready') window.__refused += 1;
+        throw e;
+      });
+      const { openSharedItem } = await import('/src/sharedItemNavigation.ts');
+      return openSharedItem({ project: 'a'.repeat(32), kind: 'task', id: 'launch-1' });
+    });
+    assert.equal(opened, true, 'the link opens the project');
+    await page.waitForFunction(() => window.__refused > 0);
+    await page.waitForTimeout(500);
+    assert.equal(await missing.count(), 0, "a task that hasn't come isn't called missing");
+
     await page.evaluate(() => window.__sendTasks());
-    await board.locator('.card').first().waitFor({ timeout: 10_000 });
+    await board.locator('.drawer').filter({ hasText: 'Write the launch page' }).waitFor({ timeout: 10_000 });
+    await board.locator('.card').first().waitFor();
     assert.equal(await state.count(), 0);
+    assert.equal(await missing.count(), 0);
+    await page.screenshot({ path: `${out}/board-shared-task-${colorScheme}${tag}.png` });
     await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     await page.locator('main.inbox').waitFor();
     assert.deepEqual(errors, []);
