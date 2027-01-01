@@ -113,7 +113,7 @@ impl Two {
         h.on_frame(hello, &sous, &relay);
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         g.offer("scout", &[("scout".into(), "claude".into())])
             .unwrap();
         g.pin_offer("scout", Some("node-1".into()));
@@ -167,7 +167,7 @@ impl Two {
         let mut g = load_first(&self.d.path().join("guest")).unwrap().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         let said = g.say_reads();
         self.g = Mutex::new(g);
         said.into_iter().collect()
@@ -185,7 +185,11 @@ impl Two {
         for f in kept {
             g.on_frame(f.clone(), Instant::now());
         }
-        g.caught_up = all.then(Instant::now);
+        g.caught_up = None;
+        if all {
+            let refusal = r#"{"type":"error","error":"bad_type"}"#;
+            g.on_frame(serde_json::from_str(refusal).unwrap(), Instant::now());
+        }
     }
 
     /// Kim's message to scout, as the host's app takes it from Kim's.
@@ -268,6 +272,39 @@ fn scout() -> OwnerAgentRef {
 
 fn pair_of(role: &str, text: &str) -> (String, String) {
     (role.into(), text.into())
+}
+
+#[test]
+fn a_refused_agent_mac_report_does_not_stop_messages_to_the_agent() {
+    let mut t = Two::new();
+    {
+        let mut g = t.g.lock().unwrap();
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-one", &g.j.room, "Studio");
+        g.note_local_mac(mac);
+    }
+    let f =
+        t.h.snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+    t.deliver(vec![f]);
+    assert!(
+        t.g.lock().unwrap().j.offers[0]
+            .ask
+            .as_ref()
+            .unwrap()
+            .location_only
+    );
+    let stopped = t.d.path().join("host").join(crate::stop::FILE);
+    std::fs::write(&stopped, "{}").unwrap();
+    t.trade();
+    std::fs::remove_file(stopped).unwrap();
+    let node = FakeNode::new(true);
+    t.kim_asks("Still able to answer?", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.messages.borrow().len(), 1);
+    assert_eq!(node.messages.borrow()[0].1, "node-1");
+    assert!(node.messages.borrow()[0]
+        .2
+        .ends_with("Still able to answer?"));
 }
 
 #[test]
@@ -375,7 +412,7 @@ fn an_owners_own_message_goes_at_once_but_one_the_host_only_says_is_theirs_waits
     let node = FakeNode::new(false);
     {
         let mut g = t.g.lock().unwrap();
-        g.queue_to("mine", None, None, None, Some(&scout()), None)
+        g.queue_to("mine", None, None, None, None, Some(&scout()), None)
             .unwrap();
         g.note_own_ask(&scout(), "mine");
     }
@@ -574,6 +611,104 @@ fn a_kept_message_waits_for_the_rooms_own_answer_not_a_pong() {
 }
 
 #[test]
+fn after_a_restart_only_a_public_message_goes_on_before_what_the_relay_kept_is_in() {
+    for case in 0..9 {
+        let how = ["queued", "waiting", "approved"][case / 3];
+        let end = ["over", "on", "offline"][case % 3];
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
+        let node = FakeNode::new(true);
+        let looks = |t: &Two| (0..5).for_each(|_| assert!(!t.step(&node).troubled));
+        t.kim_asks("first", None).unwrap();
+        looks(&t);
+        node.lets.set(how == "queued");
+        t.gets(&asked, true);
+        t.kim_asks("next", None).unwrap();
+        let id = t.kim_asks("public", None).unwrap();
+        looks(&t);
+        let mut g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
+        let plans = said(&g.ask_views()[1].id, "just us");
+        g.j.events.extend([(0, said(&id, "public")), (1, plans)]);
+        g.j.in_channel.insert(1, "plans".into());
+        node.lets.set(how != "approved");
+        let by_hand = how == "approved";
+        for a in g.ask_views().iter().filter(|a| a.waiting && by_hand) {
+            g.answer_held(&a.id, true).unwrap();
+        }
+        t.g = Mutex::new(g);
+        node.answers("done");
+        looks(&t);
+        assert_eq!(node.words(), ["first", "public"], "{how}, {end}");
+        match end {
+            "offline" => t.g.lock().unwrap().saved_until -= REPLAY_MOST,
+            _ => t.gets(&over, true),
+        }
+        looks(&t);
+        let ran = [&["just us", "next"][..], &["next"]][usize::from(end == "over")];
+        assert_eq!(node.words()[2..], *ran, "{how}, {end}");
+    }
+}
+
+#[test]
+fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught_up() {
+    for (end, starts) in [("over", 0), ("left", 0), ("on", 1)] {
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
+        let node = FakeNode::new(true);
+        *node.taken.borrow_mut() = Taken::Later;
+        t.gets(&asked, true);
+        t.step(&node);
+        let first = node.messages.take().remove(0).0;
+        t.g = Mutex::new(load_first(&t.d.path().join("guest")).unwrap().unwrap());
+        *node.taken.borrow_mut() = Taken::Yes;
+        node.answers("done");
+        t.step(&node);
+        assert!(node.words().is_empty(), "{end}: not caught up");
+        t.gets(&over, false);
+        if end == "left" {
+            t.g.lock().unwrap().j.offers.clear();
+        }
+        // In case the node did take it, one that is over is stopped at once.
+        t.step(&node);
+        assert_eq!(node.stopped.borrow().len(), 1 - starts, "{end}");
+        t.gets(&[], true);
+        (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        // Under the same id, by which the node runs it once.
+        let again: Vec<_> = node.messages.take().into_iter().map(|m| m.0).collect();
+        assert_eq!(again, vec![first; starts], "{end}");
+        assert!(t.waiting().is_empty(), "{end}: none is left");
+    }
+}
+
+#[test]
+fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
+    for (ran, restart) in [(0, false), (1, false), (0, true), (1, true)] {
+        let (mut t, asked, over) = asked_while_closed(true, ran == 0);
+        let node = FakeNode::new(false);
+        t.gets(&asked, restart);
+        if restart {
+            t.step(&node);
+            t.sams_yoke_restarts();
+        }
+        node.lets.set(true);
+        for (admitted, key, came, all, ran) in [
+            (false, true, &[][..], true, 0),
+            (true, false, &[], true, 0),
+            (true, true, &[], false, 0),
+            (true, true, &over, true, ran),
+        ] {
+            let mut g = t.g.lock().unwrap();
+            g.disconnected();
+            g.key_ask = (!key).then(crate::keywrap::GuestSecret::random);
+            g.hello(admitted, None, None);
+            assert_eq!(g.caught_up.is_some(), admitted);
+            drop(g);
+            t.gets(came, all);
+            t.step(&node);
+            assert_eq!(node.words().len(), ran, "{admitted} {key} {all} {restart}");
+        }
+    }
+}
+
+#[test]
 fn an_answer_lost_on_the_way_goes_again_on_the_next_connection() {
     let mut t = Two::new();
     let node = FakeNode::new(true);
@@ -728,17 +863,26 @@ fn an_owner_is_asked_about_one_message_at_a_time() {
         ..scout()
     };
     let kim = Author::guest("m2", "Kim");
-    let (_, frames) =
+    let (two, frames) =
         t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
             .unwrap();
     t.deliver(frames);
     t.step(&node);
+    t.step(&node);
+    // Let in again, a private one waits for what the relay kept, with its prompt still open.
+    {
+        let mut g = t.g.lock().unwrap();
+        g.j.events.insert(0, said(&two, "two"));
+        g.hello(false, None, None);
+        g.hello(true, None, None);
+    }
     t.step(&node);
     assert_eq!(
         node.words(),
         ["one", "one"],
         "rover's opened a second prompt"
     );
+    t.gets(&[], true);
     *node.taken.borrow_mut() = Taken::Yes;
     t.step(&node);
     assert_eq!(node.words(), ["one", "one", "one", "two"]);
@@ -1566,6 +1710,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
         r.caught_up = Some(Instant::now());
         r.j.access = Owner;
         r.j.offers.push(Offer {
+            mac: None,
             name: "scout".into(),
             runtime: "claude".into(),
             state: OfferState::Approved,
@@ -1579,6 +1724,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     .unwrap();
     g.with(NEW_ROOM, |r| {
         r.j.access = Owner;
+        r.j.admitted = true;
         r.persist();
     })
     .unwrap();
@@ -1602,6 +1748,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     let again = opened(&g.dir);
     again.connect_saved();
     let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
+    kept.lock().unwrap().saved_until = Instant::now();
     node.answers("done");
     step(&kept, &node, &|| true);
     step(&kept, &node, &|| true);

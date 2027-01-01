@@ -1315,10 +1315,18 @@ impl Rooms {
         if waits {
             let all = crate::channels::view(&self.dir, project)?.channels;
             let name = all.into_iter().find(|c| c.id == id).map(|c| c.name);
-            return Err(crate::bridge::BridgeError::Invalid(format!(
-                "A message sent in {} is waiting in your Inbox, so it stays for now.",
-                name.as_deref().unwrap_or("it")
-            )));
+            let name = name.as_deref().unwrap_or("it");
+            return Err(crate::bridge::BridgeError::Invalid(if room.is_some() {
+                format!("A message sent in {name} is waiting in your Inbox, so it stays for now.")
+            } else {
+                // The Inbox lists what waits only in a room that is connected, and one on a relay
+                // this app doesn't trust never is.
+                format!(
+                    "A message someone sent in {name} is waiting for you, so it stays for now. \
+                     Sharing isn't connected, so the message isn't in your Inbox: it shows there \
+                     once sharing connects."
+                )
+            }));
         }
         // Held until the channel is gone, so none comes to wait in it meanwhile. Not over a
         // server's answer: one held meanwhile is refused as moved, and one delivered puts the
@@ -2525,7 +2533,13 @@ mod tests {
         // As after a restart, before the saved rooms are connected.
         let again = rooms(d.path());
         assert!(again.view("P").is_none());
-        again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        let why = again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "A message someone sent in ideas is waiting for you, so it stays for now. Sharing \
+             isn't connected, so the message isn't in your Inbox: it shows there once sharing \
+             connects."
+        );
         // Nor is it removed when what waits can't be read.
         std::fs::write(d.path().join("rooms").join("P.json"), "{").unwrap();
         let why = again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
@@ -2559,6 +2573,28 @@ mod tests {
             drop(h);
             removal.join().unwrap().unwrap_err();
         });
+    }
+
+    #[test]
+    fn nothing_comes_to_wait_in_a_channel_until_it_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        std::thread::scope(|s| {
+            let changing = crate::channels::hold_changes();
+            let removal = s.spawn(|| r.remove_channel("P", None, &ideas, "Ada"));
+            // The removal has the room, and waits to take the channel out.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while live.try_lock().is_ok() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(live.try_lock().is_err(), "the room was let go too soon");
+            }
+            drop(changing);
+            removal.join().unwrap().unwrap();
+        });
+        assert!(live.try_lock().is_ok());
     }
 
     #[test]
@@ -5110,17 +5146,21 @@ mod tests {
     fn what_an_older_yoke_held_in_private_is_known_for_good_once_its_room_starts() {
         use crate::stop::Halt;
         // Started at launch, or opened later, as when the project list couldn't be read then.
-        for at_launch in [true, false] {
+        // And whether that Yoke kept a record of what was private, though not of what it held.
+        for (at_launch, kept) in [(true, true), (false, true), (true, false), (false, false)] {
             let d = tempfile::tempdir().unwrap();
             let r = rooms(d.path());
             r.bridge.store().save_projects(&[project("P")]).unwrap();
             let people = Some(vec!["m1".to_string()]);
             let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, people, "Dan").unwrap();
-            // As a Yoke that noted nothing of what was private left both files.
+            // As such a Yoke left both files.
             let file = d.path().join("channels/P.json");
             let read = std::fs::read(&file).unwrap();
             let mut channels: serde_json::Value = serde_json::from_slice(&read).unwrap();
-            channels.as_object_mut().unwrap().remove("private");
+            if !kept {
+                channels.as_object_mut().unwrap().remove("private");
+            }
+            channels.as_object_mut().unwrap().remove("settled");
             std::fs::write(&file, channels.to_string()).unwrap();
             let mut room = room::new_room("P", NOWHERE, ROOM, "org_1", 0);
             let held = serde_json::json!({"member": "m1", "id": "a", "text": "x", "channel": c.id});
@@ -5138,8 +5178,23 @@ mod tests {
             // Opened, and the app quits before anything else of the room is saved.
             crate::channels::set_people(d.path(), "P", &c.id, None, "Dan").unwrap();
             let again = HostRoom::load(d.path(), "P").unwrap().unwrap();
-            assert!(again.room.held[0].in_private, "at launch {at_launch}");
-            assert_eq!(again.room.held[0].spell, Some(0));
+            let held = &again.room.held[0];
+            let known = (held.in_private, held.spell);
+            assert_eq!(
+                known,
+                (true, kept.then_some(0)),
+                "at launch {at_launch}, kept {kept}"
+            );
+            let placed = crate::channels::place_held(
+                d.path(),
+                "P",
+                Some(&c.id),
+                held.in_private,
+                held.spell,
+            );
+            let view = crate::channels::view(d.path(), "P").unwrap();
+            let host_only = view.host_only.contains_key(&placed.unwrap().unwrap());
+            assert_eq!(host_only, !kept, "the host's alone when nothing was kept");
 
             // The file of a room that runs is its own to write.
             let mut own = std::fs::read(&file).unwrap();
