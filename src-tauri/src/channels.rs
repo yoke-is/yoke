@@ -649,8 +649,10 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
 fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> {
     let line = |l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_default();
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl")));
-    let log: Vec<_> = log.unwrap_or_default().lines().map(line).collect();
+    let mut log: Vec<_> = log.unwrap_or_default().lines().map(line).collect();
     let whole = !log.contains(&serde_json::Value::Null);
+    // A change the project's server may not have made tells nothing (`log_unsure`).
+    log.retain(|l| l.get("unsure").is_none());
     let keys = std::cell::LazyCell::new(|| crate::room::keyed(dir, project));
     let thread = std::cell::LazyCell::new(|| crate::chat::Threads::new(dir).load(project));
     let mut found = Vec::new();
@@ -668,8 +670,6 @@ fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> 
         let unkept = saved.settled.is_none() && had.is_none();
         let mut lines: Vec<_> = log.iter().filter(|l| l["channel"] == c.id).collect();
         lines.retain(|l| l["action"] == "channel_add" || l.get("people").is_some());
-        // One the project's server may not have made tells nothing (`log_unsure`).
-        lines.retain(|l| l.get("unsure").is_none());
         // One that was open before it was private has an earlier time.
         let null = Some(&serde_json::Value::Null);
         let open = had.is_some_and(|p| p.since > Some(0))
@@ -2315,9 +2315,12 @@ pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Opti
 fn made_private(dir: &Path, project: &str, channel: &str) -> Option<u64> {
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl"))).ok()?;
     let mut lines = (log.lines().rev()).filter_map(|l| serde_json::from_str(l).ok());
-    // Not by what the project's server may not have made (`log_unsure`).
-    let sure = |l: &serde_json::Value| l.get("unsure").is_none();
-    let made = |l: &serde_json::Value| sure(l) && l["before"].is_null() && l["people"].is_array();
+    // Only adding it or changing its people can: a removal, or adding it again on the project's
+    // server, says who it was for already, and one marked `unsure` may not have been made.
+    let can = |l: &serde_json::Value| {
+        l["action"] == "channel_add" || l["action"] == "channel_people" && l["unsure"].is_null()
+    };
+    let made = |l: &serde_json::Value| can(l) && l["before"].is_null() && l["people"].is_array();
     lines.find(|l: &serde_json::Value| l["channel"] == channel && made(l))?["at"].as_u64()
 }
 
@@ -3031,7 +3034,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_the_projects_server_may_not_have_made_doesnt_date_a_private_channel() {
+    fn only_adding_it_or_changing_its_people_dates_a_private_channel() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let people = Some(vec!["m1".to_string()]);
@@ -3040,7 +3043,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(always_private(d, "p1", &c.id, Some(held)));
         log_unsure(d, "p1", &c, Asked::Remove, "Ana");
-        assert!(always_private(d, "p1", &c.id, Some(held)));
+        assert!(always_private(d, "p1", &c.id, Some(held)), "a removal");
+        log_unsure(d, "p1", &c, Asked::People(None), "Ana");
+        assert!(always_private(d, "p1", &c.id, Some(held)), "its people");
+        log_add_again(d, "p1", &c);
+        assert!(always_private(d, "p1", &c.id, Some(held)), "put back");
+        // Before it was added, nothing was private in it.
+        assert!(!always_private(d, "p1", &c.id, Some(0)));
     }
 
     #[test]
