@@ -96,7 +96,7 @@ impl HostRoom {
         self.log_gate(&[f]).map_err(|()| NOT_LOGGED.to_string())?;
         let ask = OwnerAsk::AgentTask {
             agent: agent.clone(),
-            what: what.for_log(),
+            what: what.clone(),
         };
         let log = self.owner_log(member, &ask);
         let (tell, done) = std::sync::mpsc::channel();

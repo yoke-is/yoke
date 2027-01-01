@@ -87,7 +87,7 @@ const RESERVED: &[adapters::Tool] = &[
     },
     adapters::Tool {
         name: "claim_task",
-        description: "Claim one task in the project to do yourself: only one your person named, or one you just filed because they asked. Start only once this says you have it. One at a time, and never the next one by yourself. When someone else has it, say who and stop.",
+        description: "Claim one task in the project to do yourself: only one your person named, or one you just filed because they asked. Start only once this says you have it. One at a time, and never the next one by yourself. When someone else has it, say who and stop. When the answer says unsent, others may not see your claim yet: ask again before you start.",
         input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."}},"required":["task"]}"#,
     },
     adapters::Tool {

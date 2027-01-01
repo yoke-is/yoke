@@ -179,7 +179,7 @@ fn the_host_refuses_anyone_but_an_admitted_admin_with_that_agent() {
         agent: agent.into(),
         what: TaskAsk::File {
             title: "Water".into(),
-            words: String::new(),
+            words: "zqxv".into(),
         },
     };
     let ask = |two: &mut Two, role, agent: &str| {
@@ -198,6 +198,9 @@ fn the_host_refuses_anyone_but_an_admitted_admin_with_that_agent() {
         assert!(ask(&mut two, role, "scout").is_err(), "{role:?}");
     }
     assert_eq!(asked(&two), 1);
+    let log = two.d.path().join("host/room-owner-actions.jsonl");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains("agent_task") && !log.contains("zqxv"), "{log}");
 }
 
 #[test]

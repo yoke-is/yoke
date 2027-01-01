@@ -65,7 +65,7 @@ pub struct Done {
     /// The project's own agents don't take the task until its owner says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waits_for_owner: bool,
-    /// The claim is on the owner's Mac alone until its tracker next syncs.
+    /// A claim or release is on the owner's Mac alone until its tracker next syncs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent: bool,
 }
@@ -278,12 +278,13 @@ pub fn run(
     let Some(id) = job.what.task() else {
         return file(b, project, job, &read()?, &go);
     };
-    if matches!(job.what, TaskAsk::Claim { .. }) {
+    if matches!(job.what, TaskAsk::Claim { .. } | TaskAsk::Release { .. }) {
         go()?;
-        // A claim is atomic in this Mac's tracker alone: another Mac's shows only after a pull.
+        // A claim is atomic in this Mac's tracker alone: who has a task on another Mac shows only
+        // after a pull.
         beads::pull(b, project).map_err(|e| {
-            eprintln!("yoke: pulling the tracker before a claim: {e}");
-            "The owner's Yoke couldn't check whether someone on another Mac has the task, so it wasn't claimed. Try again.".to_string()
+            eprintln!("yoke: pulling the tracker for someone's own agent: {e}");
+            "The owner's Yoke couldn't check who has the task on other Macs, so nothing was done. Try again.".to_string()
         })?;
     }
     let all = read()?;
@@ -298,6 +299,13 @@ pub fn run(
         ..done
     };
     let holds = |t: &Bead| t.status != "closed" && t.assignee.as_deref() == Some(label.as_str());
+    let unsent = || {
+        let sent = beads::push(b, project);
+        if let Err(e) = &sent {
+            eprintln!("yoke: sending on a change by someone's own agent: {e}");
+        }
+        sent.is_err()
+    };
     match &job.what {
         TaskAsk::File { .. } => unreachable!("it names no task"),
         TaskAsk::Comment { text, .. } => {
@@ -318,7 +326,11 @@ pub fn run(
             beads::write(b, project, id, &w, &label).map_err(|e| failed("a comment", e))?;
             Ok(done)
         }
-        TaskAsk::Claim { .. } if holds(task) => Ok(already(done)),
+        // The push may be what failed the time before.
+        TaskAsk::Claim { .. } if holds(task) => Ok(Done {
+            unsent: unsent(),
+            ..already(done)
+        }),
         TaskAsk::Claim { asks_at, .. } => {
             may_take(task, &all, *asks_at)?;
             if let Some(other) = all.iter().find(|t| holds(t)) {
@@ -348,21 +360,25 @@ pub fn run(
                     });
                 }
             }
-            let sent = beads::push(b, project);
-            if let Err(e) = &sent {
-                eprintln!("yoke: sending on a claim by someone's own agent: {e}");
-            }
             Ok(Done {
-                unsent: sent.is_err(),
+                unsent: unsent(),
                 ..done
             })
         }
         TaskAsk::Release { .. } => match taken_by(task) {
-            None => Ok(already(done)),
+            None => Ok(Done {
+                unsent: unsent(),
+                ..already(done)
+            }),
+            // It is done: nobody else would take it, and letting go would open it again.
+            Some(who) if who == label && task.status == "closed" => Ok(already(done)),
             Some(_) if holds(task) => {
                 go()?;
                 beads::release(b, project, id, &label).map_err(|e| failed("a release", e))?;
-                Ok(done)
+                Ok(Done {
+                    unsent: unsent(),
+                    ..done
+                })
             }
             Some(who) => Err(format!("{who} has {id}, so you can't let go of it.")),
         },

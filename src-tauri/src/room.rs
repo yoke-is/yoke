@@ -4123,15 +4123,7 @@ impl HostRoom {
                 OwnerAsk::AgentTask { agent, what } => {
                     match self.agent_task((member, id), &reply, agent, what, sous) {
                         Ok(()) => return self.tasks_done(),
-                        Err(e) => {
-                            let ask = OwnerAsk::AgentTask {
-                                agent: agent.clone(),
-                                what: what.for_log(),
-                            };
-                            let done = Err(e);
-                            self.log_ask(member, &ask, &done);
-                            return vec![self.answer(member, id, &reply, done)];
-                        }
+                        Err(e) => (Vec::new(), Err(e)),
                     }
                 }
                 OwnerAsk::JoinChannel { channel } => {
@@ -4634,7 +4626,13 @@ impl HostRoom {
             project: self.room.project.clone(),
             by: member.into(),
             name: self.member(member).map(|m| m.name.clone()),
-            ask: ask.clone(),
+            ask: match ask {
+                OwnerAsk::AgentTask { agent, what } => OwnerAsk::AgentTask {
+                    agent: agent.clone(),
+                    what: what.for_log(),
+                },
+                ask => ask.clone(),
+            },
         })
     }
 

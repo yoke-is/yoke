@@ -182,6 +182,19 @@ fn a_claim_is_one_free_task_at_a_time_and_only_its_own_is_let_go() {
     let t = r.task("tt-1");
     assert_eq!((t.status.as_str(), taken_by(&t)), ("open", None));
     assert!(!r.pip(a_claim("tt-2")).unwrap().already);
+    let (b, p) = (&r.rig.bridge, &r.project);
+    beads::write(
+        b,
+        p,
+        "tt-2",
+        &Write::Status {
+            status: "closed".into(),
+        },
+        "moss",
+    )
+    .unwrap();
+    assert!(r.pip(a_release("tt-2")).unwrap().already);
+    assert_eq!(r.task("tt-2").status, "closed", "not opened again");
 }
 
 #[test]
@@ -229,7 +242,7 @@ fn a_shared_tracker_is_read_before_a_claim_and_sent_after() {
     };
     rig.kitchen_cases(&arms("exit 1", "exit 0"));
     let said = run(&rig.bridge, &p, &job(a_claim("tt-1")), &|| true).unwrap_err();
-    assert!(said.contains("so it wasn't claimed"), "{said}");
+    assert!(said.contains("so nothing was done"), "{said}");
     assert_eq!(ran(&rig), ["dolt pull --remote origin"]);
 
     rig.kitchen_cases(&arms("exit 0", "exit 1"));
@@ -243,6 +256,41 @@ fn a_shared_tracker_is_read_before_a_claim_and_sent_after() {
             "dolt push --remote origin"
         ]
     );
+}
+
+/// The first try's claim stayed on this Mac; asking again sends it on, as letting go does.
+#[test]
+fn a_change_that_wasnt_sent_goes_with_the_same_request_again() {
+    let rig = Rig::new();
+    let p = rig.project(
+        crate::store::LOCAL,
+        "chef",
+        rig.dir.path().to_str().unwrap(),
+    );
+    let mine = r#"[{"id":"tt-1","title":"Mine","status":"in_progress","issue_type":"task","assignee":"Pip (Andi's)"}]"#;
+    std::fs::write(rig.dir.path().join("list.json"), mine).unwrap();
+    let does = |push: &str, what: TaskAsk| {
+        rig.kitchen_cases(&format!("dolt) case \"$2\" in remote) echo 'origin  git+ssh://x' ;; pull) exit 0 ;; push) {push} ;; esac ;;"));
+        let before = rig.calls().len();
+        let done = run(&rig.bridge, &p, &job(what), &|| true).unwrap();
+        let ran = rig.calls().split_off(before);
+        let ran = ran.into_iter().map(|c| c.join(" "));
+        let ran: Vec<String> = ran
+            .filter(|c| c.starts_with("dolt pu") || c.starts_with("update"))
+            .collect();
+        (done.already, done.unsent, ran)
+    };
+    let (pull, push) = (
+        "dolt pull --remote origin".to_string(),
+        "dolt push --remote origin".to_string(),
+    );
+    let both = vec![pull.clone(), push.clone()];
+    assert_eq!(does("exit 1", a_claim("tt-1")), (true, true, both.clone()));
+    assert_eq!(does("exit 0", a_claim("tt-1")), (true, false, both));
+    let (already, unsent, ran) = does("exit 0", a_release("tt-1"));
+    assert!(!already && !unsent);
+    assert_eq!((&ran[0], ran.last().unwrap()), (&pull, &push));
+    assert_eq!(ran.len(), 3, "{ran:?}");
 }
 
 #[test]
