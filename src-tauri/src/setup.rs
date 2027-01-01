@@ -4,6 +4,7 @@
 //! tmux comes from the app bundle.
 
 use crate::bridge::{KitchenBridge, KitchenInfo, Result as BResult};
+use crate::kitchen_builds;
 use crate::store::{self, KitchenRef, Project, LOCAL};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -518,6 +519,8 @@ fn open_in(
             p.name
         )));
     }
+    // After the add's own entry, so its Undo is the one shown first.
+    crate::codex_hooks::clean(b, &p);
     Ok(p)
 }
 
@@ -1037,6 +1040,33 @@ pub(crate) fn kitchen_binary_for(target_arch: &str) -> Result<Vec<u8>, String> {
         asset,
         get(&format!("{KITCHEN_RELEASES}{KITCHEN_VERSION}/{asset}"))?,
     )
+}
+
+/// When the kitchen Yoke runs on this Mac is an older one of its own than this Yoke names, install
+/// the named one beside it and run that from now on. Each kitchen stays on the build that serves it
+/// until it is next started (`kitchen_builds`). Any other kitchen is left as it is.
+pub fn update_kitchen(b: &KitchenBridge) -> Result<(), String> {
+    update_kitchen_with(b, install_kitchen)
+}
+
+fn update_kitchen_with(
+    b: &KitchenBridge,
+    install: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<(), String> {
+    let runs = b.tool(LOCAL, "kitchen").map_err(|e| e.to_string())?;
+    let runs = std::fs::canonicalize(runs).map_err(|e| e.to_string())?;
+    let older = runs.to_str().and_then(kitchen_builds::older_than_named);
+    // `~/.yoke`, above `kitchen/VERSION/kitchen`.
+    let Some(yoke) = runs.ancestors().nth(3).filter(|_| older == Some(true)) else {
+        return Ok(());
+    };
+    if yoke.file_name().is_none_or(|n| n != ".yoke") {
+        return Ok(());
+    }
+    let path = install(yoke)?;
+    b.set_tool("kitchen", Some(&path))
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Install the named kitchen under `yoke` (`~/.yoke`), leaving any other kitchen on this Mac alone.
@@ -1595,6 +1625,45 @@ mod tests {
         assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
         assert!(!says(&current, "update").0);
         assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
+    }
+
+    #[test]
+    fn a_newly_named_kitchen_is_put_beside_an_older_one_of_yokes_and_no_other() {
+        let rig = crate::bridge::tests::Rig::new();
+        let home = std::fs::canonicalize(rig.dir.path()).unwrap();
+        let yoke = home.join(".yoke");
+        let _unlock = Unlock(yoke.clone());
+        let at = |v: &str| yoke.join("kitchen").join(v);
+        let add = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            place(dir, "kitchen", b"#!/bin/sh\n").unwrap()
+        };
+        let runs = |path: &str| {
+            rig.bridge.set_tool("kitchen", Some(path)).unwrap();
+            let mut asked = 0;
+            let done = update_kitchen_with(&rig.bridge, |yoke| {
+                asked += 1;
+                keep_kitchen(yoke, UPDATER.as_bytes())
+            });
+            done.unwrap();
+            (asked, rig.bridge.tool(LOCAL, "kitchen").unwrap())
+        };
+        let theirs = add(&home.join("theirs/kitchen/0.1.0-1"));
+        let newer = add(&at("0.1.0-9999"));
+        for left in [theirs, newer] {
+            assert_eq!(runs(&left), (0, left.clone()));
+        }
+        let old = add(&at("0.1.0-38"));
+        std::os::unix::fs::symlink("0.1.0-38", at("current")).unwrap();
+        let named = at(KITCHEN_VERSION).join("kitchen").display().to_string();
+        let current = at("current").join("kitchen").display().to_string();
+        for older in [old.clone(), current] {
+            let _ = std::fs::remove_file(at("current"));
+            std::os::unix::fs::symlink("0.1.0-38", at("current")).unwrap();
+            assert_eq!(runs(&older), (1, named.clone()));
+        }
+        assert!(Path::new(&old).is_file(), "kitchens it serves still use it");
+        assert_eq!(runs(&named), (0, named.clone()));
     }
 
     #[test]
