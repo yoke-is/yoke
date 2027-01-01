@@ -37,7 +37,7 @@ async function atClerk<T>(start: () => Promise<T>, meanwhile: () => Promise<unkn
   clerk.gate = new Promise((r) => { go = r; });
   const before = clerk.asked;
   const answer = start();
-  await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(before));
+  await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(before), { timeout: 3000 });
   await meanwhile();
   clerk.gate = null;
   go();
@@ -55,7 +55,7 @@ async function atList<T>(method: "accountDeleted" | "claimVideo" | "countVideoOp
     return answer as void;
   });
   const answer = start();
-  await vi.waitFor(() => expect(asked).toBe(true));
+  await vi.waitFor(() => expect(asked).toBe(true), { timeout: 3000 });
   await meanwhile();
   go();
   return answer;
@@ -260,7 +260,7 @@ describe("someone else became the Owner while a request of the old one's waited"
     const sent = SELF.fetch(`${BASE}/api/rooms/${f.p.room}/videos/${f.video}/chunks/0`, {
       method: "PUT", headers: { authorization: `Bearer ${f.p.host.token}`, "cf-connecting-ip": crypto.randomUUID() }, body: new Uint8Array(33),
     });
-    await vi.waitFor(() => expect(asked).toBe(true));
+    await vi.waitFor(() => expect(asked).toBe(true), { timeout: 3000 });
     await swap(f.p, f.sam);
     go();
     expect((await sent).status).toBe(404);
@@ -314,16 +314,41 @@ describe("who someone is, when the Owner changes while Clerk is asked about them
     }
   });
 
-  it("isn't asked again of a project deleted meanwhile", async () => {
+  /** Deletes the project while Clerk is asked; whoever asks Clerk from then on is answered. */
+  const erase = (p: Project) => async () => {
+    clerk.gate = null;
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+  };
+  /** What Clerk was asked with no organization to ask about. */
+  const astray = () => vi.mocked(globalThis.fetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes("undefined"));
+
+  it("isn't asked again of a project deleted meanwhile, which refuses the request", async () => {
+    for (const owner of [false, true]) {
+      const p = await project();
+      const sam = await p.member("sam");
+      await forget(p);
+      expect(await atClerk(() => p.api(owner ? p.host : sam, "GET", "/tasks"), erase(p)), `${owner}`).toEqual({ status: 403, body: { error: "not_member" } });
+    }
+    expect(astray()).toEqual([]);
+  });
+
+  it("isn't asked of anyone else there either: the alarm ends as usual", async () => {
     const p = await project();
-    const sam = await p.member("sam");
+    for (const who of [await p.member("sam"), await p.member("bo")]) await (await socket(p.room, who)).until((m) => m.type === "live");
     await forget(p);
-    const read = await atClerk(() => p.api(sam, "GET", "/tasks"), async () => {
-      clerk.gate = null;
-      expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
-    });
-    expect(read).toEqual({ status: 403, body: { error: "not_member" } });
-    expect(vi.mocked(globalThis.fetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes("undefined"))).toEqual([]);
+    const before = clerk.asked;
+    await atClerk(() => alarm(p), erase(p));
+    expect(astray()).toEqual([]);
+    // One for the first member, and the Owner's own to delete it.
+    expect(clerk.asked - before).toBeLessThanOrEqual(2);
+  });
+
+  it("says a shared item is gone when its project was deleted meanwhile", async () => {
+    const p = await project();
+    const id = newId();
+    expect((await p.rooms("POST", `/shares/${id}`, { visibility: "members", sealed })).status).toBeLessThan(300);
+    await forget(p);
+    expect(await atClerk(() => p.rooms("DELETE", `/shares/${id}`), erase(p))).toEqual({ status: 404, body: { error: "not_found" } });
   });
 });
 

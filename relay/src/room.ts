@@ -768,6 +768,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  Only the creator and members are stored: account deletion visits the rooms a person joined, so
    *  nothing would delete what was stored of anyone else. */
   private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
+    // Deleted: no one is in it, and nothing here can be read.
+    if (!this.exists()) return null;
     const isGuest = () => !this.stillOwner(user) && this.meta("guest_scope") === "project";
     const guest = isGuest();
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
@@ -781,7 +783,6 @@ export class Room extends DurableObject<RoomEnv> {
     if (!fresh && !row && passed && passed.asked === asked && passed.checked > Date.now() - MEMBER_TTL_MS) return passed.person;
     const began = Date.now();
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
-    // Deleted meanwhile: no one is in it, and nothing here can be read.
     if (!this.exists()) return null;
     // The Owner is asked about in the room's org and a guest by their account. When which of the two
     // they are changed while Clerk answered, that answer was to the wrong question: ask the other.
@@ -881,7 +882,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (!read && !anyMember && actor.user !== this.meta("owner")) return error("host_only", 403);
     if (!this.shareMember(actor)) return error("not_member", 403);
     try {
-      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+      const known = await this.person(actor.user, actor.issuer);
+      // Deleted while Clerk answered: the item is gone, whoever asks.
+      if (this.meta("kind") !== "project") return error("not_found", 404);
+      if (!known) return error("not_member", 403);
     } catch (e) {
       if (this.meta("kind") !== "project") return error("not_found", 404);
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
