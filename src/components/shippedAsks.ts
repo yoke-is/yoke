@@ -10,6 +10,7 @@ import { isRemoteAgent, isUnconfirmed, isUnreachable, plainSentence, toUiError }
 import { SOON } from "../renderSoon";
 import { ownProjects } from "../role";
 import { taskShipping } from "../shipStage";
+import { composing } from "../sendKey";
 import { connectionsRunning } from "../stopSignal";
 import type { Shipping } from "../shipStageLogic";
 import { finishedAsks, noteShown, setAnswered, toAsk, askKey, type FinishedAsk } from "../shippedAskLogic";
@@ -231,6 +232,7 @@ function noteBox(r: Row): HTMLTextAreaElement {
   if (r.box) return r.box;
   const box = h("textarea", { class: "shipped-note", rows: "2", "aria-label": "What's still wrong?", placeholder: "What's still wrong?", "data-focus-key": focusOf(r.ask, "note"), "data-focus-fallback": `${focusOf(r.ask, "Undo")}\n${focusOf(r.ask, "quote")}` });
   box.addEventListener("keydown", (e) => {
+    if (composing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
