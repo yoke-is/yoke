@@ -1,13 +1,16 @@
 import { pageMedia, type PageMedia, type MediaSource } from "./pageMediaLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import { parseMarkdown, type Block } from "./markdown";
 import { authorName, beadMentions, type Turn } from "./thread";
+
+const CITED = new RegExp(`\\b(?:Yoke msg |msg-)(${MESSAGE_ID})\\b`, "g");
 
 export type ChatImage = Extract<Block, { kind: "image" }> & { source?: MediaSource };
 export type TaskMedia = ChatImage | PageMedia;
 
 /** Task descriptions/comments can carry pictures or cite a chat; include every reply in a related chat. */
 export function taskMedia(turns: Turn[], id: string, sources: string[]): TaskMedia[] {
-  const cited = new Set(sources.flatMap((text) => [...text.matchAll(/\b(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})\b/g)].map((m) => m[1])));
+  const cited = new Set(sources.flatMap((text) => [...text.matchAll(CITED)].map((m) => m[1])));
   const texts: {text: string; source: MediaSource}[] = sources.map(text => ({text,source:{task:id}}));
   for (const turn of turns) {
     if (cited.has(turn.id) || beadMentions([turn], id).length) {

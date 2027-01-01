@@ -162,6 +162,27 @@ impl Client {
         self.next(&move |m| matches!(m, Message::Response { id: i, .. } if *i == id))
     }
 
+    /// [`Client::ask`] about an agent that ended, again while the answer is that it `may_run`. The
+    /// node says so while any process on this Mac can't be read, as one that is exiting can't,
+    /// whoever's it is, and remembers no such answer. Only a few times over: a node that is slow
+    /// to let go of an ended agent gives the same answer, and has to fail the test.
+    fn ask_once_ended(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: &Value,
+        may_run: &dyn Fn(&Value) -> bool,
+    ) -> Message {
+        for _ in 1..20 {
+            let r = self.ask(id, method, params.clone());
+            if !may_run(&body(&r)) {
+                return r;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.ask(id, method, params.clone())
+    }
+
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
         // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
         // a busy Mac has held those up for over 5 s.
@@ -958,6 +979,9 @@ fn file_written_within(f: &Path, wait: Duration) -> String {
 fn pid_in(f: &Path) -> i32 {
     file_when_written(f).trim().parse().unwrap()
 }
+
+/// The error of a start whose id may be a running agent's.
+const MAY_RUN: &str = "An agent with this id may still be running. Start it under another id.";
 
 fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
@@ -3056,25 +3080,62 @@ fn post(ws: &mut ServerSide, v: Value) {
 
 /// Accept the node's connection within a few seconds.
 fn accept(l: &std::net::TcpListener) -> ServerSide {
-    l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => panic!("the node didn't connect: {e}"),
-        }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(HANG)).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
+    let (path, ws) = accept_ws(l);
     assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    ws.get_ref().set_read_timeout(Some(HANG)).unwrap();
     ws
+}
+
+#[test]
+fn stand_in_accepts_skip_a_connection_dropped_before_the_handshake() {
+    for any_path in [false, true] {
+        let (l, url) = stand_in_server();
+        let stale = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        drop(stale);
+        // one-shot: read the live connection's frame, then end.
+        let client = std::thread::spawn(move || {
+            let url = format!(
+                "{}/api/nodes/connect?user=user_abc",
+                url.replacen("http", "ws", 1)
+            );
+            let (mut ws, _) = tungstenite::connect(url).unwrap();
+            assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+        });
+        let mut ws = if any_path {
+            accept_ws(&l).1
+        } else {
+            accept(&l)
+        };
+        ws.send(tungstenite::Message::text("live")).unwrap();
+        client.join().unwrap();
+    }
+}
+
+#[test]
+fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
+    let (l, url) = stand_in_server();
+    let url = format!(
+        "{}/api/nodes/connect?user=user_abc",
+        url.replacen("http", "ws", 1)
+    );
+    let tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let live_addr = l.local_addr().unwrap();
+    let (dropped, closed) = std::sync::mpsc::channel();
+    // one-shot: time out once, reconnect and read the frame, then end.
+    let client = std::thread::spawn(move || {
+        assert!(tungstenite::client(url.as_str(), tcp).is_err());
+        dropped.send(()).unwrap();
+        let tcp = std::net::TcpStream::connect(live_addr).unwrap();
+        tcp.set_read_timeout(Some(HANG)).unwrap();
+        let (mut ws, _) = tungstenite::client(url.as_str(), tcp).unwrap();
+        assert_eq!(ws.read().unwrap().into_text().unwrap(), "live");
+    });
+    std::thread::sleep(Duration::from_millis(10_500));
+    closed.recv_timeout(HANG).unwrap();
+    let mut ws = accept(&l);
+    ws.send(tungstenite::Message::text("live")).unwrap();
+    client.join().unwrap();
 }
 
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
@@ -4186,22 +4247,66 @@ fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match l.accept() {
-            Ok((tcp, _)) => break tcp,
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+    loop {
+        let tcp = match l.accept() {
+            Ok((tcp, _)) => tcp,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             Err(e) => panic!("the node didn't connect: {e}"),
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the node didn't complete its handshake");
+        let timeout = left.min(Duration::from_secs(5));
+        tcp.set_nonblocking(false).unwrap();
+        tcp.set_read_timeout(Some(timeout)).unwrap();
+        tcp.set_write_timeout(Some(timeout)).unwrap();
+        let mut path = String::new();
+        match tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+            path = r.uri().to_string();
+            Ok(a)
+        }) {
+            Ok(ws) => {
+                // The upgrade write can succeed even after the peer timed out and closed.
+                ws.get_ref().set_nonblocking(true).unwrap();
+                let peek = ws.get_ref().peek(&mut [0]);
+                ws.get_ref().set_nonblocking(false).unwrap();
+                match peek {
+                    Ok(0) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        continue
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("the node's upgraded connection failed: {e}"),
+                }
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                ws.get_ref().set_write_timeout(None).unwrap();
+                return (path, ws);
+            }
+            // A slow setup can leave the node's timed-out connection ahead of its next try.
+            Err(tungstenite::HandshakeError::Failure(ref e))
+                if Instant::now() < until
+                    && matches!(e,
+                    tungstenite::Error::Io(e) if matches!(e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)) => {}
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::HandshakeIncomplete,
+            ))) if Instant::now() < until => {}
+            Err(e) => panic!("the node didn't complete its handshake: {e}"),
         }
-    };
-    tcp.set_nonblocking(false).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut path = String::new();
-    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-        path = r.uri().to_string();
-        Ok(a)
-    })
-    .unwrap();
-    (path, ws)
+    }
 }
 
 /// Check the node's signature over `message` with `key`.
@@ -6356,11 +6461,12 @@ fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_for
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let concierge = |n: &Node| {
-        let r = Client::connected(n).ask(
+        let r = Client::connected(n).ask_once_ended(
             "con",
             "agent.start",
-            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
-                   "role": "concierge", "autonomy": "teammate"}),
+            &json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                    "role": "concierge", "autonomy": "teammate"}),
+            &|r| r["error"] == MAY_RUN,
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         n.shared.lock().agents.get("con").cloned().unwrap()
@@ -6641,7 +6747,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     assert_eq!(live(&agents), ["a1"]);
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
-    assert!(live(&agents).is_empty());
+    wait_for("its place to be free", &|| live(&agents).is_empty());
     // With no tag saved, its bare id may be another node's agent: it takes no place for good.
     unconfirmed(home.path(), "old", None);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
@@ -6672,7 +6778,9 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
-    assert_eq!(tools.used(&con, "w1"), Some(false));
+    wait_for("w1 to have ended", &|| {
+        tools.used(&con, "w1") == Some(false)
+    });
 }
 
 /// A listing that skipped every process but this one, as one does a process it can't read.
@@ -6898,7 +7006,10 @@ fn an_unconfirmed_agent_the_listing_skipped_may_still_run() {
     assert_eq!(runs(&agents), [true; 4]);
     spawned.kill().unwrap();
     spawned.wait().unwrap();
-    assert_eq!(runs(&agents), [false; 4]);
+    // Any other process on this Mac that can't be read just then makes it count again.
+    for i in 0..4 {
+        wait_for(&format!("answer {i} to be no"), &|| !runs(&agents)[i]);
+    }
 }
 
 #[test]
@@ -7026,11 +7137,7 @@ fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
     let mut c = Client::connected(&n);
     let start = json!({"name": "again", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
-    assert_eq!(
-        body(&r)["error"],
-        "An agent with this id may still be running. Start it under another id.",
-        "{r:?}"
-    );
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     assert_eq!(n.shared.lock().agents.get(id).unwrap().pid, Some(pid));
 }
 
@@ -7507,9 +7614,8 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         .set("a1", saved.clone(), None, None)
         .unwrap();
     let mut left = tagged_sleep(home.path(), &tag);
-    let refused = "An agent with this id may still be running. Start it under another id.";
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     // Untouched, so a Stop still finds it by its tag.
     let a = n.shared.lock().agents.get("a1").cloned().unwrap();
     assert_eq!((a.tag.as_deref(), a.life), (Some(tag.as_str()), saved));
@@ -7518,10 +7624,19 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     left.wait().unwrap();
     n.shared.lock().agents.set_listing(unlisted);
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
-    // Refused, not remembered: once nothing of it runs, the same id starts an agent.
-    n.shared.lock().agents.set_listing(super::tree::listed);
-    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
+    // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
+    // agent. The first three looks can't, so it is asked for again.
+    fn listed_from_the_fourth_look() -> Option<Vec<super::tree::Proc>> {
+        use std::sync::atomic::AtomicUsize;
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        (LOOKS.fetch_add(1, Ordering::SeqCst) >= 3).then(super::tree::listed)?
+    }
+    n.shared
+        .lock()
+        .agents
+        .set_listing(listed_from_the_fourth_look);
+    let r = c.ask_once_ended("a1", "agent.start", &start, &|r| r["error"] == MAY_RUN);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
