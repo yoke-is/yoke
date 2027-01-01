@@ -8,6 +8,7 @@ export async function openPreview(clerk, config, options = {}) {
   let login = config.origin + '/preview/' + config.name;
   const returnKey = 'yoke-preview-return:' + config.name;
   const linkKey = 'yoke-preview-link:' + config.name;
+  const stateKey = 'yoke-preview-state:' + config.name;
   const explain = (text) => {
     status.textContent = text + ' ';
     const link = status.ownerDocument.createElement('a');
@@ -17,10 +18,11 @@ export async function openPreview(clerk, config, options = {}) {
   let returnTo = '/';
   const ask = async (link) => {
     const token = await clerk.session.getToken();
-    return fetcher('/api/preview-grants/' + config.name, { method: 'POST', headers: { authorization: 'Bearer ' + token }, ...(link && { body: JSON.stringify({ link }) }) });
+    const state = storage.getItem(stateKey);
+    return fetcher('/api/preview-grants/' + config.name, { method: 'POST', headers: { authorization: 'Bearer ' + token }, ...((link || state) && { body: JSON.stringify({ ...(link && { link }), ...(state && { state }) }) }) });
   };
   const enter = async (response) => {
-    storage.removeItem(linkKey);
+    storage.removeItem(linkKey); storage.removeItem(stateKey);
     const grant = await response.json();
     const url = new URL(grant.url);
     if (url.protocol !== 'https:' || url.username || url.password || typeof grant.token !== 'string') throw Error('invalid_preview');

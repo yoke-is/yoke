@@ -10,9 +10,10 @@ import { heldAgo } from "../heldLogic";
 import type { Project, UiError } from "../logic";
 import type { AgentAsk } from "../ownerAgentsLogic";
 import { joinedIn } from "../role";
+import { spelled } from "../spelledName";
 
 /** Someone the project has no name for, as the host's held messages call them. */
-export const askedBy = (a: AgentAsk) => a.name.trim() || "Someone who joined";
+export const askedBy = (a: AgentAsk) => spelled(a.name) || "Someone who joined";
 
 /** The messages that wait for this person in joined project `p`, oldest first. */
 export function waitingAgentAsks(p: Project): AgentAsk[] {
@@ -44,7 +45,7 @@ async function answer(p: Project, a: AgentAsk, yes: boolean) {
 function buttons(p: Project, a: AgentAsk): { approve: HTMLButtonElement; deny: HTMLButtonElement; why: string | undefined } {
   const key = keyOf(p, a);
   const approve = button("Approve", () => void answer(p, a, true), "btn primary");
-  approve.title = `Send it to ${a.agent} now. ${a.agent} runs on this Mac, on your login.`;
+  approve.title = `Send it to ${a.agent}. ${a.agent} runs on this Mac, on your login.`;
   const deny = button("Deny", () => void answer(p, a, false), "btn");
   deny.title = `Don't send it; ${askedBy(a)} is told you declined it`;
   approve.disabled = deny.disabled = answering.has(key);

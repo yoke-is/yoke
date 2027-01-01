@@ -72,6 +72,22 @@ describe("report a problem", () => {
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/support/t/#abc" });
   });
 
+  it("once sent, is only the confirmation and its X, and a click outside closes it", async () => {
+    const { mod, el } = await open();
+    document.body.replaceChildren(el);
+    el.querySelector<HTMLButtonElement>("button[type=submit]")!.focus();
+    const status = el.querySelector(".status")!;
+    submit(el);
+    await vi.waitFor(() => expect(status.textContent).toContain("Sent."));
+    const form = mod.reportModal()!.querySelector("form")!;
+    expect(form.textContent).toBe("Sent. We'll reply by email and on your ticket's page.");
+    expect([...form.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close", "your ticket's page"]);
+    // The live line itself stayed, and a held Enter lands on it, not on the X.
+    expect([form.querySelector(".status"), document.activeElement]).toEqual([status, status]);
+    el.dispatchEvent(new MouseEvent("click"));
+    expect(mod.reportModal()).toBeNull();
+  });
+
   it("unticking diagnostics shows only the version and sends no diagnostics", async () => {
     const { mod, el } = await open();
     const box = el.querySelector<HTMLInputElement>("input[name=include]")!;
@@ -143,6 +159,63 @@ describe("report a problem", () => {
     expect(mod.escapeReport()).toBe(true);
     expect(mod.reportModal()).toBeNull();
     expect(mod.escapeReport()).toBe(false);
+  });
+
+  describe("after Yoke couldn't start a project's agents", () => {
+    const repairing = async () => {
+      const mod = await import("./reportProblem");
+      mod.openRepairReport("p");
+      const el = mod.reportModal()!;
+      document.body.replaceChildren(el);
+      const box = el.querySelector<HTMLTextAreaElement>("textarea.diagnostics")!;
+      expect([box.value, box.readOnly]).toEqual(["Collecting…", true]);
+      await vi.waitFor(() => expect(box.value).toBe(preview.diagnostics));
+      return { mod, el, box };
+    };
+
+    it("shows that project's facts, and sends what the box holds after a change", async () => {
+      const { mod, el, box } = await repairing();
+      expect(call.mock.calls).toEqual([["report_preview", { repair: "p" }]]);
+      expect([box.readOnly, box.hidden, el.querySelector("pre")!.hidden]).toEqual([false, false, true]);
+      const changed = `  ${box.value.replace("0.1.3", "x")}\n\tmy “own” words \n\n`;
+      box.value = changed;
+      mod.reportModal();
+      expect(box.value).toBe(changed);
+      sendResult = () => new Promise(() => {});
+      submit(el);
+      expect(sent().diagnostics).toBe(changed);
+      expect([box.value, box.readOnly]).toEqual([changed, true]);
+    });
+
+    it("sends unchanged what it showed", async () => {
+      submit((await repairing()).el);
+      expect(sent().diagnostics).toBe(preview.diagnostics);
+    });
+
+    it("unticked, shows and sends only the version", async () => {
+      const { el, box } = await repairing();
+      el.querySelector<HTMLInputElement>("input[name=include]")!.click();
+      const pre = el.querySelector("pre")!;
+      expect([box.hidden, pre.hidden, pre.textContent]).toEqual([true, false, "Yoke 0.1.3 (no diagnostics)"]);
+      submit(el);
+      expect(sent().diagnostics).toBeNull();
+    });
+
+    it("sends nothing on Enter in a field, on Escape or on a click outside, which keeps a changed text", async () => {
+      const { mod, el, box } = await repairing();
+      const enter = (name: string) => el.querySelector(`[name=${name}]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      expect([enter("email"), enter("subject"), enter("message")]).toEqual([false, false, true]);
+      box.value += "mine";
+      el.click();
+      expect(mod.reportModal()).toBe(el);
+      mod.escapeReport();
+      expect(mod.reportModal()).toBeNull();
+      expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["report_preview"]);
+      // The next report is about nothing in particular again.
+      mod.openReport();
+      expect(mod.reportModal()!.querySelector("textarea.diagnostics")).toBeNull();
+      expect(call.mock.lastCall).toEqual(["report_preview", {}]);
+    });
   });
 
   it("in the web app, opens yoke.is/support in a new tab instead of a form it couldn't send", async () => {

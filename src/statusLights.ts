@@ -7,13 +7,13 @@ import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
-import { waitingOnYou } from "./thread";
+import { openAsksIn } from "./taskAsks";
 import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, withoutAgents, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
+import { spelled } from "./spelledName";
 import { viewerIn } from "./role";
-import { answeredIn } from "./answeredAsks";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -36,7 +36,7 @@ export function lightOf(p: Project): Light | null {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id)),
+    questions: openAsksIn(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).length,
     inProgress: chat.inProgress.get(p.id),
   });
 }
@@ -50,11 +50,11 @@ export function lightBesidesInbox(p: Project): Light | null {
 function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {
     ...work,
-    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => spelled(m.name)), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     sharedWith: sharers(p),
   };
   const st = state.status.get(p.id);
@@ -78,11 +78,11 @@ function sharers(p: Project): string[] {
 
 /** What a project's status read changes on screen. A redraw rebuilds the whole window, which is
  *  slow on a long thread, so a read that changes none of this draws nothing. The ticket clock
- *  (`active_seconds`) moves on every read but only the live view shows it, from its own reads. */
+ *  (`active_seconds`) and `limits` move often, but only the live view and Settings show them, on their own. */
 export function shownStatus(p: Project): string {
   const st = state.status.get(p.id);
   const seen = remoteProblem(p, st) ? Math.floor((lastSeenRemote(p) ?? 0) / 60000) : null;
-  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" ? undefined : v));
+  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" || k === "limits" ? undefined : v));
 }
 
 async function readAll() {
@@ -94,10 +94,10 @@ async function readAll() {
         const before = shownStatus(p);
         const publish = statusWriter(p.id);
         try {
-          const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+          const st = await call<KitchenStatus | UiError>("kitchen_status", { id: p.id });
           timeouts.delete(p.id);
           publish(st);
-          void readPrompts(p, st);
+          if ("agents" in st) void readPrompts(p, st);
         } catch (e) {
           if ((e as UiError).kind === "timeout") timeouts.set(p.id, (timeouts.get(p.id) ?? 0) + 1);
           else timeouts.delete(p.id);

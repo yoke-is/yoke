@@ -1,5 +1,5 @@
 // "Report a problem": a ticket to yoke.is/support. The diagnostics box shows the exact text that will be
-// sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
+// sent (version, OS and the recent log, with all but what is known to be safe hidden), and unticking it sends none of it.
 import { call, render } from "../app";
 import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
@@ -26,6 +26,15 @@ export const errorText = (e: unknown) => {
 let state: State | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
+/** The project whose agents Yoke couldn't start, when the report is about that. */
+let repair: string | null = null;
+
+/** The same after Yoke couldn't start `project`'s agents. The box then holds only a fixed list of facts
+ *  (`report` in src-tauri/src/repair_context.rs), which the person can change before sending. */
+export function openRepairReport(project: string) {
+  if (!browserGuest && !state) repair = project;
+  openReport();
+}
 
 // The web app can't collect diagnostics or send a report, so there it opens the support form on
 // yoke.is in a new tab. It opens straight from the click (not through the bridge's open_url, which
@@ -40,8 +49,8 @@ export function openReport() {
   const [email, subject] = ["email", "subject"].map((name) => s.el.querySelector<HTMLInputElement>(`[name=${name}]`)!);
   (email.value ? subject : email).focus();
   // Results from a dialog that was closed (and maybe reopened) since are dropped.
-  void call<Preview>("report_preview").then(
-    (p) => state === s && ((s.preview = p), draw()),
+  void call<Preview>("report_preview", repair ? { repair } : {}).then(
+    (p) => state === s && ((s.preview = p), fill(s.el, p.diagnostics), draw()),
     () => state === s && ((s.preview = "failed"), (s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
   );
 }
@@ -50,11 +59,19 @@ export function openReport() {
 function close() {
   if (state?.sending) return;
   state = null;
+  repair = null;
   const back = opener;
   opener = null;
   render();
   // Unless what closed it moved focus on purpose.
   if (back && (!document.activeElement || document.activeElement === document.body)) focusAgain(back);
+}
+
+/** The box a repair report's facts are changed in; null in any other report. */
+const editable = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>("textarea.diagnostics");
+function fill(el: HTMLElement, text: string) {
+  const box = editable(el);
+  if (box) box.value = box.defaultValue = text;
 }
 
 const field = (label: string, input: HTMLElement) => h("label", { class: "field" }, label, input);
@@ -79,15 +96,24 @@ function build(): HTMLElement {
       field("Your email", email),
       field("Subject", subject),
       field("What happened?", message),
-      h("label", { class: "check" }, include, "Include diagnostics"),
+      h("label", { class: "check" }, include, repair ? "Include diagnostics. You can change them before you send." : "Include diagnostics"),
+      // The server takes 60 KB: this many characters always fit, so none is cut off after Send.
+      repair ? h("textarea", { class: "diagnostics", rows: "10", maxlength: "15000", spellcheck: "false", "aria-label": "Diagnostics that will be sent" }, "Collecting…") : null,
       h("pre", { class: "diagnostics", "aria-label": "Diagnostics that will be sent" }),
       h("p", { class: "status", role: "status" }),
       h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
     ),
   );
-  // A click outside closes only a form with nothing typed yet.
-  scrim.addEventListener("click", (e) => e.target === scrim && !subject.value.trim() && !message.value.trim() && close());
+  scrim.addEventListener("click", (e) => {
+    const box = editable(scrim);
+    if (box && box.value !== box.defaultValue) e.stopImmediatePropagation();
+  });
+
+  // A click outside closes only a form with nothing typed yet, or one that was sent.
+  scrim.addEventListener("click", (e) => e.target === scrim && (state?.url || (!subject.value.trim() && !message.value.trim())) && close());
   const form = scrim.querySelector("form")!;
+  // Enter in a field would send a repair report: only its Send button does.
+  if (repair) form.addEventListener("keydown", (e) => e.key === "Enter" && e.target instanceof HTMLInputElement && e.preventDefault());
   form.addEventListener("submit", (e) => (e.preventDefault(), void send(email.value.trim(), subject.value, message.value, include.checked)));
   return scrim;
 }
@@ -95,6 +121,7 @@ function build(): HTMLElement {
 function draw() {
   if (!state) return;
   const { el, preview, sending, url, error } = state;
+  if (url) return drawSent(el, url);
   const include = el.querySelector<HTMLInputElement>("input[name=include]")!;
   const pre = el.querySelector("pre")!;
   // Besides the form, this box is everything sent: the version always, the rest only when ticked.
@@ -103,13 +130,31 @@ function draw() {
     include.disabled = true;
   }
   pre.textContent = !preview ? "Collecting…" : preview === "failed" ? "(no diagnostics)" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
+  const box = editable(el);
+  if (box) {
+    box.hidden = !include.checked;
+    box.readOnly = !preview || sending;
+    pre.hidden = !box.hidden;
+  }
   // Sending waits for the preview, so what goes is what the box showed.
-  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending || !!url;
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending;
   const status = el.querySelector(".status")!;
   status.className = `status${error ? " error" : ""}`;
-  status.replaceChildren(
-    url ? h("span", {}, "Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".") : error || (sending ? "Sending…" : ""),
-  );
+  status.replaceChildren(error || (sending ? "Sending…" : ""));
+}
+
+/** Once sent, the dialog is only that news and its X. The status line stays mounted, so a screen reader
+ *  hears it change, and takes focus from the form: on the X, a held Enter would close the dialog. */
+function drawSent(el: HTMLElement, url: string) {
+  const form = el.querySelector("form")!;
+  if (form.classList.contains("sent")) return;
+  form.classList.add("sent");
+  const status = form.querySelector<HTMLElement>(".status")!;
+  for (const part of [...form.children]) if (part !== status && !part.matches(".dialog-x")) part.remove();
+  status.className = "status";
+  status.tabIndex = -1;
+  status.replaceChildren("Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".");
+  status.focus();
 }
 
 async function send(email: string, subject: string, message: string, include: boolean) {
@@ -118,7 +163,7 @@ async function send(email: string, subject: string, message: string, include: bo
   s.sending = true;
   s.error = "";
   draw();
-  const diagnostics = include && s.preview && s.preview !== "failed" ? s.preview.diagnostics : null;
+  const diagnostics = include && s.preview && s.preview !== "failed" ? (editable(s.el)?.value ?? s.preview.diagnostics) : null;
   try {
     const url = await call<string>("report_send", { report: { email, subject, message, diagnostics } });
     localStorage.setItem(EMAIL_KEY, email);
