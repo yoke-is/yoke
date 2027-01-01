@@ -210,7 +210,7 @@ export async function loadInvitations() {
   // but not from under someone who is making or joining another.
   const shown = state.projects.find((p) => p.id === state.selected);
   const adding = webStartShown() || state.mode.kind !== "view";
-  if (browserGuest && !adding && shown && !shown.on_mac && !openingRoom && !joinedIn(shown.id)) void openBrowserRoom(shown.id);
+  if (browserGuest && !adding && shown && !shown.on_mac && (!openingRoom || openBehind) && !joinedIn(shown.id)) void openBrowserRoom(shown.id);
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
   uncounted = got?.uncounted ?? [];
@@ -271,9 +271,8 @@ export function landInBrowser() {
 
 /** Show a project that is still on a Mac: its name, and when it opens here. */
 export function showLater(id: string) {
-  // A project still opening would take the window back.
-  ++browserOpen;
-  openingRoom = null;
+  // A project still opening stays behind this one, instead of taking the window back.
+  openBehind = true;
   webStep = "choose";
   state.selected = id;
   setMode({ kind: "view" });
@@ -285,21 +284,30 @@ export const laterView = (p: Project) => h("main", { class: "empty web-later" },
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
+/** A project still on a Mac was picked while the last one asked for was opening. */
+let openBehind = false;
 export async function openBrowserRoom(id: string, start?: () => void) {
   if (busy) return;
   const opening = ++browserOpen;
   openingRoom = id;
+  openBehind = false;
   try {
     const room = await call<GuestView>("guest_open", { room: id });
     if (opening !== browserOpen) return;
     leaving = null;
     becomeGuest(room);
+    if (openBehind) {
+      // It's the one this tab hears from now, so it has to be known here to say if they're taken out.
+      if (!watching) startWindow();
+      render();
+      return void refreshGuest(id);
+    }
     webStep = "choose";
     select(id);
     if (start) start();
     else if (!watching) startWindow();
   } catch (error) {
-    if (opening === browserOpen) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
+    if (opening === browserOpen && !openBehind) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
