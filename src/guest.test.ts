@@ -1494,7 +1494,7 @@ describe("a room forgotten in another browser tab", () => {
   it.each([
     { how: "was left", why: undefined, after: "settings" },
     { how: "refused the join it was finishing", why: "This invite has expired.", after: "view" },
-  ])("behind another project, closes Settings only when the room $how: $after", async ({ why, after }) => {
+  ])("shows $after over an open Settings when the room behind another project $how", async ({ why, after }) => {
     const { listen } = await import("@tauri-apps/api/event");
     const { watchJoinLinks } = await import("./guest");
     let forgotten!: (e: { payload: { room: string; why?: string } }) => void;
