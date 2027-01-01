@@ -599,6 +599,38 @@ fn a_moved_thread_is_read_only_while_all_of_it_is_and_always_was_open_where_it_i
 }
 
 #[test]
+fn a_post_that_something_shipped_is_matched_by_its_own_id_as_its_message_is() {
+    let desk = Desk::new();
+    let (dir, plans) = (desk.dir(), &desk.plans.id);
+    desk.channel("Pay", Some(vec!["m1".into()]), "01PRIV1");
+    desk.say(&[sent("01DELE1", "Never mind", "host")]);
+    for message in ["01OPEN1", "01PRIV1", "01DELE1"] {
+        let said = "It is out".into();
+        desk.t
+            .post_shipped(dir, plans, message, &["p-9"], said)
+            .unwrap();
+    }
+    desk.say(&[deleted("01DELE1")]);
+    let events = desk.t.load(plans).unwrap();
+    let posts: Vec<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Posted { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(posts.len(), 3);
+    for (post, crosses) in posts.iter().zip([true, false, false]) {
+        for link in [
+            format!("https://yoke.is/m/{plans}/{post}"),
+            post.to_string(),
+        ] {
+            desk.tasks(&[task("p-1", "Plan", &format!("msg-01OPEN1 and {link}"))]);
+            assert_eq!(desk.read("p-1").contains("> Plan"), crosses, "{link}");
+        }
+    }
+}
+
+#[test]
 fn an_answer_goes_when_its_link_does_or_after_an_hour() {
     let desk = Desk::new();
     let answer = || desk.search("plan");

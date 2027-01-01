@@ -135,6 +135,17 @@ impl Open {
                 || !view.placed.get(id).is_none_or(|c| known.contains(&c))
                 || crate::channels::private_at(&view, &written, at, e).is_some();
         }
+        // A post that says what a message asked for shipped goes by that message under its own id too.
+        for e in &events {
+            let Event::Posted { id, file, .. } = e else {
+                continue;
+            };
+            let about = shipped_post(file).and_then(|(m, _)| lines.get(&m.to_lowercase()).copied());
+            if let Some((message, shut)) = about {
+                let own = lines.entry(id.to_lowercase()).or_default();
+                *own = (own.0 | message, own.1 | shut);
+            }
+        }
         let open = |(id, (message, shut))| (id, message && !shut);
         Ok(Open(lines.into_iter().map(open).collect()))
     }
