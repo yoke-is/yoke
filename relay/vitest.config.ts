@@ -17,7 +17,7 @@ export default defineConfig({
   // In its default place, node_modules/.vite, every worktree that links one shared copy of
   // node_modules would overwrite the same record of the last run's failures and timings.
   cacheDir: ".vite",
-  test: { testTimeout: timeout, hookTimeout: timeout },
+  test: { globalSetup: "./scripts/redact-built.mjs", testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },

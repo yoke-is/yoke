@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import { beads, room, hostProject as host } from "./boardTestFixtures";
+import { setDragCapture } from "./drag/capturePreference";
 
 const counted: string[] = [];
 beforeEach(() => onUsed((f) => counted.push(f)));
@@ -69,6 +70,26 @@ describe("dragging an epic card between lanes", () => {
     const guest = boardView(room, vi.fn(async (cmd: string) => (cmd === "beads_list" ? [epic, kid("yoke-e1.1")] : null)) as never, true);
     await vi.waitFor(() => expect(epicCard(guest)).not.toBeNull());
     expect(epicCard(guest)!.hasAttribute("data-drag")).toBe(false);
+  });
+
+  it("with Option held it is left to drag to capture, and moves as usual once that is off", async () => {
+    const { el, writes } = board([epic, kid("yoke-e1.1")]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
+    const lifted = () => {
+      epicCard(el)!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, altKey: true, clientX: 0 }));
+      window.dispatchEvent(ptr("pointermove", 40, 10));
+      const ghost = !!document.querySelector(".card-ghost");
+      window.dispatchEvent(ptr("pointerup", 40, 10));
+      return ghost;
+    };
+    expect(lifted()).toBe(false);
+    try {
+      setDragCapture(false);
+      expect(lifted()).toBe(true);
+    } finally {
+      localStorage.removeItem("yoke.drag-capture");
+    }
+    expect(writes).toEqual([]);
   });
 
   it("from Backlog to In progress: records the start on the epic and asks the Concierge to start it", async () => {

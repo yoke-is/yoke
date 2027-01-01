@@ -12,11 +12,11 @@ import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
 import { inBrackets, isKitchenText, kitchenPlain } from "./kitchenWords";
-import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } from "./logic";
+import { isUnreachable, logLeftOut, plainWords, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
-import { claimsOf } from "./agentLogic";
+import { claimOrder, claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -221,8 +221,9 @@ export function resetTracker(p: Project) {
   noteBeads(p.id, []);
   noted.delete(p.id);
   dropTaskAsks(p.id);
-  // Which asks the new tracker's tasks cite isn't known until it is read.
+  // Which asks the new tracker's tasks cite, and who has which, isn't known until it is read.
   chat.filedFor.delete(p.id);
+  chat.beadClaims.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -331,6 +332,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    claimOrder(oldClaims) === claimOrder(claims) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
     oldWork?.size === work.size &&
@@ -381,13 +383,21 @@ export function lightFactsChange(projectId: string, c: { blocked: number; needsY
   return chat.blocked.get(projectId) !== c.blocked || chat.needsYou.get(projectId) !== c.needsYou || chat.inProgress.get(projectId) !== c.inProgress;
 }
 
-export async function loadThreads(projects: Project[]) {
-  void loadBots();
-  if (state.selected) ensureBeadIds(state.selected);
+const COULDNT_LOAD = "couldn't load this thread: ";
+const loadingThreads = new Set<string>();
+
+/** Read each project's thread once. `early`: some of them, before every Mac's agents are checked; the
+ *  rest of what a load reads waits for the call with them all. */
+export async function loadThreads(projects: Project[], early = false) {
+  if (!early) {
+    void loadBots();
+    if (state.selected) ensureBeadIds(state.selected);
+  }
   await Promise.all(
     projects
-      .filter((p) => !p.on_mac && !chat.threads.has(p.id))
+      .filter((p) => !p.on_mac && !chat.threads.has(p.id) && !loadingThreads.has(p.id))
       .map(async (p) => {
+        loadingThreads.add(p.id);
         haveChannels(p.id);
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
@@ -403,7 +413,9 @@ export async function loadThreads(projects: Project[]) {
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
           if (savedEarly.delete(p.id)) void readSaved(p.id);
         } catch (e) {
-          chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
+          chat.sendError.set(p.id, COULDNT_LOAD + (e as UiError).message);
+        } finally {
+          loadingThreads.delete(p.id);
         }
       }),
   );
@@ -426,7 +438,7 @@ export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[])
 
 /** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
  *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
-function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
+export function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
   const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
   if (!owned.size) return undefined;
   const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));
@@ -544,16 +556,25 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
-/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+/** Whether `context` quotes a researcher's findings on what `p`'s Concierge handed it. */
+export function answersFindings(p: Project, context: string | undefined): boolean {
+  const source = decodeReply(context)?.source;
+  return !!source && (chat.threads.get(p.id) ?? []).some((e) => e.type === "reply" && !!e.from && source === `reply|${e.id}|${e.file}`);
+}
+
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered or found. */
 export function answersAgent(p: Project, context: string | undefined): boolean {
   const reply = decodeReply(context);
-  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+  return !!reply?.source.startsWith("reply|") && (!!threadTurns(p.id).find((t) => t.id === reply.id)?.cook || answersFindings(p, context));
 }
+
+/** `p`'s Concierge by name, where the channel on screen reaches it. */
+const conciergeHere = (p: Project): string[] => (onServer(p.id) || limitedChannel(p.id) ? [] : [conciergeName(p)]);
 
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
- * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too when an invited person's words answer an agent, or
+ * anyone's a researcher's findings, and go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -567,7 +588,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
     // Nor does one to the Concierge from a channel that doesn't hold it.
-    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
+    return g.kind === "kitchen" && answersAgent(p, context) ? conciergeHere(p) : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
@@ -577,7 +598,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if ("bare" in sent) return [];
   const recipients = sent.to;
   const [only] = recipients;
-  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return answersFindings(p, context) ? conciergeHere(p) : [];
   return recipients.map((t) => t.label);
 }
 
@@ -1103,7 +1124,9 @@ const roomCounted = new Map<string, Set<string>>();
 
 /** Take a backend snapshot as a thread's history, if none was taken yet. */
 function baseline(id: string, events: ChatEvent[]) {
-  if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, viewerIn(id)));
+  if (roomCounted.has(id)) return;
+  roomCounted.set(id, roomConversationKeys(events, viewerIn(id)));
+  if (chat.sendError.get(id)?.startsWith(COULDNT_LOAD)) chat.sendError.delete(id);
 }
 
 /** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. True when
@@ -1276,7 +1299,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     if (showCopy(id, events) || errorsChanged || requestChanged) drawNews();
   } catch (e) {
-    if (cmd !== "chat_poll") return;
+    if (cmd !== "chat_poll") {
+      // Refused, as while everything is stopped: a thread never read can still be, from this Mac's file.
+      if (!chat.threads.has(id) && !refusedWhilePreparing(e)) void loadThreads(state.projects.filter((p) => p.id === id), true);
+      return;
+    }
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);

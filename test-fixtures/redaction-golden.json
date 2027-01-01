@@ -965,7 +965,7 @@
 {"input":"Before the call, line one\nDEBUG=verbose mode on\nlast line - and then we shipped it.","level":"full","output":"Before the call, line one\nDEBUG=v16\nlast line - and then we shipped it."},
 {"input":"## Notes\n\n- **line one\nDEBUG=verbose mode on\nlast line**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **line one\nDEBUG=v16\nlast line**\n\n> quoted line\n"},
 {"input":"```\nline one\nDEBUG=verbose mode on\nlast line\n```","level":"full","output":"```\nline one\nDEBUG=v16\nlast line\n```"},
-{"input":"{\"id\":7,\"note\":\"line one\\nDEBUG=verbose mode on\\nlast line\"}","level":"full","output":"{\"id\":7,\"note\":\"line one\\nDEBUG=verbose mode on\\nlast line\"}"},
+{"input":"{\"id\":7,\"note\":\"line one\\nDEBUG=verbose mode on\\nlast line\"}","level":"full","output":"{\"id\":7,\"note\":\"line one\\nDEBUG=v16\\nlast line\"}"},
 {"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"floor","output":"TOKEN\u005fA=v24"},
 {"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"full","output":"TOKEN\u005fA=v24"},
 {"input":"Before the call, TOKEN\u005fA=abcdnext and NOTE: ok - and then we shipped it.","level":"floor","output":"Before the call, TOKEN\u005fA=v48"},
