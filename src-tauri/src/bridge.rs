@@ -334,7 +334,7 @@ fn sign_in_refused(said: &str) -> bool {
 /// The lines of `said` that are in ssh's own words. A login file on the other Mac can print ahead of
 /// them when the connection is lost early.
 fn ssh_said(said: &str) -> String {
-    const STARTS: [&str; 17] = [
+    const STARTS: [&str; 18] = [
         "ssh: ",
         "ssh_",
         "kex_exchange_identification: ",
@@ -352,13 +352,10 @@ fn ssh_said(said: &str) -> String {
         "mux_client_",
         "Load key ",
         "sign_and_send_pubkey: ",
+        "Bad owner or permissions on ",
     ];
-    let own = |line: &&str| {
-        STARTS.iter().any(|start| line.starts_with(start))
-            || sign_in_refused(line)
-            || line.contains("/.ssh/config")
-            || line.contains("/ssh_config")
-    };
+    let own =
+        |line: &&str| STARTS.iter().any(|start| line.starts_with(start)) || sign_in_refused(line);
     let lines: Vec<&str> = said.lines().map(str::trim).filter(own).collect();
     if lines.is_empty() {
         return "ssh ended without saying why".into();
@@ -6956,7 +6953,20 @@ exec /bin/sh -s
                 "Connection closed by 192.0.2.1 port 22",
                 "Connection closed by 192.0.2.1 port 22",
             ),
+            (
+                "Bad owner or permissions on /Users/me/.ssh/config",
+                "Bad owner or permissions on /Users/me/.ssh/config",
+            ),
             ("a login banner", "ssh ended without saying why"),
+            // Naming ssh's settings file doesn't make a line ssh's.
+            (
+                "TOKEN=zqxv (from /Users/me/.ssh/config)",
+                "ssh ended without saying why",
+            ),
+            (
+                "TOKEN=zqxv (from /etc/ssh/ssh_config)",
+                "ssh ended without saying why",
+            ),
         ] {
             prints_first(
                 &rig,
