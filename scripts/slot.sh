@@ -17,8 +17,10 @@
 # leaves a free slot to those ahead of it that could take it. One that is gone, or hasn't tried for
 # a minute, holds nobody back.
 #
-# While the machine's load is over YOKE_SLOT_MAX_LOAD, only slot 0 is given out: work already
-# running goes on, and new work starts one at a time until the load drops.
+# While less than YOKE_SLOT_MIN_IDLE percent of the machine's processor time is idle, only slot 0 is
+# given out: work already running goes on, and new work starts one at a time until there is room. It
+# goes by idle time, not the load number: that also counts threads that wait without using a
+# processor, so a browser with many pages can keep it high on a Mac with room to spare.
 #
 # Never in the way for good: if no slot comes free within YOKE_SLOT_TIMEOUT seconds, or the slot
 # folder can't be used, COMMAND runs anyway. The exit status is always COMMAND's.
@@ -26,8 +28,9 @@
 # Settings:
 #   YOKE_SLOTS        how many at once (default: cores / 4, at least 1, since a job
 #                     here runs about four workers)
-#   YOKE_SLOT_MAX_LOAD  the 1-minute load past which only one may start at a time (default:
-#                     3 x cores; 0 turns this off, for work that can't wait)
+#   YOKE_SLOT_MIN_IDLE  the percent of processor time that must be idle before more than one may
+#                     start at a time (default 15; 0 turns this off, for work that can't wait)
+#   YOKE_SLOT_MAX_LOAD  0 turns it off too; any other value does nothing
 #   YOKE_SLOT_DIR     where slots live (default: ~/.cache/yoke/slots)
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
 #   YOKE_SLOT_RETRY   seconds between tries for a slot (default 5: each try starts a few
@@ -36,7 +39,7 @@
 #                     for a moment)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
 #                     machine to itself.
-#   YOKE_SLOT_LOAD    the load to go by instead of the machine's, for tests
+#   YOKE_SLOT_IDLE    the idle percent to go by instead of the machine's, for tests
 # Works with macOS's bash 3.2.
 
 slots_dir="${YOKE_SLOT_DIR:-$HOME/.cache/yoke/slots}"
@@ -54,15 +57,34 @@ cap() {
   echo "$n"
 }
 
-max_load="${YOKE_SLOT_MAX_LOAD:-}"
-[[ $max_load =~ ^[0-9]+$ ]] || max_load=$(( cores * 3 ))
-load=0
-# Reads the 1-minute load, as a whole number, into `load`. One that can't be read never holds work back.
-overloaded() {
-  [ "$max_load" -gt 0 ] || return 1
-  load="${YOKE_SLOT_LOAD:-$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null)}"
-  load="${load#\{ }"; load="${load%%[!0-9]*}"
-  [ "${load:-0}" -gt "$max_load" ]
+min_idle="${YOKE_SLOT_MIN_IDLE:-}"
+[[ $min_idle =~ ^[0-9]+$ ]] || min_idle=15
+[ "${YOKE_SLOT_MAX_LOAD:-}" != 0 ] || min_idle=0
+idle=""
+# Prints the percent of processor time that was idle over the next two seconds.
+measure_idle() {
+  if [ -r /proc/stat ]; then
+    { grep '^cpu ' /proc/stat; sleep 2; grep '^cpu ' /proc/stat; } |
+      awk '{ t = 0; for (i = 2; i <= 9; i++) t += $i; if (NR == 2 && t > all) print int(100 * ($5 - free) / (t - all)); all = t; free = $5 }'
+  else
+    iostat -n 0 -w 2 -c 2 2>/dev/null | awk 'END { print $3 }'
+  fi
+}
+# Reads the idle percent into `idle`. One that can't be read never holds work back.
+busy_machine() {
+  [ "$min_idle" -gt 0 ] || return 1
+  idle="${YOKE_SLOT_IDLE:-$(measure_idle)}"
+  [[ $idle =~ ^[0-9]+$ ]] && [ "$idle" -lt "$min_idle" ]
+}
+
+# True when slot 0 is free and nobody else waits: it is given out however busy the machine is, so
+# there is no need to measure first.
+at_once() {
+  local f
+  [ ! -d "$slots_dir/0" ] || return 1
+  for f in "$slots_dir.waiting"/*; do
+    [ ! -f "$f" ] || [ "$f" = "$place" ] || return 1
+  done
 }
 
 # A process's start time, trimmed: ps pads it, and `read` strips what it reads back.
@@ -100,7 +122,7 @@ age() {
 }
 
 # Takes the slots in `free` that earlier waiters may use out of it, one each. A waiter's file is
-# named TIME.PID and says how many slots it may choose from, which its cap and the load decide.
+# named TIME.PID and says how many slots it may choose from, which its cap and the machine's idle time decide.
 leave_to_earlier() {
   local f pid may i kept gave old
   for f in "$slots_dir.waiting"/*; do
@@ -129,9 +151,12 @@ acquire() {
   deadline=$(( began + timeout ))
   # Without a place in the queue (its folder can't be made), it just tries for any free slot.
   mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$slots_dir.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
-  local said=""
+  # Queued before the first measurement, which takes two seconds: a newcomer may not pass meanwhile.
+  [ -z "$place" ] || echo 1 2>/dev/null > "$place" || place=""
+  local said="" quick=yes
   while :; do
-    n=$all; if overloaded; then n=1; fi
+    [ -n "$quick" ] && at_once || quick=""
+    n=$all; if [ -n "$quick" ] || busy_machine; then n=1; fi
     [ -z "$place" ] || echo "$n" 2>/dev/null > "$place" || place=""
     free=""
     for (( i = 0; i < n; i++ )); do
@@ -165,9 +190,11 @@ acquire() {
       echo "slot.sh: no slot came free in $(( $(date +%s) - began ))s; running anyway" >&2
       return 1
     fi
+    # Someone else took slot 0 first: measure, to see if another may be given out.
+    if [ -n "$quick" ]; then quick=""; continue; fi
     if [ -z "$said" ]; then
       if [ "$n" -lt "$all" ]; then
-        echo "slot.sh: machine load $load is over $max_load, so heavy work starts one at a time; waiting (scripts/slot.sh --status lists what runs)" >&2
+        echo "slot.sh: only $idle% of this machine's processor time is idle, under $min_idle%, so heavy work starts one at a time; waiting (scripts/slot.sh --status lists what runs)" >&2
       elif [ -n "$open" ]; then
         echo "slot.sh: earlier work is waiting for the free slot; waiting" >&2
       else
@@ -201,7 +228,7 @@ done
 
 if [ "$mode" = status ]; then
   echo "slots: $(cap) in $slots_dir"
-  if overloaded; then echo "  load $load is over $max_load: only slot 0 is given out"; fi
+  if busy_machine; then echo "  $idle% of processor time is idle, under $min_idle%: only slot 0 is given out"; fi
   for d in "$slots_dir"/*; do
     [ -f "$d/owner" ] || continue
     { read -r pid; read -r _; read -r what; } < "$d/owner"
