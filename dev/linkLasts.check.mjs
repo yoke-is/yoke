@@ -8,6 +8,7 @@ const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&relay=up&update=none`);
@@ -24,12 +25,15 @@ try {
   await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   const pick = dialog.getByRole('combobox', { name: 'Secret link expiry' });
+  await dialog.locator('.share-settings > summary').click();
   await pick.waitFor();
   assert.deepEqual(await pick.locator('option').allInnerTexts(), ['1 minute', '1 hour', '1 day', '1 week', '1 month', '1 year', 'Never']);
   assert.equal(await pick.inputValue(), 'never');
   await pick.selectOption({ label: '1 week' });
-  await dialog.getByRole('combobox', { name: 'Secret link role' }).selectOption({ label: 'Viewer' });
-  await dialog.getByRole('button', { name: 'Create secret link' }).click();
+  await dialog.getByRole('radio', { name: /^Viewer/ }).check();
+  await dialog.getByRole('button', { name: 'Copy secret link' }).click();
+  await dialog.locator('.share-next').waitFor();
+  await dialog.locator('.share-history > summary').click();
   const viewer = dialog.locator('.share-invite').filter({ hasText: 'Viewer secret link' });
   await viewer.waitFor();
   assert.match(await viewer.locator('.share-invite-state').innerText(), /^Open · expires [A-Z][a-z]{2} \d+$/);

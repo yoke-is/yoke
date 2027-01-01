@@ -101,4 +101,12 @@ describe("direct message state", () => {
     dm.openDm("p", "ann");
     expect(await dm.markDmRead(5)).toBe(false);
   });
+
+  it("marks a conversation read that isn't the open one", async () => {
+    const dm = await import("./dm");
+    app.call.mockResolvedValue({ me: "me", messages: [], conversations: [] });
+    dm.openDm("p", "ann");
+    expect(await dm.markReadWith("p", "bo", 5)).toBe(true);
+    expect(app.call).toHaveBeenCalledWith("dm_read", { id: "p", with: "bo", at: 5 });
+  });
 });

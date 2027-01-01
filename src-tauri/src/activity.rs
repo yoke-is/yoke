@@ -286,6 +286,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let quiet = |now| read(d.path(), "p", now).unwrap().quiet;
         assert!(!quiet(NOW), "no log says nothing about the week");
+        let old = Fact::new(NOW / 1000, "start_agents", "x".into(), Actor::agent("a"));
+        audit::record(d.path(), "p", &[old]).unwrap();
+        assert!(!quiet(NOW), "a time in seconds isn't 1970");
         said(
             d.path(),
             "p",

@@ -63,7 +63,6 @@ async function run(engine, name, listed, notice) {
     await page.goto(`${app}/oauth/callback?code=code&state=owner-name`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=owner-name&r=owner&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const read = async (when) => {
       await page.getByText(notice).waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${name}, ${when}: no "${notice}" in "${await page.locator('body').innerText()}"`));
     };
