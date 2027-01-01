@@ -4,6 +4,7 @@ import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare, Not
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
+import { NAMED } from "../web/pictureFiles";
 import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
@@ -74,7 +75,7 @@ export function useViewerBackend(b: typeof backend) {
 /** What a picture opened without actions of its own offers: Copy and Download, beside Sketch and Share. */
 function plainActions({ name, picture: original, from }: Viewed): ViewerActions {
   // A caption can hold what a file name can't, or be longer than one may be.
-  const file = name.replace(/\.(?:png|jpe?g|gif|webp|heic|avif|tiff?|bmp)$/i, "").replace(/[/\\:\s]+/g, " ").trim().slice(0, 80) || "Image";
+  const file = name.replace(NAMED, "").replace(/[/\\:\s]+/g, " ").trim().slice(0, 80) || "Image";
   return {
     copy: copyPicture,
     async download(picture) {
