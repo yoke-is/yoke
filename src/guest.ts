@@ -46,6 +46,7 @@ import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
+import { everythingStopped } from "./stopSignal";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -320,6 +321,9 @@ let askedOn: string | null = null;
 /** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
 let askAgain: ReturnType<typeof setTimeout> | undefined;
 
+/** Whether the window shows the open project, not another page, or one it is about to go to instead. */
+const projectShown = () => ["view", "rename"].includes(state.mode.kind) && !state.setup && !leftCreate();
+
 /** Someone whose account has no name has a project open where others know them by it: ask for one,
  *  once each time they open it, and let them go on without it. Called after every draw, since what
  *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
@@ -327,7 +331,7 @@ export async function askNameOnOpen(): Promise<void> {
   const id = state.selected;
   if (askedOn !== id) askedOn = null;
   const person = signedInPerson();
-  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
+  if (!id || !projectShown() || askedOn || busy || askingName() || !person || !needsName(person)) return;
   if (!seenByOthers(joinedIn(id), id, person.user_id)) return;
   clearTimeout(askAgain);
   if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
@@ -521,14 +525,16 @@ function signUpForCreate() {
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
+/** Whether someone left Create to sign in, not too long ago to go on with it. */
+const leftCreate = () => Date.now() - Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) < SIGN_IN_WAIT;
+
 /** Goes on to naming the project someone left to sign in for, once someone is signed in: the page
  *  is drawn signed out on the way to sign-in and back. Whether there was one to go on to. */
 function resumeCreate(): boolean {
   if (!signedInPerson()) return false;
-  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
-  if (!left) return false;
+  const left = leftCreate();
   sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-  if (Date.now() - left >= SIGN_IN_WAIT) return false;
+  if (!left) return false;
   webStep = "yoke";
   return true;
 }
@@ -937,6 +943,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 /** What a guest is told once their Yoke has left the projects a host shut them out of. Kept in
  *  storage until their toast is over, since leaving the last one reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+/** A browser's tabs share localStorage, where the first tab done telling would take the others' notes. */
+const noteStorage = () => (browserGuest ? sessionStorage : localStorage);
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
 /** Ends the keeping once the toast is over. */
@@ -991,8 +999,8 @@ async function leaveNow(v: GuestView) {
 function keepNotes(notes: ShutOutNote[]) {
   untold = notes;
   try {
-    if (notes.length) localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
-    else localStorage.removeItem(SHUT_OUT_NOTE);
+    if (notes.length) noteStorage().setItem(SHUT_OUT_NOTE, JSON.stringify(notes));
+    else noteStorage().removeItem(SHUT_OUT_NOTE);
   } catch {
     /* told from memory, unless leaving reloads */
   }
@@ -1020,7 +1028,9 @@ function tellNotes() {
 export function tellShutOut() {
   let kept: unknown = null;
   try {
-    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
+    // A copied or restored tab has the notes of the one that started over.
+    const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    if (!browserGuest || entry?.type === "reload") kept = JSON.parse(noteStorage().getItem(SHUT_OUT_NOTE) ?? "null");
   } catch {
     /* nothing kept */
   }
@@ -1097,7 +1107,12 @@ function forgetBrowserRoom(room: string) {
   render();
 }
 
-function ackLine(p: Pending, v: GuestView): string {
+/** Whether `m` waits here for the host's app or the project to be back, kept until it goes. A project on
+ *  Yoke's server keeps what waits only while the page is open. */
+const waitsHere = (m: Pending, v: GuestView) => !m.ack && !v.server && !shutOut(v) && !v.other_account && !v.not_let_in && (!v.connected || (v.admitted && !v.host_online));
+
+/** Where `p` stands. `full`: a message waiting here also says what the person can do meanwhile. */
+function ackLine(p: Pending, v: GuestView, full: boolean): string {
   switch (p.ack?.status) {
     case "waiting":
       return callOwner("Waiting for the owner to let you in", v.room);
@@ -1111,9 +1126,17 @@ function ackLine(p: Pending, v: GuestView): string {
     case "sent":
       return "Sent";
     default:
+      if (waitsHere(p, v)) {
+        if (!full) return "Saved";
+        // Nothing can be sent until then either.
+        if (everythingStopped()) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes after you press Resume.`;
+        if (!v.connected) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+        // The relay holds it for a day; after that it goes again from here.
+        return callOwner(`Saved. It goes to the owner when they're back. You can keep sending, or close ${browserGuest ? "this tab" : "Yoke"}. If they're away more than a day, open Yoke again so it still goes.`, v.room);
+      }
+      if (shutOut(v)) return callOwner("The owner may not have got this", v.room);
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
-      if (!v.admitted) return callOwner("Waiting for the owner to let you in", v.room);
-      return v.host_online ? "Sending…" : callOwner("Not sent yet: it goes when the owner is back", v.room);
+      return v.admitted ? "Sending…" : callOwner("Waiting for the owner to let you in", v.room);
   }
 }
 
@@ -1125,7 +1148,10 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
+  const shown = channelTurns(p.id, v.outbox).filter((m) => here(m.context));
+  // Said in full once, under the newest of them.
+  const newest = shown.filter((m) => waitsHere(m, v)).at(-1);
+  return shown.map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
@@ -1145,7 +1171,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       : null;
     return h(
       "div",
-      { class: "msg spoken me pending" },
+      { class: `msg spoken me pending${waitsHere(m, v) ? " saved" : ""}` },
       h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id), p), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
@@ -1155,7 +1181,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         "div",
         { class: "working note" },
         was,
-        ackLine(m, v),
+        ackLine(m, v, m === newest),
         done || cancel ? " · " : null,
         cancel,
         edit,

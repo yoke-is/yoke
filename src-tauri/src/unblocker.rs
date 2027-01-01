@@ -250,7 +250,9 @@ const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
 preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
-reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
+reviewers, the Concierge and the improver on their existing duties. Give none to an agent
+reserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>. No such folder
+means nobody is; if it can't be read, hand out nothing. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, human-only, one-reading (on the task or any bead above it), discussion,
 yoke:idea, ticket (someone's support ticket, which the Concierge routes) and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
@@ -865,8 +867,7 @@ impl Port for LivePort<'_> {
     }
     fn can_assign_work(&self, p: &Project) -> Result<bool> {
         let bridge = &self.live.bridge;
-        if !bridge
-            .status(p)?
+        if !crate::reserved::others(bridge, p)?
             .agents
             .iter()
             .any(|a| a.name != "improver" && crate::autoscale::free(a))
@@ -1423,6 +1424,40 @@ Ship it?","by_concierge":true}),
         answer(&new);
         assert!(port.finished(&p, &new, true).unwrap());
         assert_eq!(open(), ["sign-in"]);
+    }
+    #[test]
+    fn a_sweep_has_no_one_to_give_work_when_the_idle_agent_is_reserved_for_one_person() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle","queued":0}]}"#,
+        );
+        let task = r#"[{"id":"a","status":"open","issue_type":"task"}]"#;
+        rig.kitchen_cases(&format!("  ready|list) echo '{task}' ;;"));
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let reserved = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let dir = bridge.store().dir().to_path_buf();
+        let reviews = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        // One shared agent is enough for a sweep, whose message says how to tell who isn't.
+        let handoff = full_prompt(&[], &Asks::default(), true, true);
+        assert!(handoff.contains("Give none to an agent\nreserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>."));
+        assert!(port.can_assign_work(&p).unwrap());
+        std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
+        assert!(!port.can_assign_work(&p).unwrap());
+        std::fs::remove_dir_all(&reserved).unwrap();
+        std::fs::write(&reserved, "").unwrap();
+        assert!(port.can_assign_work(&p).is_err());
     }
     #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {

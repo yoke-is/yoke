@@ -1007,6 +1007,7 @@ export function dropChannelSettings() {
 /** What a public and a private channel are, said beside the switch. */
 export const PUBLIC_NOTE = "Everyone in the project can see this channel and read what's said here.";
 export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this channel. No one else is shown it.";
+const UNSURE_NOTE = "Yoke can't tell who some earlier messages here were for. Any it hadn't shared yet go only to people who were in this channel each time it may have been private, or to no one.";
 
 /** The open channel's settings, on the right of the chat: Public or Private first, who a private
  *  one is for, and which agents it holds. Changes go when Save is pressed. */
@@ -1041,7 +1042,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const access = h("fieldset", { class: "channel-access" },
     h("legend", {}, "Who can see it"),
     h("div", { class: "channel-access-switch", role: "group" }, side("public", "Public", Hash, there && channel.people ? STAYS : null), side("private", "Private", Lock, !people.length && !isPrivate ? "Invite people to the project first: a private channel is for some of them." : null)),
-    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE));
+    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE),
+    views.get(p.id)?.unsure?.includes(channel.id) ? h("p", { class: "channel-note channel-unsure" }, UNSURE_NOTE) : null);
   const whom = isPrivate ? picker("channel-people-choice", "People in it", null, "channel-everyone", "channel-person", people, now.people) : null;
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
