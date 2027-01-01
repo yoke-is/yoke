@@ -767,7 +767,7 @@ fn hire_in(
         accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(b.store(), root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -1750,6 +1750,24 @@ mod tests {
         assert_eq!(
             asks::prompt_ask(&p.id, "eng1", &again).question,
             found[0].question
+        );
+    }
+
+    #[test]
+    fn a_coloured_key_on_an_agents_screen_is_hidden() {
+        let screen = lines(&[
+            "$ git grep --color=always AKIA",
+            "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31mAKIA\u{1b}[mABCDEFGHIJKLMNOP",
+        ]);
+        assert_eq!(
+            redact_screen(&screen),
+            [
+                screen[0].clone(),
+                format!(
+                    "keys.txt\u{1b}[36m:\u{1b}[m\u{1b}[1;31m{}",
+                    crate::secrets::MARKER
+                )
+            ]
         );
     }
 

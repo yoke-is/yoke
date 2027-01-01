@@ -6,7 +6,7 @@ import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { heldNote } from "./startAgents";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
@@ -263,6 +263,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
+    // What an invited person is told in place of `not_running`.
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
     const restart = restartOf(st);
     return !restart || restart.state === "version" ? "unread" : restart.state;
@@ -282,7 +284,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }),
     ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
+  // An invited person can't start the owner's agents, so those being off isn't theirs to see to.
+  const needs = [isGuestIn(p.id) && own === "off" ? null : own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -415,7 +418,8 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
+ *  when the panel doesn't list `r` (its agents open in the side panel all the same).
  *  A project that shares `r`'s swarm lists `a` itself again. */
 function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
@@ -424,7 +428,7 @@ function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
@@ -536,8 +540,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const host = !guest && !sous;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
-  // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
-  // inside a ring that empties over the delay. A row that shows work now shows no countdown.
+  // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
+  // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
   const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
   const at = left !== null ? String(drawnAt + left) : "";
@@ -548,8 +552,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
-  // Hovered or focused, the countdown in words, with Retire now beside it.
-  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only, and the Concierge has none.
   const more = host
@@ -560,7 +562,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           watch,
           restart,
           details ? detailsNote(details) : null,
-          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
@@ -573,17 +575,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         p,
       )
     : null;
-  const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
-    : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
   // and the task's pill beside them opens its card.
   const head = opened
-    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
+    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, mark), nameCell(p, a.name, shown, sous))
     : closedPill
-      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
-      : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
+      ? closedOnTask(caret(p.id, a.name, shown, false, mark), shown, r.role, stateWord(a))
+      : caret(p.id, a.name, shown, false, mark, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
@@ -597,7 +596,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     peek,
     paused,
     off,
-    retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
@@ -634,37 +632,10 @@ export function ticketWords(line: string, bead: string): string {
   return rest || line;
 }
 
-const RING_R = 10.25;
-const RING_C = 2 * Math.PI * RING_R;
-
-/** Below this share the arc stops shrinking, so the last stretch stays visible until zero. */
-const RING_FLOOR = 0.08;
-
-/** A thin gray arc for the share of the delay left, from the top clockwise; none at zero. */
-export function countdownRing(share: number): HTMLElement {
-  const left = Math.min(1, Math.max(0, share));
-  const f = left && Math.max(left, RING_FLOOR);
-  const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  if (f) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 22 22");
-    const arc = document.createElementNS(svg.namespaceURI, "circle");
-    arc.setAttribute("class", "arc");
-    arc.setAttribute("cx", "11");
-    arc.setAttribute("cy", "11");
-    arc.setAttribute("r", String(RING_R));
-    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
-    arc.setAttribute("transform", "rotate(-90 11 11)");
-    svg.append(arc);
-    ring.append(svg);
-  }
-  return ring;
-}
-
-/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
-function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
-  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
+/** Retires an idle agent at once: the row's Retire. */
+function retireNow(p: Project, cook: string, shown: string): HTMLElement {
+  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", `Retire ${shown}`);
   return b;
 }
 

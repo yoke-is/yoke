@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 mod lead;
 mod remote;
-pub(crate) use remote::folder_account;
+pub(crate) use remote::{folder_account, per_kitchen};
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
@@ -777,6 +777,10 @@ pub trait Mover {
     fn signed_in(&self, _to: &AccountView) -> Option<SignIn> {
         None
     }
+    /// [`Mover::signed_in`] where `c` runs: for the account it is on, or one it would move to.
+    fn signed_in_for(&self, _c: &Cook, account: &AccountView) -> Option<SignIn> {
+        self.signed_in(account)
+    }
     /// Record that `m` wasn't made because its account's sign-in has expired or couldn't be checked.
     fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
@@ -918,7 +922,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         let own = accts.iter().find(|a| a.view.account.id == account_of(c));
-        if own.is_some_and(|a| !matches!(m.signed_in(&a.view), None | Some(SignIn::In))) {
+        if own.is_some_and(|a| !matches!(m.signed_in_for(c, &a.view), None | Some(SignIn::In))) {
             continue;
         }
         match m.release(c) {
@@ -942,7 +946,12 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         let Some(to) = accts.iter_mut().find(|a| a.view.account.id == mv.to) else {
             break Some(mv);
         };
-        let why = match m.signed_in(&to.view) {
+        let moving = (cooks.iter()).find(|c| c.project == mv.project && c.name == mv.cook);
+        let signed_in = match moving {
+            Some(c) => m.signed_in_for(c, &to.view),
+            None => m.signed_in(&to.view),
+        };
+        let why = match signed_in {
             None | Some(SignIn::In) => break Some(mv),
             Some(why) => why,
         };

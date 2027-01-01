@@ -1003,7 +1003,7 @@ fn a_login_is_registered_with_kitchen_and_known_by_the_name_a_person_gave_it() {
         ..crate::accounts::find(store, "lead-reg-a").unwrap()
     };
     let launcher = launch::launcher_of(store, &named);
-    launch::set_kitchen_account(&launch::kitchen_root(), &named, &launcher).unwrap();
+    launch::set_kitchen_account(store, &launch::kitchen_root(), &named, &launcher).unwrap();
     assert_eq!((known.saved_name)("lead-reg-mine".into()), "lead-reg-a");
 
     // A lead Kitchen has on `mine`, a name for the login Yoke calls `work`.
