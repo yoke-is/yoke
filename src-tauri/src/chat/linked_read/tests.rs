@@ -821,6 +821,21 @@ fn a_request_that_fails_after_another_post_gives_its_own_reason() {
 }
 
 #[test]
+fn an_answer_goes_at_once_when_an_admin_ends_the_link() {
+    let desk = Desk::new();
+    desk.read("p-1");
+    assert!(desk.left("sent/r.md.linked"));
+    let (links, notes) = (desk.links(), &desk.notes.id);
+    let id = links.view(notes, "", false).unwrap()["links"][0]["id"].clone();
+    let id = id.as_str().unwrap().into();
+    let ask = crate::room::OwnerAsk::UnlinkProject { id };
+    links
+        .asked(notes, &ask, ("m1", "Ana"), |_| Ok(Vec::new()))
+        .unwrap();
+    assert!(!desk.left("sent/r.md.linked"));
+}
+
+#[test]
 fn a_file_yoke_cannot_take_keeps_no_earlier_answer_of_its_name() {
     let desk = Desk::new();
     desk.read("p-1");

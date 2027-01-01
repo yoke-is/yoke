@@ -328,7 +328,7 @@ impl<'a> ProjectLinks<'a> {
                 self.add(project, source, by, name)?;
             }
             OwnerAsk::LinkProject { .. } => return Err(Refused::Off),
-            OwnerAsk::UnlinkProject { id } => self.remove(project, id, name)?,
+            OwnerAsk::UnlinkProject { id } => self.change(|l| l.remove(project, id, name))?,
             _ => {}
         }
         self.view(project, by, false)
