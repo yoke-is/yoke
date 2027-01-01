@@ -13,6 +13,7 @@ import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadCopy, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
+import { nextFrameUnlessScrolled } from "../scrollStill";
 import { sidePanel } from "./sidePanel";
 import { drawFollow } from "./threadFollow";
 import { threadName, type ThreadName } from "./threadName";
@@ -212,6 +213,16 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
+}
+
+/** The person pressed Send in `project`'s open thread: it goes to its end, and follows it from there. */
+export function threadToEnd(project: string) {
+  const d = drawn;
+  if (!d?.key.startsWith(`${project}|`)) return;
+  goTo(d);
+  // Words a refused send hands back are in the box again before its change of height is seen,
+  // and Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  nextFrameUnlessScrolled(d.list, () => goTo(d));
 }
 
 /** Scroll to the message `show`, or to the end. */

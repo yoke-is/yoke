@@ -52,6 +52,9 @@ describe("what a cleanup did", () => {
   });
   it("doesn't count what a Stop left alone", () => {
     expect(runLine(run({ cleared: [], outcome: "stopped" }), NOW)).toBe("App on this Mac, 3 h ago: stopped before it cleared a folder.");
+    // As when Yoke quit during its first removal.
+    expect(runLine(run({ cleared: [], outcome: "stopped", unconfirmed: "/a/two" }), NOW))
+      .toBe("App on this Mac, 3 h ago: stopped before it cleared a folder. Yoke couldn't confirm the removal in two.");
   });
 });
 
