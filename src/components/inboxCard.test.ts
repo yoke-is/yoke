@@ -725,7 +725,8 @@ it("a blocked task whose step is in a chat message leads there, only while this 
   await openTaskAsking(`Check the two shots in msg-${MSG}, then review PR #12.`);
   let el = await shown();
   expect(actions(el)[0]).toEqual(["Show in the chat", ""]);
-  expect(el.querySelector(".inbox-card-part .msg-pill")!.textContent).toBe("msg-0TJJ6WP");
+  const pill = el.querySelector<HTMLElement>(".inbox-card-part .msg-pill")!;
+  expect([pill.textContent, pill.dataset.cites]).toEqual(["msg-0TJJ6WP", MSG]);
   buttonNamed(el, "Show in the chat")!.click();
   expect(chatView.showInChat).toHaveBeenCalledWith("p", MSG);
   expect(app.select).toHaveBeenCalledWith("p");
@@ -738,6 +739,37 @@ it("a blocked task whose step is in a chat message leads there, only while this 
   el = await shown();
   expect(actions(el)[0]).toEqual(["Open PR #12", ""]);
   expect(el.querySelector(".msg-pill")).toBeNull();
+});
+
+it("says who will see a task's conversation in the main chat: only the host, when a line to be moved is theirs alone", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const said = (id: string, moved?: string[]) => ({ id, at: 2, text: "Why?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "task:p:yoke-9", about: "x", ...(moved && { moved }) }), replies: [] });
+  chat.chat.threads.set("p", [
+    { type: "sent", id: "c1", at: 1, to: "p", label: "AD", text: "<!-- yoke:imessage quoted Private. -->\nWhy?" },
+    { type: "sent", id: "c2", at: 2, to: "p", label: "AD", text: "Why?" },
+  ]);
+  const seen = async (turns: unknown[]) => {
+    chat.threadTurns.mockReturnValue(turns);
+    await openTaskAsking("Review PR #12.");
+    buttonNamed(await shown(), "Discuss")!.click();
+    return buttonNamed(await shown(), "Take it to the main chat")!.title;
+  };
+  const mine = "Posts what was said here to the project's chat, where only you see it";
+  const all = "Posts what was said here to the project's chat, where everyone in it can read it";
+  expect(await seen([said("c2")])).toBe(all);
+  expect(await seen([said("c1"), said("c2")])).toBe(mine);
+  // An answer to an open message that names the private one keeps the whole post with the host.
+  const naming = { ...said("c2"), replies: [{ key: "c2#0", at: 3, isFinal: true, text: "As msg-c1 asks." }] };
+  expect(await seen([naming])).toBe(mine);
+  // The private line went earlier, so this move leaves it out.
+  expect(await seen([said("c1"), said("m1", ["c1"]), said("c2")])).toBe(all);
+  // Known only once the thread is read, with the card already open.
+  const events = chat.chat.threads.get("p")!;
+  chat.chat.threads.delete("p");
+  expect(await seen([said("c1")])).toBe(all);
+  chat.chat.threads.set("p", events);
+  expect(buttonNamed(await shown(), "Take it to the main chat")!.title).toBe(mine);
+  chat.chat.threads.clear();
 });
 
 it("of two messages a step cites, links the one the chat shows and leaves the other as written", async () => {
@@ -1095,4 +1127,18 @@ it("a task held for one reading names a Concierge only where there is one", asyn
   } finally {
     delete kitchen.name;
   }
+});
+
+it("draws a question's pictures on its card, but not on one whose conversation draws them", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", text: "<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\n![Main chat](data:image/png;base64,iVBORw0KGgo=)\nWhich one?" };
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  const body = (await shown()).querySelector(".inbox-card-body")!;
+  expect(body.textContent).toContain("Which one? It has a picture, shown below.");
+  expect(body.textContent).not.toMatch(/yoke:|data:image/);
+  expect(body.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  closeInboxCard();
+  openInboxCard({ kind: "ask", item, card: { card: "ask:p:q7", about: "x" }, discuss: vi.fn() });
+  expect((await shown()).querySelector(".inbox-card-body img")).toBeNull();
+  closeInboxCard();
 });

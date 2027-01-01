@@ -54,6 +54,7 @@ describe("plainWords", () => {
     [{ kind: "store", message: "settings: only http and https links open" }, "only http and https links open."],
     [{ kind: "terminal", message: "That terminal has closed." }, "That terminal has closed."],
     [{ kind: "failed", message: "command failed: Could not prepare this project's swarm. Check its folder and setup, then retry." }, "Could not prepare this project's swarm. Check its folder and setup, then retry."],
+    [{ kind: "refused", message: "Could not start this project's swarm on its Mac. Log in to the selected Mac's desktop as its SSH account, then retry." }, "Could not start this project's swarm on its Mac. Log in to the selected Mac's desktop as its SSH account, then retry."],
     [new Error("This browser no longer has the key to this project. Ask the owner for a new link."), "This browser no longer has the key to this project. Ask the owner for a new link."],
   ])("keeps the words Yoke wrote for the person: %o", (e, words) => {
     expect(said(e)).toEqual({ words, logged: [] });

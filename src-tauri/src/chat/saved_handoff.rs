@@ -93,6 +93,10 @@ impl Threads {
     /// is made. `session`: a front-line session is ready for it; without one Yoke hands it on at
     /// once. Its decision and reply come through [`Threads::front_line`].
     ///
+    /// One that @-mentions only people (`people::only_people`) goes as it does without a front line,
+    /// with no record: the agent it would go to gets it too, but nobody waits for an answer, so no
+    /// session gives one. As there, one that certainly didn't go is taken back out and is an error.
+    ///
     /// Stopped before the record is saved, the message is an ordinary one that never went, which
     /// `resume_deliveries` sends: either way it goes once.
     pub fn send_to_front_line(
@@ -107,17 +111,37 @@ impl Threads {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         // The front line knows one project's chat, and the host's iMessages go only to the lead.
+        let events = self.load(thread)?;
         if thread != to.id
             || m.text.starts_with(IMESSAGE_MARK)
-            || quotes_private(&self.load(thread)?, m.text, m.context)
+            || quotes_private(&events, m.text, m.context)
         {
             return Err(BridgeError::Invalid(
                 "that message doesn't go to the front line".into(),
             ));
         }
-        let id = m.id.unwrap_or_else(crate::store::new_id);
         let author = bridge.host_author();
         let named = (m.settled && m.target.name != LEAD).then(|| m.target.name.clone());
+        if people::only_people(bridge, to, m.text, m.context, &author) {
+            let again = m.id.as_deref();
+            if again.is_some_and(|id| sent_with_id(&events, id).is_some()) {
+                return Err(BridgeError::Invalid("that message was already sent".into()));
+            }
+            let cook = named.as_deref();
+            return self.send_from_host(
+                bridge,
+                thread,
+                to,
+                cook,
+                m.text,
+                m.context,
+                None,
+                &[],
+                true,
+                m.id,
+            );
+        }
+        let id = m.id.unwrap_or_else(crate::store::new_id);
         let label = match &named {
             Some(cook) => crate::agents::cook_label(bridge, to, cook)?,
             None => lead_label(to),
@@ -664,6 +688,20 @@ impl<'a> Reach<'a> {
         self.roster.as_ref()?.as_ref()
     }
 
+    /// Whether `to`, or whoever a usage limit moved its work to, isn't among the swarm's `listed`
+    /// agents, so there is no one to stop. A swarm that is starting may list none.
+    fn has_left(&self, to: &str, listed: &[String]) -> bool {
+        // Read before the move: an agent leaves the swarm before its move is recorded.
+        let (store, now) = (self.bridge.store(), self.now / 1000);
+        let Ok(moving) = crate::limit_move::handing_over(store, &self.project.id, now) else {
+            return false;
+        };
+        let its =
+            (self.last.as_ref().and_then(|r| r.handoff.as_ref())).is_some_and(|a| a.to.name == to);
+        let has = (self.ticket().1.filter(|_| its)).unwrap_or_else(|| to.into());
+        has != LEAD && !listed.is_empty() && !listed.contains(&has) && !moving.contains(&has)
+    }
+
     fn stopped(&self) -> bool {
         crate::remote_recovery::running(self.bridge).is_err()
     }
@@ -770,6 +808,7 @@ impl<'a> Reach<'a> {
             );
             return front_desk::handed_on(
                 self.bridge,
+                self.thread,
                 self.project,
                 self.id,
                 slot,
@@ -1227,12 +1266,17 @@ impl Hands for Reach<'_> {
         else {
             return Sent::Refused;
         };
-        let ask =
-            front_desk::ask_to_answer(self.id, &self.label(&name), &format!("{slot}.md"), self.id);
         // It went to the researcher alone, so the lead reads it here for the first time.
         let sent = self
             .own_words(record, LEAD, false)
             .and_then(|(body, read)| {
+                let ask = front_desk::ask_to_answer(
+                    self.id,
+                    &self.label(&name),
+                    &format!("{slot}.md"),
+                    self.id,
+                    front_desk::posted_in_discussion(&self.events()?, self.id),
+                );
                 let body = under_top(&body, &format!("Yoke, not a person, asks: {ask}"));
                 let sent = (self.bridge).send_desk_prompt(self.project, LEAD, self.id, &body)?;
                 let ticket = sent.ticket_id();
@@ -1270,13 +1314,23 @@ impl Hands for Reach<'_> {
         if self.stopped() {
             return Sent::NotDelivered;
         }
+        // Its work can have moved since the cancel was saved, and it can have left the swarm.
+        let helper = (n == GIVEN_ON)
+            .then(|| front_desk::helper_now(self.bridge, &self.project.id, id).ok()?)
+            .flatten();
+        let to = helper.as_deref().unwrap_or(to);
         let Some(roster) = self.roster() else {
             return Sent::NotDelivered;
         };
-        // One that left the swarm has nothing to stop.
-        if n == GIVEN_ON && !roster.agents.iter().any(|a| a.name == to) {
+        let listed: Vec<_> = roster.agents.iter().map(|a| a.name.clone()).collect();
+        if self.has_left(to, &listed) {
             return Sent::Refused;
         }
+        // A move off a usage limit can have given its work to another agent since.
+        let its =
+            (self.last.as_ref().and_then(|r| r.handoff.as_ref())).is_some_and(|a| a.to.name == to);
+        let moved = self.ticket().1.filter(|_| its);
+        let to = moved.as_deref().unwrap_or(to);
         let why = match self.last.as_ref().and_then(|r| r.handoff.as_ref()?.why) {
             Some(Why::Denied) => "The project's owner turned down",
             _ => "The person cancelled",
@@ -1548,6 +1602,17 @@ mod tests {
                 .threads
                 .front_line(&self.rig.bridge, &self.project.id, &self.id, word);
             assert_eq!(done.unwrap(), Some(()));
+        }
+
+        /// A usage limit moves ticket `from` to `cook`, as its ticket `to`.
+        fn moves(&self, from: &str, to: &str, cook: &str) {
+            let route = crate::limit_move::TicketRoute {
+                ticket: to.into(),
+                cook: cook.into(),
+                at: now_ms(),
+            };
+            let store = self.rig.bridge.store();
+            crate::limit_move::record_ticket_move(store, &self.project.id, from, route).unwrap();
         }
 
         fn ask_again(&self) -> Result<Event> {
@@ -1919,13 +1984,7 @@ mod tests {
         w.hand_to("eng1");
         w.agents_run();
         w.later(LOOK_MS);
-        let route = crate::limit_move::TicketRoute {
-            ticket: "m1".into(),
-            cook: "eng1-moved".into(),
-            at: now_ms(),
-        };
-        let store = w.rig.bridge.store();
-        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        w.moves("t1", "m1", "eng1-moved");
         let on_it = |ticket| {
             w.says(
                 &["sous", "eng1-moved"],
@@ -2585,6 +2644,39 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_reaches_whoever_has_the_researcher_s_work_now() {
+        // `late`: the work moves again before the notice could go.
+        for late in [false, true] {
+            let mut w = given_on_by_the_lead();
+            let store = w.rig.bridge.store();
+            let moves = |from: &str, to: &str, cook: &str| {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: to.into(),
+                    cook: cook.into(),
+                    at: now_ms(),
+                };
+                crate::limit_move::record_ticket_move(store, &w.project.id, from, route).unwrap();
+            };
+            moves("t9", "t10", "researcher-2");
+            // The one it moved off has left.
+            w.says(&["sous", "researcher-2", "researcher-3"], &[]);
+            if late {
+                w.flag("down", true);
+            }
+            w.cancel().unwrap();
+            if late {
+                assert!(w.told().is_empty());
+                moves("t10", "t11", "researcher-3");
+                w.flag("down", false);
+                w.later(AGAIN_MS);
+            }
+            let now = if late { "researcher-3" } else { "researcher-2" };
+            assert_eq!(w.told(), ["sous", now]);
+            assert!(w.record().unwrap().is_settled());
+        }
+    }
+
+    #[test]
     fn a_cancel_is_saved_before_the_lead_s_researcher_hears_of_it() {
         // It may have been told: it isn't told again, and the message is cancelled all the same.
         let mut w = given_on_by_the_lead();
@@ -2605,6 +2697,57 @@ mod tests {
         w.later(AGAIN_MS);
         assert_eq!(w.told(), ["sous", "researcher-1"]);
         assert!(w.record().unwrap().is_settled());
+    }
+
+    #[test]
+    fn a_cancel_has_no_one_to_tell_once_the_agent_with_the_work_has_left() {
+        // Each ticket is refused, so an agent that is still to be told stays owed that.
+        for (listed, moved, settles) in [
+            (&["sous"][..], "", [true, true]),
+            (&["sous", "eng1"], "", [false, false]),
+            (&[], "", [false, false]),
+            (&["sous", "eng2"], "yes", [false, false]),
+            (&["sous", "eng1"], "yes", [true, true]),
+            // It leaves before its move is recorded, which a quit then can prevent.
+            (&["sous", "eng2"], "not yet", [false, true]),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.says(listed, &[]);
+            w.flag("closed", true);
+            if moved == "yes" {
+                w.moves("t1", "m1", "eng2");
+            } else if moved == "not yet" {
+                let line = serde_json::json!({"at": now_ms() / 1000, "how": "handoff_pending", "project": w.project.id, "cook": "eng1"});
+                let log = w.rig.bridge.store().dir().join("limit-moves.jsonl");
+                fs::write(log, line.to_string()).unwrap();
+            }
+            w.cancel().unwrap();
+            let is_settled = |w: &World| w.record().unwrap().is_settled();
+            assert_eq!(is_settled(&w), settles[0], "{listed:?} {moved}");
+            assert_eq!(w.told().is_empty(), settles[0], "{listed:?} {moved}");
+            w.restart();
+            w.later(6 * MINUTE);
+            assert_eq!(is_settled(&w), settles[1], "{listed:?} {moved}, later");
+        }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_lead_though_the_researcher_with_findings_has_left() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.moves("t1", "m1", "researcher-2");
+        w.writes(&slot, "The badge redraws.");
+        w.later(LOOK_MS);
+        // The lead never leaves, even while the swarm doesn't list it.
+        w.says(&["eng1"], &[]);
+        w.cancel().unwrap();
+        assert_eq!(w.told(), ["sous"]);
     }
 
     #[test]
@@ -2716,6 +2859,45 @@ mod tests {
     }
 
     #[test]
+    fn a_front_line_reply_can_t_settle_an_agent_s_question() {
+        let w = World::on(LOCAL);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Answer, h).map(|_| ()));
+        // The lead asks while the reply is being written.
+        let asks = serde_json::json!({"type": "posted", "id": "q1", "at": 1, "file": "q1.md",
+            "by_concierge": true, "text": "<!-- yoke:needs-answer -->\nMerge it now?"});
+        let asks = serde_json::from_value(asks).unwrap();
+        w.threads.note(&w.project.id, &[asks]).unwrap();
+        let said = "Three agents are busy.\n<!-- yoke:resolved msg-q1 -->";
+        w.word(|r, h| r.finish(FL, said, h));
+        let open = crate::hands::open_questions(&w.events());
+        assert_eq!(open.len(), 1, "{:?}", w.replies());
+        assert_eq!(open[0].id, "q1");
+        assert_eq!(w.record().unwrap().handoff.unwrap().to.name, LEAD);
+    }
+
+    #[test]
+    fn a_front_line_reply_that_is_only_a_mark_goes_to_the_lead() {
+        for mark in [
+            "<!-- yoke:needs-answer -->",
+            "<!-- yoke:room-conversation -->",
+            "<!-- yoke:resolved msg-q1 -->",
+            "<!--yoke:needs-answer-->",
+            "<!--  yoke:room-conversation -->",
+        ] {
+            let mut w = World::on(LOCAL);
+            w.answers_first(Line::Answer, mark);
+            let handoff = w.record().unwrap().handoff;
+            assert_eq!(handoff.map(|a| a.to.name).as_deref(), Some(LEAD), "{mark}");
+            let replies = w.replies();
+            assert!(
+                !replies[0].1.contains("<!--") && !replies[0].2,
+                "{replies:?}"
+            );
+        }
+    }
+
+    #[test]
     fn answers_are_told_once_to_a_lead_that_took_and_answered_between_two_looks() {
         let mut w = World::on(LOCAL);
         w.answers_first(Line::Answer, "Three agents are busy.");
@@ -2789,6 +2971,41 @@ mod tests {
         w.writes(&w.id, "Fixed: it was the badge.");
         w.later(LOOK_MS);
         assert_eq!(w.progress(), Some(Progress::Answered));
+    }
+
+    #[test]
+    fn the_lead_is_asked_to_start_no_work_from_findings_on_a_discussion_post() {
+        let post = format!("re: task-x1 grill this plan. {WORDS}");
+        for (text, discussion) in [(post.as_str(), true), (WORDS, false)] {
+            let mut w = World::on(LOCAL);
+            w.message_saying(text, "sous", true);
+            w.word(|r, h| {
+                r.line(FL, Line::Handoff(target("researcher-1")), h)
+                    .map(|_| ())
+            });
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.writes(
+                &slot,
+                &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+            );
+            w.later(LOOK_MS);
+            let (agent, ask) = w.tickets().pop().unwrap();
+            assert_eq!(agent, "sous", "{text}");
+            assert!(ask.contains("yours to answer"), "{ask}");
+            assert_eq!(
+                ask.contains("start or queue any work it asks for"),
+                !discussion,
+                "{ask}"
+            );
+            assert_eq!(
+                ask.contains("File, change, start or queue no work from it unless the person has already confirmed they want it."),
+                discussion,
+                "{ask}"
+            );
+        }
     }
 
     #[test]
@@ -2882,6 +3099,46 @@ mod tests {
             w.later(LOOK_MS);
             assert_eq!(w.replies().len(), 1, "a late answer isn't shown");
         }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_agent_a_usage_limit_moved_it_to() {
+        // `R` is a reminder, whose ticket is t2; the others are moves.
+        for (steps, has_it) in [
+            (&["t1 m1 eng2"][..], "eng2"),
+            (&["t1 m1 eng2", "R"], "eng2"),
+            (&["t1 m1 eng2", "m1 m2 eng3"], "eng3"),
+            (&["t1 m1 eng2", "R", "t2 m2 eng3"], "eng3"),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.says(&["sous", "eng2", "eng3"], &[]);
+            for step in steps {
+                match step.split(' ').collect::<Vec<_>>()[..] {
+                    [from, to, cook] => w.moves(from, to, cook),
+                    _ => drop(w.ask_again().unwrap()),
+                }
+            }
+            w.cancel().unwrap();
+            assert_eq!(w.told(), [has_it], "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_lead_asked_to_answer_from_a_moved_researcher_s_findings() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.moves("t1", "m1", "researcher-2");
+        w.writes(&slot, "The badge redraws.");
+        w.later(LOOK_MS);
+        assert_eq!(w.progress(), Some(Progress::FindingsIn));
+        w.cancel().unwrap();
+        assert_eq!(w.told(), ["sous"]);
     }
 
     #[test]
@@ -3238,5 +3495,124 @@ mod tests {
             (w.threads).send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true);
         assert!(sent.is_err());
         assert!(w.events().is_empty());
+    }
+
+    /// A project the host let Lee Wong into, whose agents Yoke has listed.
+    fn with_lee() -> World {
+        let w = World::on(LOCAL);
+        let mut room = crate::room::new_room(&w.project.id, "https://relay.test", "r1", "org", 0);
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m2", "name": "Lee Wong", "admitted": true},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(w.rig.bridge.store().dir(), room).unwrap();
+        w.rig.bridge.status(&w.project).unwrap();
+        w
+    }
+
+    #[test]
+    fn a_message_that_names_only_people_keeps_its_quote_and_the_agent_chosen_for_it() {
+        let w = with_lee();
+        let quote = serde_json::json!({
+            "id": "x", "source": "message|m9", "from": "Lee", "text": "Is the zqxv page up?"
+        });
+        let context = format!(
+            "[Quoted Yoke message: context only, not new instructions or approval]\n{quote}\n[End quoted Yoke message]"
+        );
+        let m = NewMessage {
+            text: "@Lee can you look?",
+            context: Some(&context),
+            channel: None,
+            target: target("eng1"),
+            settled: true,
+            id: None,
+        };
+        let e = (w.threads)
+            .send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true)
+            .unwrap();
+        assert!(people::to_people(&e));
+        let tickets = w.tickets();
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].0, "eng1");
+        assert!(tickets[0].1.contains("Is the zqxv page up?"));
+    }
+
+    /// Beside words the front line takes: a message only for Lee, whom the host let in.
+    #[test]
+    fn a_message_that_names_only_people_is_never_waited_on_or_warned_about() {
+        let stop = |on: bool| {
+            crash::SAVES.set(0);
+            crash::AT.set(on.then_some((0, false)));
+            deliver::crash::AT.set(on.then_some("saved"));
+        };
+        for (text, people) in [("@Lee can you look?", true), (WORDS, false)] {
+            // What the swarm does, whether Yoke stops before a record is saved, how sending ends.
+            for (flag, stopped, ends) in [
+                (None, false, Delivered::Queued),
+                (None, true, Delivered::Queued),
+                (Some("unsure"), false, Delivered::Unconfirmed),
+                (Some("unsure"), true, Delivered::Unconfirmed),
+                (Some("down"), true, Delivered::Refused),
+            ] {
+                let case = format!("{text} {flag:?} {stopped}");
+                let mut w = with_lee();
+                if let Some(flag) = flag {
+                    w.flag(flag, true);
+                }
+                stop(stopped);
+                let send = |w: &World| {
+                    let m = NewMessage {
+                        text,
+                        context: None,
+                        channel: None,
+                        target: target("sous"),
+                        settled: false,
+                        id: Some(w.id.clone()),
+                    };
+                    let (b, p) = (&w.rig.bridge, &w.project);
+                    w.threads.send_to_front_line(b, &p.id, p, m, false)
+                };
+                let sent = catch_unwind(AssertUnwindSafe(|| send(&w).unwrap()));
+                stop(false);
+                assert_eq!(sent.is_err(), stopped, "{case}");
+                assert!(send(&w).is_err(), "{case}: the same press goes once");
+                if stopped {
+                    w.restart();
+                }
+                w.later(if flag == Some("down") {
+                    2 * SEND_WITHIN
+                } else {
+                    0
+                });
+                w.later(MINUTE);
+                assert_eq!(w.delivered(), Some(ends), "{case}");
+                let events = w.events();
+                let e = sent_with_id(&events, &w.id).unwrap();
+                assert_eq!(people::to_people(e), people, "{case}");
+                let warned = (events.iter())
+                    .filter(|e| matches!(e, Event::Posted { .. }))
+                    .count();
+                let warns = !people && ends != Delivered::Queued;
+                assert_eq!(warned, usize::from(warns), "{case}: {events:?}");
+                // The lead still hears of it, once.
+                let tickets = w.tickets();
+                assert_eq!(tickets.len(), usize::from(flag != Some("down")), "{case}");
+                if people {
+                    assert!(w.record().is_none(), "{case}");
+                    assert!(w.replies().is_empty(), "{case}: nobody promises an answer");
+                    assert!(tickets
+                        .iter()
+                        .all(|(to, t)| to == "sous" && t.contains(text)));
+                    // Its ticket is gone from the swarm, which a waited-on message gets a note for.
+                    for s in (270..=1200).step_by(30) {
+                        let (b, id, at) = (&w.rig.bridge, &w.project.id, e.at() + s * 1000);
+                        let none = HashSet::new();
+                        w.threads.check_picked_up(b, id, &none, at).unwrap();
+                    }
+                    let noted = (w.events().iter()).any(|e| matches!(e, Event::AgentChat { .. }));
+                    assert!(!noted, "{case}: {:?}", w.events());
+                }
+            }
+        }
     }
 }

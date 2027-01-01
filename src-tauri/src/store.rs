@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const LOCAL: &str = "local";
 
@@ -173,9 +173,14 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
-    /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub natural_speech: bool,
+    pub commit_sessions: bool,
+    /// Whether prepared replies may go to the natural-voice provider, once the person has chosen.
+    /// Until then it is off, except for an account the relay turns it on for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_speech: Option<bool>,
     /// Escape hatch for the check of tasks that need the person, which is on by default. Replies
     /// aren't checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -371,6 +376,16 @@ pub enum ActionKind {
     /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
     /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
     ClaudePointer,
+    /// Removed the Codex hooks file `bd init` wrote. Undo puts it back, and Yoke then leaves it.
+    CodexHooks,
+}
+
+impl ActionKind {
+    /// Whether it changed one file in the folder, so it only holds the project's Undo while open:
+    /// undone or closed, it gives an earlier action its Undo back.
+    pub fn one_file(&self) -> bool {
+        matches!(self, Self::ClaudePointer | Self::CodexHooks)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -386,7 +401,7 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
-    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    /// The file the action wrote or removed, for one that did; Undo acts on this path only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(default)]
@@ -437,12 +452,16 @@ struct SeedFile {
     projects: Vec<SeedProject>,
 }
 
+type Told = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// Told a project's id once its log of actions changes.
+    on_action: OnceLock<Told>,
 }
 
 impl Store {
@@ -451,7 +470,14 @@ impl Store {
             dir,
             lock: Mutex::new(()),
             memory_writes: Default::default(),
+            on_action: OnceLock::new(),
         }
+    }
+
+    /// Call `tell` with a project's id each time an action on it is logged, undone or closed. Set
+    /// once, by the app.
+    pub fn on_action(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        drop(self.on_action.set(Box::new(tell)));
     }
 
     /// Hold this across a load-change-save of `projects.json`.
@@ -859,6 +885,9 @@ impl Store {
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
         }
+        if let Err(e) = crate::worker_keys::forget_project(id) {
+            eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
+        }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());
         Ok(())
@@ -890,15 +919,30 @@ impl Store {
     }
 
     pub fn log_action(&self, a: &ProjectAction) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         actions.push(a.clone());
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        self.save_actions(g, actions, &a.project)
+    }
+
+    /// Save the log, let go of the lock, then say `project`'s actions changed.
+    fn save_actions(
+        &self,
+        locked: MutexGuard<'_, ()>,
+        actions: Vec<ProjectAction>,
+        project: &str,
+    ) -> io::Result<()> {
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        drop(locked);
+        if let Some(tell) = self.on_action.get() {
+            tell(project);
+        }
+        Ok(())
     }
 
     /// Mark action `id` undone, once: a second undo is refused.
     pub fn mark_undone(&self, id: &str) -> io::Result<ProjectAction> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
@@ -912,32 +956,34 @@ impl Store {
         }
         a.undone = true;
         let out = a.clone();
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        self.save_actions(g, actions, &out.project)?;
         Ok(out)
     }
 
     /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
     pub fn dismiss(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.dismissed = true;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     /// Hand an undo back: action `id` can be undone again.
     pub fn reopen(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.undone = false;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     pub fn get_project(&self, id: &str) -> io::Result<Project> {

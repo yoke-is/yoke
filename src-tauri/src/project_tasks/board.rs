@@ -15,37 +15,28 @@ pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), Bridg
     patch(server, id, json!({ "priority": priority }))
 }
 
-/// Adds an open task with `labels` on it from the start; returns the id the server gave it. An ask
-/// the server didn't refuse in so many words may have been taken, so it is `Unconfirmed`.
+/// Adds an open task with `labels` on it from the start; returns the id the server gave it.
 pub fn add_labelled(
     server: &dyn Server,
     title: &str,
     words: &str,
     labels: &[&str],
 ) -> Result<String, BridgeError> {
-    let body = json!({ "title": title, "description": words, "labels": labels });
-    let made = server.ask("POST", "/tasks", Some(body)).map_err(|r| {
-        if r.code.is_some() || r.why == super::SIGN_IN_AGAIN {
-            BridgeError::Refused(self::words(r))
-        } else {
-            BridgeError::Unconfirmed(r.why)
-        }
-    })?;
-    made["id"].as_str().map(str::to_string).ok_or_else(|| {
-        BridgeError::Unconfirmed("the project server didn't say what it added".into())
-    })
+    add(
+        server,
+        json!({ "title": title, "description": words, "labels": labels }),
+    )
 }
 
-/// Adds an open task or epic called `title`; returns the id the server gave it. An ask whose
-/// answer never came is `Unconfirmed`: a second one carries a new request id, so it could add two.
+/// Adds an open task or epic called `title`; returns the id the server gave it.
 pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String, BridgeError> {
-    let made = server
-        .ask(
-            "POST",
-            "/tasks",
-            Some(json!({ "title": title, "issue_type": kind.name() })),
-        )
-        .map_err(not_done)?;
+    add(server, json!({ "title": title, "issue_type": kind.name() }))
+}
+
+/// Adds `task`; returns the id the server gave it. An ask whose answer never came is
+/// `Unconfirmed`: a second one carries a new request id, so it could add two.
+fn add(server: &dyn Server, task: Value) -> Result<String, BridgeError> {
+    let made = server.ask("POST", "/tasks", Some(task)).map_err(not_done)?;
     made["id"].as_str().map(str::to_string).ok_or_else(|| {
         BridgeError::Unconfirmed("the project server didn't say what it added".into())
     })
@@ -170,8 +161,15 @@ pub fn memories(server: &dyn Server) -> Result<String, String> {
 
 /// Saves `text` under `key`, or forgets the memory under `key` when `text` is none, as the person
 /// signed in.
-pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), String> {
-    super::remember(server, &crate::store::new_id(), None, key, text).map_err(|r| r.why)
+pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), BridgeError> {
+    // A refusal already has a memory's own words by here, so it isn't put through `not_done`.
+    super::remember(server, &crate::store::new_id(), None, key, text).map_err(|r| {
+        if r.maybe_done() {
+            BridgeError::Unconfirmed(r.why)
+        } else {
+            BridgeError::Refused(r.why)
+        }
+    })
 }
 
 fn path(id: &str) -> String {

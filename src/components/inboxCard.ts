@@ -7,17 +7,17 @@
 // the project lead inside the card, kept out of the main chat until the person takes it there.
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { firstLine } from "../attention";
+import { firstLine, NEEDS_ANSWER } from "../attention";
 import { used } from "../called";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
+import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat, type CardLine } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
 import { sourceAt } from "../replySources";
 import { chiefLabel, deliveryDetail, turns } from "../thread";
-import { hostOnlyIds, hostOnlyMark } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
@@ -29,6 +29,7 @@ import type { TaskNews } from "../taskNews";
 import { readingMarker } from "../readingLogic";
 import { chatTurns, showInChat } from "./chatView";
 import { closeX } from "./closeX";
+import { messagePictures } from "./heldWords";
 import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
@@ -91,7 +92,7 @@ export function cardKey(source: CardSource): string {
 function cardAbout(source: CardSource): string {
   if (source.kind === "ask" && source.card) return source.card.about;
   return source.kind === "ask"
-    ? `${source.item.who} asks: ${firstLine(source.item.text, 400)}`
+    ? `${source.item.who} asks: ${firstLine(source.item.text, 400) || NEEDS_ANSWER}`
     : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
 }
 
@@ -345,6 +346,12 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   return ok;
 }
 
+/** What takes `lines` of a card's conversation to the main chat. */
+const moveOf = (source: CardSource, lines: CardLine[]) => ({
+  text: movedMessage(cardTitle(source), lines),
+  context: encodeCardChat({ card: cardKey(source), about: cardAbout(source), moved: lines.map((l) => l.key) }),
+});
+
 /** Post what was said in the card to the main chat, in the open, then show that chat. */
 export async function takeToChat(source: CardSource): Promise<boolean> {
   const p = project(projectOf(source));
@@ -358,8 +365,9 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   t.problem = "";
   moving.add(key);
   render();
+  const post = moveOf(source, lines);
   const channel = await cardChannel(p, source, true).catch(() => null);
-  const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel)
+  const ok = channel !== null && await sendToLead(p, post.text, post.context, channel)
     .catch(() => false);
   moving.delete(key);
   t.sending = false;
@@ -419,12 +427,13 @@ function drawTalk(source: CardSource) {
     ...(going.length ? [`${going.every((t) => t.sending) ? "Sending to" : "Waiting for"} ${lead}…`] : []),
   ];
   const events = (p && chat.threads.get(p.id)) ?? [];
+  const alone = HOST_ONLY in sendingHostOnly(events, moveOf(source, unmovedLines(turns, key)));
   const unsure = Object.fromEntries(cardTurns(turns, key).flatMap((t) => {
     const detail = deliveryDetail(events, t, lead);
     return detail ? [[t.id, detail]] : [];
   }));
   const inFlight = moving.has(key);
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
+  const sig = JSON.stringify([lines, moved, unmoved, alone, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
@@ -440,7 +449,7 @@ function drawTalk(source: CardSource) {
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
     // An answer still to come goes with the next move.
     disabled: !unmoved || talk.sending || inFlight,
-    title: moved && !unmoved ? "Everything said here is in the main chat already" : isHostOnly(source) ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : alone ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
@@ -594,11 +603,13 @@ export function inboxCardOverlay(): HTMLElement | null {
       const same = [...shown.querySelectorAll<HTMLButtonElement>(".inbox-card-body button")].find((b) => !b.disabled && b.textContent === had);
       (same ?? place ?? talk?.box)?.focus({ preventScroll: true });
     });
+    // Inside another card, that card's conversation draws them.
+    const pictures = source.kind === "ask" && !inOtherCard(source) ? messagePictures(source.item.text, id, `card ${source.item.key}`) : null;
     const say = (text: string) => (known ? linked(text, id, !checked.lines.length) : [text]);
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),
       h("p", { class: "muted" }, where),
-      ...(card ? [part("What it needs from you", ...say(card.needs)), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
+      ...(card ? [part("What it needs from you", ...say(card.needs)), ...(pictures ? [pictures] : []), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
       h("div", { class: "inbox-card-actions" }, ...[approveButton, step, place, discuss].filter((b): b is HTMLButtonElement => !!b)),

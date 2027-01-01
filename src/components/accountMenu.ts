@@ -13,6 +13,7 @@ import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
+import { dragCaptureOn, setDragCapture } from "../drag/capturePreference";
 import { themeChoices } from "../theme";
 import { openUsage, usageView } from "../usage";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
@@ -67,16 +68,15 @@ function item(label: string, onClick: () => void): HTMLButtonElement {
   return menuFocusKey(b, label);
 }
 
-/** An invited person has no Settings, so the key that sends is picked here. */
-function sendKeyItem(): HTMLButtonElement {
-  const on = cmdReturnSends();
-  const b = button([h("span", { class: "tick" }, on ? icon(Check, 14) : null), `Send messages with ${cmdReturn()}`], () => {
-    setCmdReturnSends(!on);
+/** An invited person has no Settings, so what they can switch is switched here, with the menu left open. */
+function checkItem(label: string, key: string, on: boolean, set: (on: boolean) => void): HTMLButtonElement {
+  const b = button([h("span", { class: "tick" }, on ? icon(Check, 14) : null), label], () => {
+    set(!on);
     render();
   }, "item check-item");
   b.setAttribute("role", "menuitemcheckbox");
   b.setAttribute("aria-checked", String(on));
-  return menuFocusKey(b, "send-key");
+  return menuFocusKey(b, key);
 }
 
 function menu(p: Person | null): HTMLElement {
@@ -108,8 +108,10 @@ function menu(p: Person | null): HTMLElement {
     // Settings (bots, tool paths) are the host's (D9).
     // An invited person has no Settings, where the host links a device.
     p && guestWindow() && !browserGuest && linkOffered() ? item("Link a device", then(() => openLinkDevice(call, "old"))) : null,
-    guestWindow() ? sendKeyItem() : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() ? checkItem(`Send messages with ${cmdReturn()}`, "send-key", cmdReturnSends(), setCmdReturnSends) : item("Settings", then(() => setMode({ kind: "settings" }))),
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
+    // The web app has no drag to capture.
+    guestWindow() && !browserGuest ? checkItem("Drag to capture", "drag-capture", dragCaptureOn(), setDragCapture) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
     guestWindow() && usageView()?.available ? item("Anonymous usage", then(openUsage)) : null,

@@ -26,6 +26,8 @@ try {
 
   // The new Mac, from Join.
   await open('mode=fresh&relay=up&link');
+  await page.locator('.link-this-mac').waitFor();
+  await page.screenshot({ path: `${out}/link-0-first-screen.png` });
   await page.locator('.link-this-mac').click();
   await dialog.getByText('Waiting for your other Mac').waitFor();
   await shot('1-new-waiting');

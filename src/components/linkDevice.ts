@@ -115,7 +115,7 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     title(naming),
     say(side === "new"
       ? "On your other Mac, open Yoke and choose Link a device: in Settings, or in the menu under your name."
-      : "On your new Mac, open Yoke, choose to join a project, then “I already use Yoke on another Mac”. Sign in there as yourself."),
+      : "On your new Mac, open Yoke and choose “I already use Yoke on another Mac”, under the box for an invite link. Sign in there as yourself."),
     v ? status(v.unreached ? "Can't reach Yoke's server. Trying again…" : `${WAITING}…`) : null,
     actions(cancel(), !v && error ? act("Try again", "link-open", () => void press("device_link_open", { side }), "btn primary") : null),
   ];

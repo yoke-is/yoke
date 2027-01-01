@@ -9,7 +9,9 @@ use super::*;
 use crate::device::code::{Answerer, Mismatches, Newcomer};
 use crate::device::epochs::DeviceKeys;
 use crate::device::numbers::RoomNumbers;
-use crate::device::{Body, Claim, HostChains, MemberView, Statement, Vault};
+use crate::device::{
+    Body, Claim, Countersign, DevicePublic, HostChains, MemberView, Statement, Vault,
+};
 use crate::seal::RoomKey;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -518,14 +520,19 @@ fn added_by(m: &Macs, held: &LinkedRoom) -> Statement {
         name: "Ann's iMac".into(),
         added_at: START,
     };
-    Statement::sign(&m.old_key, body(held, claim))
+    Statement::sign(&m.old_key, body(m, &m.old_key, held, claim))
 }
 
-fn body(held: &LinkedRoom, claim: Claim) -> Body {
+/// `claim` for `by` to sign, under the admission the host has for it when it has one.
+fn body(m: &Macs, by: &DeviceKey, held: &LinkedRoom, claim: Claim) -> Body {
+    let known = m.hosted[&held.view.room].h.members[ANN]
+        .devices
+        .get(&by.id());
     Body {
         room: held.view.room.clone(),
         member: ANN.into(),
         chain: held.view.chain.clone(),
+        admission: known.map(|r| r.admission.clone()).unwrap_or_default(),
         claim,
     }
 }
@@ -1036,14 +1043,14 @@ fn a_key_change_between_two_tries_is_in_the_second_hand_over() {
     assert_eq!(m.copied(0).unwrap().keys.current(), Some(2));
 }
 
-fn revoke(by: &DeviceKey, held: &LinkedRoom, target: &str) -> Statement {
+fn revoke(m: &Macs, by: &DeviceKey, held: &LinkedRoom, target: &str) -> Statement {
     let claim = Claim::Revoke {
         target: target.into(),
         keep: vec![],
         listed: vec![],
         at: START,
     };
-    Statement::sign(by, body(held, claim))
+    Statement::sign(by, body(m, by, held, claim))
 }
 
 fn wired(v: &impl Serialize) -> String {
@@ -1073,16 +1080,16 @@ fn a_revoked_new_mac_gets_no_hand_over() {
     let removed = (State::Removed, false);
     // Waiting for the host, signed by a device the chain trusts.
     let waiting = with_chain(|m, held, new| {
-        let s = revoke(&m.old_key, held, new);
+        let s = revoke(m, &m.old_key, held, new);
         chain_row(new, Value::Null, json!([wired(&s)]))
     });
     assert_eq!(waiting, removed);
     // The host's own, countersigned.
     let confirmed = with_chain(|m, held, new| {
         let add = added_by(m, held);
+        let s = revoke(m, &m.old_key, held, new);
         let h = m.hosted.get_mut("room000").unwrap();
         h.h.accept(&h.host, add).unwrap();
-        let s = revoke(&m.old_key, held, new);
         let asked = h.h.accept(&h.host, s.clone()).unwrap();
         assert!(matches!(
             asked,
@@ -1104,7 +1111,7 @@ fn a_revocation_the_old_mac_already_holds_counts_too() {
     let relay = Relay::default();
     let mut m = Macs::started(&relay, 1);
     let mut held = m.old_held(0);
-    let s = revoke(&m.old_key, &held, &m.new_key.id());
+    let s = revoke(&m, &m.old_key, &held, &m.new_key.id());
     assert!(held.view.note_revocation(&s));
     held.waiting.push(s);
     m.old_rooms.save(&held).unwrap();
@@ -1125,8 +1132,8 @@ fn a_removal_of_the_new_mac_counts_whatever_removal_of_its_signer_waits_too() {
                     name: "Ann's".into(),
                     added_at: START,
                 };
+                let add = Statement::sign(&m.old_key, body(m, &m.old_key, held, add));
                 let h = m.hosted.get_mut("room000").unwrap();
-                let add = Statement::sign(&m.old_key, body(held, add));
                 let counted = match h.h.accept(&h.host, add).unwrap() {
                     crate::device::Accepted::Countersigned(c) => c,
                     _ => panic!("an addition by a trusted device is countersigned"),
@@ -1139,10 +1146,10 @@ fn a_removal_of_the_new_mac_counts_whatever_removal_of_its_signer_waits_too() {
                 }));
             }
             let each = [
-                wired(&revoke(&m.new_key, held, &third.id())),
-                wired(&revoke(&third, held, new)),
-                wired(&revoke(&m.new_key, held, &m.old_key.id())),
-                wired(&revoke(&m.old_key, held, new)),
+                wired(&revoke(m, &m.new_key, held, &third.id())),
+                wired(&revoke(m, &third, held, new)),
+                wired(&revoke(m, &m.new_key, held, &m.old_key.id())),
+                wired(&revoke(m, &m.old_key, held, new)),
             ];
             let with = |picks: &[usize]| {
                 let mut rows = rows.clone();
@@ -1269,15 +1276,15 @@ fn another_persons_hand_over_is_not_kept() {
 #[test]
 fn a_revocation_that_does_not_check_out_changes_nothing() {
     let copied = (State::Copied, true);
-    let forged = with_chain(|_, held, new| {
-        let s = revoke(&DeviceKey::random(), held, new);
+    let forged = with_chain(|m, held, new| {
+        let s = revoke(m, &DeviceKey::random(), held, new);
         chain_row(new, json!(wired(&s)), json!([wired(&s)]))
     });
     assert_eq!(forged, copied);
     let earlier = with_chain(|m, held, new| {
         let mut before = held.clone();
         before.view.chain = "an earlier chain".into();
-        let s = revoke(&m.old_key, &before, new);
+        let s = revoke(m, &m.old_key, &before, new);
         chain_row(new, json!(wired(&s)), json!([wired(&s)]))
     });
     assert_eq!(earlier, copied);
@@ -1294,6 +1301,8 @@ fn the_new_mac_learns_of_a_revocation_that_waits() {
     let add = Statement::sign(
         &m.old_key,
         body(
+            &m,
+            &m.old_key,
             &held,
             Claim::Add {
                 device: lost.public(),
@@ -1307,7 +1316,7 @@ fn the_new_mac_learns_of_a_revocation_that_waits() {
         crate::device::Accepted::Countersigned(c) => c,
         _ => panic!("an addition by a trusted device is countersigned"),
     };
-    let s = revoke(&m.old_key, &held, &lost.id());
+    let s = revoke(&m, &m.old_key, &held, &lost.id());
     let rows = json!([{
         "member": ANN, "device": lost.id(),
         "statement": B64.encode(serde_json::to_vec(&counted.body).unwrap()),
@@ -1320,6 +1329,66 @@ fn the_new_mac_learns_of_a_revocation_that_waits() {
     assert!(got.view.trusts(&lost.id()) && got.view.refuses(&lost.id()));
     assert_eq!(got.waiting, [s]);
     assert_eq!(m.old_held(0).waiting, got.waiting);
+}
+
+/// The countersigned addition of `d` as the host's row of the chain, with `pending` waiting on it.
+fn host_row(d: &DevicePublic, c: &Countersign, pending: &[&Statement]) -> Value {
+    json!({
+        "member": ANN, "device": d.id(),
+        "statement": B64.encode(serde_json::to_vec(&c.body).unwrap()),
+        "signature": c.sig, "signer": c.body.host, "revoked": null,
+        "pending": pending.iter().map(wired).collect::<Vec<_>>(),
+        "host": true, "created": 1,
+    })
+}
+
+#[test]
+fn a_removal_that_waits_counts_in_a_hand_over_after_its_signer_left_and_came_back() {
+    // What waits is the removal of the Mac being linked, then of another one.
+    // The old Mac hears of it all at once, or had heard of its signer's removal before.
+    for (of_new, heard) in [(true, false), (false, false), (true, true), (false, true)] {
+        let relay = Relay::default();
+        let mut m = Macs::started(&relay, 1);
+        let held = m.old_held(0);
+        let b = DeviceKey::random();
+        let host_adds = |m: &mut Macs, d: &DevicePublic, now: u64| {
+            let h = m.hosted.get_mut("room000").unwrap();
+            h.h.admit_device(&h.host, ANN, d.clone(), "Ann's", now)
+                .unwrap()
+        };
+        let first = host_adds(&mut m, &b.public(), 1);
+        let target = if of_new {
+            m.new_key.public()
+        } else {
+            DeviceKey::random().public()
+        };
+        let added = host_adds(&mut m, &target, 2);
+        let waits = revoke(&m, &b, &held, &target.id());
+        let h = m.hosted.get_mut("room000").unwrap();
+        h.h.accept(&h.host, waits.clone()).unwrap();
+        let gone = h.h.host_revoke(&h.host, ANN, &b.id(), vec![], 3).unwrap();
+        if heard {
+            let mut row = host_row(&b.public(), &first, &[]);
+            row["revoked"] = json!(wired(&gone));
+            let new = m.new_key.id();
+            let got = m.old_rooms.heard(&name(0), &json!([row]), &new).unwrap();
+            assert!(got.unwrap().view.refuses(&b.id()));
+        }
+        let back = host_adds(&mut m, &b.public(), 4);
+        let rows = json!([
+            host_row(&target, &added, &[&waits]),
+            host_row(&b.public(), &back, &[])
+        ]);
+        relay.chains.borrow_mut().insert(name(0), rows);
+        m.run(MIN);
+        if of_new {
+            assert_eq!((m.state(0), m.copied(0).is_some()), (State::Removed, false));
+        } else {
+            let got = m.copied(0).unwrap();
+            assert!(got.view.refuses(&target.id()));
+            assert_eq!(got.waiting, [waits]);
+        }
+    }
 }
 
 #[test]
@@ -1792,7 +1861,7 @@ fn a_room_already_held_gains_nothing_once_either_mac_was_removed_from_it() {
         assert!(held.keys.announced(&old.keys.announcements()[2]));
         // Only the new Mac has heard of the removal.
         let gone = if new_removed { &m.new_key } else { &m.old_key };
-        let s = revoke(&m.old_key, &held, &gone.id());
+        let s = revoke(&m, &m.old_key, &held, &gone.id());
         assert!(held.view.note_revocation(&s));
         held.waiting.push(s);
         m.new_rooms.save(&held).unwrap();
