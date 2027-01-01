@@ -371,32 +371,35 @@ mod tests {
                 "too old to restart one agent",
             ),
             (
-                "restart refused: eng1 isn't held for a turn kitchen never saw end",
+                "ERR_KITCHEN restart refused: eng1 isn't held for a turn kitchen never saw end",
                 "isn't waiting for a restart any more",
             ),
             (
-                "restart refused: eng1 is already restarting",
+                "ERR_KITCHEN restart refused: eng1 is already restarting",
                 "already restarting",
             ),
-            ("restart refused: eng1 is working", "started working again"),
             (
-                "restart refused: eng1 isn't running. kitchen open --resume starts it",
+                "ERR_KITCHEN restart refused: eng1 is working",
+                "started working again",
+            ),
+            (
+                "ERR_KITCHEN restart refused: eng1 isn't running. kitchen open --resume starts it",
                 "isn't running any more",
             ),
             (
-                "restart refused: eng1 runs in someone's own terminal",
+                "ERR_KITCHEN restart refused: eng1 runs in someone's own terminal",
                 "Terminal window",
             ),
             (
-                "restart refused: eng1's folder /old no longer exists",
+                "ERR_KITCHEN restart refused: eng1's folder /old no longer exists",
                 "folder is gone",
             ),
             (
-                "restart refused: eng1's saved transcript is missing",
+                "ERR_KITCHEN restart refused: eng1's saved transcript is missing",
                 "conversation is missing",
             ),
             (
-                "restart refused: unknown cook eng1; available: sous",
+                "ERR_KITCHEN restart refused: unknown cook eng1; available: sous",
                 "isn't in this project's swarm",
             ),
         ] {
@@ -486,11 +489,11 @@ mod tests {
             // It took the restart and couldn't save that.
             (
                 true,
-                "restart refused: No space left on device (os error 28)",
+                "ERR_KITCHEN restart refused: No space left on device (os error 28)",
             ),
             (
                 false,
-                "restart refused: No space left on device (os error 28)",
+                "ERR_KITCHEN restart refused: No space left on device (os error 28)",
             ),
             (false, "Resource temporarily unavailable (os error 35)"),
         ] {

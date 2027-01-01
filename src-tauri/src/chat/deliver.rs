@@ -1450,7 +1450,14 @@ mod tests {
 
     #[test]
     fn a_connection_lost_once_the_ticket_ran_may_have_sent_it_and_one_never_made_did_not() {
-        for author in [Author::default(), Author::guest("m1", "Sam")] {
+        let denied = "/etc/zprofile:3: Permission denied";
+        let unknown = "ssh: Could not resolve hostname box: not known";
+        for (author, printed) in [
+            (Author::default(), denied),
+            (Author::guest("m1", "Sam"), denied),
+            (Author::default(), "Host key verification failed."),
+            (Author::default(), unknown),
+        ] {
             let rig = Rig::new();
             let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
             let ssh = rig.dir.path().join("ssh");
@@ -1462,7 +1469,7 @@ mod tests {
             let lost = format!(
                 r#"/bin/sh -c "$1"; rc=$?
 if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
-  echo '/etc/zprofile:3: Permission denied' >&2
+  echo '{printed}' >&2
   echo 'Connection to box closed by remote host.' >&2; exit 255
 fi
 exit $rc"#,
