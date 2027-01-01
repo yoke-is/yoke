@@ -845,6 +845,10 @@ fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
         return slow_start();
     }
     let elsewhere = host != LOCAL;
+    // Over SSH, Claude can say so of a Mac nobody is logged in to.
+    if !elsewhere && stderr.contains("Claude is not logged in") {
+        return crate::bridge::BridgeError::Refused("Claude isn't signed in on this Mac, so this project's Concierge can't start. Sign in to Claude, then try again.".into());
+    }
     let place = if elsewhere { " on its Mac" } else { "" };
     let could_not = format!("Could not start this project's swarm{place}");
     let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
@@ -1347,6 +1351,61 @@ mod tests {
             crate::bridge::BridgeError::Failed(m)
                 if m == "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."
         ));
+    }
+
+    /// Runs test `name` again in a home of its own, which has the tools a start needs, and says
+    /// whether this is the first run, which then has nothing more to do: a start on this Mac trusts
+    /// the folder in `~/.claude.json`.
+    fn ran_in_its_own_home(name: &str) -> bool {
+        const HOME: &str = "YOKE_TEST_OWN_HOME";
+        if std::env::var_os(HOME).is_some() {
+            return false;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        for tool in ["claude", "tmux"] {
+            std::fs::write(home.path().join(".local/bin").join(tool), "").unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("HOME", home.path())
+            .env(HOME, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        true
+    }
+
+    #[test]
+    fn a_start_while_claude_is_signed_out_says_so_on_this_mac() {
+        if ran_in_its_own_home(
+            "setup::tests::a_start_while_claude_is_signed_out_says_so_on_this_mac",
+        ) {
+            return;
+        }
+        let says = "Claude isn't signed in on this Mac, so this project's Concierge can't start. Sign in to Claude, then try again.";
+        for printed in [
+            "kitchen open: Claude is not logged in; sign in before opening a kitchen",
+            "ERR_KITCHEN Claude is not logged in; run `kitchen open` once it is",
+        ] {
+            let printed = crate::quote::sh_quote(printed);
+            let (rig, folder) = opening(&format!("echo {printed} >&2; exit 1"));
+            let b = &rig.bridge;
+            let added = open_named_on(b, LOCAL, &folder, "Near").unwrap_err();
+            let far = open_named_on(b, "box", &folder, "Far").unwrap_err();
+            // One already in Yoke, given a swarm of its own.
+            let p = rig.project(LOCAL, "", &folder);
+            let given = crate::team::give_own_team(b, &p.id).unwrap_err();
+            for said in [added, given] {
+                assert_eq!(said, crate::bridge::BridgeError::Refused(says.into()));
+            }
+            assert!(far.to_string().starts_with("Could not start"), "{far}");
+        }
     }
 
     #[test]
@@ -2291,27 +2350,9 @@ mod tests {
     /// In a home of its own: a start on this Mac trusts the folder in `~/.claude.json`.
     #[test]
     fn agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told() {
-        const HERE: &str =
-            "setup::tests::agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told";
-        const HOME: &str = "YOKE_TEST_NEWER_HOME";
-        if std::env::var_os(HOME).is_none() {
-            let home = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
-            for tool in ["claude", "tmux"] {
-                std::fs::write(home.path().join(".local/bin").join(tool), "").unwrap();
-            }
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", HERE, "--nocapture"])
-                .env("HOME", home.path())
-                .env(HOME, "1")
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success() && said.contains("1 passed"),
-                "{said}{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+        if ran_in_its_own_home(
+            "setup::tests::agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told",
+        ) {
             return;
         }
         // What Kitchen 0.1.0-39 printed and logged for agents saved in format 16.

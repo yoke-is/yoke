@@ -21,7 +21,7 @@ const STEP_PX = 30;
 function inPage(ID, TURNS, ABOVE, WAITING) {
   const text = (s, n) => s.repeat(n);
   localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-    { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}` },
+    { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}`, by_concierge: true },
     ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
   ]).flat()));
   const thread = () => document.querySelector('.thread');

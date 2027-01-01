@@ -37,6 +37,8 @@ case "$1" in
     ln -sfn "$(cd "$(dirname "$0")" && pwd -P)/kitchen" "$k/bin/kitchen"
     echo "{\"version\":$reads,\"build\":\"$v\"}" > "$k/state.json"; echo "$v" > "$home/up"
     echo '{"code":"resumed","text":"t","attempt":"a1"}' ;;
+  start-over) ln -sfn "$(cd "$(dirname "$0")" && pwd -P)/kitchen" "$k/bin/kitchen"; echo "$v" > "$home/up"
+    echo '{"code":"started_over","text":"t","attempt":"a1"}' ;;
   status) [ -n "$up" ] || { echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; }
     own; echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true}],"delivery":{"awaiting_release":null}}' ;;
   open) [ -z "$up" ] || own; echo "$v" > "$home/up" ;;
@@ -426,5 +428,32 @@ fn a_terminal_line_and_a_scheduled_check_use_the_build_that_serves_the_kitchen()
             !asked.is_empty() && asked.iter().all(|v| v == "39"),
             "{host}: {asked:?}"
         );
+    }
+}
+
+#[test]
+fn a_lead_is_started_over_by_the_build_that_serves_it_and_only_when_that_one_can() {
+    const OVER: &str = r#""start-over","start-delivery""#;
+    for host in HOSTS {
+        for (old, new, can) in [(OVER, OVER, true), (OVER, OPS, true), (OPS, OVER, false)] {
+            let f = Fake::on(host);
+            f.build("39", 8, old);
+            f.build("40", 17, new);
+            let k = &f.project.kitchen;
+            // Asked before its suspend, while it runs, and after.
+            f.set("up", "39");
+            assert_eq!(can_start_over(&f.b, k, None).unwrap(), can, "{host}");
+            f.unset("up");
+            assert_eq!(can_start_over(&f.b, k, Some("i1")).unwrap(), can, "{host}");
+            let started = start_over(&f.b, &f.stop, k, "i1", START_TIMEOUT);
+            if can {
+                assert_eq!(started, up(), "{host}");
+                assert_eq!(f.asked("start-over"), ["39"], "{host}");
+                assert_eq!(f.asked("start-delivery"), ["39"], "{host}");
+            } else {
+                assert_eq!(started, Started::Unsupported, "{host}");
+                assert!(f.asked("start-over").is_empty(), "{host}");
+            }
+        }
     }
 }

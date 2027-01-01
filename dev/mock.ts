@@ -51,6 +51,10 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   concierge=slow|failed|signedout  a project added here has a Concierge that is still starting, failed to
+//                       start until started again, or waits for a sign-in to Claude
+//   concierge=stuck     as failed, on a Mac whose Kitchen can't start it again safely
+//   concierge=held      it is up, and the work that waited for it hasn't been handed out
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com
@@ -576,6 +580,10 @@ const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
+/** `?concierge=`: a project added here has a Concierge that is `slow` to start, `failed` to start until
+ *  it is started again, `stuck` where it can't be, `held` with its work not handed out, or `signedout`:
+ *  stuck until Claude is signed in, then started again. */
+let mockConcierge = params.get("concierge");
 let mockStart = params.get("start");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
@@ -1909,7 +1917,7 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 /** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
-const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", ...(params.get("concierge") === "signedout" ? [] : ["sign_in"])]);
 /** A Mac without what agents run in, as `cant_run_agents` in bridge.rs: a project made there has none. */
 const agentless = (host: string) => host === "local" && ["kitchen", "claude", "tmux"].some((t) => !setupDone.has(t));
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
@@ -2565,9 +2573,10 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
+      const startup = (x: KitchenStatus["agents"][number]) => (mockConcierge && mockConcierge !== "held" && added(a.id) && x.role === "sous" ? { ...x, active: null, ...(mockConcierge === "slow" ? { state: "starting" } : { state: "blocked", blocked: { kind: "startup", reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } }) } : x);
       if (guestIn(a.id) && params.has("guestagentless")) return { kitchen_id: "", agents: [], without_agents: true };
-      const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") ? { awaiting_release: true } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") || (mockConcierge === "held" && added(a.id)) ? { awaiting_release: true } : {};
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.map(startup).filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -4275,6 +4284,13 @@ mockIPC(async (cmd, args) => {
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
+    case "concierge_can_start":
+      return mockConcierge !== "stuck";
+    case "concierge_start_again":
+      await new Promise((r) => setTimeout(r, 1200));
+      if (mockConcierge === "signedout" && !setupDone.has("sign_in")) throw { kind: "failed", message: "command failed: kitchen open on local: Claude is not logged in; sign in before opening a kitchen" };
+      mockConcierge = null;
+      return null;
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
       setupDone.add(a.step);

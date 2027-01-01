@@ -1299,7 +1299,7 @@ impl KitchenBridge {
         full.extend(rest.iter().cloned());
         let starts_agents = matches!(
             rest.first().map(String::as_str),
-            Some("open" | "resume-only")
+            Some("open" | "resume-only" | "start-over")
         );
         let id = self.kitchen_named(host, first, &program, rest);
         // A build of its own is given by its path (`kitchen_builds`).
@@ -7531,7 +7531,7 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open|resume-only)
+  open|resume-only|start-over)
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -7549,14 +7549,18 @@ esac
     }
 
     #[test]
-    fn a_remote_resume_only_runs_in_the_desktop_session() {
-        let rig = gui_rig();
-        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
-        let out = rig
-            .bridge
-            .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
-            .unwrap();
-        assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
+    fn a_remote_resume_only_or_start_over_runs_in_the_desktop_session() {
+        for command in ["resume-only", "start-over"] {
+            let rig = gui_rig();
+            fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+            let out = rig
+                .bridge
+                .kitchen_call("box", "", &[command, "--kitchen-id", "i1"])
+                .unwrap();
+            assert_eq!(out, format!("{command}\n--kitchen-id\ni1\n"));
+            let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+            assert!(log.contains("bootstrap gui/"), "{command}");
+        }
     }
 
     #[test]

@@ -50,6 +50,7 @@ mod codex_update;
 pub mod commit_sessions;
 mod concierge_brief;
 pub mod concierge_model;
+mod concierge_start;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -427,7 +428,9 @@ const HOST_ONLY: &[&str] = &[
     "claude_pointer_offer",
     "codex_accounts",
     "codex_limits",
+    "concierge_can_start",
     "concierge_model",
+    "concierge_start_again",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -3371,7 +3374,18 @@ async fn kitchen_status(
     let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(revive_error)?;
+        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(|down| {
+            let saved = matches!(down, kitchen_revive::Down::NotRunning(_));
+            if saved && concierge_start::left_down(b, &project.kitchen) {
+                return UiError {
+                    kind: "concierge_down".into(),
+                    message: "The Concierge didn't start. Start it again from the project's chat."
+                        .into(),
+                };
+            }
+            revive_error(down)
+        })?;
+        concierge_start::seen_open(b, &project);
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(
@@ -4258,6 +4272,31 @@ async fn chat_interrupt(
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
         Ok(t.interrupt_cook(b, &id, &to, &cook)?)
+    })
+    .await
+}
+
+/// Whether project `id`'s Concierge can be started again safely on its Mac. Host only.
+#[tauri::command]
+async fn concierge_can_start(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| {
+        Ok(concierge_start::offered(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Start project `id`'s Concierge again when it never got going. Host only.
+#[tauri::command]
+async fn concierge_start_again(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<()> {
+    let (t, stop) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_start::again(b, &t, &stop, &project)?)
     })
     .await
 }
@@ -12265,6 +12304,8 @@ pub fn run() {
             picture_download,
             chat_send,
             chat_interrupt,
+            concierge_can_start,
+            concierge_start_again,
             hands_list,
             hands_refresh,
             hands_set_done,
@@ -16517,6 +16558,7 @@ mod tests {
             "deploy_inspect",
             "deploy_merged_count",
             "chat_interrupt",
+            "concierge_start_again",
             "chat_agent_action",
             "library_make_memories",
             "bd_init",

@@ -83,6 +83,22 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
+const STARTUP_WORDS = /startup check-in|waiting at a popup/i;
+
+/** Whether kitchen holds the agent at a permission prompt. */
+export function heldAtPrompt(a: Pick<AgentState, "blocked">): boolean {
+  const kind = blockKind(a);
+  return kind ? kind === "approval" : !!a.blocked && /needs approval/i.test(blockReason(a));
+}
+
+/** Whether kitchen holds the agent because it never came up. Kitchen gives the same kind to one it left
+ *  running, such as one in the middle of a turn, so the words decide; `held_at_start` in
+ *  `src-tauri/src/concierge_start.rs` goes by the same ones. */
+export function heldAtStart(a: Pick<AgentState, "blocked">): boolean {
+  const kind = blockKind(a);
+  return (!kind || kind === "startup") && !!a.blocked && STARTUP_WORDS.test(blockReason(a));
+}
+
 /** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
 const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
@@ -90,7 +106,7 @@ const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][]
   ["startup", WHEN_TURN_ENDS, () => "Can't take tickets yet: it restarts by itself when its turn ends"],
   ["startup", /hasn't seen it end/i, () => "Needs a restart to take tickets: its interrupted turn was never seen to end"],
   ["startup", /its folder .* no longer exists\. Recreate the folder/is, () => "Can't take tickets: its folder is gone. It restarts once the folder is back"],
-  ["startup", /startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["startup", STARTUP_WORDS, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
   ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 

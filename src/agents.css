@@ -292,5 +292,12 @@
 .restart-chat .restart-off, .restart-chat .restart-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .restart-chat p, .restart-chat .restart-acts { margin: 0; }
 .restart-chat .restart-details[open] { flex-basis: 100%; }
+/* A new project's Concierge getting ready, or what keeps it from answering, above its chat. */
+.concierge-start { flex: none; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 9px 20px; border-bottom: 1px solid var(--line); background: rgb(var(--tint) / 0.04); color: var(--muted); font-size: 13px; }
+.concierge-start.stuck { color: var(--ink); }
+.concierge-start-says { flex: 1 1 320px; min-width: 0; }
+.concierge-start p { margin: 0; }
+.concierge-start .btn { flex: none; }
+.concierge-start-error { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }

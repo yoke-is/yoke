@@ -13,6 +13,7 @@ describe("restartOf", () => {
 
   it("reads agents that aren't running", () => {
     expect(restartOf({ kind: "not_running", message: "kitchen chef is not open" })).toEqual({ state: "off", saved: true, details: "kitchen chef is not open" });
+    expect(restartOf({ kind: "concierge_down", message: "It didn't start." })).toEqual({ state: "off", saved: false, details: "It didn't start." });
   });
 
   it("tells a closed kitchen, which has no agents saved, from one that can come back", () => {

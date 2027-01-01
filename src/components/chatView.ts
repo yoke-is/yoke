@@ -99,7 +99,9 @@ import { attachedButtons, downloadAll, messagePictures, pictureTools } from "./p
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { chatNotice, unreachableBanner, unreachableProblem } from "./status";
+import { conciergeStart, firstAnswerDue, saysWhy } from "./conciergeStart";
 import { chatRestart } from "./kitchenRestart";
+import { heldNote } from "./startAgents";
 import { firstChatGuide } from "./firstChatGuide";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
@@ -688,7 +690,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, chatNotice(), composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : startLine(p) ?? guestBanner(p), teamLine(p), body, chatNotice(), composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -836,7 +838,7 @@ export function threadsView(p: Project): HTMLElement {
   ]));
   mount(box, [channelsNav(p, answerIds, asks), el]);
   const problem = unreachableProblem(p);
-  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, chatNotice(), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : startLine(p) ?? guestBanner(p), teamLine(p), box, chatNotice(), terminalDrawer(p)]);
   // Only the thread open beside the list can be read here.
   const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
   watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
@@ -2244,7 +2246,10 @@ function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): Documen
   const again = (wait === "working" || wait === "slow") && !atWork ? askedAgainNote(t, name, grouped, trying) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
-  const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
+  const first = (wait === "working" || wait === "slow") && awaitsFirst(p, t);
+  if (first && t.askedAgain?.retry && !isAskingAgain(t.id)) again.length = 0;
+  const why = first && saysWhy(p);
+  const told = none && !isAskingAgain(t.id) && !why ? (first ? firstAnswerLine(p, t, none, mine, name, grouped) : triesLine(p, t, none, mine, name, grouped)) : null;
   const saved = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
   const standing = saved && followed(t, saved);
   // The agent it was written to was interrupted, and is the one it still waits on.
@@ -2268,6 +2273,7 @@ function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): Documen
     }
   }
   else if (interrupted) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (why) f.append(...again, working(p, t, target, mine, name, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
   else if (wait === "working" || (wait === "slow" && none)) {
@@ -2289,6 +2295,22 @@ function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): Documen
   }
   return f;
 }
+
+/** Whether `t`, still waiting, is a message to `p`'s Concierge before it has written anything: the
+ *  note above the chat says what it waits on, so it shows no count of Yoke's tries. */
+const awaitsFirst = (p: Project, t: Turn) => t.to === p.id && !t.cook && firstAnswerDue(p);
+
+/** `triesLine` for such a message, with no count. */
+const firstAnswerLine = (p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement =>
+  h("div", { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own for about a day, while ${name} can take it.` }) }, none.stopped ? `${name} hadn't answered when Yoke stopped asking.` : `${name} hasn't answered yet.`, mine ? askAgainButton(p, t, name, grouped) : null);
+
+/** Above the chat: that the project's agents aren't running, or what a new project's Concierge waits on. */
+const startLine = (p: Project): HTMLElement | null => {
+  const start = conciergeStart(p);
+  // Hand it out stays on screen whatever the Concierge waits on.
+  const held = start && heldNote(p, "chat");
+  return held ? h("div", {}, start, h("div", { class: "restart-chat" }, held)) : start ?? chatRestart(p);
+};
 
 /** Who has the message sent as `ids` (one turn for each agent it went to), for its place in a card's
  *  discussion: what happened to it, and the chat's own lines while an answer is awaited. In a project

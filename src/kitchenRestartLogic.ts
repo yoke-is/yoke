@@ -11,6 +11,8 @@ export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): 
   if (st.kind === "restarting") return { state: "starting" };
   if (st.kind === "restart_failed") return { state: "failed", details: st.details ?? st.message };
   if (st.kind === "not_running" || st.kind === "kitchen_closed") return { state: "off", saved: st.kind === "not_running", details: st.details ?? st.message };
+  // A new project's chat has the button that starts it, so nothing here says it can't be started.
+  if (st.kind === "concierge_down") return { state: "off", saved: false, details: st.details ?? st.message };
   if (st.kind === "agents_newer" || st.kind === "agents_older") return { state: "version", newer: st.kind === "agents_newer", details: st.details ?? st.message };
   return null;
 }

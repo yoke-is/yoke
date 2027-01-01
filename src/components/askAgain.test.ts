@@ -23,6 +23,8 @@ const app = {
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] },
 };
 vi.mock("../app", () => app);
+// The Concierge here has written before, so its messages count Yoke's tries.
+vi.mock("./conciergeStart", async (real) => ({ ...(await real<typeof import("./conciergeStart")>()), firstAnswerDue: () => false }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 

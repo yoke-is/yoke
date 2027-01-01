@@ -27,6 +27,7 @@ try {
     const now = Date.now();
     localStorage.setItem('yoke-mock-still-asking', JSON.stringify(['01BUSY', '01NOANSWER', '01AUTORETRY']));
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify([
+      { type: 'posted', id: '01HELLO', at: Date.now() - 86_400_000, file: 'hello.md', text: 'Hello.', by_concierge: true },
       { type: 'sent', id: '01BUSY', at: now - 45 * 60_000, text: 'Is the backup done?', to: project, label: 'AD' },
       { type: 'asked_again', id: '01BUSY', at: now - 45 * 60_000 + 10_000, resent: false, ticket: 't5', retry: 1, author: { role: 'notice', name: 'Yoke' } },
       { type: 'sent', id: '01NOANSWER', at: now - 6 * 60_000, text: 'Is the login page live?', to: project, label: 'AD' },
@@ -63,7 +64,7 @@ try {
   assert.equal(await ask.count(), 0, 'Nothing to press while Yoke goes on asking');
   const title = await thread.locator('.asked-again').first().getAttribute('title');
   assert.match(title ?? '', /^Yoke asked again on its own: /);
-  assert.equal(await thread.locator('[data-msg]').count(), 3, 'Retries add no second copy of a message');
+  assert.equal(await thread.locator('[data-msg]:not([data-msg^="01HELLO"])').count(), 3, 'Retries add no second copy of a message');
   await thread.screenshot({ path: join(output, `auto-retry-${tag}.png`), animations: 'disabled' });
   await page.evaluate(() => localStorage.setItem('yoke-mock-at-prompt', JSON.stringify(['01BUSY'])));
   await page.waitForFunction(() => document.body.innerText.includes('who is stopped at a prompt'));
