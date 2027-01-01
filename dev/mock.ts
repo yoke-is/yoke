@@ -586,6 +586,8 @@ let mockRepair: object | null = !askedRepair ? null
   : { id: "r1", project: "01SEEDLOCAL", ...(["start", "permissions"].includes(askedRepair) ? { kind: askedRepair } : { kind: "button", button: askedRepair }) };
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+/** What `report` in src-tauri/src/repair_context.rs builds after a start refused with `code`. */
+const repairFacts = (code: string) => `# Agent repair facts\n\n## Versions\n- Yoke: ${version}\n- Kitchen: 39\n- Claude: 2.1.358\n- Codex: unknown\n- macOS: 15.1\n\n## Formats\n- State: 16\n- Reads minimum: unknown\n- Reads maximum: 16\n- Writes: unknown\n\n## Readiness\n- Lifecycle: unknown\n- Lead alive: unknown\n- Lead ready: unknown\n- Saved session matches: unknown\n- Blocked: unknown\n- Paused: unknown\n\n## Steps\n- start: ${code}; duration_ms: 812\n\n## Resources\n- Free disk bytes: 41943040000\n- Agents: unknown\n- Waiting tickets: unknown\n- Uncertain tickets: unknown\n`;
 /** The recent log as `log_copy::text` cleans it. */
 const cleanLog = () => [
   `Yoke ${version}`, "macos 15.1 aarch64", "",
@@ -3222,6 +3224,7 @@ mockIPC(async (cmd, args) => {
       return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "report_preview":
       // The shape src-tauri/src/report.rs builds.
+      if ((args as { repair?: string }).repair) return { version, os: "macos 15.1 aarch64", diagnostics: repairFacts(mockStart ?? "failed") };
       return { version, os: "macos 15.1 aarch64", diagnostics: cleanLog() };
     case "log_copy_text":
       // What src-tauri/src/log_copy.rs builds: only what is known to be safe.
