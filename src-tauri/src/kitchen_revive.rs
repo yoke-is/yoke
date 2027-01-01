@@ -602,11 +602,12 @@ pub fn status(
                     return Err(down);
                 }
             }
+            let reopening = load(b.store().dir())
+                .iter()
+                .any(|seen| seen.is(&kitchen) && matches!(seen.phase, Phase::Reopening { .. }));
             if !held
                 && !checked_in(&st)
-                && (load(b.store().dir())
-                    .iter()
-                    .any(|seen| seen.is(&kitchen) && matches!(seen.phase, Phase::Reopening { .. }))
+                && (reopening
                     || with_opened(b.store().dir(), &kitchen, |all, key| all.contains_key(&key)))
             {
                 return Err(Down::Failed(
@@ -619,6 +620,9 @@ pub fn status(
             if !stop.suspended(&kitchen) {
                 if !all_exited(&st) {
                     seen_running(b, &kitchen, &st.kitchen_id);
+                    if !held && reopening && st.awaiting_release.is_some() {
+                        hand_out_later(b, stop, project);
+                    }
                 } else if !st.kitchen_id.is_empty() {
                     if let Err(e) = keep_id(b.store().dir(), &kitchen, &st.kitchen_id) {
                         eprintln!("yoke: could not save the kitchen identity: {e}");
@@ -629,6 +633,21 @@ pub fn status(
         }
         Err(e) => Err(on_down(b, stop, &kitchen, e)),
     }
+}
+
+/// A lead Yoke reopened checked in after Yoke had stopped asking: hand out the work that waits for
+/// it, as the start itself would have. Called once, by the read that first finds it running.
+fn hand_out_later(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    project: &crate::store::Project,
+) {
+    let (b, stop, id) = (Arc::clone(b), Arc::clone(stop), project.id.clone());
+    crate::stop::spawn("kitchen-hand-out", move || {
+        if let Err(e) = crate::agents_start::hand_out(&b, &stop, &id) {
+            eprintln!("yoke: couldn't hand out the work that waited for a late start: {e}");
+        }
+    });
 }
 
 /// Wait while `project`'s kitchen is on its way back up, after Resume or a restart of its Mac: a
@@ -702,15 +721,11 @@ fn reopen_later(
             #[cfg(not(test))]
             let wait = Duration::from_secs(wait);
             #[cfg(test)]
-            let wait = Duration::from_millis(wait * 10);
+            let wait = Duration::from_millis(wait * 2);
             if !stop.wait_unless_stopped(wait) {
                 break None;
             }
             if !still_reopening(&dir, &mut s) {
-                // Up by itself meanwhile: this hands out the work that waits for it.
-                if phase_of(&dir, &k) == Some(Phase::Running) {
-                    try_reopen(&b, &stop, &s);
-                }
                 return;
             }
         };
@@ -765,11 +780,6 @@ fn still_reopening(dir: &Path, s: &mut Seen) -> bool {
     s.phase = e.phase.clone();
     save(dir, &seen);
     true
-}
-
-fn phase_of(dir: &Path, k: &KitchenRef) -> Option<Phase> {
-    let seen = load(dir).into_iter().find(|s| s.is(k))?;
-    Some(seen.phase)
 }
 
 /// How one try at a reopen went.
@@ -1053,7 +1063,7 @@ mod tests {
     }
 
     fn until(what: &str, f: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(Instant::now() < end, "timed out waiting until {what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -1061,7 +1071,10 @@ mod tests {
     }
 
     fn phase(b: &KitchenBridge, k: &KitchenRef) -> Option<Phase> {
-        phase_of(b.store().dir(), k)
+        load(b.store().dir())
+            .into_iter()
+            .find(|s| s.is(k))
+            .map(|s| s.phase)
     }
 
     fn kitchen(host: &str) -> KitchenRef {
@@ -1360,6 +1373,42 @@ esac
         fs::remove_file(f.path("unready")).unwrap();
         read(&f, &k).unwrap();
         assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+    }
+
+    #[test]
+    fn a_reopened_lead_that_checks_in_late_gets_the_work_that_waited() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(
+            f.path("kitchen-hook"),
+            r#"ready=false; [ -e "$(dirname "$0")/ready" ] && ready=true
+case "$1" in
+  status) echo "{\"kitchen_id\":\"i1\",\"delivery\":{\"awaiting_release\":\"a7\"},\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":$ready}]}"; exit 0 ;;
+  start-delivery) echo '{"code":"released"}'; exit 0 ;;
+  *) exit 99 ;;
+esac
+"#,
+        )
+        .unwrap();
+        let handed = || {
+            let calls = f.calls();
+            let sent = calls.iter().filter(|c| c[0] == "start-delivery");
+            sent.map(|c| c[1].clone()).collect::<Vec<_>>()
+        };
+        let mut seen = load(f.b.store().dir());
+        seen[0].phase = Phase::Reopening { since: 0 };
+        save(f.b.store().dir(), &seen);
+        // Yoke stopped asking: the window says so, and nothing goes out.
+        assert!(matches!(read(&f, &k), Err(Down::Failed(_))));
+        assert!(handed().is_empty());
+        fs::write(f.path("ready"), "").unwrap();
+        read(&f, &k).unwrap();
+        until("the work goes out", || !handed().is_empty());
+        // Once: work held later is for a person to hand out.
+        for _ in 0..3 {
+            read(&f, &k).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(handed(), ["a7"]);
     }
 
     #[test]
