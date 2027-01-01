@@ -37,7 +37,8 @@ import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySource
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent, answersFindings } from "../chat";
-import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { chatToEnd, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
@@ -986,6 +987,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSend: () => void (current && (placeOf(current.id) ? threadToEnd : chatToEnd)(current.id)),
     onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
