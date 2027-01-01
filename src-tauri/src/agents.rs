@@ -1275,6 +1275,24 @@ pub fn answer_prompt(
     Ok(Answered::Pressed)
 }
 
+/// [`answer_prompt`] for the person's own click: its card stays, with these words, when everything
+/// was stopped first.
+pub fn answer_click(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+    running: &dyn Fn() -> bool,
+) -> Result<Answered> {
+    match answer_prompt(b, project, cook, ask, option, running)? {
+        Answered::Stopped => Err(BridgeError::Invalid(
+            "Everything was stopped before that answer went.".into(),
+        )),
+        done => Ok(done),
+    }
+}
+
 /// A visible line to expect: one naming the cook when there is one (agent
 /// status lines do), else the last non-blank line; at most `EXPECT_CHARS`.
 fn expectation(lines: &[String], cook: &str) -> Option<String> {
@@ -2088,6 +2106,16 @@ mod tests {
             Answered::Stopped
         );
         assert_eq!(pressed(&rig).len(), 1);
+        // The person's card says so, and stays.
+        let (rig, p, ask) = at_hooks_menu(CODEX);
+        let err = answer_click(&rig.bridge, &p, "eng1", &ask, 2, &|| false).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m == "Everything was stopped before that answer went."),
+            "{err:?}"
+        );
+        assert_eq!(pressed(&rig), []);
+        let done = answer_click(&rig.bridge, &p, "eng1", &ask, 2, &|| true).unwrap();
+        assert_eq!(done, Answered::Pressed);
     }
 
     #[test]

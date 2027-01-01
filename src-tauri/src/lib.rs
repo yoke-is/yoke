@@ -11154,7 +11154,7 @@ async fn agent_answer(
 ) -> R<agents::Answered> {
     let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::answer_prompt(
+        Ok(agents::answer_click(
             b,
             &b.store().get_project(&id)?,
             &cook,
