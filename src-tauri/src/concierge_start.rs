@@ -154,6 +154,8 @@ fn again_within(
             Went::Up
         }
         Started::Busy { .. } | Started::Unknown { .. } => Went::Asked,
+        // Kitchen took the start, and a Stop pressed meanwhile couldn't confirm that it ended.
+        Started::Failed { .. } if stop.is_stopped() => Went::Asked,
         _ => Went::Failed,
     };
     log(b, project, went);
@@ -171,14 +173,23 @@ fn again_within(
         Started::Refused { text, .. } => BridgeError::Failed(text),
         Started::Mismatch { problem }
         | Started::Unreachable { problem }
-        | Started::Unknown { problem }
         | Started::Failed { problem } => BridgeError::Failed(problem),
+        Started::Unknown { problem } => {
+            crate::applog::write(&format!(
+                "start of {}'s Concierge not confirmed: {problem}",
+                project.id
+            ));
+            refused(UNSURE)
+        }
         Started::Up { .. } | Started::Busy { .. } => unreachable!("it didn't fail"),
     })
 }
 
 /// Said where that Mac's Kitchen can't start a Concierge over; nothing was changed.
 const CANT: &str = "This version of Yoke can't start it again safely yet. File a ticket from Help to get it started.";
+
+/// Said when a start was asked for and its outcome couldn't be read.
+const UNSURE: &str = "Yoke asked it to start, but couldn't confirm that it did. Give it a minute before you try again.";
 
 /// How a start went, as far as Yoke has seen.
 #[derive(Clone, Copy, PartialEq)]
@@ -308,8 +319,8 @@ mod tests {
         /// after which its lead is up. Files beside it change how it answers: `start-fails` makes
         /// starts fail, `old-kitchen` takes `start-over` away, `at-prompt` starts the lead at one,
         /// `unready` holds the number of status reads before the lead is ready, `unreadable` fails
-        /// those reads, `says-starting` answers a start before it is up, and `block` keeps a start
-        /// waiting until it goes.
+        /// those reads, `says-starting` answers a start before it is up, `block` keeps a start
+        /// waiting until it goes, and `suspend-fails` makes suspends fail.
         fn new(agents: &str) -> Fake {
             let rig = Rig::with_status(&format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#));
             rig.kitchen_cases(
@@ -327,7 +338,8 @@ mod tests {
     [ "$left" -gt 0 ] && { ready=false; echo $((left - 1)) > "$d/unready"; }
     waits=null; [ -e "$d/released" ] || waits='"a1"'
     echo "{\"kitchen_id\":\"i1\",\"delivery\":{\"awaiting_release\":$waits},\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"ready\":$ready,\"alive\":true,\"blocked\":$held}]}" ;;
-  suspend) : > "$(dirname "$0")/down"; exit 0 ;;
+  suspend) d=$(dirname "$0"); [ -e "$d/suspend-fails" ] && { echo "disk I/O error" >&2; exit 1; }
+    : > "$d/down"; exit 0 ;;
   start-over) d=$(dirname "$0")
     [ -e "$d/start-fails" ] && { echo '{"code":"not_signed_in","text":"Claude is not logged in"}'; exit 0; }
     : > "$d/starting"; while [ -e "$d/block" ]; do sleep 0.05; done
@@ -471,7 +483,11 @@ mod tests {
         let f = Fake::new(STUCK);
         f.set("unreadable", "");
         let wait = std::time::Duration::from_millis(100);
-        assert!(again_within(&f.rig.bridge, &f.t, &f.stop, &f.p, wait).is_err());
+        let said = again_within(&f.rig.bridge, &f.t, &f.stop, &f.p, wait).unwrap_err();
+        assert!(
+            matches!(&said, BridgeError::Refused(w) if w.contains("couldn't confirm")),
+            "{said}"
+        );
         assert_eq!(f.changes(), ALL[..2]);
         assert!(f.logged().starts_with("Asked the Concierge to start again"));
         assert!(left_down(&f.rig.bridge, &f.p.kitchen));
@@ -486,23 +502,33 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
-        let f = Fake::new(STUCK);
-        let kitchens = std::sync::Arc::new(f.rig.another_yoke());
-        f.stop.set_kitchens(kitchens as _);
-        f.set("block", "");
-        std::thread::scope(|s| {
-            let press = s.spawn(|| f.again());
-            until("it starts", &|| f.has("starting"));
-            f.stop.stop("button");
-            // The start goes on until `block` goes, and Stop is over before that.
-            until("Stop settles", &|| f.stop.state().settled);
-            assert!(!press.is_finished());
-            std::fs::remove_file(f.rig.dir.path().join("block")).unwrap();
-            let refused = press.join().unwrap().unwrap_err();
-            assert!(refused.contains("Everything is stopped"), "{refused}");
-        });
-        assert!(f.has("down"));
-        assert!(!f.changes().iter().any(|c| c.starts_with("start-delivery")));
+        for suspends in [true, false] {
+            let f = Fake::new(STUCK);
+            let kitchens = std::sync::Arc::new(f.rig.another_yoke());
+            f.stop.set_kitchens(kitchens as _);
+            f.set("block", "");
+            let said = std::thread::scope(|s| {
+                let press = s.spawn(|| f.again());
+                until("it starts", &|| f.has("starting"));
+                f.stop.stop("button");
+                // The start goes on until `block` goes, and Stop is over before that.
+                until("Stop settles", &|| f.stop.state().settled);
+                assert!(!press.is_finished());
+                if !suspends {
+                    f.set("suspend-fails", "");
+                }
+                std::fs::remove_file(f.rig.dir.path().join("block")).unwrap();
+                press.join().unwrap().unwrap_err()
+            });
+            assert!(!f.changes().iter().any(|c| c.starts_with("start-delivery")));
+            assert_eq!(f.has("down"), suspends, "{said}");
+            if suspends {
+                assert!(said.contains("Everything is stopped"), "{said}");
+            } else {
+                assert!(said.contains("hasn't confirmed"), "{said}");
+                assert!(f.logged().starts_with("Asked the Concierge to start again"));
+            }
+        }
     }
 
     #[test]
@@ -529,13 +555,14 @@ mod tests {
         seen_open(b, &f.p);
         assert!(left_down(b, k));
         drop(turn);
-        // Another test may hold the turn for a moment.
-        for _ in 0..100 {
+        // Another test may hold the turn for as long as its start takes.
+        let since = std::time::Instant::now();
+        while since.elapsed().as_secs() < 300 {
             seen_open(b, &f.p);
             if !left_down(b, k) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("still left down");
     }
