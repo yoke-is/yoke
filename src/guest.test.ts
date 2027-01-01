@@ -64,8 +64,12 @@ describe("the web app's first screen", () => {
     await loadPerson();
     // Before the list is read, it doesn't say there are none.
     Object.assign(app.state, { loaded: true });
+    const { loadInvitations, noneListed } = await import("./guest");
     expect(welcome(() => {}).querySelector(".web-no-projects")?.textContent).toBe("Loading your projects…");
-    await (await import("./guest")).loadInvitations();
+    platform.browser = false;
+    expect(noneListed(), "a new Mac app reads no list").toBe("No projects yet");
+    platform.browser = true;
+    await loadInvitations();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
