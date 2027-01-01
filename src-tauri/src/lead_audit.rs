@@ -477,7 +477,7 @@ impl Port for Live<'_> {
         heard(self.bridge.store().dir(), self.threads, &project.id)
     }
     fn agents(&self, project: &Project) -> Result<Vec<AgentState>> {
-        Ok(self.bridge.status(project)?.agents)
+        Ok(crate::reserved::others(self.bridge, project)?.agents)
     }
     fn send(&self, project: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
         self.bridge
@@ -745,6 +745,27 @@ mod tests {
         std::fs::create_dir_all(d.path().join("channels")).unwrap();
         std::fs::write(d.path().join("channels/p.json"), "not json").unwrap();
         assert!(heard(d.path(), &crate::chat::Threads::new(d.path()), "p").is_err());
+    }
+
+    #[test]
+    fn an_agent_reserved_for_one_person_does_not_audit() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle"},{"name":"cedar","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let live = Live {
+            bridge: &rig.bridge,
+            threads: &threads,
+        };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(auditor(&live.agents(&p).unwrap()), Some("birch"));
+        std::fs::write(dir.join("i1.birch"), "m1").unwrap();
+        assert_eq!(auditor(&live.agents(&p).unwrap()), Some("cedar"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert!(live.agents(&p).is_err());
     }
 
     #[test]
