@@ -2480,27 +2480,48 @@ mod tests {
             let picks = offer.picks.into_iter();
             picks.map(|x| (x.id, x.unavailable)).collect()
         };
-        let codex = ("codex", Some("can't run a Concierge yet".to_string()));
+        let codex = |why: Option<&str>| ("codex", why.map(String::from));
         let claude = |why: Option<&str>| {
             ["default", "opus", "fable"]
                 .map(|id| (id, why.map(String::from)))
                 .to_vec()
         };
-        let with_codex = |mut picks: Vec<(&'static str, Option<String>)>| {
-            picks.push(codex.clone());
+        let kitchen = |reads: u64, saved: u64| {
+            rig.kitchen_cases(&format!(
+                r#"  ls) echo '{{"formats":{{"request":8,"state":{reads}}},"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true,"state_format":{saved}}}]}}' ;;"#
+            ));
+        };
+        let both = |why: Option<&str>, codex_why: Option<&str>| {
+            let mut picks = claude(why);
+            picks.push(codex(codex_why));
             picks
         };
-        assert_eq!(unavailable(), with_codex(claude(None)));
+        // The agents of a Mac with a new Kitchen stay on the old one until they next start.
+        for (reads, saved) in [(17, 17), (18, 17)] {
+            kitchen(reads, saved);
+            let old = Some("needs a newer Kitchen, the swarm engine, on this Mac");
+            assert_eq!(unavailable(), both(None, old));
+        }
+        rig.kitchen_cases("  ls) exit 1 ;;");
+        let unread =
+            Some("can't be picked until Yoke can check Kitchen, the swarm engine, on this Mac");
+        assert_eq!(unavailable(), both(None, unread));
+        kitchen(18, 18);
+        assert_eq!(unavailable(), both(None, None));
         std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
         let out = Some("not signed in on this Mac");
-        assert_eq!(unavailable(), with_codex(claude(out)));
+        assert_eq!(unavailable(), both(out, out));
         // A runtime that can't say where it stands isn't greyed out, nor is one on a Mac that
         // can't be reached: the pick is saved here.
         std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
-        assert_eq!(unavailable(), with_codex(claude(None)));
+        assert_eq!(unavailable(), both(None, None));
         let away = rig.project("down", "chef", "/work/chef");
         let offer = crate::concierge_model::offer(&rig.bridge, &away).unwrap();
         assert!(offer.picks[..3].iter().all(|x| x.unavailable.is_none()));
+        assert_eq!(
+            offer.picks[3].unavailable.as_deref(),
+            Some("can't be picked until Yoke can check Kitchen, the swarm engine, on down")
+        );
     }
 
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.

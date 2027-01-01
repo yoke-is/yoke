@@ -11,7 +11,7 @@ const offer = (over = {}) => ({
     { id: "default", unavailable: null },
     { id: "opus", unavailable: null },
     { id: "fable", unavailable: null },
-    { id: "codex", unavailable: "can't run a Concierge yet" },
+    { id: "codex", unavailable: "needs a newer Kitchen, the swarm engine, on this Mac" },
   ],
   chosen: "opus",
   shared_with: [] as string[],
@@ -51,7 +51,7 @@ it("shows the project's pick, and greys out what its Mac can't run, saying why",
     ["Claude Code's default model", false],
     ["Claude Opus", false],
     ["Claude Fable", false],
-    ["Codex: can't run a Concierge yet", true],
+    ["Codex: needs a newer Kitchen, the swarm engine, on this Mac", true],
   ]);
 });
 
@@ -65,6 +65,18 @@ it("restarts the open project's Concierge on a pick and keeps the keyboard's pla
   expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "fable" });
   expect(select.value).toBe("fable");
   expect(document.activeElement).toBe(select);
+});
+
+it("says a move to Codex takes longer, and that it starts a new conversation", async () => {
+  call.mockImplementation(async (cmd) => (cmd === "concierge_model" ? offer({ picks: [{ id: "opus", unavailable: null }, { id: "codex", unavailable: null }] }) : "done"));
+  const { el, select, status } = await loaded();
+  expect(el.textContent).toContain("Between Claude and Codex it starts a new conversation instead");
+  pick(select, "codex");
+  expect(status.textContent).toBe("Moving the Concierge to Codex. This can take a few minutes…");
+  await vi.waitFor(() => expect(status.textContent).toBe("Site's Concierge now runs on Codex."));
+  expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "codex" });
+  pick(select, "opus");
+  expect(status.textContent).toBe("Moving the Concierge to Claude Opus. This can take a few minutes…");
 });
 
 it("says when the Concierge is still restarting", async () => {

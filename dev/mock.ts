@@ -2356,11 +2356,12 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
       return load().find((p) => p.id === a.id);
     }
-    // As concierge_model.rs; `?claude=out` is a Mac where Claude Code is signed out.
+    // As concierge_model.rs; `?claude=out` is a Mac where Claude Code is signed out, and
+    // `?kitchen=codex` one whose Kitchen can lead with Codex.
     case "concierge_model": {
       const out = params.get("claude") === "out" ? "not signed in on this Mac" : null;
       return {
-        picks: [...["default", "opus", "fable"].map((id) => ({ id, unavailable: out })), { id: "codex", unavailable: "can't run a Concierge yet" }],
+        picks: [...["default", "opus", "fable"].map((id) => ({ id, unavailable: out })), { id: "codex", unavailable: params.get("kitchen") === "codex" ? null : "needs a newer Kitchen, the swarm engine, on this Mac" }],
         chosen: mockConcierges.get(a.id) ?? "default",
         shared_with: [],
       };

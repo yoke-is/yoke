@@ -192,6 +192,9 @@ pub struct AgentState {
     /// Present only when Kitchen supports an in-place lead account cutover.
     #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
     pub(crate) lead_cutover: Option<LeadCutover>,
+    /// The Concierge is on its way between Claude and Codex, so this row may be the one leaving.
+    #[serde(skip)]
+    pub(crate) switching: bool,
     /// Its plan's usage windows (`remote_limits`). Never serialized: rooms and the phone get the rest.
     #[serde(default, skip_serializing)]
     pub(crate) rate_limits: Option<serde_json::Value>,
@@ -5142,10 +5145,14 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         /// Absent while work is handed out, and from an older Kitchen.
         #[serde(default)]
         delivery: serde_json::Value,
+        /// Only while the Concierge moves between Claude and Codex.
+        #[serde(default)]
+        lead_switch: serde_json::Value,
     }
     let mut s: St = serde_json::from_str(stdout)
         .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
     for a in &mut s.agents {
+        a.switching = a.role == "sous" && !s.lead_switch.is_null();
         if a.state == "paused" && a.paused.is_none() {
             a.paused = a.rate_limits.as_ref().and_then(window_used_up);
         }

@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 
 const FILE: &str = "concierge-models.json";
 
-/// The runtimes the swarm runtime can lead a swarm with: `kitchen open` takes a model but no
-/// `--backend`, and always starts Claude Code.
-const LEADS: &[&str] = &["claude"];
+const CLAUDE: &str = "claude";
+const CODEX: &str = "codex";
+
+/// The format a Kitchen saves its agents in from the first build that can lead them with Codex.
+const CODEX_LEADS_FROM: u64 = 18;
 
 /// The runtime, and its model as [`crate::agent_models`] names it; no model is the runtime's own
 /// default.
@@ -28,10 +30,10 @@ const DEFAULT: &str = "default";
 
 /// The picker's entries, in order: id, runtime, model.
 const PICKS: [(&str, &str, Option<&str>); 4] = [
-    (DEFAULT, "claude", None),
-    ("opus", "claude", Some("opus")),
-    ("fable", "claude", Some("fable")),
-    ("codex", "codex", None),
+    (DEFAULT, CLAUDE, None),
+    ("opus", CLAUDE, Some("opus")),
+    ("fable", CLAUDE, Some("fable")),
+    (CODEX, CODEX, None),
 ];
 
 /// One entry of the picker, and why it can't be picked, if it can't.
@@ -90,25 +92,22 @@ pub fn chosen(store: &Store, project: &Project) -> Result<Option<Choice>> {
 
 /// The picks for `project` on the Mac its Concierge runs on.
 pub fn offer(b: &KitchenBridge, project: &Project) -> Result<Offer> {
-    let place = if project.is_local() {
-        "this Mac"
-    } else {
-        project.kitchen.host.as_str()
-    };
+    let place = place(project);
     let mut why = BTreeMap::new();
     for (_, backend, _) in PICKS {
         if why.contains_key(backend) {
             continue;
         }
-        let reason = if LEADS.contains(&backend) {
+        let kitchen = (backend == CODEX)
+            .then(|| no_codex_lead(b, project))
+            .flatten();
+        let reason = kitchen.or_else(|| {
             // A check that fails says nothing about the runtime, and saving needs no other Mac.
             crate::agents::cant_run(b, &project.kitchen.host, backend, place).unwrap_or_else(|e| {
                 eprintln!("yoke: couldn't check whether {backend} can run on {place}: {e}");
                 None
             })
-        } else {
-            Some("can't run a Concierge yet".into())
-        };
+        });
         why.insert(backend, reason);
     }
     let saved = chosen(b.store(), project)?;
@@ -136,11 +135,53 @@ pub fn offer(b: &KitchenBridge, project: &Project) -> Result<Offer> {
     })
 }
 
-/// The runtime and model of pick `id`, if a Concierge can run on it.
+fn place(project: &Project) -> &str {
+    if project.is_local() {
+        "this Mac"
+    } else {
+        &project.kitchen.host
+    }
+}
+
+/// Whether both the Kitchen on `project`'s Mac and the one its agents run on, which can be older
+/// until they next start, can lead with Codex.
+fn leads_on_codex(b: &KitchenBridge, project: &Project) -> Result<bool> {
+    let k = &project.kitchen;
+    let failed = |why: String| BridgeError::Failed(format!("kitchen ls: {why}"));
+    let printed = b.kitchen_call(&k.host, "", &["ls"])?;
+    let ls: serde_json::Value =
+        serde_json::from_str(&printed).map_err(|e| failed(e.to_string()))?;
+    let id = crate::kitchen_revive::last_id(b.store().dir(), k).unwrap_or_else(|| k.name.clone());
+    let mut listed = ls["kitchens"].as_array().into_iter().flatten();
+    let kitchen = listed
+        .find(|x| x["id"] == *id || x["name"] == *id)
+        .ok_or_else(|| failed(format!("{id} isn't listed")))?;
+    let can = |format: &serde_json::Value| format.as_u64().is_some_and(|f| f >= CODEX_LEADS_FROM);
+    Ok(can(&ls["formats"]["state"]) && can(&kitchen["state_format"]))
+}
+
+/// Why the Kitchen under `project` can't lead with Codex, if it can't or nothing says so.
+fn no_codex_lead(b: &KitchenBridge, project: &Project) -> Option<String> {
+    let place = place(project);
+    match leads_on_codex(b, project) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "needs a newer Kitchen, the swarm engine, on {place}"
+        )),
+        Err(e) => {
+            eprintln!("yoke: couldn't check whether Codex can lead on {place}: {e}");
+            Some(format!(
+                "can't be picked until Yoke can check Kitchen, the swarm engine, on {place}"
+            ))
+        }
+    }
+}
+
+/// The runtime and model of pick `id`.
 fn pick(id: &str) -> Result<(&'static str, Option<&'static str>)> {
     PICKS
         .into_iter()
-        .find(|(pick, backend, _)| *pick == id && LEADS.contains(backend))
+        .find(|(pick, ..)| *pick == id)
         .map(|(_, backend, model)| (backend, model))
         .ok_or_else(|| {
             BridgeError::Invalid("Yoke can't run a Concierge on that. Pick another.".into())
@@ -182,6 +223,10 @@ pub enum Switch {
 /// How long a pick waits for the Concierge to check in, and how often it looks. Kitchen gives the
 /// restarted session 30 seconds.
 const WAIT: Duration = Duration::from_secs(60);
+/// The same for Codex, whose new session has 180 seconds to read its role, after the old one stops.
+const CODEX_WAIT: Duration = Duration::from_secs(240);
+/// How long kitchen's answer to a move can take: it has 120 seconds to check the new side first.
+const MOVE_ANSWER: Duration = Duration::from_secs(150);
 const LOOK: Duration = Duration::from_secs(1);
 /// How many more looks find it unchanged before a change whose answer was lost counts as not taken.
 const SETTLED: u32 = 3;
@@ -209,11 +254,40 @@ enum End {
     Unknown,
 }
 
+/// What a change asks the Concierge to run on.
+struct Target {
+    backend: &'static str,
+    model: &'static str,
+}
+impl Target {
+    /// Whether `a` is set to it. Codex is picked without a model, so any it has will do.
+    fn is(&self, a: &AgentState) -> bool {
+        self.leads(a) && (self.backend == CODEX || a.model.as_deref() == Some(self.model))
+    }
+    /// A Kitchen too old to say what runs an agent leads only with Claude.
+    fn leads(&self, a: &AgentState) -> bool {
+        a.backend.as_deref().unwrap_or(CLAUDE) == self.backend
+    }
+    fn name(&self) -> &'static str {
+        if self.backend == CODEX {
+            "Codex"
+        } else {
+            self.model
+        }
+    }
+}
+
 /// Restart `project`'s Concierge on pick `id`, then save the pick, so what is saved is what it was
-/// put on. It keeps its conversation and the messages waiting for it. The project's audit log
+/// put on. It keeps the messages waiting for it, and its conversation unless it moves between Claude
+/// and Codex: kitchen then hands the new one a written account of the old. The project's audit log
 /// gets an entry unless kitchen refused; picking the earlier model again is the undo.
 pub fn switch(b: &KitchenBridge, stop: &Stop, project: &Project, id: &str) -> Result<Switch> {
-    switch_within(b, stop, project, id, WAIT, LOOK)
+    let wait = if pick(id)?.0 == CODEX {
+        CODEX_WAIT
+    } else {
+        WAIT
+    };
+    switch_within(b, stop, project, id, wait, LOOK)
 }
 
 fn switch_within(
@@ -224,18 +298,28 @@ fn switch_within(
     wait: Duration,
     look: Duration,
 ) -> Result<Switch> {
-    let model = pick(id)?.1.unwrap_or(DEFAULT);
-    let was = chosen(b.store(), project)?
-        .and_then(|c| c.model)
-        .unwrap_or_else(|| DEFAULT.into());
-    let end = restart(b, stop, project, model, wait, look)?;
+    let (backend, model) = pick(id)?;
+    let target = Target {
+        backend,
+        model: model.unwrap_or(DEFAULT),
+    };
+    let saved = chosen(b.store(), project)?;
+    let on_codex = saved.as_ref().is_some_and(|c| c.backend == CODEX);
+    let was = if on_codex {
+        "Codex".into()
+    } else {
+        saved
+            .and_then(|c| c.model)
+            .unwrap_or_else(|| DEFAULT.into())
+    };
+    let end = restart(b, stop, project, &target, on_codex, wait, look)?;
     let saved = match end {
         End::Already | End::Switched | End::Restarting | End::NotRunning => {
             choose(b.store(), project, id)
         }
         _ => Ok(()),
     };
-    log(b, project, end, &was, model);
+    log(b, project, end, &was, target.name());
     saved?;
     let kept = "The Concierge didn't start on that model, ";
     Err(match end {
@@ -286,20 +370,43 @@ fn restart(
     b: &KitchenBridge,
     stop: &Stop,
     project: &Project,
-    model: &str,
+    target: &Target,
+    on_codex: bool,
     wait: Duration,
     look: Duration,
 ) -> Result<End> {
     let k = b.kitchen_of(project)?;
     let mut already = false;
-    let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
+    let asked = if target.backend == CODEX {
+        if let Some(why) = no_codex_lead(b, project) {
+            return Err(BridgeError::Refused(format!("Codex {why}.")));
+        }
+        let args = ["lead-model", "--backend", CODEX];
+        b.kitchen_call_within(&k.host, &k.name, &args, MOVE_ANSWER)
+    } else if leads_on_codex(b, project).unwrap_or_else(|e| {
+        eprintln!(
+            "yoke: couldn't check which Kitchen {} runs on: {e}",
+            project.id
+        );
+        on_codex
+    }) {
+        // It may be on Codex now. If it isn't, this is the plain change of model.
+        let args = ["lead-model", "--backend", CLAUDE, target.model];
+        b.kitchen_call_within(&k.host, &k.name, &args, MOVE_ANSWER)
+    } else {
+        b.kitchen_call(&k.host, &k.name, &["lead-model", target.model])
+    };
+    let lost = match asked {
         Ok(_) => None,
-        Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
+        Err(BridgeError::Failed(said))
+            if said.contains("already runs on that model")
+                || said.contains("already runs on Codex") =>
+        {
             // Kitchen says so of one that is down too: the status says whether it is up.
             already = true;
             None
         }
-        Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, e)),
+        Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, target, e)),
         // The answer was lost, so the change may have been taken: the status says.
         Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_))) => Some(e),
         Err(e) => return Err(e),
@@ -316,7 +423,7 @@ fn restart(
                     taken = true;
                     seen = End::Restarting;
                 }
-                Some(a) if already || a.model.as_deref() == Some(model) => {
+                Some(a) if already || target.is(a) => {
                     if is_up(a) {
                         return Ok(if already { End::Already } else { End::Switched });
                     }
@@ -332,7 +439,7 @@ fn restart(
                         project,
                         &k,
                         &status.kitchen_id,
-                        model,
+                        target,
                         wait,
                         look,
                     ))
@@ -340,6 +447,8 @@ fn restart(
                 Some(a) if taken && is_up(a) => return Ok(End::Kept),
                 // Starting on the model it had: the next look says whether it comes up.
                 Some(_) if taken => {}
+                // Kitchen can take minutes to check the other side before it starts a move.
+                Some(a) if !target.leads(a) => {}
                 Some(_) => {
                     // A command whose answer was lost may still be on its way in.
                     unchanged += 1;
@@ -375,7 +484,7 @@ fn is_down(a: &AgentState) -> bool {
 const EXITED: &str = "exited";
 
 fn is_moving(a: &AgentState) -> bool {
-    a.lead_cutover().is_some_and(|c| c.moving)
+    a.switching || a.lead_cutover().is_some_and(|c| c.moving)
 }
 
 /// Start a Concierge that is down after a failed change again, on the model it had.
@@ -386,7 +495,7 @@ fn put_back(
     project: &Project,
     k: &KitchenRef,
     id: &str,
-    failed: &str,
+    failed: &Target,
     wait: Duration,
     look: Duration,
 ) -> End {
@@ -420,9 +529,9 @@ fn put_back(
             return End::Stopped;
         }
         if let Ok(status) = b.status(project) {
-            if let Some(a) = status.sous().filter(|a| {
-                is_up(a) && a.ready && !is_moving(a) && a.model.as_deref() != Some(failed)
-            }) {
+            if let Some(a) =
+                (status.sous()).filter(|a| is_up(a) && a.ready && !is_moving(a) && !failed.is(a))
+            {
                 if !unstopped() {
                     return End::Stopped;
                 }
@@ -441,8 +550,9 @@ fn put_back(
 }
 
 /// Kitchen's refusal of a change, in words for the person.
-fn refusal(project: &Project, e: BridgeError) -> BridgeError {
+fn refusal(project: &Project, target: &Target, e: BridgeError) -> BridgeError {
     let said = e.to_string();
+    let place = place(project);
     eprintln!(
         "yoke: kitchen didn't change {}'s Concierge's model: {said}",
         project.id
@@ -451,16 +561,13 @@ fn refusal(project: &Project, e: BridgeError) -> BridgeError {
     // An app update replaces the kitchen command, while a swarm keeps the one it was opened with.
     let old = has("unrecognized subcommand 'lead-model'") || has("ERR_KITCHEN UNSUPPORTED");
     let why = if old {
-        let place = if project.is_local() {
-            "this Mac".to_string()
-        } else {
-            project.kitchen.host.clone()
-        };
         format!("Kitchen, the swarm engine on {place}, is too old to change the Concierge's model. Update it, then pick the model again.")
     } else if crate::kitchen_revive::not_open(&e).is_some() || has("unknown kitchen") {
         "This project's Concierge isn't running. Start it, then pick the model again.".into()
-    } else if has("change of account or model pending") {
+    } else if has("change of account or model pending") || has("moving to another backend") {
         "The Concierge is already restarting. Try again in a minute.".into()
+    } else if target.backend == CODEX && has("Codex") {
+        format!("Kitchen, the swarm engine, couldn't start Codex on {place}, so the Concierge is still on the model it had. Check that Codex is signed in and working there, then pick it again.")
     } else {
         "The Concierge can't change its model right now. Try again once it has answered a message."
             .into()
@@ -820,7 +927,10 @@ mod tests {
                     &p,
                     &p.kitchen,
                     "i1",
-                    "opus",
+                    &Target {
+                        backend: CLAUDE,
+                        model: "opus"
+                    },
                     Duration::from_millis(20),
                     Duration::ZERO
                 ),
@@ -924,6 +1034,170 @@ mod tests {
             .contains("may have changed"));
     }
 
+    /// A kitchen that can lead with Codex: its command and its agents' supervisor save in `reads`
+    /// and `saved`. `lead_model` is what its `lead-model` does, with `$d` its folder.
+    fn leads_with_codex(rig: &Rig, reads: u64, saved: u64, lead_model: &str) {
+        rig.kitchen_cases(&format!(
+            r#"  lead-model) d=$(dirname "$0"); {lead_model} ;;
+  resume-only) echo '{{"code":"conversation_missing","text":"gone"}}' ;;
+  ls) echo '{{"operations":["resume-only","start-delivery"],"formats":{{"request":8,"state":{reads}}},"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true,"state_format":{saved}}}]}}' ;;
+  status) d=$(dirname "$0"); cat "$d/lead.json"; [ ! -e "$d/then.json" ] || mv "$d/then.json" "$d/lead.json" ;;"#
+        ));
+    }
+
+    /// Writes `file` as the status of a Concierge on `backend`, up or exited, in the middle of a
+    /// move when `switch` names its phase.
+    fn leads(rig: &Rig, file: &str, backend: &str, model: &str, up: bool, switch: Option<&str>) {
+        let state = if up { "idle" } else { "exited" };
+        let switch = switch.map_or(String::new(), |phase| {
+            format!(r#","lead_switch":{{"from":"claude","to":"codex","phase":"{phase}"}}"#)
+        });
+        let status = format!(
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","backend":"{backend}","state":"{state}","model":{model},"ready":{up},"blocked":null}}]{switch}}}"#
+        );
+        std::fs::write(rig.dir.path().join(file), status).unwrap();
+    }
+
+    #[test]
+    fn a_pick_of_codex_moves_the_concierge_there_and_one_of_claude_moves_it_back() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        leads_with_codex(&rig, 18, 18, "echo '{}'");
+        // The old one is still up while it is told to stop.
+        leads(&rig, "lead.json", "claude", "null", true, Some("stopping"));
+        leads(&rig, "then.json", "codex", r#""sol""#, true, None);
+        assert_eq!(settle(&rig, &p, "codex"), Ok(Switch::Done));
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), on("codex", None));
+        leads(
+            &rig,
+            "lead.json",
+            "codex",
+            r#""sol""#,
+            true,
+            Some("stopping"),
+        );
+        leads(&rig, "then.json", "claude", r#""opus""#, true, None);
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
+        let asked = ran(&rig, "lead-model");
+        assert!(asked[0].ends_with(&["--backend".into(), "codex".into()]));
+        assert!(asked[1].ends_with(&["--backend".into(), "claude".into(), "opus".into()]));
+        assert_eq!(
+            logged(&rig, &p),
+            [
+                "Asked the Concierge to restart and change its model from default to Codex: done",
+                "Asked the Concierge to restart and change its model from Codex to opus: done",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_concierge_last_put_on_codex_is_moved_back_even_when_kitchen_cant_be_checked() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        choose(rig.bridge.store(), &p, "codex").unwrap();
+        rig.kitchen_cases(
+            "  ls) exit 1 ;;\n  lead-model) echo '{}' ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;",
+        );
+        leads(&rig, "lead.json", "claude", r#""opus""#, true, None);
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
+        let asked = ran(&rig, "lead-model");
+        assert!(asked[0].ends_with(&["--backend".into(), "claude".into(), "opus".into()]));
+    }
+
+    #[test]
+    fn a_concierge_already_on_codex_is_only_saved() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        let already = "echo 'ERR_KITCHEN the sous already runs on Codex' >&2; exit 1";
+        leads_with_codex(&rig, 18, 18, already);
+        leads(&rig, "lead.json", "codex", "null", true, None);
+        assert_eq!(settle(&rig, &p, "codex"), Ok(Switch::Done));
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), on("codex", None));
+        assert!(logged(&rig, &p).is_empty());
+    }
+
+    #[test]
+    fn codex_is_asked_for_only_where_both_kitchens_can_lead_with_it() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        leads(&rig, "lead.json", "claude", "null", true, None);
+        for (reads, saved) in [(17, 17), (18, 17), (17, 18)] {
+            leads_with_codex(&rig, reads, saved, "echo '{}'");
+            let e = try_switch(&rig, &p, "codex").unwrap_err();
+            assert_eq!(
+                e,
+                BridgeError::Refused(
+                    "Codex needs a newer Kitchen, the swarm engine, on this Mac.".into()
+                )
+            );
+        }
+        // It can't be asked, or doesn't list this project's agents.
+        for ls in ["exit 1", r#"echo '{"formats":{"state":18},"kitchens":[]}'"#] {
+            rig.kitchen_cases(&format!("  ls) {ls} ;;"));
+            let e = try_switch(&rig, &p, "codex").unwrap_err().to_string();
+            assert!(e.contains("until Yoke can check Kitchen"), "{e}");
+        }
+        assert!(ran(&rig, "lead-model").is_empty());
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        assert!(logged(&rig, &p).is_empty());
+    }
+
+    #[test]
+    fn a_move_to_codex_that_fails_leaves_the_pick_it_had() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        choose(rig.bridge.store(), &p, "opus").unwrap();
+        leads_with_codex(&rig, 18, 18, "echo '{}'");
+        leads(&rig, "lead.json", "codex", "null", false, Some("starting"));
+        leads(&rig, "then.json", "claude", r#""opus""#, true, None);
+        let e = settle(&rig, &p, "codex").unwrap_err().to_string();
+        assert!(e.contains("still on the one it had"), "{e}");
+        // Neither side could start.
+        leads(&rig, "lead.json", "codex", "null", false, Some("starting"));
+        leads(&rig, "then.json", "claude", r#""opus""#, false, None);
+        let e = settle(&rig, &p, "codex").unwrap_err().to_string();
+        assert!(e.contains("couldn't start it again"), "{e}");
+        // Kitchen refuses it before the old one stops, for Codex's sake or for another reason.
+        let not_ready =
+            "echo 'ERR_KITCHEN the sous is not running a ready Claude session' >&2; exit 1";
+        leads_with_codex(&rig, 18, 18, not_ready);
+        let e = settle(&rig, &p, "codex").unwrap_err().to_string();
+        assert!(e.contains("right now") && !e.contains("signed in"), "{e}");
+        leads_with_codex(
+            &rig,
+            18,
+            18,
+            "echo 'ERR_KITCHEN sous: Codex: Not logged in' >&2; exit 1",
+        );
+        let e = settle(&rig, &p, "codex").unwrap_err().to_string();
+        assert!(
+            e.contains("Codex is signed in") && !e.contains("sous"),
+            "{e}"
+        );
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
+    }
+
+    #[test]
+    fn a_move_whose_answer_is_lost_isnt_taken_for_refused_while_kitchen_checks() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        lossy(&rig);
+        leads_with_codex(&rig, 18, 18, r#": > "$d/drop""#);
+        leads(&rig, "lead.json", "claude", "null", true, None);
+        // More looks than settle a change of model.
+        let e = try_for(&rig, &p, "codex", Duration::from_secs(5)).unwrap_err();
+        assert!(ran(&rig, "status").len() > SETTLED as usize + 1);
+        assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+    }
+
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
         let s = Store::new(d.path().to_path_buf());
@@ -967,7 +1241,7 @@ mod tests {
         let (_d, s) = store();
         let a = project(&s, "a", "one");
         choose(&s, &a, "opus").unwrap();
-        for id in ["codex", "sonnet", "opus; rm -rf /", ""] {
+        for id in ["sonnet", "opus; rm -rf /", ""] {
             let e = choose(&s, &a, id).unwrap_err();
             assert!(matches!(e, BridgeError::Invalid(_)), "{id}");
         }
