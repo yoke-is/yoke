@@ -2068,8 +2068,8 @@ mod tests {
             let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&data)));
             let governed = Governed(Arc::clone(&facts));
             governed.halt();
-            facts.watch(&slow.id);
-            facts.watch(&fast.id);
+            assert!(facts.watch(&slow.id) && facts.watch(&fast.id));
+            assert!(!facts.watch(&fast.id), "watched already");
             facts.keep(&fast.id, |k| {
                 k.agents = Some(Timed::new(now_ms() - 50_000, Agents::default()));
             });
@@ -2138,6 +2138,8 @@ mod tests {
         let both = TwoSwarms::new();
         both.until(|| both.dir.path().join("slow-started").exists());
         let first = both.fresh_fast(0);
+        let listed = |p: &Project| both.facts.status(&p.id).map(|(_, s)| s.agents.len());
+        assert_eq!((listed(&both.fast), listed(&both.slow)), (Some(1), None));
         let host = host();
         let asked = Asked {
             project: &both.fast.id,
@@ -2184,39 +2186,6 @@ mod tests {
                 .and_then(|k| k.agents)
                 .is_some_and(|a| a.what.names().contains("current-agent"))
         });
-    }
-
-    #[test]
-    fn a_swarm_that_never_answers_holds_back_no_other_projects_agents() {
-        let rig = Rig::new();
-        let ids = ["one", "two"].map(|n| rig.project("box", n, "/").id);
-        let d = rig.dir.path().to_path_buf();
-        // Whichever is asked first never answers.
-        let hook = format!(
-            "if [ \"$1\" = status ] && mkdir '{0}/hung' 2>/dev/null; then\nwhile [ ! -e '{0}/go' ]; do sleep 0.05; done\nexit 1\nfi\nexit 99\n",
-            d.display()
-        );
-        std::fs::write(d.join("kitchen-hook"), hook).unwrap();
-        let dir = rig.bridge.store().dir().to_path_buf();
-        let Rig { dir: _keep, bridge } = rig;
-        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
-        let governed = Governed(Arc::clone(&facts));
-        assert!(ids.iter().all(|id| facts.watch(id)));
-        assert!(!facts.watch(&ids[0]), "watched already");
-        let until = Instant::now() + Duration::from_secs(20);
-        while ids.iter().all(|id| facts.status(id).is_none()) {
-            assert!(Instant::now() < until, "both wait for one");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let waits = |id: &String| lock(&facts.asking).contains_key(id);
-        let unheard = ids.iter().find(|id| facts.status(id).is_none()).unwrap();
-        assert!(
-            waits(unheard),
-            "the other was asked only once this one ended"
-        );
-        std::fs::write(d.join("go"), "").unwrap();
-        governed.halt();
-        governed.settle();
     }
 
     #[test]
