@@ -641,6 +641,7 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
             }
         }
     }
+    env_after_written_breaks(text, hits);
     const WORDS: &[&str] = &[
         "key",
         "token",
@@ -686,6 +687,30 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         }
         at = at.max(r.end);
         hits.push((r, Kind::Env));
+    }
+}
+
+/// `env`'s settings on a line of their own, for one that starts after a written-out line break: its
+/// value ends at the next break, written out or real.
+fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
+    static SETTING: LazyLock<Regex> = LazyLock::new(|| {
+        // The pattern takes only the value's first character, so no part of a line is read again for
+        // the next setting on it.
+        re(
+            r"\\+[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)(?:[ \t]|\\+t)*(?P<v>[^\s])",
+        )
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nr]|[\r\n]"));
+    let mut at = 0;
+    while let Some(caps) = SETTING.captures_at(text, at) {
+        let start = caps.name("v").map_or(text.len(), |v| v.start());
+        let end = END.find_at(text, start).map_or(text.len(), |e| e.start());
+        at = start;
+        let value = text[start..end].trim_end();
+        if !value.is_empty() {
+            hits.push((start..start + value.len(), Kind::Env));
+            at += value.len();
+        }
     }
 }
 
@@ -1999,8 +2024,51 @@ pub(crate) mod tests {
             r"C:\new\tools\readme.txt and \\nas\team\reports",
             r"^\s*(\w+)\t(\d{4})\r?\n$",
             r#"{"note":"Ship it\n\n- one\n- two\tthree\r\n","at":"12\nMain Street"}"#,
+            r#"{"note":"Left\nTODO: call\nNext: a = b\nDone","path":"D:\\New_Files\\notes"}"#,
         ] {
             assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    #[test]
+    fn a_setting_after_a_written_out_break_is_hidden_as_after_a_real_one() {
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            for br in [r"\n", r"\\n", r"\r\n", r"\n\n", r"\n\t", r"\n  "] {
+                for setting in [
+                    "API_URL = ",
+                    "API_URL= ",
+                    "API_URL\t=",
+                    r"API_URL\t=\t",
+                    "DEBUG=",
+                    "DEBUG = ",
+                    "DB_NAME: ",
+                    "export MODE = ",
+                ] {
+                    for value in ["demoValue", "demo value, two", r"C:\temp"] {
+                        let hidden = placeholder(Kind::Env, value.len());
+                        assert_eq!(
+                            hide(&format!("so{br}{setting}{value}{br}ok")),
+                            format!("so{br}{setting}{hidden}{br}ok"),
+                            "{level:?}"
+                        );
+                    }
+                }
+            }
+            // The rest of the line goes, as it does after a real break.
+            let rest = placeholder(Kind::Env, r#"demoValue"}"#.len());
+            for br in [r"\n", "\n"] {
+                assert_eq!(
+                    hide(&format!("{{\"log\":\"so{br}API_URL = demoValue\"}}\nok")),
+                    format!("{{\"log\":\"so{br}API_URL = {rest}\nok")
+                );
+            }
+            // One with no value takes nothing of the next line, and the next one is still found.
+            let one = placeholder(Kind::Env, 1);
+            assert_eq!(
+                hide(r"\nEMPTY=\nMODE = x\nLAST: y\nA_B: z"),
+                format!(r"\nEMPTY=\nMODE = {one}\nLAST: y\nA_B: {one}")
+            );
         }
     }
 
