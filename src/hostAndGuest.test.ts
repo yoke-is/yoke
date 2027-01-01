@@ -108,6 +108,7 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "accounts_list": return [];
     case "agent_aliases": return { projects: {} };
     case "chat_image": return PNG;
+    case "dm_conversations": return { me: null, conversations: [] };
     default: return null;
   }
 }
@@ -509,6 +510,8 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     const front = [vi.spyOn(document, "hasFocus").mockReturnValue(true), vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")];
     const role = state.role;
     try {
+      // The sidebar's direct-message row is drawn from this read, which can end before or after it.
+      await (await import("./dm")).refreshDms();
       // A Mac with no project of its own has the same several rooms.
       state.role = "guest";
       await open("Comet");
@@ -675,11 +678,17 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
     await open("Harbor");
     const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
     expect(box.disabled).toBe(false);
-    expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
+    expect(box.placeholder).toMatch(/^Message .+ — @ to ask several agents$/);
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
     await (await import("./agentPrompts")).readPrompts(own, busy("gull") as never);
     await waitFor(() => expect(texts(".agent-prompt .question")).toEqual(["Do you want to proceed?"]));
     expect(await say("Still writing here")).toMatchObject({ id: "own", to: "own" });
+    const before = sent().length;
+    box.value = "@gull use the v2 API";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    await waitFor(() => expect(sent()).toHaveLength(before + 1));
+    expect(sent().at(-1)).toMatchObject({ id: "own", to: "own", text: "use the v2 API", cook: "gull", steer: true });
   });
 
   it("counts words left in its own message box while the shared project is open", async () => {
@@ -730,7 +739,10 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     window.dispatchEvent(new Event("focus"));
     await pollsComeDue();
     expect(ownReads()).toBe(after);
-    app.setView("chat");
+    for (const view of ["library", "chat"] as const) {
+      app.setView(view);
+      await waitFor(() => expect(root().querySelector(view === "chat" ? "main.chat" : "main.waiting-room")?.textContent, view).toContain("Waiting to be let in"));
+    }
   });
 });
 

@@ -21,7 +21,7 @@ beforeEach(() => {
   view.mockClear();
   app.call.mockReset().mockResolvedValue(picture);
 });
-afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 // Its listeners stay on the window for the whole file: install them once.
 let install: Promise<void> | null = null;
 const installed = () => (install ??= import("./gesture").then((m) => m.installDragToChat()));
@@ -309,7 +309,7 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   copy.className = "msg";
   copy.dataset.msg = "m1";
   expect(await drag(300)).toEqual([true, null]);
-  // A help icon beside a row only the host sees asks about its own control alone.
+  // A help icon beside a row only the host sees asks about its control by its fixed name alone.
   const { askAbout } = await import("./askAbout");
   const help = document.createElement("button");
   help.textContent = "Help with this";
@@ -317,15 +317,54 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   document.body.append(help);
   at(help, 200);
   ask.mockClear();
-  expect(askAbout(help)).toBe(true);
+  expect(askAbout(help, "the Help button")).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
-  expect(ask.mock.calls[0]?.[2]).toContain('"text":"Help with this"');
+  expect(ask.mock.calls[0]?.[2]).toContain('"text":"the Help button"');
   expect(ask.mock.calls[0]?.[2]).not.toContain("clinic");
   // Nor does one that says those words itself.
   help.textContent = "Book the clinic on Baker Street";
   expect(askAbout(help)).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2), 2000);
   expect(ask.mock.calls[1]?.[2]).toContain('"text":"A control in the Yoke window"');
+  chat.threads.delete("p");
+});
+
+it("checks the words in fields under a box, whole, and describes none of them", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  const line = "Book the clinic on Baker Street";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  for (const [html, taken, left = 200] of [
+    [`<input value="${"word ".repeat(99)}${line}">`, false],
+    [`<textarea>${line.replaceAll(" ", "\n")}</textarea>`, false],
+    [`<input placeholder="${line}">`, false],
+    [`<select><option>Other<option value="v" selected>${line}</select>`, false],
+    [`<input value="Hi"><input value="${line}"><input value="Hi">`, false],
+    [`<input value="${line}"><dialog open></dialog>`, false],
+    [`<select><option selected>Other<option>${line}</select>`, true],
+    [`<input placeholder="${line}" value="Buy milk">`, true],
+    [`<input type="password" value="${line}">`, true],
+    [`<input style="visibility: hidden" value="${line}">`, true],
+    [`<input value="${line}">`, true, 400],
+  ] as [string, boolean, number?][]) {
+    view.mockClear();
+    document.body.innerHTML = `${html}<div></div>`;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left, top: 200, right: left + 100, bottom: 260 } as DOMRect);
+    for (const [type, x] of [["pointerdown", 150], ["pointermove", 210], ["pointerup", 210]] as const) document.querySelector("div")!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: x + 55 }));
+    await vi.waitFor(() => expect(taken ? view.mock.calls.length : document.querySelector(".yk-box-note")?.textContent, html).toBeTruthy());
+    expect(view.mock.calls.map((call) => (call[2] as { requiresAnnotationToChat: boolean }).requiresAnnotationToChat), html).toEqual(taken ? [true] : []);
+  }
+  // A help icon takes no picture: it asks about the text that shows, whatever its fields hold.
+  const { askAbout } = await import("./askAbout");
+  for (const field of [`<input value="${line}">`, `<select><option>Other<option selected>${line}</select>`]) {
+    ask.mockClear();
+    document.body.innerHTML = `<section><p>Choose one</p><p hidden>Unseen</p>${field}</section>`;
+    Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return this.startContainer.parentElement?.closest("select") ? [] : [{ left: 200, top: 200, right: 300, bottom: 260 }]; } });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+    expect(askAbout(document.querySelector("section")!)).toBe(true);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+    expect(ask.mock.calls[0]?.[2], field).toContain('"text":"Choose one"');
+  }
   chat.threads.delete("p");
 });
 
@@ -346,6 +385,36 @@ it("asks about the whole address of a link that draws it in short", async () => 
   expect(askAbout(help)).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
   expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
+});
+
+it("a help icon asks about the text that shows, or else about its control by name", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  const { HELP_BOX_MS } = await import("./gesture");
+  const { askAbout } = await import("./askAbout");
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  const card = (epic: string) => `<p data-yoke-context='${JSON.stringify({ kind: "bead", id: "b1", title: "Pack", epic })}'>Pack</p>`;
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return this.startContainer.parentElement?.closest("select, [hidden]") ? [] : [rect]; } });
+  const named = '{"kind":"region","text":"the Blocked lane"}';
+  vi.useFakeTimers();
+  for (const [html, sent] of [
+    ["<p>Choose one</p><p hidden>Unseen</p><select><option>Other</select>", '{"kind":"region","text":"Choose one"}'],
+    [card("Trip"), '{"kind":"bead","id":"b1","title":"Pack","epic":"Trip"}'],
+    [card(line), named],
+    [`<i>Note</i><i>${line}</i><i>Zed</i>`, named],
+    ['Ask about <button data-cites="i1">a message</button> before noon', named],
+    ["<select><option>Other</select><p hidden>Unseen</p>", named],
+  ]) {
+    ask.mockClear();
+    document.body.innerHTML = `<section>${html}</section>`;
+    expect(askAbout(document.querySelector("section")!, "the Blocked lane")).toBe(true);
+    vi.advanceTimersByTime(HELP_BOX_MS);
+    expect(String(ask.mock.lastCall?.[2]).split("\n").filter((l) => l.startsWith("{")), html).toEqual([sent]);
+  }
+  chat.threads.delete("p");
 });
 
 it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
@@ -664,6 +733,103 @@ it("a right-click during a drag ends it, whether or not the release still comes"
   await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
 });
 
+/** Press on `el`, move to (`x`, `y`) and let go: whether a box was drawn on the way. */
+function dragOn(el: HTMLElement, x = 280, y = 250): boolean {
+  const send = (type: string, clientX: number, clientY: number) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }));
+  send("pointerdown", 205, 205);
+  send("pointermove", x, y);
+  const drew = !!document.querySelector(".yk-box");
+  send("pointerup", x, y);
+  return drew;
+}
+
+it("with no project open, says to open one, once it is known that none is", async () => {
+  await installed();
+  const blank = document.createElement("div");
+  document.body.append(blank);
+  const said = (role: string, x?: number) => {
+    Object.assign(app.state, { selected: "", role });
+    expect(dragOn(blank, x, x)).toBe(false);
+    const toast = document.querySelector(".toast");
+    toast?.remove();
+    return toast?.textContent;
+  };
+  try {
+    expect(said("host"), "the list is still loading").toBeUndefined();
+    expect(said("fresh", 207), "a click").toBeUndefined();
+    expect(said("fresh")).toBe("Start a project first. Then drag over any part of Yoke to take a picture of it.");
+    Object.assign(app.state, { loaded: true });
+    expect(said("host")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
+  } finally {
+    Object.assign(app.state, { selected: "p", role: "host", loaded: false });
+  }
+});
+
+it("in someone else's project, a drag on the rest of the window draws the box, and tells that project nothing of what it covers", async () => {
+  await installed();
+  const own = withContext(document.createElement("nav"), { kind: "region", text: "my own project" });
+  document.body.append(own);
+  vi.spyOn(own, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(dragOn(own)).toBe(true);
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    const actions = view.mock.calls[0]?.[2] as { requiresAnnotationToChat: boolean; chat: (shown: string) => void };
+    expect(actions.requiresAnnotationToChat).toBe(true);
+    actions.chat("data:image/png;base64,ZHJhd24=");
+    expect(ask.mock.calls[0]?.[2]).not.toContain("my own project");
+  } finally {
+    app.state.joined = [];
+  }
+});
+
+it("in someone else's project, takes no picture of words that repeat what only the host sees, and tells that project no other words it covers", async () => {
+  await installed();
+  const { chat } = await import("../chat");
+  chat.threads.set("mine", [{ type: "sent", id: "m1", at: 1, to: "mine", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} -->\nBook the clinic on Baker Street' }]);
+  const row = document.createElement("p");
+  document.body.append(row);
+  const box = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(box);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [box] });
+  app.state.joined = [{ room: "p" }];
+  try {
+    row.textContent = "Task: book the clinic on Baker Street";
+    dragOn(row);
+    await vi.waitFor(() => expect(document.querySelector(".yk-box-note")?.textContent).toBe("Only you see some of this, so it can't go in a message"));
+    expect(app.call).not.toHaveBeenCalled();
+    row.textContent = "zqxv launch";
+    dragOn(row);
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    (view.mock.calls[0]?.[2] as { chat: (shown: string) => void }).chat("data:image/png;base64,ZHJhd24=");
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[2]).not.toContain("zqxv");
+  } finally {
+    app.state.joined = [];
+    chat.threads.delete("mine");
+  }
+});
+
+it("a drag in a paste left open from another project draws no box: its words are still that one's", async () => {
+  await installed();
+  const paste = document.createElement("div");
+  paste.className = "paste-dialog";
+  document.body.append(paste);
+  for (const [from, drew] of [["q", false], ["p", true]] as const) {
+    paste.dataset.askProject = from;
+    expect(dragOn(paste), from).toBe(drew);
+  }
+});
+
+it("a drag along a straight line says why it takes no picture", async () => {
+  await installed();
+  const blank = document.createElement("div");
+  document.body.append(blank);
+  expect(dragOn(blank, 280, 205)).toBe(true);
+  await vi.waitFor(() => expect(document.querySelector(".yk-box-note")?.textContent).toBe("Drag across an area, not along a line"));
+  expect(app.call).not.toHaveBeenCalled();
+});
+
 it("discards a pending screenshot when Escape ends the selection", async () => {
   await installed();
   let reply!: (data: string) => void;
@@ -726,4 +892,38 @@ it("Reply quoting this says which of the thread's messages the words are from", 
   for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
   document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
   await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
+});
+
+it("each button of a selection sends the descriptions that can go, or else the words that show", async () => {
+  const [{ chat }, { provideBugReport }] = await Promise.all([import("../chat"), import("../help")]);
+  await installed();
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  app.state.status.set("p", { agents: [{ role: "sous" }] });
+  const report = vi.fn();
+  provideBugReport(report);
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  const card = (epic: string) => ({ kind: "bead", id: "b1", title: "Pack", epic });
+  const row = { kind: "chat-message", id: "m1", text: line };
+  for (const [under, sent] of [
+    [[card("Trip"), row], [card("Trip"), row]],
+    [[card(line), card("Trip")], [card("Trip")]],
+    [[card(line)], [{ kind: "region", text: "Pack" }]],
+  ]) {
+    view.mockClear();
+    document.body.innerHTML = under.map((c) => `<p data-yoke-context='${JSON.stringify(c)}'>Pack</p>`).join("");
+    for (const [type, at] of [["pointerdown", 205], ["pointermove", 250], ["pointerup", 250]] as const) document.querySelector("p")!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: at, clientY: at }));
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    const press = view.mock.calls[0]![2] as Record<"chat" | "help" | "bug", (shown: string) => void>;
+    for (const name of ["chat", "help", "bug"] as const) {
+      press[name](picture);
+      const block: string = name === "bug" ? report.mock.lastCall![1].context : ask.mock.lastCall![2];
+      expect(block.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)), name).toEqual(sent);
+    }
+  }
+  provideBugReport(null);
+  app.state.status.clear();
+  chat.threads.delete("p");
 });

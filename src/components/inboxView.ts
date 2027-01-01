@@ -30,16 +30,18 @@ import { needsYouTasks } from "./needsYouTasks";
 import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
+import { openInboxTask, opensInboxTask } from "./chatTaskPanel";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
-import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
+import { addedHires, answerHeld, dismissAdded, heldRequests, type HeldRequest } from "../room";
+import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
+import { toast } from "./toast";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
@@ -311,6 +313,7 @@ function tasksNeedingYou(): { project: string; id: string }[] {
 }
 
 /** The tasks waiting on the host: blocked ones they answer for, then those labelled needs-you.
+ *  Each opens beside the Inbox and stays listed: looking at a task isn't acting on it.
  *  Left out when there are none. */
 function needsYouSection(allTasks: { project: string; id: string }[], allNews: TaskNews[], now: number, f: InboxFilter): HTMLElement | null {
   // One order for both kinds, P0 first; at one priority, blocked news (newest first) leads.
@@ -335,8 +338,9 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Blocked"),
       h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
       h("span", { class: "inbox-ago muted" }, blockedFor(n.project, n.id, now) ?? ago(n.at, now)),
-    ], () => openNews(n), "inbox-item");
+    ], () => openInboxTask(n.project, n.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
+    opensInboxTask(row, n.project, n.id);
     return h("li", {}, row);
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
@@ -349,8 +353,9 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Needs you"),
       h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
       howLong ? h("span", { class: "inbox-ago muted" }, howLong) : null,
-    ], () => openTaskCard(t.project, t.id), "inbox-item");
-    row.setAttribute("title", `Open in ${project}'s Board`);
+    ], () => openInboxTask(t.project, t.id, row), "inbox-item");
+    row.setAttribute("title", "Open what it needs from you");
+    opensInboxTask(row, t.project, t.id);
     return h("li", {}, row);
   };
   return h(
@@ -410,7 +415,7 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
-/** Those that wait for the host to press something: not a new agent already queued or starting. */
+/** Those that wait for the host to press something: not a new agent already queued, waiting for room or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
 /** How many of them are `project`'s. */
 export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
@@ -433,6 +438,22 @@ function answerRequest(x: HeldRequest, approve: boolean) {
     if (why) requestErrors.set(key, why);
     render();
   });
+}
+
+/** Dismiss for an agent that started without the host's Approve, and why it failed. No Retire here:
+ *  that goes by name, and an agent by this name can be a later one. */
+function addedActions({ project, added }: ReturnType<typeof addedHires>[number]): HTMLElement[] {
+  const key = `${project.id} ${added.member} ${added.id}`;
+  const settle = async (act: () => Promise<string | null>) => {
+    const why = await act();
+    if (why) requestErrors.set(key, why);
+    else requestErrors.delete(key);
+    render();
+  };
+  const dismiss = button("Dismiss", () => void settle(() => dismissAdded(project, added)), "link");
+  dismiss.title = added.left ? "Take this off your Inbox" : `Take this off your Inbox; ${added.name} goes on working`;
+  const why = requestErrors.get(key);
+  return [h("span", { class: "inbox-request-actions" }, dismiss), ...(why ? [h("p", { class: "room-note", role: "alert" }, why)] : [])];
 }
 
 function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null {
@@ -471,7 +492,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
-      const deny = button("Deny", () => answerRequest(x, false), "btn");
+      const deny = button(denyLabel(x.held), () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
@@ -496,7 +517,8 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       priorityIcon(null),
       h("span", { class: "inbox-project" }, x.project.name),
       h("span", { class: "inbox-who" }, `${x.who} → a new agent`),
-      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
+      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, x.added.unasked ? `Added ${x.added.name} ${ago(x.added.at, Date.now())}, without asking you. ${x.added.left ? "It has left since." : "It runs on your Mac and your agent login. You can retire it in the agents panel."}` : `Added ${x.added.name}.`),
+      ...(x.added.unasked ? addedActions(x) : []),
     ))),
   );
 }
@@ -622,7 +644,9 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
         leaveInboxFor(project);
         setMode({ kind: "view" });
         select(project);
-        showInChat(project, message);
+        // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
+        const card = cardOf({ project, key: message });
+        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
       });
     })));
 }
@@ -706,10 +730,19 @@ function openTask(n: TaskNews) {
   openTaskCard(n.project, n.id);
 }
 
-/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+/** What a task needs from the person, on its card over the project's Inbox, where cards show, or
+ *  over the Inbox already open as it is. Approving it there settles its news. */
 export function openTaskAsk(project: string, id: string) {
-  openInboxFor(project);
-  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
+  if (!inboxShown()) openInboxFor(project);
+  openInboxCard({
+    kind: "task",
+    news: { project, id, title: beadTitle(project, id) ?? id },
+    discuss: () => openTaskCard(project, id),
+    approved: () => {
+      seenTaskNews([{ project, id }]);
+      rereadMergeAsks(project);
+    },
+  });
 }
 
 function openTaskCard(project: string, id: string) {
@@ -723,13 +756,6 @@ function openTaskCard(project: string, id: string) {
   setView("board");
 }
 
-/** A blocked task opens its card, which says what it needs; a done one opens on the Board. */
-function openNews(n: TaskNews) {
-  if (n.to !== "blocked") return openTask(n);
-  // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
-}
-
 function open(item: InboxItem, answer: boolean) {
   // Opening a mention here clears its blue marks, as opening it from the rail does.
   if (item.mention) markOpened(browserStore(), item.project, item.mention);
@@ -741,7 +767,7 @@ function open(item: InboxItem, answer: boolean) {
 }
 
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-export function cardOf(item: InboxItem, events = savedThread(item.project)): CardChat | null {
+export function cardOf(item: Pick<InboxItem, "project" | "key">, events = savedThread(item.project)): CardChat | null {
   const e = events?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;

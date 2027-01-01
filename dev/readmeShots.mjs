@@ -132,7 +132,7 @@ try {
   await save(await open('deploy'), 'deploy', ['ydp-trailhead', 'Permissioned: only signed-in', 'Marcus Webb'], 480);
   const share = await open('chat');
   await share.getByRole('button', { name: /invite people/i }).first().click();
-  await save(share, 'multiplayer', ['Share a secret link', 'Dev Okafor']);
+  await save(share, 'multiplayer', ['Copy secret link', 'Dev Okafor']);
 } finally {
   await browser.close();
 }

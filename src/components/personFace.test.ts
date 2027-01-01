@@ -119,7 +119,8 @@ it("signed out, the card over your picture or You has this Mac's name for you to
   const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     return this.matches(".person-card") ? new DOMRect(0, 0, 220, 160) : this.matches(".person-face, .person-pill") ? new DOMRect(260, 400, 34, 34) : new DOMRect();
   });
-  const over = (el: Element) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  let x = 0;
+  const over = (el: Element) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", clientX: ++x }));
   const cards = () => [...document.querySelectorAll(".person-card")].map((c) => c.getAttribute("aria-label"));
   for (const part of ["face", "pill"] as const) {
     draw();
