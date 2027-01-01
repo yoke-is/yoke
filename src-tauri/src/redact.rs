@@ -698,7 +698,7 @@ fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         // The pattern takes only the value's first character, so no part of a line is read again for
         // the next setting on it.
         re(
-            r"(?P<b>\\+)[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)(?:[ \t]|\\+t)*(?P<v>[^\s])",
+            r"(?P<b>\\+)[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)[ \t]*(?P<v>[^\s])",
         )
     });
     static END: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nr]|[\r\n]"));
@@ -2050,13 +2050,20 @@ pub(crate) mod tests {
                     "API_URL = ",
                     "API_URL= ",
                     "API_URL\t=",
-                    r"API_URL\t=\t",
+                    r"API_URL\t=",
                     "DEBUG=",
                     "DEBUG = ",
                     "DB_NAME: ",
                     "export MODE = ",
                 ] {
-                    for value in ["demoValue", "demo value, two", r"C:\temp"] {
+                    // A value can start with a backslash, or a written-out tab, which goes with it.
+                    for value in [
+                        "demoValue",
+                        "demo value, two",
+                        r"C:\temp",
+                        r"\\team\\x",
+                        r"\tx",
+                    ] {
                         let hidden = placeholder(Kind::Env, value.len());
                         assert_eq!(
                             hide(&format!("so{br}{setting}{value}{br}ok")),
