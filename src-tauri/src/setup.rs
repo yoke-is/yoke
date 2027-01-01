@@ -874,7 +874,15 @@ fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
         }
         eprintln!("yoke: {could_not}: {why}");
         if why.contains("claude auth ") {
-            return refused(format!("{could_not}: Claude's sign-in on {mac} couldn't be checked. Look at it in Settings → Accounts, then retry."));
+            // Settings shows nothing about another Mac's own sign-in.
+            let look = if elsewhere {
+                "Check that Claude Code is signed in on that Mac"
+            } else {
+                "Look at it in Settings → Accounts"
+            };
+            return refused(format!(
+                "{could_not}: Claude's sign-in on {mac} couldn't be checked. {look}, then retry."
+            ));
         }
     } else if let Some(why) = last("ERR_USAGE ") {
         // Kitchen refuses arguments it doesn't know before any script runs.
@@ -2260,7 +2268,7 @@ mod tests {
     fn a_swarm_that_doesnt_start_gives_kitchens_own_reason() {
         let usage = "ERR_USAGE error: unexpected argument '--no-wait' found  Usage: kitchen open [OPTIONS] [NAME]  For more information, try '--help'.";
         let old = ": Kitchen, the swarm engine on MAC, is too old. Update it, then retry.";
-        let sign_in = ": Claude's sign-in on MAC couldn't be checked. Look at it in Settings → Accounts, then retry.";
+        let sign_in = ": Claude's sign-in on MAC couldn't be checked. LOOK, then retry.";
         let no_more = ". Check its folder and setup, then retry.";
         for (printed, why) in [
             // Older than an argument Yoke gives it.
@@ -2299,16 +2307,24 @@ mod tests {
             let printed: Vec<_> = printed.into_iter().map(crate::quote::sh_quote).collect();
             let (rig, folder) =
                 opening(&format!("printf '%s\\n' {} >&2; exit 1", printed.join(" ")));
-            let said = |place: &str, mac: &str| {
-                let why = why.replace("MAC", mac);
+            let said = |place: &str, mac: &str, look: &str| {
+                let why = why.replace("MAC", mac).replace("LOOK", look);
                 crate::bridge::BridgeError::Refused(format!(
                     "Could not start this project's swarm{place}{why}"
                 ))
             };
-            let there = said(" on its Mac", "box");
+            let there = said(
+                " on its Mac",
+                "box",
+                "Check that Claude Code is signed in on that Mac",
+            );
             assert_eq!(
                 says(&rig, &folder),
-                [said("", "this Mac"), there.clone(), there],
+                [
+                    said("", "this Mac", "Look at it in Settings → Accounts"),
+                    there.clone(),
+                    there
+                ],
                 "{printed:?}"
             );
         }
