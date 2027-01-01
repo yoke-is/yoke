@@ -691,20 +691,25 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
 }
 
 /// `env`'s settings on a line of their own, for one that starts after a written-out line break: its
-/// value ends at the next break, written out or real.
+/// value ends at the next break, real or written out with no more backslashes than that one. With
+/// more, as in an escaped Windows path, they are backslashes in the value.
 fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
     static SETTING: LazyLock<Regex> = LazyLock::new(|| {
         // The pattern takes only the value's first character, so no part of a line is read again for
         // the next setting on it.
         re(
-            r"\\+[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)(?:[ \t]|\\+t)*(?P<v>[^\s])",
+            r"(?P<b>\\+)[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)(?:[ \t]|\\+t)*(?P<v>[^\s])",
         )
     });
     static END: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nr]|[\r\n]"));
     let mut at = 0;
     while let Some(caps) = SETTING.captures_at(text, at) {
         let start = caps.name("v").map_or(text.len(), |v| v.start());
-        let end = END.find_at(text, start).map_or(text.len(), |e| e.start());
+        let depth = caps["b"].len();
+        let end = END
+            .find_iter(&text[start..])
+            .find(|e| e.len() <= depth + 1)
+            .map_or(text.len(), |e| start + e.start());
         at = start;
         let value = text[start..end].trim_end();
         if !value.is_empty() {
@@ -2000,8 +2005,8 @@ pub(crate) mod tests {
                 assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
             }
             assert_eq!(
-                redact(r"so\nAPI_URL=abc\\n ok", level, &People::default()),
-                format!(r"so\nAPI_URL={}\\n ok", placeholder(Kind::Env, 3))
+                redact(r"so\\nAPI_URL=abc\n ok", level, &People::default()),
+                format!(r"so\\nAPI_URL={}\n ok", placeholder(Kind::Env, 3))
             );
             for sep in r"\t= =\t \t=\t \\t\t= \t: :\t \t:\t".split(' ') {
                 let out = redact(
@@ -2063,6 +2068,13 @@ pub(crate) mod tests {
                     format!("{{\"log\":\"so{br}API_URL = {rest}\nok")
                 );
             }
+            // More backslashes than the break before the setting has are part of its value.
+            let path = r"C:\\Users\\runner\\new";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"so\nBUILD_DIR = {path}\nok")),
+                format!(r"so\nBUILD_DIR = {hidden}\nok")
+            );
             // One with no value takes nothing of the next line, and the next one is still found.
             let one = placeholder(Kind::Env, 1);
             assert_eq!(
