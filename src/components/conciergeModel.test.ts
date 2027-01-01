@@ -75,6 +75,8 @@ it("says a move to Codex takes longer, and that it starts a new conversation", a
   expect(status.textContent).toBe("Moving the Concierge to Codex. This can take a few minutes…");
   await vi.waitFor(() => expect(status.textContent).toBe("Site's Concierge now runs on Codex."));
   expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "codex" });
+  pick(select, "opus");
+  expect(status.textContent).toBe("Moving the Concierge to Claude Opus. This can take a few minutes…");
 });
 
 it("says when the Concierge is still restarting", async () => {

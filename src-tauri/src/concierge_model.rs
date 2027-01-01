@@ -303,11 +303,16 @@ fn switch_within(
         backend,
         model: model.unwrap_or(DEFAULT),
     };
-    let was = match chosen(b.store(), project)? {
-        Some(c) if c.backend == CODEX => "Codex".into(),
-        c => c.and_then(|c| c.model).unwrap_or_else(|| DEFAULT.into()),
+    let saved = chosen(b.store(), project)?;
+    let on_codex = saved.as_ref().is_some_and(|c| c.backend == CODEX);
+    let was = if on_codex {
+        "Codex".into()
+    } else {
+        saved
+            .and_then(|c| c.model)
+            .unwrap_or_else(|| DEFAULT.into())
     };
-    let end = restart(b, stop, project, &target, wait, look)?;
+    let end = restart(b, stop, project, &target, on_codex, wait, look)?;
     let saved = match end {
         End::Already | End::Switched | End::Restarting | End::NotRunning => {
             choose(b.store(), project, id)
@@ -366,6 +371,7 @@ fn restart(
     stop: &Stop,
     project: &Project,
     target: &Target,
+    on_codex: bool,
     wait: Duration,
     look: Duration,
 ) -> Result<End> {
@@ -377,7 +383,13 @@ fn restart(
         }
         let args = ["lead-model", "--backend", CODEX];
         b.kitchen_call_within(&k.host, &k.name, &args, MOVE_ANSWER)
-    } else if leads_on_codex(b, project).unwrap_or(false) {
+    } else if leads_on_codex(b, project).unwrap_or_else(|e| {
+        eprintln!(
+            "yoke: couldn't check which Kitchen {} runs on: {e}",
+            project.id
+        );
+        on_codex
+    }) {
         // It may be on Codex now. If it isn't, this is the plain change of model.
         let args = ["lead-model", "--backend", CLAUDE, target.model];
         b.kitchen_call_within(&k.host, &k.name, &args, MOVE_ANSWER)
@@ -554,7 +566,7 @@ fn refusal(project: &Project, target: &Target, e: BridgeError) -> BridgeError {
         "This project's Concierge isn't running. Start it, then pick the model again.".into()
     } else if has("change of account or model pending") || has("moving to another backend") {
         "The Concierge is already restarting. Try again in a minute.".into()
-    } else if target.backend == CODEX {
+    } else if target.backend == CODEX && has("Codex") {
         format!("Kitchen, the swarm engine, couldn't start Codex on {place}, so the Concierge is still on the model it had. Check that Codex is signed in and working there, then pick it again.")
     } else {
         "The Concierge can't change its model right now. Try again once it has answered a message."
@@ -1072,6 +1084,20 @@ mod tests {
     }
 
     #[test]
+    fn a_concierge_last_put_on_codex_is_moved_back_even_when_kitchen_cant_be_checked() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        choose(rig.bridge.store(), &p, "codex").unwrap();
+        rig.kitchen_cases(
+            "  ls) exit 1 ;;\n  lead-model) echo '{}' ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;",
+        );
+        leads(&rig, "lead.json", "claude", r#""opus""#, true, None);
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
+        let asked = ran(&rig, "lead-model");
+        assert!(asked[0].ends_with(&["--backend".into(), "claude".into(), "opus".into()]));
+    }
+
+    #[test]
     fn a_concierge_already_on_codex_is_only_saved() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
@@ -1124,7 +1150,12 @@ mod tests {
         leads(&rig, "then.json", "claude", r#""opus""#, false, None);
         let e = settle(&rig, &p, "codex").unwrap_err().to_string();
         assert!(e.contains("couldn't start it again"), "{e}");
-        // Kitchen's own checks refuse it before the old one stops.
+        // Kitchen refuses it before the old one stops, for Codex's sake or for another reason.
+        let not_ready =
+            "echo 'ERR_KITCHEN the sous is not running a ready Claude session' >&2; exit 1";
+        leads_with_codex(&rig, 18, 18, not_ready);
+        let e = settle(&rig, &p, "codex").unwrap_err().to_string();
+        assert!(e.contains("right now") && !e.contains("signed in"), "{e}");
         leads_with_codex(
             &rig,
             18,
