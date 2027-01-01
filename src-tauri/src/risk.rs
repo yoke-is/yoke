@@ -238,7 +238,7 @@ impl Definitions {
             text.push_str("  Automatic deploys are off: ask the owner before every deployment, whatever its risk.\n");
         }
         if self.asks_need_a_reason() {
-            text.push_str("  End every ask (a <!-- yoke:needs-answer --> message or an Unblock on a needs-you task) with a line naming why only they can answer, such as \"Why only you: spending money.\": Very high risk; spending money; acting as you with people outside the project; a sign-in or password; a device in your hands. Yoke doesn't post a marked outbox message without one. Anything else: decide it, do it, and say what you chose.\n");
+            text.push_str("  End every ask (a <!-- yoke:needs-answer --> message or an Unblock on a needs-you task) with a line naming why only they can answer, such as \"Why only you: spending money.\": Very high risk, which covers anything that can't be undone; spending money; acting as you with people outside the project; a sign-in or password; a device in your hands. Yoke doesn't post a marked outbox message without one. Anything else: decide it, do it, and say what you chose.\n");
         }
         text.push_str("  Always ask before unrecoverable loss or irreversible commitments, regardless of overrides. This setting does not authorize reading secrets, acting as another person, or ignoring an explicit instruction. Only the owner can change this policy.\n");
         text

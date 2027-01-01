@@ -3148,15 +3148,24 @@ impl Threads {
                         }
                     };
                 }
-                if crate::ask_gate::refuses(bridge, &project.id, &text) {
-                    if deliver() {
-                        let from = from.as_deref().unwrap_or(agent::chief(project));
-                        let request = (post.file.as_str(), None);
-                        let why = crate::ask_gate::REFUSED;
-                        agent::tell_session(bridge, project, from, request, why, deliver);
-                        files.push(post.file);
-                    } else {
+                let sender = from.as_deref().unwrap_or(agent::chief(project));
+                // Held back only when its sender hears of it: an ask nobody hears of stalls.
+                if crate::ask_gate::refuses(bridge, &project.id, sender, &text)
+                    && self.hears_refusal(project, sender, &post)
+                {
+                    if !deliver() {
                         claimed.waits(&post.file, HOLD);
+                        continue;
+                    }
+                    let why = crate::ask_gate::REFUSED;
+                    let told =
+                        self.tell_refused(bridge, project, Some(sender), &post, None, why, deliver);
+                    match told {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
+                        }
                     }
                     continue;
                 }
@@ -6769,42 +6778,61 @@ exit 5
     }
 
     #[test]
-    fn at_yolo_an_ask_that_names_no_reason_is_shown_nowhere_and_its_sender_hears_to_decide() {
-        let (rig, p, outbox, t) = channel_rig();
+    fn at_yolo_an_ask_that_names_no_reason_is_shown_nowhere_and_its_sender_is_ticketed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
         let post = |name: &str, text: &str, deliver: bool| {
             fs::write(outbox.join(name), text).unwrap();
             t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| deliver)
                 .unwrap();
             t.load(&p.id).unwrap().len()
         };
+        let tickets = || {
+            let calls = rig.calls().into_iter();
+            calls
+                .filter(|c| c[0] == "ticket" && c[5].contains(crate::ask_gate::REFUSED))
+                .count()
+        };
         let ask = "<!-- yoke:needs-answer -->\nBlue or green?";
-        let named = "<!-- yoke:needs-answer -->\nBuy it?\n\nWhy only you: spending money.";
         // Below YOLO any ask is shown.
-        let before = post("teammate.md", ask, true);
-        assert!(!outbox.join("sent/teammate.md.why").exists());
+        assert_eq!(post("teammate.md", ask, true), 1);
         let yolo = crate::risk::Definitions {
             autonomy: Some(crate::risk::Autonomy::Yolo),
             ask_before_merging_at: crate::risk::Level::VeryHigh,
             ..Default::default()
         };
         crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
-        assert_eq!(post("held.md", ask, false), before);
-        assert!(!outbox.join("sent/held.md").exists());
-        assert_eq!(post("ask.md", ask, true), before);
-        for file in ["held", "ask"] {
-            assert_eq!(
-                fs::read_to_string(outbox.join(format!("sent/{file}.md.why"))).unwrap(),
-                format!("{}\n", crate::ask_gate::REFUSED)
-            );
+        // While everything is stopped it waits, and nobody is told.
+        assert_eq!(post("ask.md", ask, false), 1);
+        assert_eq!(tickets(), 0);
+        assert!(!outbox.join("sent/ask.md").exists());
+        // Read again after that, and once more as after a failed move: told once.
+        for _ in 0..2 {
+            assert_eq!(post("ask.md", ask, true), 1);
+            assert_eq!(tickets(), 1);
         }
-        assert_eq!(post("buy.md", named, true), before + 1);
-        assert_eq!(post("done.md", "It shipped.", true), before + 2);
-        // What one agent asks another is no person's to answer.
-        let to_agent = format!(
-            "<!-- yoke:needs-answer -->\nFor {}: blue or green?",
-            agent::chief(&p)
+        assert_eq!(
+            fs::read_to_string(outbox.join("sent/ask.md.why")).unwrap(),
+            format!("{}\n", crate::ask_gate::REFUSED)
         );
-        assert_eq!(post("agent.md", &to_agent, true), before + 3);
+        let named = "<!-- yoke:needs-answer -->\nBuy it?\n\nWhy only you: spending money.";
+        assert_eq!(post("buy.md", named, true), 2);
+        assert_eq!(post("done.md", "It shipped.", true), 3);
+        // What one agent asks another is no person's to answer.
+        let chief = agent::chief(&p);
+        let to_agent = format!("<!-- yoke:needs-answer -->\nFor {chief}: blue or green?");
+        assert_eq!(post("agent.md", &to_agent, true), 4);
+        // Past the notices an agent gets in an hour its ask is shown, or nobody would hear of it.
+        assert_eq!(post("second.md", ask, true), 4);
+        assert_eq!(post("third.md", ask, true), 4);
+        assert_eq!(tickets(), 3);
+        assert_eq!(post("fourth.md", ask, true), 5);
+        assert_eq!(tickets(), 3);
     }
 
     #[test]

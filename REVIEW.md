@@ -24,7 +24,7 @@ Yoke can't do it in-app.
   the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
-  refused-request notices, which ticket the agent whose request or thread post Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` in `src-tauri/src/chat/agent.rs`),
+  refused-request notices, which ticket the agent whose request, thread post or ask without a reason at YOLO Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` and `tell_refused` in `src-tauri/src/chat/agent.rs`),
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
   Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   answers from another project, which ticket the agent that asked with the final answer, once (`send_answers` in `src-tauri/src/chat/agent.rs`),
