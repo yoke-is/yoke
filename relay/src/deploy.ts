@@ -1,11 +1,11 @@
 import { verifyToken } from "./clerk";
 import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
+import { MAX_WAITING, WISH_ID } from "./wishes";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { DEPLOY_ACCESS, PREVIEW_ACCESS_WORKER, type DeployAccess } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
 import { jsonWithin } from "./body";
-import { MAX_WAITING, WISH_ID } from "./wishes";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -619,12 +619,12 @@ async function hosted(request: Request, env: Env): Promise<Response> {
  * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   if (path === "") return hosted(request, env);
+  const wished = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/wishes(\/.*)?$/);
+  if (wished) return wishes(request, env, wished[1], wished[2] ?? "");
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
   if (shared) return links(request, env, shared, id);
-  const wished = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/wishes(\/.*)?$/);
-  if (wished) return wishes(request, env, wished[1], wished[2] ?? "");
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
