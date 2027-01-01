@@ -80,7 +80,7 @@ export class LibraryAsks {
     if (!this.delivers) throw new Error(HOST_UPDATE);
   }
 
-  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk, send: (body: string) => void): Promise<LibraryReply> {
+  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk | CheckInAsk, send: (body: string) => void): Promise<LibraryReply> {
     const req = crypto.randomUUID().replace(/-/g, '');
     const line = new TextEncoder().encode(`${JSON.stringify(ask)}\n`);
     const part = { req, recipient: member, private_reply: true, part: 0, parts: 1, data: btoa(String.fromCharCode(...line)) };
@@ -157,4 +157,12 @@ export function picturesProblem(error: unknown): Error {
   const said = error instanceof Error ? error.message : String(error);
   if (said === LIBRARY_OFFLINE) return new Error(PICTURES_OFFLINE);
   return NOT_AN_ASK.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
+}
+
+export type CheckInAsk = { op: 'check_in' } | { op: 'check_ins' };
+
+/** The ages of a `check_ins` answer; src/checkInsLogic.ts reads them. */
+export function checkInAges({ header }: LibraryReply) {
+  if (header.op !== 'check_ins') throw new Error(OTHER_REPLY);
+  return header.ages;
 }

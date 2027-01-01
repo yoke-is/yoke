@@ -759,6 +759,54 @@ fn a_removal_read_back_first_is_done_and_logged() {
 }
 
 #[test]
+fn the_latest_channels_are_the_servers_when_someone_else_changed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(
+        d,
+        PROJECT,
+        Some(&log),
+        "Plans",
+        None,
+        some(&["user_web"]),
+        "Hana",
+    )
+    .unwrap();
+    log.channels.borrow_mut()[0]["people"] = json!(["user_eve"]);
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+    let now = latest(d, PROJECT, Some(&log), &c.id).unwrap();
+    let theirs = now.channels.iter().find(|n| n.id == c.id).unwrap();
+    assert_eq!(theirs.people, some(&["user_eve"]));
+    // With no server, those on this Mac.
+    assert_eq!(latest(d, PROJECT, None, &c.id).unwrap().channels.len(), 2);
+}
+
+#[test]
+fn a_channel_only_here_is_read_here_when_the_server_is_down() {
+    struct Down;
+    impl Server for Down {
+        fn ask(&self, _: &str, _: &str, _: Option<Value>) -> std::result::Result<Value, Refusal> {
+            Err(Refusal {
+                code: None,
+                why: "no answer".into(),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (plans, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let (rockets, _) = channels::add(d, PROJECT, "Rockets", None, None, "Hana").unwrap();
+    refresh(d, PROJECT, &refusing(&log, "bad_name", 99), &always).unwrap();
+    assert!(channels::is_refused(d, PROJECT, &rockets.id).unwrap());
+    latest(d, PROJECT, Some(&Down), &rockets.id).unwrap();
+    latest(d, PROJECT, Some(&Down), &plans.id).unwrap_err();
+}
+
+#[test]
 fn a_channel_put_on_the_server_meanwhile_isnt_changed_here_alone() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -1022,8 +1070,45 @@ fn a_channel_put_back_keeps_who_joined_it() {
     // The channel a removal answers with says who had joined too.
     let (c, _) = add(d, PROJECT, Some(&log), "Quiet", None, None, "Hana").unwrap();
     channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
-    let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
+    /// Someone else leaves while the server removes the channel.
+    struct Leaves<'a>(&'a Log, &'a Path, &'a str);
+    impl Server for Leaves<'_> {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            if m == "DELETE" {
+                channels::leave(self.1, PROJECT, self.2, "user_eve", "Eve").unwrap();
+            }
+            self.0.ask(m, p, b)
+        }
+    }
+    channels::join(d, PROJECT, &c.id, "user_eve", "Eve").unwrap();
+    let (_, was) = remove(d, PROJECT, Some(&Leaves(&log, d, &c.id)), &c.id, "Hana").unwrap();
     assert_eq!(was.joined, some(&["user_web"]));
+
+    // Undo of the removal puts them back in the one added in its place, and logs it.
+    let (back, view) = put_back(d, PROJECT, Some(&log), was, "Hana").unwrap();
+    assert_eq!(back.joined, some(&["user_web"]));
+    assert!(view.channels.contains(&back) && here(d).contains(&back));
+    let line = last_logged(d);
+    assert_eq!(line["action"], "channel_put_back");
+    assert_eq!(
+        (&line["by"], &line["joined"]),
+        (&json!("Hana"), &json!(["user_web"]))
+    );
+
+    // Whoever joined since stays, and one added before joining was has everyone in it again.
+    channels::join(d, PROJECT, &back.id, "user_eve", "Eve").unwrap();
+    let (both, _) = channels::rejoin(d, PROJECT, &back.id, back.joined, "Hana").unwrap();
+    assert_eq!(both.joined, some(&["user_web", "user_eve"]));
+    let old = Channel {
+        name: "Old".into(),
+        joined: None,
+        ..both
+    };
+    let (old, _) = put_back(d, PROJECT, None, old, "Hana").unwrap();
+    assert_eq!(old.joined, None);
+    assert_eq!(last_logged(d)["joined"], Value::Null);
+    let (new, _) = add(d, PROJECT, Some(&log), "New", None, None, "Hana").unwrap();
+    assert_eq!(new.joined, some(&[]));
 }
 
 #[test]
@@ -1456,4 +1541,106 @@ fn an_older_channel_whose_adding_wasnt_answered_isnt_taken_for_the_change_asked_
     };
     let said = set_agents(d, PROJECT, Some(&server), &c.id, some(&["ada"]), "Hana");
     assert_eq!(said.unwrap_err().to_string(), "Yoke couldn't read the project server's answer, so it can't tell whether one of this project's channels was added there. Try again in a moment.");
+}
+
+#[test]
+fn reading_the_latest_channels_adds_none_to_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (plans, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let (old, _) = channels::add(d, PROJECT, "Old", None, None, "Hana").unwrap();
+    channels::add(d, PROJECT, "Older", None, None, "Hana").unwrap();
+    for id in [&plans.id, &old.id] {
+        assert_eq!(
+            latest(d, PROJECT, Some(&log), id).unwrap().channels.len(),
+            4
+        );
+        assert_eq!(log.channels.borrow().len(), 1);
+    }
+    // Removing one that isn't there leaves the others out of it too.
+    remove(d, PROJECT, Some(&log), &old.id, "Hana").unwrap();
+    let names: BTreeSet<String> = here(d).into_iter().map(|c| c.name).collect();
+    assert_eq!(names, BTreeSet::from(["Older".into(), "Plans".into()]));
+    let there = log.channels.borrow();
+    assert!(!there.iter().any(|c| c["name"] == "Older"), "{there:?}");
+}
+
+/// Everything is stopped while the server answers the first request like `at`.
+struct StopAt<'a> {
+    log: &'a Log,
+    dir: &'a Path,
+    at: &'a str,
+    asked: std::cell::RefCell<Vec<String>>,
+}
+
+impl Server for StopAt<'_> {
+    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+        let asked = format!("{m} {p}");
+        let stop = asked == self.at;
+        self.asked.borrow_mut().push(asked);
+        let said = self.log.ask(m, p, b);
+        if stop {
+            std::fs::write(self.dir.join(crate::stop::FILE), "{}").unwrap();
+        }
+        said
+    }
+}
+
+#[test]
+fn stop_pressed_while_the_latest_channels_are_read_sends_nothing_more() {
+    for at in ["GET /members", "POST /channels", "GET /channels"] {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        moved(d);
+        let log = Log::new();
+        // Asked for before, with no answer: they are asked for again, or the list would show them
+        // twice.
+        let mut last = String::new();
+        for name in ["One", "Two"] {
+            let people = some(&["user_web"]);
+            let (c, _) = channels::add(d, PROJECT, name, None, people, "Hana").unwrap();
+            channels::asked_as(d, PROJECT, &c.id, None).unwrap();
+            last = c.id;
+        }
+        let asked = Default::default();
+        let log = &log;
+        let server = StopAt {
+            log,
+            dir: d,
+            at,
+            asked,
+        };
+        let done = latest(d, PROJECT, Some(&server), &last);
+        assert_eq!(server.asked.borrow().last().unwrap(), at);
+        // The last answer may have come whole. Before it, the host is told why.
+        if at != "GET /channels" {
+            let why = done.unwrap_err().to_string();
+            assert!(why.contains("Everything is stopped"), "{why}");
+        }
+        let asked = server.asked.borrow().len();
+        latest(d, PROJECT, Some(&server), &last).unwrap_err();
+        assert_eq!(server.asked.borrow().len(), asked, "{at}");
+    }
+}
+
+#[test]
+fn stop_pressed_before_a_private_channel_is_added_for_its_change_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let people = some(&["user_web"]);
+    let (c, _) = channels::add(d, PROJECT, "Plans", None, people, "Hana").unwrap();
+    let server = StopAt {
+        log: &log,
+        dir: d,
+        at: "GET /members",
+        asked: Default::default(),
+    };
+    let why = remove(d, PROJECT, Some(&server), &c.id, "Hana").unwrap_err();
+    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+    assert_eq!(*server.asked.borrow(), ["GET /members"]);
+    assert_eq!(here(d).len(), 1);
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, NotOnTask, REOPEN_MAX_MS, SYNCING_MS, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -12,13 +12,19 @@ function room(file: string | null = null, stampOf: (text: string) => Promise<str
   const loads: string[] = [];
   const saves: { bead: string; text: string }[] = [];
   const problems: string[] = [];
+  /** Why the host's reads of the file fail just now. */
+  const reads: { fail: Error | null } = { fail: null };
   const guests: CanvasRoom[] = [];
   const online = new Set<CanvasRoom>();
   const hostSent: ((parts: Part[]) => void)[] = [];
   const host = new CanvasRoom(
     { send: async (parts) => (hostSent.forEach((f) => f(parts)), void queueMicrotask(() => guests.filter((g) => online.has(g)).forEach((g) => void g.receive(structuredClone(parts))))) },
     "host",
-    async (bead) => (loads.push(bead), file),
+    async (bead) => {
+      loads.push(bead);
+      if (reads.fail) throw reads.fail;
+      return file;
+    },
     // The room's save is the file on disk from then on.
     async (bead, text) => void (saves.push({ bead, text }), (file = text)),
     (m) => problems.push(m),
@@ -51,7 +57,7 @@ function room(file: string | null = null, stampOf: (text: string) => Promise<str
   };
   /** Someone edits the file outside Yoke (a text editor, git pull). */
   const writeFile = (text: string | null) => void (file = text);
-  return { host, join, loads, saves, problems, online, writeFile, onHostSend: (f: (parts: Part[]) => void) => void hostSent.push(f) };
+  return { host, join, reads, loads, saves, problems, online, writeFile, onHostSend: (f: (parts: Part[]) => void) => void hostSent.push(f) };
 }
 
 /** A view of a canvas, as the editor keeps one: it draws others' edits and writes back its own winners. */
@@ -189,6 +195,19 @@ describe("live canvas", () => {
     expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
   });
 
+  it("keeps the newer of two edits to one element made apart, whichever Yjs would, for every role", () => {
+    for (const take of ["apply", "applyKeeping"] as const)
+      for (const [mine, theirs] of [[1, 2], [2, 1]])
+        for (const [held, came] of [[1, 5], [5, 1]]) {
+          const host = new Shared(), guest = new Shared();
+          [host.doc.clientID, guest.doc.clientID] = [mine, theirs];
+          host.edit([el("box", held, { x: held })], {});
+          guest.edit([el("box", came, { x: came })], {});
+          host[take](Y.encodeStateAsUpdate(guest.doc), "remote");
+          expect([take, mine, held, host.elements.get("box")]).toMatchObject([take, mine, held, { version: 5, x: 5 }]);
+        }
+  });
+
   it("puts back an image's data a Collaborator deletes", () => {
     const host = new Shared();
     host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);
@@ -198,6 +217,17 @@ describe("live canvas", () => {
     guest.getMap("files").delete("f1");
     host.applyKeeping(Y.encodeStateAsUpdate(guest, sv), "remote");
     expect(host.files.get("f1")).toMatchObject({ id: "f1" });
+  });
+
+  it("an answer names no request whose id is too long to fit in its own, so the room still takes it", async () => {
+    const r = room();
+    const sent: Part[] = [];
+    r.onHostSend((parts) => sent.push(...parts));
+    const ask = (id: string): Incoming => ({ doc: "yoke-1", op: "sync1", id, part: 0, parts: 1, data: "AA==", from: "m1" });
+    await r.host.receive([ask("a".repeat(16)), ask("b".repeat(40))]);
+    const ids = sent.filter((p) => p.op === "sync2").map((p) => p.id);
+    expect(ids[0]).toMatch(/^re-aaaaaaaaaaaaaaaa-[a-zA-Z0-9]{8}-1-1$/);
+    expect(ids[1]).toMatch(/^[a-zA-Z0-9]{16}$/);
   });
 
   it("brings a late joiner up to date through sync1 and sync2", async () => {
@@ -400,6 +430,43 @@ describe("live canvas", () => {
     expect(r.problems).toEqual([TOO_BIG]);
     expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
   });
+
+  it("keeps an image that an Owner's copy holds only as deleted", () => {
+    const image = { f: { id: "f", dataURL: "data:f" } };
+    for (let i = 0; i < 12; i++) {
+      const [host, owner] = [new Shared(), new Shared()];
+      host.edit([], image);
+      owner.edit([], image);
+      // As an update leaves it whose newer entry waits for an edit that never came.
+      owner.doc.transact(() => owner.files.delete("f"));
+      host.apply(owner.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.files.get("f")).toEqual(image.f);
+    }
+  });
+
+  it.each(["apply", "applyKeeping"] as const)("keeps a shape marked deleted that a peer's copy holds only an older entry of, gone: %s", (take) => {
+    for (let i = 0; i < 12; i++) {
+      const [host, peer] = [new Shared(), new Shared()];
+      host.edit([el("x", 3, { isDeleted: true })], {});
+      peer.edit([el("x", 1)], {});
+      peer.doc.transact(() => peer.elements.delete("x"));
+      host[take](peer.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.elements.get("x")).toMatchObject({ version: 3, isDeleted: true });
+    }
+  });
+
+  it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
+    // Yjs picks by random client ids: over twelve goes, the older one would win at least once.
+    for (let i = 0; i < 12; i++) {
+      const r = room();
+      const g = r.join("m1", true, "owner");
+      const [mine, theirs] = [await r.host.open("yoke-1"), await g.open("yoke-1")];
+      mine.edit([el("box", 5, { x: 5 })], {});
+      theirs.edit([el("box", 1, { x: 1 })], {});
+      await settle();
+      expect(mine.elements.get("box")).toMatchObject({ version: 5, x: 5 });
+    }
+  });
 });
 
 describe("a shared canvas's file edited outside Yoke", () => {
@@ -530,6 +597,83 @@ describe("a shared canvas's file edited outside Yoke", () => {
   });
 });
 
+describe("a canvas the host couldn't read when a guest's message came", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const file = JSON.stringify({ type: "excalidraw", elements: [el("a", 1)], files: {} });
+  const locked = new Error("database is locked");
+
+  for (const role of ["collaborator", "viewer"] as const) it(`answers a ${role} who asked for it once it can be read, with no word from them`, async () => {
+    const r = room(file);
+    const ops: string[] = [];
+    r.onHostSend((parts) => ops.push(...parts.map((p) => p.op)));
+    r.reads.fail = locked;
+    const guest = r.join("m1", true, role);
+    const c = await guest.open("yoke-1");
+    await vi.advanceTimersByTimeAsync(0);
+    r.reads.fail = null;
+    expect([r.loads.length, ops, c.elements.size]).toEqual([1, [], 0]);
+    await vi.advanceTimersByTimeAsync(2 * CHECK_MS);
+    expect(ops).toContain("sync2");
+    expect([...c.elements.keys()]).toEqual(["a"]);
+    r.host.close();
+  });
+
+  it("asks for an edit it dropped and saves it", async () => {
+    const r = room(file);
+    const guest = r.join("m1", true, "collaborator");
+    r.online.delete(guest);
+    const c = await guest.open("yoke-1");
+    r.online.add(guest);
+    r.reads.fail = locked;
+    c.edit([el("b", 1)], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(r.host.lost.has("yoke-1")).toBe(true);
+    r.reads.fail = null;
+    await vi.advanceTimersByTimeAsync(2 * CHECK_MS + SYNCING_MS);
+    expect([...c.elements.keys()].sort()).toEqual(["a", "b"]);
+    expect(r.saves.at(-1)?.text).toContain('"id":"b"');
+    expect(r.host.lost.has("yoke-1")).toBe(false);
+    r.host.close();
+  });
+
+  it("tries less and less often while reads keep failing, and not once the room closes", async () => {
+    const r = room(file);
+    r.reads.fail = locked;
+    const c = await r.join("m1").open("yoke-1");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(r.loads.length).toBeGreaterThan(8);
+    expect(r.loads.length).toBeLessThan(16);
+    r.reads.fail = null;
+    await vi.advanceTimersByTimeAsync(REOPEN_MAX_MS + CHECK_MS);
+    expect([...c.elements.keys()]).toEqual(["a"]);
+
+    r.reads.fail = locked;
+    await r.join("m2").open("yoke-2");
+    await vi.advanceTimersByTimeAsync(0);
+    r.host.close();
+    const tried = r.loads.length;
+    await vi.advanceTimersByTimeAsync(2 * REOPEN_MAX_MS);
+    expect(r.loads.length).toBe(tried);
+  });
+
+  it("forgets one that still isn't on its task a moment later", async () => {
+    const r = room(file);
+    r.reads.fail = new NotOnTask("that canvas isn't added to its task");
+    const guest = r.join("m1", true, "collaborator");
+    const c = await guest.open("yoke-1");
+    c.edit([el("b", 1)], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect([r.host.unsynced.has("yoke-1"), r.host.lost.has("yoke-1")]).toEqual([true, true]);
+    await vi.advanceTimersByTimeAsync(2 * CHECK_MS);
+    expect([r.host.unsynced.has("yoke-1"), r.host.lost.has("yoke-1")]).toEqual([false, false]);
+    const tried = r.loads.length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(r.loads.length).toBe(tried);
+    r.host.close();
+  });
+});
+
 describe("parts", () => {
   it("split a message into frame-sized parts and put it back together", () => {
     const data = new Uint8Array(300_000).map((_, i) => i % 251);
@@ -596,7 +740,7 @@ describe("flushing a canvas now", () => {
     await flushed;
     g.setHostOnline(false);
     c.edit([el("b", 1)], {});
-    await expect(g.flushNow("b-1/c1")).rejects.toThrow("the owner is away");
+    await expect(g.flushNow("b-1/c1")).rejects.toThrow("Yoke can't reach the owner");
   });
 
   it("waits for a batch the timer already sent, and a failed one doesn't fail the next flush", async () => {
