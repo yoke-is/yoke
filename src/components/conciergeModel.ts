@@ -59,7 +59,9 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     // Disabling it drops the keyboard's place, so that is put back.
     const focused = document.activeElement === select;
     select.disabled = true;
-    note.textContent = "Restarting the Concierge on it. This can take a minute…";
+    note.textContent = pick === "codex"
+      ? "Moving the Concierge to Codex. This can take a few minutes…"
+      : "Restarting the Concierge on it. This can take a minute…";
     try {
       const switched = await call<"done" | "pending" | "down">("set_concierge_model", { id: p.id, pick });
       chosen = pick;
@@ -91,6 +93,6 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     note,
     again,
     shared,
-    settingsHelp(`The model ${p.name}'s Concierge runs on. Picking another restarts the Concierge right away. It keeps its conversation and the messages waiting for it, and carries on with what it was doing. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
+    settingsHelp(`The model ${p.name}'s Concierge runs on. Picking another restarts the Concierge right away. It keeps its conversation and the messages waiting for it, and carries on with what it was doing. Between Claude and Codex it starts a new conversation instead, from a written handoff of the old one. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
   );
 }
