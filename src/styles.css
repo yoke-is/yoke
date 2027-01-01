@@ -568,17 +568,26 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .new-chat:hover { background: var(--side-hover); }
 .compact-guest .new-chat { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest .new-chat { min-height: 44px; } }
-.new-chat-dialog form { display: grid; gap: 10px; }
-.new-chat-dialog :is(.new-chat-find, textarea) { box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; resize: vertical; }
-.new-chat-list { max-height: 240px; overflow: auto; }
-.new-chat-list fieldset { margin: 0 0 8px; padding: 0; border: 0; }
-.new-chat-list legend { padding: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-.new-chat-pick { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--radius-control); cursor: pointer; }
-.new-chat-pick:hover { background: var(--side-hover); }
-.new-chat-list [hidden] { display: none; }
-.new-chat-dialog p { margin: 0; }
-.new-chat-dialog p:empty { display: none; }
-.new-chat-goes { color: var(--muted); }
+.new-chat[aria-current] { background: var(--side-hover); }
+.new-chat-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 20px 28px 24px; overflow-y: auto; }
+.new-chat-page h2 { margin: 0 0 12px; font-size: 17px; }
+.new-chat-page form { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.new-chat-page p { margin: 0; }
+.new-chat-page :is(p:empty, [hidden]) { display: none; }
+.new-chat-page :is(.new-chat-to, .new-chat-name, textarea) { flex: none; box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; resize: vertical; }
+.new-chat-page .new-chat-to { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; cursor: text; }
+.new-chat-to:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.new-chat-page .new-chat-find { flex: 1; min-width: 120px; padding: 3px 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
+.new-chat-tags { display: contents; }
+.new-chat-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 2px 2px 2px 6px; border-radius: var(--radius-control); background: rgb(var(--tint) / 0.07); font-weight: 600; overflow-wrap: anywhere; }
+.new-chat-untag { padding: 0 6px; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.new-chat-options { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); box-shadow: 0 4px 16px rgb(var(--shade) / 0.14); cursor: default; }
+.new-chat-option { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); cursor: pointer; }
+.new-chat-option:is(:hover, [aria-selected="true"]) { background: var(--side-hover); }
+/* Takes the room left, so the message box stays at the bottom of the page. */
+.new-chat-page .new-chat-past { flex: 1; min-height: 64px; overflow-y: auto; }
+.window > main.chat:is(.narrow, .compact-guest > *) .new-chat-page { padding-inline: 12px; }
+@media (pointer: coarse) { .new-chat-untag { min-width: 32px; min-height: 32px; } .new-chat-option { min-height: 44px; } }
 .new-chat-actions { display: flex; justify-content: flex-end; }
 /* The way to every thread the person is in, above the channels, and the list it opens in the chat's place. */
 .threads-row { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; margin-bottom: 14px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
@@ -2007,7 +2016,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 .inbox .inbox-item > .inbox-ago { grid-column: 6; }
 /* Rows in no project have no priority or project before the person, so their text starts sooner. */
-@media (min-width: 701px) { .inbox .support-inbox-item .inbox-text, .inbox .ticket-inbox-item .inbox-text { grid-column: 3 / 6; } }
+@media (min-width: 701px) { .inbox .support-inbox-item .inbox-text, .inbox .ticket-inbox-item .inbox-text, .inbox .blocked-inbox-item .inbox-text { grid-column: 3 / 6; } }
 .inbox .ticket-more { margin: 6px 8px; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
