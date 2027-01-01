@@ -204,6 +204,30 @@ describe("the attachment viewer", () => {
     caption.dispatchEvent(new Event("input"));
   }
 
+  it("gives a picture opened without actions Copy, Download, Sketch and Share, and saves it under its name", async () => {
+    call.mockResolvedValue("/picked.png");
+    for (const [name, file] of [["Plan v2.jpeg", "Plan v2.png"], ["Before/after: the\nbar", "Before after the bar.png"], ["", "Image.png"], ["a".repeat(300), `${"a".repeat(80)}.png`]]) {
+      const viewer = openViewer({ name, picture: page(0) })!;
+      expect([...viewer.querySelectorAll(".viewer-actions button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share"]);
+      viewer.querySelector<HTMLElement>('[aria-label="Download"]')!.click();
+      await vi.waitFor(() => expect(noteOf(viewer)).toBe("Image saved."));
+      expect(call).toHaveBeenLastCalledWith("canvas_export", { name: file, png: page(0).split(",")[1] });
+      key("Escape");
+    }
+  });
+
+  it("says nothing when the save is dismissed, and says so when it fails", async () => {
+    const viewer = openViewer({ name: "Plan.png", picture: page(0) })!;
+    const download = viewer.querySelector<HTMLElement>('[aria-label="Download"]')!;
+    call.mockResolvedValueOnce(null);
+    download.click();
+    await flush();
+    expect(noteOf(viewer)).toBe("");
+    call.mockRejectedValueOnce(new Error("full"));
+    download.click();
+    await vi.waitFor(() => expect(noteOf(viewer)).toBe("Couldn't save the image. Try again."));
+  });
+
   it("opens and dismisses the share disclosure with focus inside the viewer", () => {
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const share = shareButton(viewer);
@@ -262,8 +286,8 @@ describe("the attachment viewer", () => {
     shareButton(viewer).click();
     setCaption(viewer, "Look");
     const choice = shareChoice(viewer, label);
-    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent)
-      .toBe("X, LinkedIn and Facebook copy the picture too.");
+    expect(choice.title).toBe("Copies the picture too");
+    expect(viewer.textContent).not.toContain("copy the picture too");
     choice.click();
     await flush();
     expect(done).toEqual([
