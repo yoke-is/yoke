@@ -121,11 +121,7 @@ describe("a thread's name", () => {
     const gone = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
     const first = [sent("a", 1), named("a", 2, mark("Launch date")), secret];
     const later = [sent("b", 5, of("a")), named("b", 6, mark("Private plan"))];
-    // The window draws threads without what was deleted.
-    const drawn = (root: string, ...events: { id?: string; type?: string }[]) => {
-      const deleted = new Set(events.filter((e) => e.type === "cancelled").map((e) => e.id));
-      return nameFromAnswers(events as ChatEvent[], threads(...events.filter((e) => !deleted.has(e.id))), root, false);
-    };
+    const drawn = (root: string, ...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), root, false);
     expect(drawn("a", ...first, ...later, gone("i"))).toBe("Launch date");
     // Nor through a deleted message between, which leaves the later ones a thread of their own.
     expect(drawn("c", ...first, ...later, sent("c", 7, of("b")), named("c", 8, mark("Private plan")), gone("i"), gone("b"))).toBe("");
