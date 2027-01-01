@@ -493,6 +493,82 @@ fn a_message_sent_twice_and_a_restart_run_it_once() {
     assert_eq!(t.thread().len(), 2);
 }
 
+/// After a restart only Sam's Approve starts a message that hadn't, wherever it had got to and
+/// whatever scout's level lets through.
+#[test]
+fn after_a_restart_only_an_approve_starts_a_message_that_hadnt() {
+    for (saved, mine) in [
+        (r#"{"step":"new"}"#, false),
+        (r#"{"step":"new"}"#, true),
+        (r#"{"step":"waiting"}"#, true),
+        (r#"{"step":"queued"}"#, false),
+        (r#"{"step":"running","taken":false}"#, false),
+    ] {
+        let mut t = Two::new();
+        let node = FakeNode::new(false);
+        // The node never heard of it.
+        *node.said.borrow_mut() = None;
+        let id = t.kim_asks("tidy up", None).unwrap();
+        let path = t.g.lock().unwrap().path.clone();
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file["asks"][0]["step"] = serde_json::from_str(saved).unwrap();
+        file["asks"][0]["mine"] = mine.into();
+        file["asks"][0]["vouched"] = true.into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        t.sams_yoke_restarts();
+        node.lets.set(true);
+        (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        assert!(node.words().is_empty(), "{saved}, mine: {mine}");
+        assert_eq!(t.waiting(), [("tidy up".into(), true)], "{saved}");
+        t.g.lock().unwrap().answer_held(&id, true).unwrap();
+        t.step(&node);
+        assert_eq!(node.words(), ["tidy up"], "{saved}: approved");
+    }
+}
+
+/// What Sam sent before the restart is asked about when it comes back after.
+#[test]
+fn an_owners_own_message_that_comes_back_after_a_restart_is_asked_about() {
+    let mut t = Two::new();
+    let node = FakeNode::new(false);
+    t.g.lock().unwrap().note_own_ask(&scout(), "mine");
+    let path = {
+        let g = t.g.lock().unwrap();
+        g.save().unwrap();
+        g.path.clone()
+    };
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(file.get("own_asks").is_none());
+    file["own_asks"] = serde_json::json!([{"agent": "scout", "text": "mine"}]);
+    std::fs::write(&path, file.to_string()).unwrap();
+    t.sams_yoke_restarts();
+    let sam = Author::guest("m1", "Sam");
+    let (_, sent) = (t.h)
+        .ask_owner_agent(&sam, Some("m1"), &scout(), "mine", None, None, &t.sous)
+        .unwrap();
+    t.deliver(sent);
+    t.step(&node);
+    assert!(node.words().is_empty());
+    assert_eq!(t.waiting(), [("mine".into(), true)]);
+}
+
+#[test]
+fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("tidy up", None).unwrap();
+    t.step(&node);
+    t.sams_yoke_restarts();
+    node.answers("done");
+    (0..2).for_each(|_| assert!(!t.step(&node).troubled));
+    assert_eq!(node.words(), ["tidy up"], "sent once");
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "done"));
+}
+
 /// Kim asks scout "just us" in Plans, `private` to Kim and Sam or not, while Sam's Yoke is closed;
 /// Sam is `taken_out` or not, and Plans is open to everyone after. What the relay kept for Sam:
 /// the message, and the host's word that it is over, if any.
@@ -1632,12 +1708,16 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     assert!(follow_first(&g, &MoveRelay::default()).is_none());
     assert_eq!(rooms_of(&g), [NEW_ROOM]);
 
-    // After a restart: the run under way isn't started again, its answer is read, and the next goes.
+    // After a restart: the run under way isn't started again, its answer is read, and the next goes
+    // once Sam approves it.
     let again = opened(&g.dir);
     again.connect_saved();
     let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
     node.answers("done");
     step(&kept, &node, &|| true);
+    step(&kept, &node, &|| true);
+    assert_eq!(node.words(), ["one"]);
+    kept.lock().unwrap().answer_held("two", true).unwrap();
     step(&kept, &node, &|| true);
     assert_eq!(node.words(), ["one", "two"]);
     let mut r = kept.lock().unwrap();

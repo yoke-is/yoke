@@ -5,8 +5,8 @@
 //! and tells the host's app what came of it (`dm::Stands`) until that app says it heard.
 //!
 //! Each is kept in the joined room's file, so it runs once and its answer still goes after Yoke
-//! restarts. Every step is a line in `agent-asks.jsonl`, without the message's words.
-//! None starts before all the relay kept has come, as the word that it is over may be in that; that
+//! restarts. One that hadn't started when Yoke closed waits for this person's Approve. Every step is a line in `agent-asks.jsonl`, without the
+//! message's words. None starts before all the relay kept has come, as the word that it is over may be in that; that
 //! word also has its words forgotten here.
 
 use super::*;
@@ -49,6 +49,10 @@ pub(super) struct HeldAsk {
     /// the name by the time it runs. None for one added before Yoke kept ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     node: Option<String>,
+    /// It came, or this person approved it, since Yoke opened. Not saved: one from
+    /// before asks again.
+    #[serde(skip)]
+    vouched: bool,
     /// How it stands went to the host's app on this connection.
     #[serde(skip)]
     told: bool,
@@ -78,7 +82,7 @@ enum Step {
 }
 
 /// A message this person sent one of their own agents from this Mac.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct OwnAsk {
     agent: String,
     text: String,
@@ -287,6 +291,7 @@ impl GuestRoom {
             step,
             mine,
             halt: false,
+            vouched: true,
             told: false,
             silent: 0,
             unanswered: false,
@@ -443,7 +448,6 @@ impl GuestRoom {
         });
         let over = self.j.own_asks.len().saturating_sub(MAX_HELD);
         self.j.own_asks.drain(..over);
-        self.persist();
     }
 
     /// This person's Approve (`yes`) or Deny of message `id`, which waits for them.
@@ -465,6 +469,7 @@ impl GuestRoom {
             return Err(format!("couldn't keep your answer: {e}"));
         }
         self.j.asks[at].told = false;
+        self.j.asks[at].vouched = yes;
         let what = if yes { "approve" } else { "deny" };
         let ask = self.j.asks[at].ask.clone();
         self.log_ask(what, &ask, None);
@@ -654,6 +659,17 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             }
             Some(Ok(run)) => run,
         };
+        if !a.vouched {
+            // One the node has is running already: only its answer is still to come.
+            let sent = matches!(a.step, Step::Running { .. });
+            let has = |s| !matches!(s, Said::Nothing);
+            if sent && node.said(&run).is_some_and(has) {
+                to(Step::Running { taken: true }, "woke", None);
+            } else if a.step != Step::Waiting {
+                to(Step::Waiting, "wait", Some("Yoke opened again"));
+            }
+            continue;
+        }
         let mut at = a.step.clone();
         if matches!(at, Step::New | Step::Waiting) {
             let why = if a.mine {
