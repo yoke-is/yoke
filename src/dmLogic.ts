@@ -60,7 +60,7 @@ export function deliveryOf(m: DmMessage, me: string | null): "Delivered" | "Deli
 export function groupDeliveryOf(m: DmMessage, me: string | null, name: (member: string) => string): { said: string; again: boolean } | null {
   if (!me || m.from !== me) return null;
   const { waiting = [], apart = [], gone = [] } = m;
-  const names = (ids: readonly string[]) => andList(ids.map(name));
+  const names = (ids: readonly string[]) => peopleList(ids.map(name));
   const old = apart.length ? `${names(apart)} ${apart.length === 1 ? "needs" : "need"} to update Yoke: it shows there as a message from you alone.` : "";
   const left = gone.length ? `${names(gone)} ${gone.length === 1 ? "is" : "are"} no longer in the project.` : "";
   const picture = !!m.picture_unconfirmed && !apart.length;
@@ -69,6 +69,17 @@ export function groupDeliveryOf(m: DmMessage, me: string | null, name: (member: 
     said: [waiting.length ? `Not delivered to ${names(waiting)} yet` : arrived, [old, left].filter(Boolean).join(" ")].filter(Boolean).join(". "),
     again: !!waiting.length || !!apart.length || picture,
   };
+}
+
+/** What someone this Mac has no name for is called. */
+export const UNNAMED = "Someone in this project";
+
+/** People's names as a sentence lists them, with those called `UNNAMED` counted after the others. */
+export function peopleList(names: readonly string[]): string {
+  const known = names.filter((name) => name !== UNNAMED);
+  const more = names.length - known.length;
+  const rest = known.length ? `${more} more` : more === 1 ? UNNAMED : `${more} people in this project`;
+  return andList(more ? [...known, rest] : known);
 }
 
 /** Names as a sentence lists them: "Ada, Bo and Cy". */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conversationWith, deliveryOf, dmRows, firstSend, groupDeliveryOf, guestDmPick, mayWrite, readUpTo, unreadDms, type DmList, type DmMessage } from "./dmLogic";
+import { conversationWith, deliveryOf, dmRows, firstSend, groupDeliveryOf, guestDmPick, mayWrite, readUpTo, UNNAMED, unreadDms, type DmList, type DmMessage } from "./dmLogic";
 
 const msg = (from: string, when: number, delivered = false): DmMessage => ({ id: `dm-${from}-${when}`, from, to: from === "me" ? "ann" : "me", text: `from ${from} at ${when}`, at: when, delivered, when });
 
@@ -80,6 +80,11 @@ describe("direct messages", () => {
     expect(says({ gone: ["ann", "bo"] })).toEqual({ said: "Not delivered. ANN and BO are no longer in the project.", again: false });
     expect(says({ waiting: ["ann"], apart: ["cy"], gone: ["bo"] })).toEqual({ said: "Not delivered to ANN yet. CY needs to update Yoke: it shows there as a message from you alone. BO is no longer in the project.", again: true });
     expect(says({ from: "ann" })).toBeNull();
+    // People with no name here are counted, not repeated.
+    const some = (over: Partial<DmMessage>) => groupDeliveryOf(m(over), "me", (id) => (id === "ann" ? "Ann" : UNNAMED))?.said;
+    expect(some({ waiting: ["bo"] })).toBe("Not delivered to Someone in this project yet");
+    expect(some({ waiting: ["bo", "cy"] })).toBe("Not delivered to 2 people in this project yet");
+    expect(some({ delivered: true, gone: ["bo", "ann"] })).toBe("Delivered. Ann and 1 more are no longer in the project.");
   });
 
   it("finds the conversation of just those people, and says who wrote last in the Inbox", () => {

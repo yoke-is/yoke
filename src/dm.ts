@@ -2,7 +2,7 @@
 // one conversation open beside the project. The Rust side (dm.rs) keeps and counts them.
 import { call, render, state } from "./app";
 import { chat } from "./chat";
-import { andList, conversationWith, picturesOf, sameList, sameThread, withPictures, type DmConversation, type DmList, type DmThread } from "./dmLogic";
+import { conversationWith, peopleList, picturesOf, sameList, sameThread, UNNAMED, withPictures, type DmConversation, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
 import { NO_NAME } from "./peopleMentionLogic";
 import { SOON } from "./renderSoon";
@@ -255,21 +255,13 @@ export async function markReadWith(project: string, other: string, at: number): 
   return true;
 }
 
-export const UNNAMED = "Someone in this project";
-
-/** `people` of project `p` by name, with those this Mac has no name for counted after them. */
-export function dmNames(p: string, people: readonly string[]): string {
-  const known = people.map((id) => dmName(p, id)).filter((name) => name !== UNNAMED);
-  const more = people.length - known.length;
-  const rest = known.length ? `${more} more in this project` : more === 1 ? UNNAMED : `${more} people in this project`;
-  return andList(more ? [...known, rest] : known);
-}
+export { UNNAMED };
 
 /** Who a member id is in project `p`, as this Mac knows them, or what a conversation of several is
  *  called: its name, else its people's. */
 export function dmName(p: string, member: string): string {
   const group = groups.get(`${p}|${member}`);
-  if (group) return group.name || dmNames(p, group.people!);
+  if (group) return group.name || peopleList(group.people!.map((id) => dmName(p, id)));
   const project = state.projects.find((x) => x.id === p);
   if (project && !isGuestIn(p)) {
     const m = roomMembers(project)?.find((x) => x.id === member);

@@ -583,7 +583,8 @@ pub struct Store {
 }
 
 /// The accounts this Mac's direct messages were sent or received as: who each note to self is by, its
-/// deletes included, and in each project the one of a message's two people its file isn't named for.
+/// deletes included, and in each project the one of a message's two people its file isn't named for,
+/// or in a conversation of several, who it was sent by here or came to.
 /// Only the ids are taken from a line. Anything that can't be read fails it.
 pub fn accounts(app_dir: &Path) -> io::Result<std::collections::BTreeSet<String>> {
     #[derive(Deserialize)]
@@ -627,7 +628,11 @@ pub fn accounts(app_dir: &Path) -> io::Result<std::collections::BTreeSet<String>
                     found.insert(serde_json::from_str::<Change>(line)?.with);
                     continue;
                 }
-                let Between { from, to } = serde_json::from_str(line)?;
+                let Between { mut from, to } = serde_json::from_str(line)?;
+                // One that came in has both its ends, and its sender is someone else.
+                if is_group(other) && to.as_deref() != Some(other) {
+                    from = None;
+                }
                 let mine = [from, to].into_iter().flatten().filter(|id| id != other);
                 found.extend(mine.filter(|id| id.starts_with("user_")));
             }

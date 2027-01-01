@@ -1500,6 +1500,17 @@ pub(crate) mod tests {
             assert!(kept.forget("user_bo", 2).unwrap());
             write(s, file, &dm("user_bo", "user_now"));
         }));
+        // Nor did the others in a conversation of several, whose file is named for none of them.
+        let group = "dm/p/dmg-1.jsonl";
+        let both = |me: &str| dm(me, "dmg-1") + &dm("user_bo", me);
+        assert!(!asks(&|s| {
+            write(s, group, &both("user_now"));
+            let kept = crate::dm::Store::new(s.dir(), "p");
+            assert!(kept.forget("dmg-1", 2).unwrap());
+            write(s, group, &both("user_now"));
+        }));
+        assert!(asks(&|s| write(s, group, &dm("user_pat", "dmg-1"))));
+        assert!(asks(&|s| write(s, group, &dm("user_bo", "user_pat"))));
         assert!(asks(&|s| write(s, "guest.json", &joined("user_pat"))));
         assert!(asks(&|s| write(
             s,

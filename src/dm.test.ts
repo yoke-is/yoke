@@ -147,7 +147,6 @@ describe("direct message state", () => {
       const { chat } = await import("./chat");
       chat.threads.set("p", [{ author: { id: "bo", name: "Robert" } }] as never);
       expect([dm.dmName("p", "ann"), dm.dmName("p", "bo"), dm.dmName("p", "cy")]).toEqual([dm.UNNAMED, "Robert", dm.UNNAMED]);
-      expect(dm.dmNames("p", ["ann", "bo"])).toBe("Robert and 1 more in this project");
       chat.threads.clear();
     });
 

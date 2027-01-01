@@ -5,8 +5,8 @@ import { MessageCircle, Users } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
 import { settingsInFront } from "../settingsFront";
-import { closeDm, dmDeleted, dmGroupPeople, dmName, dmNames, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
-import { deliveryOf, firstSend, groupDeliveryOf, isGroupDm, readUpTo, type DmMessage } from "../dmLogic";
+import { closeDm, dmDeleted, dmGroupPeople, dmName, dmOpen, forgetDm, markDmRead, moveDms, openThread, resendDm, sendDm, unforgetDm } from "../dm";
+import { deliveryOf, firstSend, groupDeliveryOf, isGroupDm, peopleList, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { openViewer } from "./attachmentViewer";
 import { toPerson } from "../sendDm";
@@ -228,7 +228,7 @@ export function dmPanel(p: Project): HTMLElement | null {
   // A failed read shows until a read works; a send's error stays until the next send.
   if (t?.error && !t.got) showError(d, t.error, true);
   else if (d.readError) showError(d, null);
-  if (d.group) d.who.textContent = `You, ${dmNames(p.id, dmGroupPeople(p.id, other) ?? [])}`;
+  if (d.group) d.who.textContent = `You, ${peopleList((dmGroupPeople(p.id, other) ?? []).map((id) => dmName(p.id, id)))}`;
   syncTo(d.panel, toPerson(p.id, other));
   d.forget.hidden = !messages.length;
   const gone = dmDeleted(p.id, other)
