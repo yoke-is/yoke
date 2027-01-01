@@ -83,6 +83,17 @@ describe("the thread panel", () => {
     expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
   });
 
+  it("keeps the open thread a task links to in front of the panel that comes back as the task closes", async () => {
+    const { to, setBeside } = await start();
+    await to("a");
+    const { showInChat } = await import("./chatView");
+    setBeside("settings|Channel Settings");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
@@ -215,6 +226,29 @@ describe("the thread panel", () => {
     const asks = { ...post, text: "<!-- yoke:needs-answer -->\nShip it?" };
     expect(target(birch, answer("a", 2, "This one."), asks), "a question it still waits on").toBe("posted|f");
     expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
+  });
+
+  it("judges a format in a thread by the agent the thread is with, before it has answered", async () => {
+    const real = await vi.importActual<typeof import("../voice/composer")>("../voice/composer");
+    let goesTo = (_: string): string => "unset";
+    vi.doMock("../voice/composer", () => ({ ...real, createVoiceComposer: (o: Parameters<typeof real.createVoiceComposer>[0]) => {
+      goesTo = o.goesTo ?? goesTo;
+      return real.createVoiceComposer(o);
+    } }));
+    try {
+      const { chat, to } = await start();
+      const now = Date.now();
+      const own = (name: string) => ({ cook: name, label: name });
+      app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+      // Hazel's question is the newest thing in the project, so a message in the channel would answer it.
+      chat.threads.set("p", [sent("a", now - 9000, "Which logo?", own("birch")), sent("h", now - 7000, "Fix it", own("hazel")), answer("h", now - 5000, "Which branch?")] as never);
+      await to("a");
+      write("Use the blue one.");
+      expect(document.querySelector(".composer-to")?.textContent).toBe("Goes to birch");
+      expect(goesTo("Use the blue one.").split("\n").filter(Boolean)).toEqual(["birch"]);
+    } finally {
+      vi.doUnmock("../voice/composer");
+    }
   });
 
   it("sends what is written under a post to the agent the thread is with, before it has answered", async () => {
@@ -492,7 +526,9 @@ describe("the thread panel", () => {
     expect(needs()!.closest(".threads-item")).toBeNull();
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    const shown = vi.spyOn(app, "inboxShown").mockReturnValueOnce(false);
     needs()!.click();
+    shown.mockRestore();
     await flush();
     call.mockImplementation(usual);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
@@ -670,8 +706,24 @@ describe("the thread panel", () => {
       await flush();
       expect(call).toHaveBeenLastCalledWith("thread_rename", { id: "p", message: "a", name: "", undo: true });
       expect(mac.threads).toEqual({});
-      expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
+      expect([heading(), note().textContent]).toEqual(["Something else", ""]);
       mac.done();
+    });
+
+    it("follows the newest answer for an invited person only where the host's Mac checked its name", async () => {
+      const { chat, draw, to } = await start();
+      Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+      try {
+        const later = { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" };
+        chat.threads.set("p", [...events, named, later] as never);
+        await to("a");
+        expect(heading()).toBe("Logo choice");
+        chat.threads.set("p", [...events, named, { ...later, text: `${later.text}\n<!-- yoke:thread-name-checked -->` }] as never);
+        draw();
+        expect(heading()).toBe("Something else");
+      } finally {
+        Object.assign(app.state, { role: "host", joined: [] });
+      }
     });
 
     it("stays as it was on Escape, which leaves the thread open, and a refused one stays to be changed", async () => {
@@ -1817,13 +1869,41 @@ describe("the thread panel", () => {
     expect(list.scrollTop).toBe(4 * 60 - 8);
   });
 
+  it.each(["chat", "thread"])("goes to the end of the %s as Send is pressed, even for one that waits, and leaves a reader who scrolls up after", async (where) => {
+    const { list } = await laidOut();
+    const feed = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperties(feed, { scrollHeight: { get: () => 1000 }, clientHeight: { get: () => 100 } });
+    feed.scrollBy = ((o: ScrollToOptions) => { feed.scrollTop += o.top!; }) as never;
+    if (where === "chat") (await import("../threadOpen")).dropThread();
+    app.render();
+    const [here, other] = where === "chat" ? [feed, list] : [list, feed];
+    const up = () => [here, other].forEach((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+    const answers: ((ok: boolean) => void)[] = [];
+    call.mockImplementation((cmd, a) => cmd !== "chat_send" ? Promise.resolve(null) : new Promise((yes, no) => answers.push((ok) => ok ? yes(sent("n", 9, String(a!.text))) : no({ kind: "send", message: "offline" }))));
+    for (const press of [() => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), () => document.querySelector<HTMLButtonElement>(".vc-send")!.click()]) {
+      await flush();
+      up();
+      write("One more thing");
+      press();
+      expect([here.scrollTop >= here.scrollHeight - 100, other.scrollTop]).toEqual([true, 0]);
+    }
+    await flush();
+    up();
+    // The first goes, then the one that waited for it, which fails.
+    for (const ok of [true, false]) {
+      answers.shift()!(ok);
+      await flush();
+      expect(here.scrollTop).toBe(0);
+    }
+  });
+
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
     const { scrollTo, arrive, offer } = await laidOut();
     const { chat } = await import("../chat");
     scrollTo(0);
     await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
     expect(inPanel()).toContain("mine");
-    expect(offer()).toBeNull();
+    expect([offer(), document.querySelector(".thread-list")!.scrollTop]).toEqual([null, 0]);
     await arrive(post("f", 7));
     expect(offer()).toBe("1 new reply");
     chat.threads.set("p", events as never);
@@ -1860,6 +1940,19 @@ describe("the thread panel", () => {
     expect(each()).toEqual([false, false, false, false, false, false]);
     await to("z");
     expect(each()).toEqual([true, true, true, false, false, false]);
+  });
+
+  it("counts no message as on screen while New chat covers the channel", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    await start();
+    const { showNewChat, closeThreadList } = await import("../threadOpen");
+    const { listed } = from.mock.calls.at(-1)![0];
+    expect(listed!("p")).toBeNull();
+    showNewChat("p");
+    expect(listed!("p")?.("a")).toBe(false);
+    closeThreadList();
+    expect(listed!("p")).toBeNull();
   });
 
   it("shows the front line's own answer in the channel, wherever it is looked for", async () => {

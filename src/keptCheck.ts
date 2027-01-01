@@ -2,12 +2,14 @@
 // again would.
 
 /** Parts the page changes by itself once a message is drawn. */
-const ITS_OWN = ".copy, .listen-button, .listen-notice, .reaction-picker, .msg-menu > .items, .message-media > .message-image, .media-missing, .attach-thumb, .page-tools, .page-status";
+const ITS_OWN = ".copy, .picture-copy, .listen-button, .listen-notice, .reaction-picker, .msg-menu > .items, .message-media > .message-image, .media-missing, .attach-thumb, .page-tools, .page-status";
 
 function shown(nodes: Node[]): string {
   return nodes.map((n) => {
     const el = n.cloneNode(true) as Element;
     for (const x of el.querySelectorAll(ITS_OWN)) x.remove();
+    // A picture's download marks its buttons while it runs.
+    for (const x of el.querySelectorAll("[data-saves]")) x.removeAttribute("aria-disabled");
     // A number becomes a pull request's pill, and that says its state, once GitHub has answered.
     for (const x of el.querySelectorAll(".pr-pill")) x.replaceWith(x.querySelector(".pr-label")!.textContent!);
     for (const x of [el, ...el.querySelectorAll("*")]) {

@@ -60,8 +60,8 @@ export function captureNote(close: () => void): HTMLElement | null {
   const off = h("button", { type: "button", class: "btn capture-note-off" }, "Turn off");
   const note = h("section", { class: "capture-note", "aria-label": "About drag to capture" },
     h("p", {}, h("b", {}, "You dragged, so Yoke took a picture"), h("span", { class: "capture-note-tag" }, "Experimental")),
-    h("p", { class: "capture-note-more" }, "Copy it, save it or draw on it. You can change this any time in ",
-      ...(guest ? ["the account menu."] : [settingsLink("Settings", "Drag to capture", close), ", under Drag to capture."])),
+    h("p", { class: "capture-note-more" }, "Copy it, save it or draw on it. You can change this any time ",
+      ...(guest ? ["with Drag to capture in the account menu."] : ["in ", settingsLink("Settings", "Drag to capture", close), ", under Drag to capture."])),
     h("div", { class: "capture-note-actions" }, got, off));
   got.addEventListener("click", () => {
     save({ known: true });
@@ -72,7 +72,7 @@ export function captureNote(close: () => void): HTMLElement | null {
   off.addEventListener("click", () => {
     setDragCapture(false);
     close();
-    toast(`Drag to capture is off. You can turn it back on in ${guest ? "the account menu" : "Settings, under Drag to capture"}.`);
+    toast(`Drag to capture is off. You can ${guest ? "tick it again in the account menu" : "turn it back on in Settings, under Drag to capture"}.`);
   });
   return note;
 }
