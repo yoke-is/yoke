@@ -705,7 +705,9 @@ fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
     let mut at = 0;
     while let Some(caps) = SETTING.captures_at(text, at) {
         let start = caps.name("v").map_or(text.len(), |v| v.start());
-        let depth = caps["b"].len();
+        // Written once, twice or more times over, a break has 1, 2, 4 and so on. Any more here are the
+        // line before's own.
+        let depth = 1 << caps["b"].len().trailing_zeros();
         let end = END
             .find_iter(&text[start..])
             .find_map(|e| match (e.len() - 1) % (2 * depth) {
@@ -2085,6 +2087,13 @@ pub(crate) mod tests {
             assert_eq!(
                 hide(&format!(r"so\nOUT_DIR = {path}\nDone\nok")),
                 format!(r"so\nOUT_DIR = {hidden}\nDone\nok")
+            );
+            // So can the line before the setting end in one.
+            let path = r"C:\\Users\\runner";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"to D:\\build\\\nOUT_DIR = {path}\nok")),
+                format!(r"to D:\\build\\\nOUT_DIR = {hidden}\nok")
             );
             // One with no value takes nothing of the next line, and the next one is still found.
             let one = placeholder(Kind::Env, 1);
