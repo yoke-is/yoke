@@ -25,7 +25,7 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   refused-request notices, which ticket the agent whose request or thread post Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` in `src-tauri/src/chat/agent.rs`),
-  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person, but may never trust a project's hooks (`src-tauri/src/prompt_route.rs`),
+  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person, but may trust a project's hooks only at a YOLO the host picked (`src-tauri/src/prompt_route.rs`),
   Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
