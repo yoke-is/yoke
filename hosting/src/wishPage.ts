@@ -49,13 +49,14 @@ export const WISH_SCRIPT = String.raw`
     sign_in_required: "You're signed out. Load this page again to sign in.", private_only: "Wishes work only while this is Private.",
     blocked: "You can't send new wishes here.", wishes_off: "This isn't taking new wishes now.", too_many: "That's all you can send here today. Try again tomorrow.",
     full: "There are too many wishes waiting here. Try again later.", paused: "This is paused.",
+    // Taken back in another tab, or this was taken down since: then its makers may still have it.
+    not_found: "That wish isn't kept here any more, so it can't be taken back.",
   };
   const ask = async (method, path, body) => {
     try {
       const answer = await fetch("/__yoke/wishes" + path, { method, ...(body && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
       if (answer.ok) return null;
-      const error = (await answer.json().catch(() => ({}))).error || "unavailable";
-      return path && answer.status === 404 ? null : error;
+      return (await answer.json().catch(() => ({}))).error || "unavailable";
     } catch { return "unavailable"; }
   };
   const made = (tag, text) => { const e = document.createElement(tag); e.textContent = text; return e; };

@@ -336,9 +336,11 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     if (!grant || grant.kind !== "session" || !grant.own || !await this.member(grant.user)) return { ok: false, error: "sign_in_required" };
     return { ok: true, user: grant.user, note: () => this.env.CREDITS.get(this.env.CREDITS.idFromName(grant.user)).noteAppData(meter.name) };
   }
-  /** One request about the signed-in person's own wishes, under the rules of `appData`. */
+  /** One request about the signed-in person's own wishes, under the rules of `appData`. An app that never
+   * had them on says so before it asks anyone to sign in. */
   async wish(token: string, ask: WishAsk): Promise<WishAnswer> {
     return this.ctx.blockConcurrencyWhile(async () => {
+      if (await this.wishes.isOpen() === null) return { ok: false as const, error: ask.op === "send" ? "wishes_off" as const : "not_found" as const };
       const asked = await this.asking(token);
       if (!asked.ok) return asked;
       return this.wishes.answer(asked.user, ask, async (until) => {

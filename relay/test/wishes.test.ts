@@ -238,6 +238,16 @@ describe("the owner's app", () => {
     expect(unsigned.status).toBe(401);
   });
 
+  it("leaves nothing behind for a product that never had wishes on", async () => {
+    const unknown = await scriptName(owner, "nothing");
+    await app("GET", "", undefined, owner, "nothing");
+    await app("POST", "/taken", { ids: [id(1)], deleted: [id(2)] }, owner, "nothing");
+    await app("PUT", `/blocked/p_${"0".repeat(16)}`, undefined, owner, "nothing");
+    const tables = (of: string) => runInDurableObject(meter(of), (_, state) => state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'wish%'").toArray().length);
+    expect(await tables(unknown)).toBe(0);
+    expect(await tables(name)).toBeGreaterThan(0);
+  });
+
   it("gets an error for anything malformed, and can turn wishes off when deploys are off", async () => {
     for (const body of [{}, { ids: [], deleted: "x" }, { ids: ["nope"], deleted: [] }, { ids: Array(MAX_WAITING + 1).fill(id(1)), deleted: [] }]) expect((await app("POST", "/taken", body)).status).toBe(400);
     expect((await app("PUT", "/open", { open: "yes" })).status).toBe(400);
@@ -351,6 +361,7 @@ describe("the wish page", () => {
     expect(await link()).toBe("");
     const a = await browser(guest);
     expect((await a("GET", "/__yoke/wish")).status).toBe(404);
+    expect((await handle(new Request(`${origin}/__yoke/wish`), hosting, throughRelay)).status).toBe(404);
     expect(await said(await send(a, 1))).toEqual([404, "wishes_off"]);
     expect(await said(await a("DELETE", `/__yoke/wishes/${id(1)}`))).toEqual([404, "not_found"]);
   });

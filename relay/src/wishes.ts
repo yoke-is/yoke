@@ -29,23 +29,22 @@ type Row = { user: string; at: number; wish: string | null };
 
 /** One preview's wishes, in its DeployMeter's own database. Nothing is made there until they are first on. */
 export class Wishes {
-  private ready = false;
   constructor(private storage: DurableObjectStorage) {}
+  private get sql() { return this.storage.sql; }
 
-  private get sql() {
-    if (!this.ready) {
-      // `words` is null once the owner's app has them, or nobody came for them in time.
-      this.storage.sql.exec("CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, user TEXT NOT NULL, at INTEGER NOT NULL, wish TEXT)");
-      this.storage.sql.exec("CREATE INDEX IF NOT EXISTS wishes_user ON wishes (user, at)");
-      this.storage.sql.exec("CREATE INDEX IF NOT EXISTS wishes_waiting ON wishes (at) WHERE wish IS NOT NULL");
-      // Ids taken back, until the owner's app says it dropped them too.
-      this.storage.sql.exec("CREATE TABLE IF NOT EXISTS wishes_deleted (id TEXT PRIMARY KEY)");
-      this.storage.sql.exec("CREATE TABLE IF NOT EXISTS wishes_blocked (person TEXT PRIMARY KEY)");
-      // Counted apart, so that taking wishes back doesn't make room for more the same day.
-      this.storage.sql.exec("CREATE TABLE IF NOT EXISTS wishes_sent (person TEXT NOT NULL, at INTEGER NOT NULL)");
-      this.ready = true;
-    }
-    return this.storage.sql;
+  private made(): boolean {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'wishes'").toArray().length > 0;
+  }
+  private make(): void {
+    // `wish` is null once the owner's app has the words, or nobody came for them in time.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, user TEXT NOT NULL, at INTEGER NOT NULL, wish TEXT)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS wishes_user ON wishes (user, at)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS wishes_waiting ON wishes (at) WHERE wish IS NOT NULL");
+    // Ids taken back, until the owner's app says it dropped them too.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes_deleted (id TEXT PRIMARY KEY)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes_blocked (person TEXT PRIMARY KEY)");
+    // Counted apart, so that taking wishes back doesn't make room for more the same day.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes_sent (person TEXT NOT NULL, at INTEGER NOT NULL)");
   }
 
   /** Null when it never had them on, or was taken down since. */
@@ -54,6 +53,7 @@ export class Wishes {
   }
   async setOpen(open: boolean): Promise<void> {
     if (!open && await this.isOpen() === null) return;
+    this.make();
     if (!await this.storage.get("wishes_secret")) await this.storage.put("wishes_secret", crypto.getRandomValues(new Uint8Array(32)));
     await this.storage.put("wishes_open", open);
   }
@@ -74,10 +74,10 @@ export class Wishes {
   }
 
   /** Answers one person's request. `begin` runs before a wish is kept, and false refuses it. The caller holds
-   *  the object's gate. Taking back and listing answer whatever keeps new wishes out. */
+   *  the object's gate, and has checked that the app has, or had, wishes on.
+   *  Taking back and listing answer whatever keeps new wishes out. */
   async answer(user: string, ask: WishAsk, begin: (until: number) => Promise<boolean>, now = Date.now()): Promise<WishAnswer> {
-    const open = await this.isOpen();
-    if (open === null) return { ok: false, error: ask.op === "send" ? "wishes_off" : "not_found" };
+    const open = await this.isOpen() === true;
     await this.expire(now);
     const person = await this.code(user);
     if (ask.op === "list") {
@@ -113,6 +113,7 @@ export class Wishes {
   }
 
   async waiting(now = Date.now()): Promise<Waiting> {
+    if (!this.made()) return { open: false, blocked: [], wishes: [], deleted: [] };
     await this.expire(now);
     const rows = this.sql.exec<{ id: string; user: string; at: number; wish: string }>("SELECT id, user, at, wish FROM wishes WHERE wish IS NOT NULL ORDER BY at, id LIMIT ?", MAX_WAITING).toArray();
     return {
@@ -125,10 +126,12 @@ export class Wishes {
   /** The owner's app has saved `ids` and dropped `deleted`. One taken back since it read them is in
    *  `wishes_deleted` by now, so it is listed the next time. */
   taken(ids: string[], deleted: string[]): void {
+    if (!this.made()) return;
     for (const id of ids) this.sql.exec("UPDATE wishes SET wish = NULL WHERE id = ?", id);
     for (const id of deleted) this.sql.exec("DELETE FROM wishes_deleted WHERE id = ?", id);
   }
   block(person: string, blocked: boolean): void {
+    if (!this.made()) return;
     if (blocked) this.sql.exec("INSERT OR IGNORE INTO wishes_blocked VALUES (?)", person);
     else this.sql.exec("DELETE FROM wishes_blocked WHERE person = ?", person);
   }

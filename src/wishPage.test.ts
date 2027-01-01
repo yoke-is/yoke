@@ -77,6 +77,15 @@ it("lists earlier wishes as text, without a box when none can be sent", () => {
   }
 });
 
+it("doesn't say a wish was taken back when the relay no longer had it", async () => {
+  ask.mockResolvedValue(Response.json({ error: "not_found" }, { status: 404 }));
+  open([{ id: "a".repeat(16), at: 1798502400000, state: "taken" }]);
+  document.querySelector("li")!.querySelector("button")!.click();
+  await settled();
+  expect(status()).toBe("That wish isn't kept here any more, so it can't be taken back.");
+  expect(document.querySelectorAll("li")).toHaveLength(1);
+});
+
 it("says why a wish was refused, and leaves it in the box", async () => {
   ask.mockResolvedValue(Response.json({ error: "too_many" }, { status: 429 }));
   open([]);
