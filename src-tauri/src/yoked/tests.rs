@@ -5001,6 +5001,8 @@ fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
         let mut c = Client::connected(&n);
         let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
         c.send(&Message::request("a1", "agent.start", params));
+        let checking = home.path().join("checking");
+        wait_for("the runtime's check", &|| checking.exists());
         let (method, params) = stop;
         let r = c.ask("s1", method, params.clone());
         assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
