@@ -8,7 +8,7 @@ import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
 import { FacebookLogo, icon, iconButton, LinkedInLogo, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon, XLogo, type Icon } from "./icons";
-import { topLayer } from "./modal";
+import { markedAs, topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
@@ -90,6 +90,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const under = v.extra?.(() => shut());
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, under, note);
+  const from = typeof opener === "function" ? opener() : opener ?? null;
+  markedAs(from, dialog, close);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
     if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
@@ -122,7 +124,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
   let closed = false;
   let scrolled = 0;
-  const steps = joinSteps(typeof opener === "function" ? opener() : opener ?? null, {
+  const steps = joinSteps(from, {
     park: () => {
       scrolled = body.scrollTop;
       document.removeEventListener("keydown", key, true);

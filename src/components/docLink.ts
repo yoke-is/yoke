@@ -56,7 +56,7 @@ function showDocument(path: string, from: HTMLElement, o: DocOpener) {
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) close();
   });
-  const release = modal(dialog, { escape: close, from });
+  const release = modal(dialog, { escape: close, from, close: dismiss });
   document.body.append(scrim);
   dismiss.focus();
   o.call("document_read", { id: o.project, path }).then(async (got) => {

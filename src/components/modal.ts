@@ -4,6 +4,8 @@
 // <dialog> opened above it (a confirm) keeps its own Tab and Escape. 'On top' is the last modal
 // overlay in the page, so an overlay is appended to the end of <body> when it opens.
 
+import { HOST_ONLY } from "../imessageLogic";
+
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /** The overlay on top: the last modal one in the page. */
@@ -17,11 +19,19 @@ export function topLayer(): HTMLElement {
   return [...document.querySelectorAll<HTMLElement>('dialog[open]:not([aria-modal="false"])')].at(-1) ?? document.body;
 }
 
+/** Give `view`, which opens over the window, the `HOST_ONLY` of the row that `from` is in: it shows what that
+ *  row holds. While a video records it is then blank too, but for `close`. Whatever opens a view calls this. */
+export function markedAs(from: Element | null | undefined, view: HTMLElement, close?: HTMLElement) {
+  view.toggleAttribute(HOST_ONLY, !!from?.closest(`[${HOST_ONLY}]`));
+  close?.setAttribute("data-stays", "");
+}
+
 /** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is
- *  on top; release gives focus back to `from` when it is still on the page. */
-export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null } = {}): (refocus?: boolean) => void {
+ *  on top; release gives focus back to `from` when it is still on the page. `close` is its Close button. */
+export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null; close?: HTMLElement } = {}): (refocus?: boolean) => void {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
+  markedAs(o.from, el, o.close);
   const key = (e: KeyboardEvent) => {
     // Taken off the page some other way: its keys are no longer its own.
     if (!el.isConnected) return document.removeEventListener("keydown", key, true);

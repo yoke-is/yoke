@@ -75,7 +75,7 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
   if (project) dialog.dataset.askProject = project;
   const scrim = h("div", { class: "paste-scrim" }, dialog);
   scrim.addEventListener("click", (e) => e.target === scrim && close());
-  const release = modal(dialog, { escape: () => close(), from });
+  const release = modal(dialog, { escape: () => close(), from, close: dismiss });
   document.body.append(scrim);
   regular.focus();
 }

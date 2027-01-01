@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openViewer } from "./attachmentViewer";
+import { docLink } from "./docLink";
 import { modal } from "./modal";
+import { pagePreview } from "./pagePreview";
+import { pastedPill } from "./pastedPill";
 
 const tab = (shiftKey = false) => {
   const e = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
@@ -65,5 +69,38 @@ describe("modal", () => {
     from.remove();
     modal(overlay(), { from })();
     expect(document.activeElement).not.toBe(from);
+  });
+});
+
+describe("a view opened from a row", () => {
+  const PICTURE = "data:image/png;base64,YQ==";
+  const button = (open: (el: HTMLElement) => void) => {
+    const el = document.createElement("button");
+    el.addEventListener("click", () => open(el));
+    return el;
+  };
+  // Another page each time, as one that is live is kept when its row is drawn again.
+  let pages = 0;
+  const page = () => pagePreview({ kind: "page", id: `p${pages++}`, src: "https://example.test/", alt: "A page" }, { guest: false, running: () => true, open: async () => {}, frame: () => new Promise(() => {}) });
+  const views: [string, () => HTMLElement, string, string, string][] = [
+    ["a picture", () => button((el) => openViewer({ name: "A picture", picture: PICTURE }, el)), "button", ".image-dialog", "Close"],
+    ["a picture whose button a redraw may replace", () => button((el) => openViewer({ name: "A picture", picture: PICTURE }, () => el)), "button", ".image-dialog", "Close"],
+    ["a live page", page, ".page-load", ".page-live-layer", "Close preview"],
+    ["a pasted text", () => pastedPill("words", 1, { asText: () => {} }), ".paste-open", ".paste-dialog", ""],
+    ["a linked document", () => docLink("plan.md", ["the plan"], { call: () => new Promise(() => {}), project: "p", guest: false }), "a", ".doc-dialog", ""],
+  ];
+  it.each(views)("%s is the host's alone when the row is, and only then, and its Close stays", (_, make, opener, view, close) => {
+    for (const mark of ["data-host-only", "data-other"]) {
+      const row = document.body.appendChild(document.createElement("div"));
+      row.setAttribute(mark, "");
+      row.append(make());
+      row.querySelector<HTMLElement>(opener)!.click();
+      const shown = document.querySelector(view)!;
+      expect(shown.hasAttribute("data-host-only")).toBe(mark === "data-host-only");
+      const stays = [...shown.querySelectorAll<HTMLElement>("[data-stays]")];
+      expect(stays.map((el) => el.textContent)).toEqual([close]);
+      stays[0].click();
+      document.body.replaceChildren();
+    }
   });
 });
