@@ -38,9 +38,9 @@ Yoke can't do it in-app.
   a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   crash restarts, which bring a project's agents back with their own conversations when nobody suspended or closed them, at most twice in 15 minutes and never while stopped (`src-tauri/src/kitchen_revive.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
-  opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
-  retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
+  retire only agents it created. It is on until the host turns it off, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
 - Code that restarts, starts or messages an agent, before its first commit: list every way it can end
   (answered, taken but slow, answer lost, down, at a prompt, stopped meanwhile) and what Yoke knows in each;

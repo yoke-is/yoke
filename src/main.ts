@@ -65,6 +65,7 @@ import { cachedForm, dropForms } from "./components/forms";
 import { pendingJoin } from "./role";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
+import { staffingNote } from "./components/staffingNote";
 import { markOnlyShown } from "./components/channelsPanel";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
@@ -203,7 +204,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
   // A guest in the browser holds no links of its own to list.
-  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
+  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar(), browserGuest ? null : staffingNote()].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
