@@ -433,7 +433,7 @@ fn phone_event(e: &Event) -> Event {
 
 /// Whether `e`, line `at` of the thread, is in a private channel or was written while its channel
 /// was one, or was sent in a channel the list no longer has, which may have been one.
-fn maybe_private((view, written): &(View, Written), at: usize, e: &Event) -> bool {
+fn maybe_private(view: &View, written: &Written, at: usize, e: &Event) -> bool {
     match channels::added_of(view, e) {
         Some(_) => channels::private_at(view, written, at, e).is_some(),
         None => channels::message_of(e).is_some_and(|m| view.placed.contains_key(m)),
@@ -1069,8 +1069,8 @@ impl Control {
                 fitted["project"] = p.id.clone().into();
                 out.extend(self.snapshot("beads", format!("beads:{}", p.id), fitted));
             }
-            if let Some((events, channels)) = &p.thread {
-                out.extend(self.events(&p.id, events, channels, &look.me));
+            if let Some((events, channels)) = p.thread {
+                out.extend(self.events(&p.id, &events, channels, &look.me));
             }
         }
         out.extend(self.reconcile(found, &unread));
@@ -1097,9 +1097,11 @@ impl Control {
         &mut self,
         project: &str,
         events: &[Event],
-        channels: &(View, Written),
+        (view, written): (View, Written),
         me: &str,
     ) -> Vec<Wire> {
+        // An answer belongs to its message, wherever each is in the thread.
+        let written = written.through(&view, events);
         let first = !self.rec.seen.contains_key(project);
         let seen = self
             .rec
@@ -1119,7 +1121,7 @@ impl Control {
             if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
-            if !maybe_private(channels, at, e) {
+            if !maybe_private(&view, &written, at, e) {
                 out.push(self.out(
                     "event",
                     &fresh_id(),
@@ -4595,7 +4597,7 @@ mod tests {
             let read = (view, channels::written(d.path(), "P").unwrap());
             let phone = tempfile::tempdir().unwrap();
             let mut c = control(phone.path());
-            let out = c.events("P", &threads.load("P").unwrap(), &read, "");
+            let out = c.events("P", &threads.load("P").unwrap(), read, "");
             event_ids(&c, &out)
         };
         say("general", channels::GENERAL);
@@ -4605,6 +4607,14 @@ mod tests {
         channels::set_people(d.path(), "P", &deal.id, None, "Pat").unwrap();
         say("opened", &deal.id);
         assert_eq!(history(), ["general", "opened"]);
+
+        // An answer is its message's, even one that comes after the channel opened.
+        for id in ["private", "opened"] {
+            let answer = serde_json::json!({"type": "reply", "id": id, "at": 9, "file": format!("{id}.1.md"), "seq": 1, "is_final": true, "text": "x"});
+            let answer = serde_json::from_value(answer).unwrap();
+            threads.append("P", &[answer]).unwrap();
+        }
+        assert_eq!(history(), ["general", "opened", "opened"]);
     }
 
     #[test]
