@@ -69,6 +69,16 @@ describe("discussionOf", () => {
     expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
   });
 
+  it("shows a message to several agents once, with each one's answer", () => {
+    const to = (cook: string) => ({ cook, label: cook, group_id: "g1" });
+    const thread = turns([sent("01A", 1, "@otter @ash re: yoke-ep1 thoughts?", to("otter")), sent("01B", 1, "@otter @ash re: yoke-ep1 thoughts?", to("ash")), reply("01B", 2, "Ship it."), reply("01A", 3, "Wait.")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => [l.key, l.who, l.sends])).toEqual([
+      ["01A", "Owner", ["01A", "01B"]],
+      ["01A#0", "otter", undefined],
+      ["01B#0", "ash", undefined],
+    ]);
+  });
+
   it("shows an agent's reply without the STATUS: DONE line it ends with", () => {
     const thread = turns([sent("01A", 1, "re: yoke-ep1 fix the total"), reply("01A", 2, "The total shows.\n\nSTATUS: DONE")]);
     expect(discussionOf(thread, "yoke-ep1").map((l) => l.text)).toEqual(["fix the total", "The total shows."]);
@@ -139,6 +149,41 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "@otterr check?", cooks, false, "otter").message).toBe("re: task-7k2 @otterr check?");
     // An epic's holder gets it the same way.
     expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
+  });
+
+  it("leaves the holder out when the words name another agent further in", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    expect(discussionMessage("yoke-7k2", "Could @dragon look?", team, false, "otter", ["otter", "Dragon"])).toEqual({ message: "re: task-7k2 Could @dragon look?", recipient: "Could @dragon look?" });
+    // A name in code asks no one, and one the message doesn't reach leaves it with the holder.
+    expect(discussionMessage("yoke-7k2", "What is `@Dragon`?", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 What is `@Dragon`?");
+    expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 Tell @Dana too");
+  });
+
+  it("puts the agent an invited person names ahead of their words, which go to the one agent they start with", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    const guest = (words: string) => discussionMessage("yoke-7k2", words, team, false, "otter", ["AD", "otter", "Dragon"], true).message;
+    expect(guest("Could @dragon look?")).toBe("@Dragon re: task-7k2 Could @dragon look?");
+    expect(guest("@Dana could @Dragon look?")).toBe("@Dragon re: task-7k2 @Dana could @Dragon look?");
+    // Already in front, or the first of two: that one alone.
+    expect(guest("@Dragon look with @otter")).toBe("@Dragon re: task-7k2 look with @otter");
+    expect(guest("Could @Dragon and @otter look?")).toBe("@Dragon re: task-7k2 Could @Dragon and @otter look?");
+    // The Concierge is reached by name anywhere; no name leaves it with the holder.
+    expect(guest("Could @AD look?")).toBe("re: task-7k2 Could @AD look?");
+    expect(guest("Could you look?")).toBe("@otter re: task-7k2 Could you look?");
+  });
+
+  it("never reads a person's whole name as the agent with their first name", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    const agentWords = (text: string) => text.replace("@Dragon Lee", "\0".repeat(11));
+    const post = (words: string, guest: boolean) => discussionMessage("yoke-7k2", words, team, false, "otter", ["AD", "otter", "Dragon"], guest, agentWords).message;
+    for (const guest of [false, true]) {
+      // For them, as words that open with any person's name are; further in, the holder still has it.
+      expect(post("@Dragon Lee can you check?", guest)).toBe("re: task-7k2 @Dragon Lee can you check?");
+      expect(post("Could @Dragon Lee check?", guest)).toBe("@otter re: task-7k2 Could @Dragon Lee check?");
+    }
+    // The agent's own @name beside it still reaches the agent.
+    expect(post("@Dragon Lee and @Dragon, look?", false)).toBe("re: task-7k2 @Dragon Lee and @Dragon, look?");
+    expect(post("@Dragon Lee and @Dragon, look?", true)).toBe("@Dragon re: task-7k2 @Dragon Lee and @Dragon, look?");
   });
 
   const cooks = [{ name: "otter" }];

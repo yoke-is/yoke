@@ -20,9 +20,9 @@ try {
   await page.getByText("You don't need agents to make one.").waitFor();
   await shot('1-welcome');
   await page.getByRole('button', { name: 'Start a project', exact: true }).click();
-  const setup = page.locator('.setup');
-  await setup.locator('.setup-steps li').first().waitFor();
-  assert.equal(await setup.locator('.setup-steps li.done').count(), 0, 'this Mac has none of the tools');
+  const setup = page.locator('.first-run-setup');
+  await setup.locator('.first-run-parts li').first().waitFor();
+  assert.equal(await setup.locator('.first-run-parts li.done').count(), 0, 'this Mac has none of the tools');
   assert.match(await setup.innerText(), /You don't need agents to make a project\./);
   await shot('2-no-agents-needed');
 

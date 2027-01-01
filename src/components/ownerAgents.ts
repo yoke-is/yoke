@@ -44,22 +44,23 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   const listed = listedOwnerAgents(p);
   const groups = ownerAgentGroups(listed.filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
+  // Their own agents, from the host's copy, where this window has no offers (the web app).
+  const me = joinedIn(p.id)?.member;
   const host = !isGuestIn(p.id);
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
       ...(own
         ? [
-            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`), countsBadge(ownerAgentCounts(listed.filter((a) => a.member === own.member)))),
+            head(own.name, "Your agents", "Your own agents, on this Mac", listed.filter((a) => a.member === own.member), " own"),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name)), countsBadge(ownerAgentCounts(g.agents))),
+        g.member === me ? head(g.name, "Your agents", "Your own agents, on your Mac", g.agents, " own") : head(g.name, g.heading, `${g.heading}, on their Mac`, g.agents),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
@@ -170,4 +171,9 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
+}
+
+/** A person's heading over their agents, with the counts of `agents`. */
+function head(person: string, heading: string, title: string, agents: readonly SharedOwnerAgent[], own = ""): HTMLElement {
+  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null), h("h2", { class: "owner-name" }, heading), countsBadge(ownerAgentCounts(agents)));
 }
