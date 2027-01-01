@@ -185,9 +185,10 @@ let waitingInvites: Invitation[] = [];
 let uncounted: string[] = [];
 let listFailed = false;
 /** Whether the web app's first read of the projects ended, well or not: `state.loaded` comes before
- *  that is known. The Mac app doesn't wait for it. */
+ *  that is known. */
 let listAnswered = false;
-const listRead = () => !browserGuest || listAnswered;
+/** Nothing is listed yet on a Mac with no project, so nothing is waited for there. */
+const listRead = () => (browserGuest ? listAnswered : state.loaded || state.role === "fresh");
 /** What the web app says where projects would be, when none are listed. */
 export const noneListed = () => (listFailed ? "Couldn't load your projects" : listRead() ? "No projects yet" : "Loading your projects…");
 let accepting: string | null = null;

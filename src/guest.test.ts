@@ -64,11 +64,8 @@ describe("the web app's first screen", () => {
     await loadPerson();
     // Before the list is read, it doesn't say there are none.
     Object.assign(app.state, { loaded: true });
-    const { loadInvitations, noneListed } = await import("./guest");
+    const { loadInvitations } = await import("./guest");
     expect(welcome(() => {}).querySelector(".web-no-projects")?.textContent).toBe("Loading your projects…");
-    platform.browser = false;
-    expect(noneListed(), "a new Mac app reads no list").toBe("No projects yet");
-    platform.browser = true;
     await loadInvitations();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
@@ -192,6 +189,16 @@ describe("the web app's window once signed in", () => {
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [{ ...onMac, on_mac: undefined }] : null);
     await loadInvitations();
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
+  });
+
+  it.each([
+    ["fresh", false, "No projects yet"],
+    ["host", false, "Loading your projects…"],
+    ["host", true, "No projects yet"],
+  ])("on a Mac, says so only while a list is being read (%s, read: %s)", async (role, loaded, says) => {
+    platform.browser = false;
+    Object.assign(app.state, { role, loaded });
+    expect((await import("./guest")).noneListed()).toBe(says);
   });
 
   it("says the projects couldn't be loaded when only their own read fails", async () => {
