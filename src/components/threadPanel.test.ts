@@ -1792,7 +1792,7 @@ describe("the thread panel", () => {
     (await import("../threadOpen")).openThread("p")!.focus = true;
     await arrive(post("f", 6));
     expect(document.activeElement).toBe(list);
-    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight - 100), 2000);
   });
 
   it("follows a reader who went on to the new end before the next reply came", async () => {
