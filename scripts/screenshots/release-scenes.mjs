@@ -149,6 +149,48 @@ export const SCENES = {
       return { selector: '.composer-wrap .vc-box', pad: 60 };
     },
   },
+  'task-mention': {
+    alt: 'A task’s discussion: one message answered by the agent it names, and one picked up by the agent on the task',
+    query: 'people=1&calm&silent=1&update=none',
+    steps: [
+      { text: 'Name an agent with @ and the message goes to it, whoever has the task.', at: '.drawer .discussion-line.mine .agent-pill' },
+      { text: 'Who has your message, and whether they have answered.', at: '.drawer .discussion-line.mine .discussion-status' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, []);
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await settled(page, '.drawer .task-compose .vc-text');
+      const box = page.locator('.drawer .task-compose .vc-text');
+      // The sample agents don't answer in a picture, so what they say is recorded here.
+      const reply = async (words, event) => {
+        const id = await page.evaluate(async (words) => {
+          const [{ chat }, { state }] = await Promise.all([import('/src/chat.ts'), import('/src/app.ts')]);
+          return chat.threads.get(state.selected).findLast((e) => e.type === 'sent' && e.text.includes(words)).id;
+        }, words);
+        await record(page, { type: 'reply', id, at: Date.now(), ...event(id) });
+      };
+      const says = (words, status) => page.locator('.drawer .discussion-line.mine', { hasText: words }).locator('.discussion-status', { hasText: status }).waitFor();
+      await box.click();
+      await page.keyboard.type('Could @test');
+      await page.locator('.drawer .mention-row[data-kind="agents"]', { hasText: '@tests' }).waitFor();
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('check this on news pages too?');
+      await page.keyboard.press('Enter');
+      await says('news pages too', 'Sent to tests');
+      await reply('news pages too', (id) => ({ file: `${id}.md`, seq: null, is_final: true, text: 'Yes. Fresh news pages now rank first, and older pages keep their place.' }));
+      await says('news pages too', 'Answered by tests');
+      await box.click();
+      await page.keyboard.type('Then turn it on for everyone');
+      await page.keyboard.press('Enter');
+      await says('on for everyone', 'Sent to ranker');
+      await reply('on for everyone', (id) => ({ file: `${id}.1.md`, seq: 1, is_final: false, text: 'Looking into it.' }));
+      await says('on for everyone', 'Picked up by ranker');
+      await settled(page, '.drawer .discussion-line:last-child');
+      return { selector: '.drawer', pad: 0 };
+    },
+  },
   'admin-agent-started': {
     alt: 'The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss',
     query: 'members&relay=up&startedhire&calm&silent=1&update=none',
