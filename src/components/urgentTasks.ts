@@ -1,5 +1,6 @@
 // The Inbox's card for a project with too many Urgent tasks: those nothing has happened on, to
 // lower to High or keep, and what the last answers did, with their Undo.
+import { inboxShown } from "../app";
 import { beadTitle } from "../chat";
 import { button, focusKeyed, h } from "../dom";
 import { isRemoteAgent } from "../logic";
@@ -18,7 +19,7 @@ function answered(project: string, a: UrgentAnswer): HTMLElement {
   const { words, unsure, undo } = answerWords(a);
   const b = undo ? focusKeyed(button("Undo", () => void undoUrgent(project, a.id), "link"), `urgent:${project}:undo:${a.id}`, `urgent:${project}:lower`) : null;
   if (b) b.disabled = urgentBusy(project);
-  return h("p", { class: "urgent-answer muted" }, words, " ", ...unsure.flatMap((id) => [beadChip(id, project), " "]), b);
+  return h("p", { class: "urgent-answer muted" }, words, " ", ...unsure.flatMap((id) => [beadChip(id, project, { inInbox: inboxShown() }), " "]), b);
 }
 
 function card(project: string, name: string): HTMLElement | null {
@@ -37,7 +38,7 @@ function card(project: string, name: string): HTMLElement | null {
   return h("li", { class: "urgent-ask", "aria-label": name },
     rows.length ? h("p", { class: "urgent-says" }, h("b", {}, `${urgent} tasks in ${name} are Urgent.`), one ? " This one hasn't been edited or commented on for a day or more." : ` These ${rows.length} haven't been edited or commented on for a day or more.`) : h("p", { class: "urgent-says" }, h("b", {}, name)),
     rows.length ? h("ul", { class: "urgent-rows" }, ...rows.map((r) => h("li", {},
-      h("div", { class: "urgent-about" }, beadChip(r.id, project), h("span", { class: "urgent-title" }, beadTitle(project, r.id) ?? r.id), h("span", { class: "muted" }, rowWhy(r))),
+      h("div", { class: "urgent-about" }, beadChip(r.id, project, { inInbox: inboxShown() }), h("span", { class: "urgent-title" }, beadTitle(project, r.id) ?? r.id), h("span", { class: "muted" }, rowWhy(r))),
       one ? null : (() => {
         const keep = press("Keep", () => void keepUrgent(project, [r.id]), "link", `keep:${r.id}`);
         keep.setAttribute("aria-label", `Keep ${beadTitle(project, r.id) ?? r.id} Urgent`);

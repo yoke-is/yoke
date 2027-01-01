@@ -9,6 +9,7 @@ mod activity;
 pub mod adapters;
 mod addressed;
 pub mod agent_autonomy;
+pub mod agent_mac;
 pub mod agent_models;
 mod agent_restart;
 pub mod agent_sessions;
@@ -44,6 +45,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+pub mod codex_hooks;
 mod codex_update;
 pub mod commit_sessions;
 mod concierge_brief;
@@ -82,6 +84,7 @@ pub mod jobs;
 pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
+mod kitchen_builds;
 pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
@@ -138,11 +141,13 @@ mod remote_recovery;
 mod remote_recovery_tests;
 pub mod remote_signin;
 pub mod repair_context;
+pub mod repair_tools;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
+mod reserved;
 mod retire_finished;
 pub mod risk;
 pub mod room;
@@ -286,6 +291,8 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "repair_answer",
+    "repair_asks",
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -626,6 +633,8 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_updates",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
+    "check_in",
+    "check_ins",
     "jobs_list",
     "jobs_set",
     "jobs_status",
@@ -1846,7 +1855,8 @@ fn guest_canvas_take(g: GuestState<'_>, id: String) -> guest::CanvasTake {
     g.take_canvas(&id)
 }
 
-/// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest.
+/// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest, whose window
+/// `drew` that much of it.
 #[tauri::command]
 async fn guest_canvas_ask(
     b: State<'_, Bridge>,
@@ -1854,9 +1864,13 @@ async fn guest_canvas_ask(
     id: String,
     bead: String,
     canvas: String,
+    drew: Option<String>,
 ) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.ask_canvas(&id, &bead, &canvas))).await
+    blocking(&b, move |_| {
+        from_room(g.ask_canvas(&id, &bead, &canvas, drew))
+    })
+    .await
 }
 
 /// Send canvas parts to the host.
@@ -3363,6 +3377,18 @@ async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: 
     blocking(&b, move |b| Ok(agents_start::hand_out(b, &stop, &id)?)).await
 }
 
+/// What a repair session waits for the person to press.
+#[tauri::command]
+async fn repair_asks(r: State<'_, Arc<repair_tools::Repairs>>) -> R<Vec<repair_tools::Shown>> {
+    Ok(r.shown())
+}
+
+/// The person's answer to one of them; false when it no longer waits.
+#[tauri::command]
+async fn repair_answer(r: State<'_, Arc<repair_tools::Repairs>>, id: String, yes: bool) -> R<bool> {
+    Ok(r.answer(&id, yes))
+}
+
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
 /// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), or that they
@@ -3755,7 +3781,10 @@ async fn setup_open(
 
 #[tauri::command]
 async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
-    blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        Ok(codex_hooks::bd_init(b, &b.store().get_project(&id)?)?)
+    })
+    .await
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
@@ -3997,6 +4026,10 @@ async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timi
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
+        // So the list says which messages' answers are the host's alone, on the first read too.
+        if let Err(e) = channels::written(b.store().dir(), &id) {
+            eprintln!("yoke: what was private in a project's channels isn't settled yet: {e}");
+        }
         Ok(channels::view(b.store().dir(), &id)?)
     })
     .await
@@ -7952,6 +7985,53 @@ async fn room_pictures(
     .await
 }
 
+/// This window has project `id` in front of the person using it: noted here for one this Mac
+/// hosts and shares, else told to the host's app.
+#[tauri::command]
+async fn check_in(r: RoomsState<'_>, g: GuestState<'_>, id: String) -> R<()> {
+    let g = Arc::clone(g.inner());
+    on_rooms(r, move |r| {
+        if g.mode_in(&id) != guest::Mode::Host {
+            return g
+                .library(&id, &library_room::Ask::CheckIn {}, &[])
+                .map(drop);
+        }
+        if r.view(&id).is_none() {
+            return Ok(());
+        }
+        r.with(&id, |h, _, _| {
+            h.host_checked_in(chat::now_ms());
+            (Ok(()), Vec::new())
+        })
+    })
+    .await
+}
+
+/// How long ago each person in shared project `id` checked in; none for a project that isn't shared.
+#[tauri::command]
+async fn check_ins(
+    r: RoomsState<'_>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<room::CheckInAges>> {
+    let g = Arc::clone(g.inner());
+    on_rooms(r, move |r| {
+        if g.mode_in(&id) != guest::Mode::Host {
+            return match g.library(&id, &library_room::Ask::CheckIns {}, &[])? {
+                (library_room::Reply::CheckIns { ages }, _) => Ok(Some(ages)),
+                _ => Err(library_room::OTHER_REPLY.into()),
+            };
+        }
+        if r.view(&id).is_none() {
+            return Ok(None);
+        }
+        r.with(&id, |h, _, _| {
+            (Ok(Some(h.check_in_ages(chat::now_ms()))), Vec::new())
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -9736,13 +9816,13 @@ async fn agent_hire(
 }
 
 /// Start `name` through this Mac's node for project `id`, in `folder`, with the default
-/// instructions, and log it: the agent's id.
+/// instructions, on `backend` (Claude Code when none is named), and log it: the agent's id.
 fn start_on_node(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
-    (model, effort): (Option<&str>, Option<&str>),
+    (backend, model, effort): (Option<&str>, Option<&str>, Option<&str>),
     by: audit::Actor,
     unstopped: &dyn Fn() -> bool,
 ) -> R<String> {
@@ -9756,6 +9836,7 @@ fn start_on_node(
         id,
         name,
         folder,
+        backend.unwrap_or("claude"),
         &prompt,
         model,
         effort,
@@ -9786,15 +9867,18 @@ async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAcco
     .await
 }
 
-/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
-/// the node, without kitchen, with the default instructions. The agent's id.
+/// Add agent on this Mac's node: start an agent on `backend` (Claude Code when none is named) in a
+/// local project's folder through the node, without kitchen, with the default instructions. The
+/// agent's id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn node_agent_start(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
@@ -9818,7 +9902,7 @@ async fn node_agent_start(
             &id,
             &name,
             folder,
-            (model.as_deref(), effort.as_deref()),
+            (backend.as_deref(), model.as_deref(), effort.as_deref()),
             host_actor(b),
             &unstopped,
         )
@@ -10018,8 +10102,8 @@ struct OwnStarted {
 }
 
 /// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
-/// own Claude login, in the `folder` they picked or a new one named after the project. The project
-/// hears of it only once they offer it.
+/// own Claude or, when `backend` says so, Codex login, in the `folder` they picked or a new one
+/// named after the project. The project hears of it only once they offer it.
 #[tauri::command]
 async fn guest_own_agent_start(
     b: State<'_, Bridge>,
@@ -10028,6 +10112,7 @@ async fn guest_own_agent_start(
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
 ) -> R<OwnStarted> {
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
@@ -10035,7 +10120,8 @@ async fn guest_own_agent_start(
         let me = from_room(g.with(&id, own_actor))?;
         let _held = g.own_agents();
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let agent = start_on_node(b, &id, &name, &folder, (None, None), me, &unstopped)?;
+        let on = (backend.as_deref(), None, None);
+        let agent = start_on_node(b, &id, &name, &folder, on, me, &unstopped)?;
         from_room(g.with(&id, |r| r.worked_in()))?;
         Ok(OwnStarted { agent, folder })
     })
@@ -10534,10 +10620,7 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     match shot? {
         capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
         capture::Shot::Cancelled => Ok(None),
-        capture::Shot::Blank => Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        }),
+        capture::Shot::Blank => Err(BridgeError::ScreenDenied.into()),
     }
 }
 
@@ -10551,10 +10634,7 @@ async fn short_clip_record(
     seconds: u32,
 ) -> R<Option<String>> {
     if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
+        return Err(BridgeError::ScreenDenied.into());
     }
     let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
     // It records that part of the screen, so Yoke has to be showing there.
@@ -10603,10 +10683,7 @@ async fn screen_video_prepare(s: State<'_, Arc<stop::Stop>>) -> R<()> {
 
 fn screen_video_access() -> R<()> {
     if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
+        return Err(BridgeError::ScreenDenied.into());
     }
     Ok(())
 }
@@ -11084,18 +11161,21 @@ async fn agent_prompts(
 #[tauri::command]
 async fn agent_answer(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
     ask: String,
     option: usize,
 ) -> R<agents::Answered> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::answer_prompt(
+        Ok(agents::answer_click(
             b,
             &b.store().get_project(&id)?,
             &cook,
             &ask,
             option,
+            &|| !s.is_stopped(),
         )?)
     })
     .await
@@ -11183,11 +11263,17 @@ pub fn run() {
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
-        // one-shot: looks up the tools once
-        std::thread::spawn(move || b.resolve_tools());
+        // one-shot: looks up the tools once, and gets the Kitchen this Yoke names
+        std::thread::spawn(move || {
+            b.resolve_tools();
+            if let Err(e) = setup::update_kitchen(&b) {
+                applog::write(&format!("Getting this Yoke's Kitchen: {e}"));
+            }
+        });
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
+    let hooks_guest = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
         store_dir.clone(),
         Arc::clone(&bridge),
@@ -11320,6 +11406,12 @@ pub fn run() {
                 applog::write(&format!("Clearing finished build output: {e}"));
             }
         })
+    };
+    // Agents that crash start again while the window is hidden too, when it reads no status.
+    let restart_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let hosting = move || g.mode() == guest::Mode::Host;
+        move || kitchen_revive::watch(&b, &s, kitchen_revive::LOOK_EVERY, hosting)
     };
     // The host's iMessages into the thread and to the Concierge, once each, while turned on.
     let imessage_watch = {
@@ -11677,6 +11769,7 @@ pub fn run() {
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
+        .manage(Arc::new(repair_tools::Repairs::default()))
         .manage(Arc::clone(&terminals))
         .manage(Arc::clone(&stop))
         .manage(Arc::clone(&knightwatch_runner))
@@ -11770,6 +11863,18 @@ pub fn run() {
                     accounts::trust_folders(accounts_bridge.store(), &folders);
                 });
             }
+            let told = app.handle().clone();
+            app.state::<Bridge>()
+                .store()
+                .on_action(move |project| drop(told.emit("project-action", project)));
+            if !stop.is_stopped() {
+                let b = Arc::clone(app.state::<Bridge>().inner());
+                let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));
+                // one-shot: looks once at each project's folder, and ends early on Stop
+                std::thread::spawn(move || {
+                    codex_hooks::clean_all(&b, &|id| g.hosts(id), &|| !s.is_stopped())
+                });
+            }
             let sketches = Arc::clone(app.state::<Bridge>().inner());
             // one-shot: deletes the sketches removed over a day ago, whose Undo has ended
             std::thread::spawn(move || {
@@ -11793,6 +11898,9 @@ pub fn run() {
             stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
             // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
             let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            if let Err(e) = build_cleanup::log_quit(cleaned.store().dir()) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
             match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
                 Ok(left) if !left.is_empty() => {
                     // one-shot: ends once each is told, or an hour on
@@ -11805,6 +11913,8 @@ pub fn run() {
                 Err(e) => applog::write(&format!("Clearing finished build output: {e}")),
             }
             build_cleanup_watch.start();
+            // Not governed by Stop, on purpose: see `watch`.
+            restart_watch();
             let review = Arc::clone(&knightwatch_runner);
             stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
@@ -11826,6 +11936,10 @@ pub fn run() {
             let app = app.handle().clone();
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
+            let told = app.clone();
+            let repairs = Arc::clone(app.state::<Arc<repair_tools::Repairs>>().inner());
+            repairs.on_change(move || drop(told.emit("repair-asks", "")));
+            repairs.follow(&stop);
             let told = app.clone();
             app.state::<Arc<Threads>>()
                 .on_front_text(move |piece| drop(told.emit("front-line-text", piece)));
@@ -11969,6 +12083,8 @@ pub fn run() {
             agents_can_start,
             start_agents,
             hand_out_work,
+            repair_asks,
+            repair_answer,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -12209,6 +12325,8 @@ pub fn run() {
             agent_peek,
             progress_pictures,
             room_pictures,
+            check_in,
+            check_ins,
             agent_brief,
             agent_type,
             agent_press,
@@ -16178,6 +16296,7 @@ mod tests {
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/build_cleanup_watch host_work_paused",
+        "lib.rs run/restart_watch == Host",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
         "lib.rs run/knightwatch_loop host_work_paused",

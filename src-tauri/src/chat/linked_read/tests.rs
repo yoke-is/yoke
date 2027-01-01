@@ -736,6 +736,60 @@ fn stop_holds_a_request_and_resume_checks_it_again() {
 }
 
 #[test]
+fn a_request_that_waits_says_why_beside_it() {
+    let desk = Desk::new();
+    desk.ask();
+    let held = || fs::read_to_string(desk.outbox().join("claimed/a.md.held")).unwrap();
+    let (bridge, notes) = (&desk.rig.bridge, &desk.notes.id);
+    desk.t.outbox_while(bridge, notes, &|| false).unwrap();
+    assert_eq!(held().trim_end(), HOLD);
+    // Going again, then stopped while the project's tasks are read: the note says so again.
+    let stop = desk.rig.dir.path().join("stopped");
+    let arm = format!("  list) cat tasks.json; echo >> '{}' ;;", stop.display());
+    desk.rig.kitchen_cases(&arm);
+    let go = || !stop.exists();
+    desk.t.outbox_while(bridge, notes, &go).unwrap();
+    assert!(stop.exists(), "the tasks were read");
+    assert_eq!(held().trim_end(), HOLD);
+    desk.rig.kitchen_cases("  list) cat tasks.json ;;");
+    desk.look();
+    assert!(desk.left("sent/a.md.linked") && !desk.left("claimed/a.md.held"));
+}
+
+#[test]
+fn a_request_that_fails_after_another_post_gives_its_own_reason() {
+    let desk = Desk::new();
+    // An older post fails first: the channels of the project that asks can't be read.
+    let channels = desk.dir().join(format!("channels/{}.json", desk.notes.id));
+    fs::create_dir_all(&channels).unwrap();
+    fs::create_dir_all(desk.outbox()).unwrap();
+    let older = desk.outbox().join("older.md");
+    fs::write(&older, "<!-- yoke:channel product -->\nHi.").unwrap();
+    let file = fs::File::options().write(true).open(&older).unwrap();
+    let minute = std::time::Duration::from_secs(60);
+    file.set_modified(std::time::SystemTime::now() - minute)
+        .unwrap();
+    desk.fails("mktemp", "*.note.linked.*) exit 1");
+    let held = |name: &str| {
+        let note = desk.outbox().join(format!("claimed/{name}.md.held"));
+        fs::read_to_string(note).unwrap()
+    };
+    let why = held("a");
+    assert!(why.contains("leaving an outbox note"), "{why}");
+    assert!(!held("older").contains("leaving an outbox note"));
+}
+
+#[test]
+fn a_file_yoke_cannot_take_keeps_no_earlier_answer_of_its_name() {
+    let desk = Desk::new();
+    desk.read("p-1");
+    assert!(desk.left("sent/r.md.linked"));
+    fs::write(desk.outbox().join("r.md"), "one\x1eYOKE-FILE two").unwrap();
+    desk.look();
+    assert!(desk.left("sent/r.md.why") && !desk.left("sent/r.md.linked"));
+}
+
+#[test]
 fn tasks_and_memories_kept_outside_the_task_store_are_read_too() {
     let desk = Desk::new();
     let (store, plans) = (desk.rig.bridge.store(), &desk.plans.id);

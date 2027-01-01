@@ -292,6 +292,8 @@ impl Threads {
             Some((ask, kind, source)) => {
                 // Where nothing can be left, this fails before an answer is entered in the log.
                 bridge.note_outbox(reader, &post.file, OutboxNote::Held, UNANSWERED)?;
+                // It took the place of the note `note_held` knows of, so the next one is written.
+                self.forget_held(reader, &post.file);
                 match self.linked_answer(
                     bridge,
                     links,

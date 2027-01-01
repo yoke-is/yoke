@@ -125,10 +125,11 @@ trait Remote {
 /// Every worker script starts here. `kitchen` in it is `$yoke_kitchen`, when `with_kitchen` set
 /// one: the path the app itself lists and calls swarms with on that Mac, so setup checks and starts
 /// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
-/// missing fails the call rather than falling back to that copy. `$login_path` is the PATH the
+/// missing fails the call rather than falling back to that copy. A call that starts with
+/// `--kitchen-id` runs the build that serves that swarm (`kitchen_builds`). `$login_path` is the PATH the
 /// bridge's `login_script` left (the person's login shell's, then the usual folders), Yoke's bd last.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ if [ \"$1\" = --kitchen-id ]; then \"$(yoke_build \"$2\" \"$yoke_kitchen\")\" \"$@\"; else \"$yoke_kitchen\" \"$@\"; fi; }}\n{}\n}}\n", sh_quote(&target.folder), crate::kitchen_builds::SHELL, body)
 }
 /// `script` with the kitchen the app runs on that Mac (none yet: empty).
 fn with_kitchen(kitchen: &str, script: &str) -> String {
@@ -454,16 +455,19 @@ fn install_artifact(
     // The shim gives Yoke's kitchen the worker folder's tools, as install.sh's shims do. It is
     // written beside and renamed over, so a call running it never reads half a file.
     let after = if kitchen {
-        r#"mkdir -p "$root/shim"
+        format!(
+            r#"mkdir -p "$root/shim"
 [ ! -L "$root/shim" ] || exit 22
 shim=$(mktemp "$root/shim/kitchen.XXXXXX")
-printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/bin:$HOME/.local/share/yoke-worker/bd/bin"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="{}"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
 chmod 700 "$shim"
 mv -f "$shim" "$root/shim/kitchen"
 printf 'kitchen_path=%s\n' "$root/shim/kitchen"
-"#
+"#,
+            crate::kitchen_builds::WORKER_PATH
+        )
     } else {
-        ""
+        String::new()
     };
     let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.

@@ -11,7 +11,7 @@ it("a chat shows its own project's messages, and how its messages to another pro
 });
 
 it("a part reads the same while only its clocks moved", () => {
-  const row = (clock: string, name = "wren") => part(`<b>${name}</b><span class="ring"><i>${clock}</i></span><span data-retires-at="9">${clock}</span><span data-since="1">${clock}</span>`);
+  const row = (clock: string, name = "wren") => part(`<b>${name}</b><span data-retires-at="9">${clock}</span><span data-since="1">${clock}</span>`);
   expect(readsSame(row("4:59"), row("4:58"))).toBe(true);
   expect(readsSame(row("4:59"), row("4:59", "scout"))).toBe(false);
   expect(readsSame(part("<b>4:59</b>"), part("<b>4:58</b>"))).toBe(false);
@@ -20,7 +20,7 @@ it("a part reads the same while only its clocks moved", () => {
 });
 
 it("sets the clocks of the part on the page, and replaces nothing else", () => {
-  const row = (clock: string) => part(`<b>wren</b><span class="ring"><i>${clock}</i></span><span data-since="1">${clock}</span>`);
+  const row = (clock: string) => part(`<b>wren</b><span data-retires-at="9">${clock}</span><span data-since="1">${clock}</span>`);
   const was = row("1s");
   const kept = [...was.children];
   setClocks(was, row("2s"));
