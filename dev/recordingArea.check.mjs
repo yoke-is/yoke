@@ -12,11 +12,12 @@ mkdirSync(out, { recursive: true });
 const browser = await (process.env.ENGINE === "webkit" ? webkit : chromium).launch();
 const problems = [];
 // Every file that opens something over the window. A new one fails here until it is on a list. One that can show what a
-// row holds calls `markedAs` (modal.ts), or marks its own rows, and gets a scene below.
+// row holds calls `markedAs` (modal.ts), or marks its own rows, and gets a scene below. It goes by file and by the usual
+// ways to open one: not a second view in a listed file, one that only calls `openViewer` or `openPopover`, or one a library draws.
 const SHOWS_A_ROW = "attachmentViewer docLink inboxCard inlineSketch modal pagePreview pastedPill threadPreview toast".split(" ").map((x) => `components/${x}`).concat("commandPalette", "drag/popover");
 const SHOWS_NONE = `board boardTestFixtures profile shortcuts signin usage drag/gesture drag/textSelection mobile/nameAsk mobile/usage
   ${"blockedDialog boardView confirmDialog copyLogs dialogs joinName kitchenRestart limitBanner listenButton memoryStorage newChat pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
-const opening = /showModal\(|document\.body\.append(Child)?\(|topLayer\(\)|[^.\w]modal\(|"aria-modal"(: |, )"true"/;
+const opening = /showModal\(|(?<!\bnext)\.show\(\)|(show|toggle)Popover\(|\bpopover(:| =) ?["']|["']popover["']|document\.body\.(append(Child)?|prepend|insertBefore)\(|topLayer\(\)|[^.\w]modal\(|"aria-modal"(: |, )"true"/;
 const openers = readdirSync("src", { recursive: true }).filter((x) => /\.ts$/.test(x) && !/\.test\.ts$/.test(x) && opening.test(readFileSync(`src/${x}`, "utf8"))).map((x) => x.slice(0, -3));
 const listed = [...SHOWS_A_ROW, ...SHOWS_NONE];
 assert.deepEqual({ unlisted: openers.filter((x) => !listed.includes(x)), gone: listed.filter((x) => !openers.includes(x)) }, { unlisted: [], gone: [] }, "what opens over the window isn't what this check lists");
@@ -264,8 +265,8 @@ try {
     await named(page, "Past", ".sketch-history img");
     await page.locator(".sketch-history img").first().evaluate((el) => { el.alt = "Past"; el.scrollIntoView(); });
   };
-  const exported = async (page) => {
-    await page.locator('.inline-sketch [data-testid="main-menu-trigger"]').evaluate((el) => el.click());
+  const exported = async (page, editor = ".inline-sketch") => {
+    await page.locator(`${editor} [data-testid="main-menu-trigger"]`).evaluate((el) => el.click());
     await page.locator('[data-testid="image-export-button"]').evaluate((el) => el.click());
     await named(page, "Exported", ".ImageExportModal__preview canvas");
   };
@@ -283,18 +284,33 @@ try {
     await fromRow(id, `.attach-tile[data-path*="${tile}-"] .attach-open`)(page);
     await page.locator(`.image-scrim ${button}`).evaluate((el) => el.click());
   };
-  const sketches = [[false, "01PLAINVIEWS", `${SENT}11`], [true, "01OWNVIEWS", `${SENT}12`]].flatMap(([own, id, file]) => [
+  const sentSketch = (id, file, then = () => {}) => async (page) => {
+    await page.evaluate((file) => localStorage.setItem(`yoke-mock-scene-${file}`, JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", appState: {}, files: {}, elements: [{ type: "rectangle", id: "r", x: 0, y: 0, width: 300, height: 200, backgroundColor: "#c04020", fillStyle: "solid", strokeColor: "#c04020" }] })), file);
+    await sent(id, "Sketch", ".viewer-edit")(page);
+    await named(page, "Drawing");
+    await then(page);
+  };
+  const keptAsSent = async (page) => {
+    await button(page, "Keep draft");
+    await page.waitForTimeout(600);
+    await inYoke(page, "y.draw(p)");
+    await page.locator(".sketch-history-name").first().evaluate((el) => el.scrollIntoView());
+  };
+  const sketches = [[false, "01PLAINVIEWS", `${SENT}11`, "Lynx"], [true, "01OWNVIEWS", `${SENT}12`, "Mole"]].flatMap(([own, id, file, caption]) => [
     ["a sketch on a picture", sketch(id), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
     ["its note", sketch(id, note("Typed here")), ".inline-sketch", "Typed here", true],
     ["a sketch on a picture, kept and opened again", sketch(id, reopened), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
     ["a past sketch's picture", sketch(id, past), ".sketch-history", "Past", !own],
     ["the canvas's Export image", sketch(id, exported), ".ImageExportModal__preview", "Exported", !own],
     ["an attached sketch in the message box", sketch(id, attached), ".side-panel .vc-box", "Attached sketch", !own],
-    ["a sent sketch opened again", async (page) => {
-      await page.evaluate(([file, picture]) => localStorage.setItem(`yoke-mock-scene-${file}`, JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", appState: {}, files: {}, elements: [{ type: "rectangle", id: "r", x: 0, y: 0, width: 300, height: 200, backgroundColor: "#c04020", fillStyle: "solid", strokeColor: "#c04020" }] })), [file]);
-      await sent(file, "Sketch", ".viewer-edit")(page);
-      await named(page, "Drawing");
-    }, ".inline-sketch", "Drawing", !own, ".sketch-expand"],
+    ["a sent sketch opened again", sentSketch(file, file), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
+    ["its caption, as the note", sentSketch(file, file), ".inline-sketch > label", caption, !own],
+    ["its caption, under past sketches", sentSketch(file, file, keptAsSent), ".sketch-history", caption, !own],
+    ["Export image over a larger picture", async (page) => {
+      await sent(file, "Screenshot", '[aria-label="Sketch"]')(page);
+      await named(page, "Drawing", ".viewer-annotation canvas.static");
+      await exported(page, ".viewer-annotation");
+    }, ".ImageExportModal__preview", "Exported", !own],
     ["the question about a screenshot", sent(file, "Screenshot", '[aria-label="Chat"]'), ".sel-tag", "from msg-01MA", !own],
     ["Close on that question", sent(file, "Screenshot", '[aria-label="Chat"]'), ".yk-pop", "×", true, ".yk-pop-close"],
     ["the screenshot in that question", sent(file, "Screenshot", '[aria-label="Chat"]'), ".yk-pop-thread", `Screenshot-${file}`, !own],

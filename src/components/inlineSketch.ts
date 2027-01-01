@@ -281,8 +281,10 @@ class Sketch {
   }
 
   private mount(scene: string | null) {
-    // The drawing alone: the note is the person's own, and the buttons stay.
-    markedAs(isHostOnlyScene(scene), this.host);
+    const hostOnly = isHostOnlyScene(scene);
+    markedAs(hostOnly, this.host);
+    // A note that comes with the drawing can be that row's words. One begun here is the person's own.
+    markedAs(hostOnly && !!this.note.value, this.note);
     this.editor = this.adapter!.mount(this.host, scene, scene => {
       this.empty = scene.empty;
       this.revision++;
@@ -313,7 +315,7 @@ class Sketch {
       const kind = item.kind === "attached" ? "Attached" : "Draft";
       const open = button([
         markedAs(!!item.host_only, item.thumb ? h("img", { src: item.thumb, alt: "" }) : h("span", { class: "sketch-history-blank" })),
-        h("span", { class: "sketch-history-name" }, name),
+        markedAs(!!item.host_only, h("span", { class: "sketch-history-name" }, name)),
         h("span", { class: "sketch-history-kind" }, kind),
       ], () => void this.reopen(item), "sketch-history-item");
       open.title = `${name} · ${kind}`;
