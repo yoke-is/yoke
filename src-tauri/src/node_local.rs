@@ -1154,7 +1154,13 @@ fn taken(sent: Sent) -> Taken {
             // The node keeps a Stop until it hears of the Resume, and an older one stays until no
             // agent runs on it.
             let older = why == contract::not_taken("agent.message");
-            if on("busy") || on("retry") || older || why == crate::yoked::server::STOPPED {
+            // Yoke's app, once its copy on disk was replaced, is taken again after it is reopened.
+            let reopen = why == crate::yoked::caller::REFUSED;
+            if reopen {
+                eprintln!("yoke: a message for an agent waits: {why}");
+            }
+            if on("busy") || on("retry") || older || reopen || why == crate::yoked::server::STOPPED
+            {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
@@ -2292,6 +2298,7 @@ mod tests {
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
         let why = |error: &str| taken(no(json!({"error": error})));
+        assert_eq!(why(crate::yoked::caller::REFUSED), Taken::Later);
         assert_eq!(
             why("/Users/sam/secret-plan isn't a folder on this Mac."),
             Taken::No("it ran into a problem on its owner's Mac.".into())

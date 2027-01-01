@@ -1,6 +1,6 @@
 //! Who the node takes an agent's start or message from on its app socket.
 
-use super::super::caller::{self, REFUSED, YOKE};
+use super::super::caller::{self, app_of, REFUSED};
 use super::*;
 
 /// Yoke's identifier without its certificate, which a test can't sign with.
@@ -8,9 +8,9 @@ fn app_by_name(conn: &UnixStream) -> bool {
     caller::is(conn, r#"identifier "is.yoke.app""#)
 }
 
-/// What a released node asks for.
+/// What a node signed by the team ABCDE12345 asks for.
 fn released(conn: &UnixStream) -> bool {
-    caller::is(conn, YOKE)
+    caller::is(conn, &app_of("ABCDE12345"))
 }
 
 /// A program that sends its second argument's lines to the socket in its first and prints what comes
@@ -170,4 +170,13 @@ fn a_build_signed_by_nobody_takes_an_agent_from_any_caller() {
     let (here, _there) = UnixStream::pair().unwrap();
     assert!(caller::allowed(&here));
     assert!(!released(&here));
+}
+
+#[test]
+fn the_requirement_reads_and_the_release_check_asks_it_of_the_app() {
+    use security_framework::os::macos::code_signing::SecRequirement;
+    assert!(app_of("ABCDE12345").parse::<SecRequirement>().is_ok());
+    let check = include_str!("../../../../scripts/verify-bundle.sh");
+    let asked = app_of("$team").replace('"', "\\\"");
+    assert!(check.contains(&format!("-R=\"{asked}\"")));
 }

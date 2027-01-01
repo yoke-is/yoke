@@ -10,18 +10,29 @@ pub const ONLY: &[&str] = &["agent.start", "agent.message"];
 /// What any other caller is told.
 pub const REFUSED: &str = "Only Yoke's own signed app can start an agent or send it a message here. If this is the Yoke app, quit it and open it again.";
 
-/// Whether the caller on `conn` may send a request of [`ONLY`]: Yoke's own signed app, or anyone
-/// when this node was signed by nobody, as one built on a developer's Mac is, since its app has no
-/// signature to check either. `scripts/verify-bundle.sh` fails a release whose node isn't signed.
+/// Whether the caller on `conn` may send a request of [`ONLY`]: Yoke's app, signed by the team that
+/// signed this node, or anyone when nobody signed this node, as one built on a developer's Mac is,
+/// since its app has no signature to check either. `scripts/verify-bundle.sh` fails a release whose
+/// node isn't signed.
 #[cfg(target_os = "macos")]
 pub fn allowed(conn: &UnixStream) -> bool {
-    signed_by_nobody() || imp::is(conn, imp::YOKE)
+    signed_by_nobody() || imp::own_team().is_some_and(|team| is(conn, &app_of(&team)))
 }
 
 /// The node runs on Macs only.
 #[cfg(not(target_os = "macos"))]
 pub fn allowed(_: &UnixStream) -> bool {
     true
+}
+
+/// The code requirement only Yoke's app signed by `team` meets: its identifier, with a Developer ID
+/// of that team. The programs beside it in the bundle have identifiers of their own.
+/// `scripts/verify-bundle.sh` fails a release whose app doesn't meet it.
+#[cfg(target_os = "macos")]
+pub fn app_of(team: &str) -> String {
+    format!(
+        r#"identifier "is.yoke.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "{team}""#
+    )
 }
 
 /// Whether this process has no signature or an ad hoc one. The kernel's own record of it, which no
@@ -35,7 +46,7 @@ fn signed_by_nobody() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::{is, YOKE};
+pub use imp::is;
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -47,9 +58,20 @@ mod imp {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
-    /// The code requirement only Yoke's released app meets: its identifier, signed with the
-    /// Developer ID of Yoke's team. The programs beside it in the bundle have identifiers of their own.
-    pub const YOKE: &str = r#"identifier "is.yoke.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "M7GJV3YJ26""#;
+    /// The team that signed this process, as the kernel took it at launch.
+    pub fn own_team() -> Option<String> {
+        const CS_OPS_TEAMID: libc::c_uint = 14;
+        // Two 32-bit words, then the team's id and a NUL.
+        let mut blob = [0u8; 128];
+        let pid = std::process::id() as i32;
+        if !super::super::call::csops(pid, CS_OPS_TEAMID, &mut blob) {
+            return None;
+        }
+        let id: Vec<u8> = blob[8..].iter().copied().take_while(|b| *b != 0).collect();
+        // Only what can't end the quoted string it goes in.
+        (!id.is_empty() && id.iter().all(u8::is_ascii_alphanumeric))
+            .then(|| String::from_utf8_lossy(&id).into_owned())
+    }
 
     /// An `audit_token_t`: one process and which program it runs, so a pid used again, or one that
     /// became another program, has a different one.
