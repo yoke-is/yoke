@@ -173,10 +173,37 @@ fn a_build_signed_by_nobody_takes_an_agent_from_any_caller() {
 }
 
 #[test]
-fn the_requirement_reads_and_the_release_check_asks_it_of_the_app() {
-    use security_framework::os::macos::code_signing::SecRequirement;
-    assert!(app_of("ABCDE12345").parse::<SecRequirement>().is_ok());
+fn a_programs_signature_is_read_from_the_kernel() {
+    // The identifier, which comes as the team does: a test can sign with one, and with no team.
+    const CS_OPS_IDENTITY: libc::c_uint = 11;
+    let home = tempfile::tempdir().unwrap();
+    let mut ran = std::process::Command::new(program(home.path(), "app", "is.yoke.app"))
+        .spawn()
+        .unwrap();
+    let read = caller::signed_word(ran.id() as i32, CS_OPS_IDENTITY);
+    ran.kill().unwrap();
+    ran.wait().unwrap();
+    assert_eq!(read.as_deref(), Some("is.yoke.app"));
+    assert_eq!(caller::own_team(), None);
+}
+
+/// The release check's own line, run by the real `codesign` on an app with the right identifier and
+/// no certificate.
+#[test]
+fn the_release_check_asks_the_app_what_the_node_does() {
     let check = include_str!("../../../../scripts/verify-bundle.sh");
     let asked = app_of("$team").replace('"', "\\\"");
-    assert!(check.contains(&format!("-R=\"{asked}\"")));
+    let line = format!("codesign --verify -R=\"{asked}\" \"$app\"");
+    assert!(check.contains(&format!("\n{line} || fail ")));
+    let home = tempfile::tempdir().unwrap();
+    let ran = std::process::Command::new("/bin/bash")
+        .args(["-c", &line])
+        .env("team", "ABCDE12345")
+        .env("app", program(home.path(), "app", "is.yoke.app"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    // 3: it is validly signed and doesn't meet the requirement. A mistake in the line gives 1 or 2.
+    assert_eq!(ran.status.code(), Some(3), "{said}");
+    assert!(said.contains("failed to satisfy"), "{said}");
 }
