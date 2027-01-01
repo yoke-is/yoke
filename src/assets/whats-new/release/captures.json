@@ -1,6 +1,6 @@
 {
   "version": "0.1.56",
-  "source": "5069ac6280834362139cd465f94a273b92cc4021",
+  "source": "63cf311e528332e4cb0101fefef3d5e22a22f60b",
   "images": [
     {
       "id": "share-social",
@@ -271,6 +271,23 @@
           "text": "Remove it. Undo brings it back as it was.",
           "x": 76.7,
           "y": 45.2
+        }
+      ]
+    },
+    {
+      "id": "worker-keys",
+      "file": "worker-keys.png",
+      "alt": "A Worker’s preview in Ship, with its keys listed by name and a form to add one",
+      "steps": [
+        {
+          "text": "Saved keys show by name only.",
+          "x": 11.2,
+          "y": 76.2
+        },
+        {
+          "text": "Name a key as your code reads it, paste it once and deploy.",
+          "x": 50,
+          "y": 88
         }
       ]
     },
