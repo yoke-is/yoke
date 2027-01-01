@@ -53,6 +53,7 @@ fn job(what: TaskAsk) -> Job {
         member: "m1".into(),
         held: false,
         by_agent: false,
+        people: vec!["Thomoss".into()],
     }
 }
 
@@ -245,7 +246,7 @@ fn a_comment_reaches_no_agent_the_host_approves_requests_to() {
             "--id",
             "tt-3",
             "-a",
-            "iMac-moss",
+            "imac-moss",
         ],
         &["create", "A person's", "--id", "tt-4", "-a", "Thomoss"],
     ]) else {
@@ -258,23 +259,35 @@ fn a_comment_reaches_no_agent_the_host_approves_requests_to() {
         ..job(a_comment(task, "hi"))
     };
     for held in ["tt-2", "tt-3"] {
-        assert_eq!(r.does(&by_agent(held)).unwrap_err(), COMMENT_HELD);
+        assert_eq!(r.does(&by_agent(held)).unwrap_err(), HOLDER_HELD);
         assert!(r.comments(held).is_empty());
     }
     for free in ["tt-1", "tt-4"] {
         r.does(&by_agent(free)).unwrap();
     }
-    r.rig.kitchen_cases("status) exit 1 ;;");
-    let unsure = Job {
+    let again = || Job {
         what: a_comment("tt-4", "again"),
         ..by_agent("tt-4")
     };
-    assert_eq!(
-        r.does(&unsure).unwrap_err(),
-        COMMENT_HELD,
-        "who runs isn't known"
-    );
-    r.pip(a_comment("tt-2", "hi")).unwrap();
+    let agent = moss.replace("\"moss\"", "\"thomoss\"");
+    r.rig.kitchen_cases(&format!("status) echo '{agent}' ;;"));
+    assert_eq!(r.does(&again()).unwrap_err(), HOLDER_HELD, "an agent too");
+    r.rig.kitchen_cases("status) exit 1 ;;");
+    assert_eq!(r.does(&again()).unwrap_err(), HOLDER_HELD, "can't tell");
+    r.rig.kitchen_cases(&format!("status) echo '{moss}' ;;"));
+    let dir = r.rig.bridge.store().dir();
+    let lets = crate::agent_autonomy::Setting {
+        approves: vec![crate::agent_autonomy::Person {
+            id: "m1".into(),
+            name: "Andi".into(),
+        }],
+        ..Default::default()
+    };
+    let defs = crate::risk::load(dir).unwrap();
+    crate::agent_autonomy::set(dir, &defs, &r.project.id, "moss", lets, "Dan", true, 0).unwrap();
+    r.does(&by_agent("tt-2")).unwrap();
+    assert_eq!(r.does(&by_agent("tt-3")).unwrap_err(), HOLDER_HELD);
+    r.pip(a_comment("tt-3", "hi")).unwrap();
 }
 
 #[test]

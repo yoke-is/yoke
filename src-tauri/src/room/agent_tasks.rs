@@ -125,6 +125,11 @@ impl HostRoom {
             member: member.into(),
             held,
             by_agent: !self.room.auto_approve,
+            people: (self.room.members.iter())
+                .filter(|m| self.let_in(&m.id))
+                .map(|m| self.name_of(&m.id))
+                .chain([sous.host_name()])
+                .collect(),
         };
         // Logged on whichever thread did it, so it is even if Yoke quits before the room answers.
         let finish = move |said: Result<Done, String>| {

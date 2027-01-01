@@ -86,6 +86,8 @@ pub struct Job {
     /// Each agent's level says whether the host approves what that person asks of it: nothing lets
     /// everyone's requests through.
     pub by_agent: bool,
+    /// The names of the host and everyone let in.
+    pub people: Vec<String>,
 }
 
 /// Why an agent at `level` may not use `tool`, if it may not. Nobody is there to press File on an
@@ -229,40 +231,32 @@ impl Job {
         names.any(|n| label(&self.agent, n).to_lowercase() == who)
     }
 
-    /// Whether `holder`, who has a task, is an agent of the project that gets that person's
-    /// requests only once the host approves them: it reads the task's comments. Anyone who is none
-    /// of the project's agents is a person, or an agent that is gone.
-    fn held_from(&self, b: &KitchenBridge, project: &Project, holder: &str) -> bool {
+    /// Whether `holder`, who has a task and so reads its comments, is known to be someone that
+    /// person may write to unasked: an agent of the project that takes their requests, or one of
+    /// its people. An agent can claim under other names, with its Mac's in front or from another
+    /// swarm, so any other name may be one the host approves their requests to.
+    fn may_reach(&self, b: &KitchenBridge, project: &Project, holder: &str) -> bool {
         use crate::agent_autonomy::{decide, Decision};
         if !self.by_agent {
-            return false;
+            return true;
         }
         let dir = b.store().dir();
-        let (Ok(defs), Ok(named), Ok(now)) = (
-            crate::risk::load(dir),
-            crate::agents::load_aliases(b.store()),
-            b.status(project),
-        ) else {
-            return true;
+        let read = || Ok::<_, BridgeError>((crate::risk::load(dir)?, b.status(project)?));
+        let (defs, now) = match read() {
+            Ok(read) => read,
+            Err(e) => {
+                eprintln!("yoke: whether someone's own agent may comment on a task: {e}");
+                return false;
+            }
         };
-        let holder = holder.to_lowercase();
-        // A claim can have the agent's Mac in front of its name, or the name a person gave it.
-        let signs = |name: &str| {
-            let name = name.trim().to_lowercase();
-            let front = holder.strip_suffix(name.as_str());
-            !name.is_empty()
-                && front
-                    .is_some_and(|f| f.is_empty() || f.ends_with(|c: char| !c.is_alphanumeric()))
-        };
-        let given = named.projects.get(&project.id);
-        now.agents.iter().any(|a| {
-            let given = given.and_then(|g| g.get(&a.name));
-            (signs(&a.name) || given.is_some_and(|g| signs(g)))
-                && !matches!(
-                    decide(dir, &defs, &project.id, &a.name, &self.member),
-                    Decision::Go(_)
-                )
-        })
+        let same = |name: &str| name.trim().eq_ignore_ascii_case(holder);
+        match now.agents.iter().find(|a| same(&a.name)) {
+            Some(a) => matches!(
+                decide(dir, &defs, &project.id, &a.name, &self.member),
+                Decision::Go(_)
+            ),
+            None => self.people.iter().any(|p| same(p)),
+        }
     }
 }
 
@@ -281,6 +275,8 @@ pub const ON_SERVER: &str =
     "This project keeps its tasks somewhere your own agent can't change them yet.";
 /// Why a comment isn't taken while the host approves that person's requests.
 pub const COMMENT_HELD: &str = "The owner approves requests to the project's agents, and those read a task's comments, so your agent can't comment yet. Say it in the project's chat instead.";
+/// Why one isn't taken on a task someone has.
+pub const HOLDER_HELD: &str = "Whoever has that task reads its comments, and the owner's Yoke can't tell that they take your person's requests without the owner's approval, so nothing was said. Say it in the project's chat instead.";
 pub const STOPPED: &str =
     "The owner stopped everything, or your agent is no longer in the project, so nothing was done.";
 const COULDNT: &str =
@@ -375,8 +371,8 @@ pub fn run(
                 return Ok(already(done));
             }
             let reads = taken_by(task).filter(|who| !job.is(who));
-            if reads.is_some_and(|who| job.held_from(b, project, who)) {
-                return Err(COMMENT_HELD.into());
+            if reads.is_some_and(|who| !job.may_reach(b, project, who)) {
+                return Err(HOLDER_HELD.into());
             }
             go()?;
             let w = Write::Comment { text };
