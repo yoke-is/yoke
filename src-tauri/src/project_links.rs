@@ -10,7 +10,7 @@
 //! goes through [`ProjectLinks::may_read`] and [`Grant::answer`].
 
 use std::collections::BTreeMap;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use crate::audit;
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::chat::agent;
-use crate::room::{self, RoomRole};
+use crate::room::{self, Member, OwnerAsk, RoomRole};
 use crate::store::{read_json, write_json, Project, Store};
 
 const FILE: &str = "project-links.json";
@@ -44,6 +44,9 @@ struct Link {
     by: String,
     by_name: String,
     at: u64,
+    /// Why it is over, from when that couldn't be added to the history until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -72,12 +75,11 @@ impl Saved {
         }
     }
 
-    /// Why `link` is paused, if its source's setting doesn't let its maker share.
-    /// Not said here: an Admin's is refused too while its source's room isn't connected (`stands`).
-    fn paused(&self, link: &Link) -> Option<&'static str> {
-        match self.share(&link.source) {
+    /// Why `source`'s setting doesn't let the maker with member id `by` share it, if so.
+    fn paused(&self, source: &str, by: &str) -> Option<&'static str> {
+        match self.share(source) {
             "none" => Some("locked"),
-            "owner" if !link.by.is_empty() => Some("owner_only"),
+            "owner" if !by.is_empty() => Some("owner_only"),
             _ => None,
         }
     }
@@ -86,20 +88,27 @@ impl Saved {
         (self.links.iter()).find(|l| l.reader == reader && l.source == source)
     }
 
-    /// End for good each link that `over` gives a reason for.
+    /// End for good each link that `over` gives a reason for. One the history can't take yet is
+    /// marked, and nothing is read until it does: it ends then, whatever has changed back.
     fn end(&mut self, dir: &Path, over: impl Fn(&Link) -> Option<&'static str>) -> io::Result<()> {
-        let before = self.links.len();
-        for link in self.links.clone() {
-            if let Some(why) = over(&link) {
-                let why = json!({ "ended": why });
-                log(dir, "Yoke", "end", json!(link), why, AGAIN)?;
-                self.links.retain(|l| l.id != link.id);
+        let before = self.links.clone();
+        let mut done = Ok(());
+        self.links.retain_mut(|link| {
+            let marked = link.ended.take();
+            let Some(why) = marked.or_else(|| over(link).map(String::from)) else {
+                return true;
+            };
+            let now = json!({ "ended": why });
+            if let Err(e) = log(dir, "Yoke", "end", json!(link), now, AGAIN) {
+                link.ended = Some(why);
+                done = Err(e);
             }
+            link.ended.is_some()
+        });
+        if self.links != before {
+            self.save(dir)?;
         }
-        if self.links.len() == before {
-            return Ok(());
-        }
-        self.save(dir)
+        done
     }
 
     /// Remember that `project`'s outbox on `host` may hold answers.
@@ -124,8 +133,21 @@ fn log(dir: &Path, by: &str, action: &str, was: Value, now: Value, undo: &str) -
     let line = json!({
         "at": at, "by": by, "action": action, "before": was, "after": now, "undo": undo,
     });
-    let mut f = (std::fs::OpenOptions::new().create(true).append(true)).open(dir.join(LOG))?;
-    f.write_all(format!("{line}\n").as_bytes())
+    let mut open = std::fs::OpenOptions::new();
+    let mut f = (open.create(true).read(true).append(true)).open(dir.join(LOG))?;
+    // A crash can leave a torn last line: this one starts on its own.
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(io::SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    f.write_all(format!("{start}{line}\n").as_bytes())
+}
+
+/// Whether `m` is an Admin who was let in.
+fn is_admin(m: &Member) -> bool {
+    m.admitted && m.role == RoomRole::Owner
 }
 
 /// Whether `p` has moved to its project server. A move that hasn't finished can still fail.
@@ -152,7 +174,7 @@ fn load(dir: &Path) -> io::Result<(Saved, Vec<Project>)> {
     // A room file that can't be read ends nothing: the open room says whether they are (`stands`).
     let is_admin = |l: &Link| {
         let members = room::saved_members(dir, &l.source);
-        let is = |m: &room::Member| m.id == l.by && m.admitted && m.role == RoomRole::Owner;
+        let is = |m: &Member| m.id == l.by && is_admin(m);
         members.map_or(true, |all| all.iter().any(is))
     };
     saved.end(dir, |l| {
@@ -201,6 +223,7 @@ impl std::fmt::Display for Refused {
         f.write_str(match self {
             Refused::Off => "This version of Yoke can't link projects.",
             Refused::No => "You can't link that project.",
+            // src/sharingSettings.ts matches these words exactly.
             Refused::Unread => {
                 "Yoke couldn't read this project's sharing settings, so nothing is shared."
             }
@@ -223,6 +246,11 @@ fn or(r: Refused) -> impl Fn(io::Error) -> Refused {
     }
 }
 
+/// Whether projects can be linked: in development builds only.
+pub fn on() -> bool {
+    tauri::is_dev()
+}
+
 /// The links between this Mac's projects.
 #[derive(Clone, Copy)]
 pub struct ProjectLinks<'a> {
@@ -232,10 +260,8 @@ pub struct ProjectLinks<'a> {
 }
 
 impl<'a> ProjectLinks<'a> {
-    /// On in development builds only.
     pub fn new(bridge: &'a KitchenBridge) -> Self {
-        let on = tauri::is_dev();
-        ProjectLinks { bridge, on }
+        ProjectLinks { bridge, on: on() }
     }
 
     #[cfg(test)]
@@ -259,18 +285,60 @@ impl<'a> ProjectLinks<'a> {
         by.is_empty() || room::is_admitted_owner(self.dir(), project, by)
     }
 
-    /// Whether `link` lets its reader read its source now.
-    fn holds(&self, saved: &Saved, all: &[Project], link: &Link) -> bool {
-        let here = |id: &String| (all.iter()).any(|p| p.id == *id && runs_here(self.dir(), p));
-        here(&link.reader)
-            && here(&link.source)
-            && self.stands(&link.by, &link.source)
-            && saved.paused(link).is_none()
+    /// Whether project `id` is one that `runs_here`.
+    fn here(&self, all: &[Project], id: &str) -> bool {
+        (all.iter()).any(|p| p.id == id && runs_here(self.dir(), p))
     }
 
-    /// What the Owner's window shows for `project`: only that it is off when there's nothing to
-    /// show. `joined`: this Mac also joined other people's projects.
-    pub fn view(&self, project: &str, joined: bool) -> Result<Value, Refused> {
+    /// Whether a link made by `by` lets `reader` read `source` now.
+    fn holds(&self, saved: &Saved, all: &[Project], reader: &str, source: &str, by: &str) -> bool {
+        self.here(all, reader)
+            && self.here(all, source)
+            && self.stands(by, source)
+            && saved.paused(source, by).is_none()
+    }
+
+    /// Answer `ask` of the Admin with member id `by`, called `name`, whose role in `project` its
+    /// room has just checked. `roster` reads another project's member list from the relay.
+    pub fn asked(
+        &self,
+        project: &str,
+        ask: &OwnerAsk,
+        (by, name): (&str, &str),
+        roster: impl Fn(&str) -> Result<Vec<Member>, String>,
+    ) -> Result<Value, Refused> {
+        // An empty id is the Owner's, who doesn't ask.
+        if by.is_empty() {
+            return Err(Refused::No);
+        }
+        match ask {
+            OwnerAsk::LinkProject { source } if self.on => {
+                // Only for someone in `source` is the relay asked, so that how long the answer
+                // takes doesn't say whether there is such a project.
+                let listed = || {
+                    let all = roster(source).unwrap_or_else(|e| {
+                        eprintln!("yoke: checking an Admin's role in a project to link: {e}");
+                        Vec::new()
+                    });
+                    all.iter().any(|m| m.id == by && is_admin(m))
+                };
+                if !self.stands(by, source) || !listed() {
+                    return Err(Refused::No);
+                }
+                self.add(project, source, by, name)?;
+            }
+            OwnerAsk::LinkProject { .. } => return Err(Refused::Off),
+            OwnerAsk::UnlinkProject { id } => self.remove(project, id, name)?,
+            _ => {}
+        }
+        self.view(project, by, false)
+    }
+
+    /// What the window of the Owner, or of the Admin with member id `by`, shows for `project`:
+    /// only that it is off when there's nothing to show. `joined`: the Owner's Mac also joined
+    /// other people's projects. An Admin gets the name at the other end of each link, its id only
+    /// when they are an Admin there too, and nothing of any other project.
+    pub fn view(&self, project: &str, by: &str, joined: bool) -> Result<Value, Refused> {
         let off = json!({ "on": false });
         if !self.on {
             return Ok(off);
@@ -278,9 +346,9 @@ impl<'a> ProjectLinks<'a> {
         let _writing = writing();
         let (saved, all) = self.load()?;
         let dir = self.dir();
-        let Some(this) = all.iter().find(|p| p.id == project) else {
+        if !all.iter().any(|p| p.id == project) {
             return Ok(off);
-        };
+        }
         let link = |l: &Link| {
             let (way, other) = match project {
                 p if p == l.reader => ("reads", &l.source),
@@ -288,18 +356,27 @@ impl<'a> ProjectLinks<'a> {
                 _ => return None,
             };
             let name = &all.iter().find(|p| p.id == *other)?.name;
+            let other = if self.stands(by, other) { other } else { "" };
+            let offline = || (!self.stands(&l.by, &l.source)).then_some("offline");
+            let here = self.here(&all, &l.reader) && self.here(&all, &l.source);
+            let paused = (saved.paused(&l.source, &l.by))
+                .or((!here).then_some("elsewhere"))
+                .or_else(offline);
             Some(json!({
                 "id": l.id, "way": way, "project": other, "name": name, "by_name": l.by_name,
-                "at": l.at, "paused": saved.paused(l), "may_remove": true,
+                "at": l.at, "paused": paused, "may_remove": true,
             }))
         };
+        // One whose link is paused is offered too: a new link by `by` replaces it and holds.
+        let holds = |source: &str, by: &str| self.holds(&saved, &all, project, source, by);
+        let linked = |id: &str| (saved.between(project, id)).is_some_and(|l| holds(id, &l.by));
         let offers = (all.iter())
-            .filter(|p| p.id != project && runs_here(dir, this) && runs_here(dir, p))
-            .filter(|p| saved.share(&p.id) != "none" && saved.between(project, &p.id).is_none())
+            .filter(|p| p.id != project && holds(&p.id, by) && !linked(&p.id))
             .map(|p| json!({ "project": p.id, "name": p.name }));
-        let elsewhere = joined || all.iter().any(|p| moved(dir, p));
+        let owner = by.is_empty();
+        let elsewhere = owner && (joined || all.iter().any(|p| moved(dir, p)));
         Ok(json!({
-            "on": true, "share_data": saved.share(project), "may_set": true,
+            "on": true, "share_data": saved.share(project), "may_set": owner,
             "links": saved.links.iter().filter_map(link).collect::<Vec<_>>(),
             "offers": offers.collect::<Vec<_>>(),
             "left_out": elsewhere.then_some("elsewhere"),
@@ -315,7 +392,7 @@ impl<'a> ProjectLinks<'a> {
         };
         let find = |id: &str| all.iter().find(|p| p.id == id).cloned();
         (saved.links.iter())
-            .filter(|l| self.holds(&saved, &all, l))
+            .filter(|l| self.holds(&saved, &all, &l.reader, &l.source, &l.by))
             .filter_map(|l| Some((find(&l.reader)?, find(&l.source)?)))
             .collect()
     }
@@ -387,7 +464,7 @@ impl<'a> ProjectLinks<'a> {
     }
 
     /// Let `reader`'s agents read `source`, as the Admin with member id `by`, or the Owner when
-    /// that is empty. A link already there stays as it is.
+    /// that is empty. A link already there stays as it is, or is replaced if it is paused.
     pub fn add(&self, reader: &str, source: &str, by: &str, name: &str) -> Result<(), Refused> {
         let _writing = writing();
         let (mut saved, all) = self.load()?;
@@ -398,21 +475,25 @@ impl<'a> ProjectLinks<'a> {
             by: by.into(),
             by_name: name.into(),
             at: crate::chat::now_ms(),
+            ended: None,
         };
-        if reader == source || !self.stands(by, reader) || !self.holds(&saved, &all, &link) {
+        let holds = self.holds(&saved, &all, reader, source, by);
+        if reader == source || !self.stands(by, reader) || !holds {
             return Err(Refused::No);
         }
-        if saved.between(reader, source).is_some() {
+        let old = saved.between(reader, source).cloned();
+        if (old.iter()).any(|l| self.holds(&saved, &all, reader, source, &l.by)) {
             return Ok(());
         }
         let undo = "remove the link";
-        let logged = log(self.dir(), name, "link", Value::Null, json!(link), undo);
+        let logged = log(self.dir(), name, "link", json!(old), json!(link), undo);
+        saved.links.retain(|l| Some(l) != old.as_ref());
         saved.links.push(link);
         (logged.and_then(|_| saved.save(self.dir()))).map_err(or(Refused::Unsaved))
     }
 
-    /// Remove the link `id` of `project`, on either side of it, as the Owner, named `by`. One that
-    /// is gone already is no error.
+    /// Remove the link `id` of `project`, on either side of it, as the Owner or an Admin of
+    /// `project`, named `by`. One that is gone already is no error.
     pub fn remove(&self, project: &str, id: &str, by: &str) -> Result<(), Refused> {
         let _writing = writing();
         let (mut saved, _) = self.load()?;
@@ -441,7 +522,7 @@ impl<'a> ProjectLinks<'a> {
     fn check(&self, reader: &str, source: &str) -> Result<Project, Refused> {
         let (saved, all) = self.load()?;
         let link = saved.between(reader, source);
-        let holds = link.is_some_and(|l| self.holds(&saved, &all, l));
+        let holds = link.is_some_and(|l| self.holds(&saved, &all, reader, source, &l.by));
         let reader = all.into_iter().find(|p| p.id == reader);
         reader.filter(|_| holds).ok_or(Refused::No)
     }

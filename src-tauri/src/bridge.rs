@@ -30,7 +30,6 @@ pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.";
 /// How long a message waits for the look at whether its agent has the standing instructions
 /// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +67,9 @@ pub enum BridgeError {
     Refused(String),
     /// The task is no longer as the change needed it, so nothing was changed; worded for the person.
     Changed(String),
+    /// A project's server was asked for a change and it can't be told whether it was made; worded
+    /// for the person.
+    MaybeMade(String),
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
     /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
@@ -84,7 +86,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Failed(d) => write!(f, "command failed: {d}"),
             BridgeError::Timeout(d) => write!(f, "timed out: {d}"),
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
-            BridgeError::Invalid(d) => write!(f, "{d}"),
+            BridgeError::Invalid(d) | BridgeError::MaybeMade(d) => write!(f, "{d}"),
             BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) | BridgeError::Changed(d) => write!(f, "{d}"),
@@ -1066,7 +1068,7 @@ impl KitchenBridge {
         }
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
-        next.natural_speech = on;
+        next.natural_speech = Some(on);
         self.save_config(&next)?;
         *c = next;
         Ok(on)
@@ -1889,6 +1891,16 @@ impl KitchenBridge {
         .map(drop)
     }
 
+    /// `kitchen open --resume` on `k`, by `id` when known, with its sous in the kitchen's own host
+    /// rather than a terminal. Only for a Kitchen without `resume-only` (`agents_start::bring_back`).
+    /// A busy Mac can take as long over it as over `resume-only`.
+    pub(crate) fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+        let (flag, which) = id.map_or(("--kitchen", k.name.as_str()), |id| ("--kitchen-id", id));
+        let args = ["open", flag, which, "--resume", "--detach", "--no-wait"];
+        self.kitchen_call_within(&k.host, "", &args, crate::agents_start::START_TIMEOUT)
+            .map(drop)
+    }
+
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
     /// up, and kept by its empty name when that fails, so the stop shows it as not found.
     pub fn project_kitchens(&self) -> std::result::Result<Vec<KitchenRef>, String> {
@@ -2358,7 +2370,7 @@ impl KitchenBridge {
         self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
     }
 
-    fn ticket_from_yoke(
+    pub(crate) fn ticket_from_yoke(
         &self,
         project: &Project,
         agent: &str,
@@ -2554,7 +2566,20 @@ impl KitchenBridge {
         let private = text.contains(crate::chat::IMESSAGE_MARK)
             || text.contains(crate::chat::IMESSAGE_PRIVATE)
             || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
-        let joined = (person && !private)
+        // One to other people gets no answer to show it was read, so it goes as its own ticket, and
+        // no later message is left for that turn to answer. Nor does a later one join a ticket from
+        // before it, where the agent could read that one first. Forgotten before it goes, since it
+        // may be queued though its send isn't confirmed.
+        let waits = person && !text.starts_with(crate::chat::NOT_FOR_YOU);
+        if person && !waits {
+            if let Err(e) = crate::waiting::forget_last_ticket(self.store.dir(), &project.id, agent)
+            {
+                crate::report::record(&format!(
+                    "waiting messages: the last ticket wasn't forgotten: {e}"
+                ));
+            }
+        }
+        let joined = (waits && !private)
             .then(|| {
                 self.join_waiting(&k, project, agent, id, (&body, &dressed), thread, stoppable)
             })
@@ -2590,12 +2615,15 @@ impl KitchenBridge {
                 }
                 let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
-                    if let Err(e) = crate::waiting::set_last_ticket(
-                        self.store.dir(),
-                        &project.id,
-                        agent,
-                        &ticket,
-                    ) {
+                    let last = waits.then(|| {
+                        crate::waiting::set_last_ticket(
+                            self.store.dir(),
+                            &project.id,
+                            agent,
+                            &ticket,
+                        )
+                    });
+                    if let Some(Err(e)) = last {
                         crate::report::record(&format!(
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
@@ -4022,6 +4050,8 @@ pub(crate) fn unasked_sentence(places: &[String]) -> String {
     format!("Couldn't ask {names} which swarms {verb} running.")
 }
 
+const CANNOT_BRING_BACK: &str = "That Mac can't bring its agents back";
+
 impl crate::stop::Kitchens for KitchenBridge {
     fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
         self.project_kitchens()
@@ -4041,16 +4071,14 @@ impl crate::stop::Kitchens for KitchenBridge {
         self.suspend_kitchen(host, id)
     }
 
-    fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
-        Err(BridgeError::Refused(CANNOT_RESUME.into()))
+    /// Never: `brings_back` doesn't say no here.
+    fn reopen(&self, _: &KitchenRef, _: Option<&str>) -> Result<()> {
+        Err(BridgeError::Refused(CANNOT_BRING_BACK.into()))
     }
 
+    /// Always, once that Mac answers: `bring_back` opens it the older way where it must.
     fn brings_back(&self, host: &str) -> Result<bool> {
-        if crate::agents_start::can_bring_back(self, host)? {
-            Ok(true)
-        } else {
-            Err(BridgeError::Refused(CANNOT_RESUME.into()))
-        }
+        crate::agents_start::can_bring_back(self, host).map(|_| true)
     }
 
     fn bring_back(
@@ -4081,7 +4109,7 @@ impl crate::stop::Kitchens for KitchenBridge {
             | Started::Unreachable { problem }
             | Started::Unknown { problem }
             | Started::Failed { problem } => Err(problem),
-            Started::Unsupported => Err("its agents can't be started safely there".into()),
+            Started::Unsupported => Err(CANNOT_BRING_BACK.into()),
         })
     }
 }

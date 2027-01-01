@@ -945,3 +945,42 @@ describe('asking someone with no name for one', () => {
       expect(usableName(name), JSON.stringify(name)).toBe(personName(name) !== '');
   });
 });
+
+describe('why the page asks someone signing in on the iPhone', () => {
+  const page = '<h1>Sign up or log in</h1><p role="alert"></p><form><input type="email" name="email" required><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', mac: 'mac', web: 'web', home: 'https://yoke.is/' };
+  const resume = (client: string, back: string) =>
+    history.replaceState(null, '', `/sign-in?resume=${encodeURIComponent(`https://clerk.example.test/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(back)}`)}`);
+  const why = () => [...document.querySelectorAll('.why')].map((p) => p.textContent);
+  const SENTENCE = 'To connect your iPhone to your Mac, use the same Yoke account here as on the Mac.';
+  const session = { user: { firstName: 'Sam' }, session: { id: 's' } } as any;
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; });
+  afterEach(() => { history.replaceState(null, '', '/'); });
+
+  it.each(['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'])('says so under the heading, for %s', (back) => {
+    resume('desktop', back);
+    mountEmailPage({ client: {} } as any, config);
+    expect(why()).toEqual([SENTENCE]);
+    expect(document.querySelector('h1')!.nextElementSibling!.className).toBe('why');
+    // Someone already signed in here sees it too: they may be about to continue as the wrong account.
+    document.body.innerHTML = page;
+    mountExistingSession(session, config);
+    expect([document.querySelector('h1')!.textContent, why()]).toEqual(['Continue as Sam', [SENTENCE]]);
+  });
+  it('says it once when the email page turns into the signed-in one', () => {
+    resume('desktop', 'is.yoke.ios://oauth/callback');
+    mountEmailPage({ client: {} } as any, config);
+    mountExistingSession(session, config);
+    expect(why()).toEqual([SENTENCE]);
+  });
+  it.each([['mac', 'http://127.0.0.1:50999/callback'], ['desktop', 'http://127.0.0.1:50999/callback'], ['web', 'https://app.yoke.is/oauth/callback']])('says nothing of an iPhone to %s at %s', (client, back) => {
+    resume(client, back);
+    mountEmailPage({ client: {} } as any, config);
+    mountExistingSession(session, config);
+    expect(why()).toEqual([]);
+  });
+  it('says nothing of an iPhone with nothing to resume', () => {
+    mountEmailPage({ client: {} } as any, config);
+    expect(why()).toEqual([]);
+  });
+});

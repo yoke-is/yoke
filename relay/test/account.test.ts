@@ -29,6 +29,8 @@ beforeEach(async () => {
   seen.length = 0;
   // Durable Object storage outlives a test here; each starts with no previews.
   const me = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+  // Independent cases share this fake subject; deletion markers remain permanent in service.
+  await runInDurableObject(me, (_, state) => { state.storage.sql.exec("DELETE FROM purchase_state"); });
   await me.clearDeploys();
   await me.setDeployBlocked(false);
   // Started with the sign-up grant, as every route but deletion starts it, so deletion reads Clerk
@@ -73,6 +75,40 @@ async function call(auth = bearer, method = "DELETE", erases?: unknown) {
 }
 
 describe("DELETE /api/account", () => {
+  it("keeps a permanent credit closure when a deleted person's token or purchase is retried", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+    const facts = { order: "01ARZ3NDEKTSV4RRFFQ69G5F01", buyer: "user_me", issuer: env.CLERK_ISSUER,
+      merchant: "acct_testmerchant", mode: "test" as const, catalog: "packs_v1", pack: "credits_1000", price: "price_test",
+      tax_behavior: "exclusive" as const, amount_minor: 1000, currency: "usd" as const, credit_units: 1_000_000_000 };
+    expect((await account.createPurchaseOrder(facts)).ok).toBe(true);
+    expect((await call()).status).toBe(204);
+    const stale = await worker.fetch(new Request("https://relay.test/api/credits", { headers: { authorization: `Bearer ${bearer}` } }), settings);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "account_closed" });
+    expect(await account.applyPurchase({ order: facts.order, session: "cs_test_deleted", payment_intent: "pi_deleted", mode: "test",
+      catalog: facts.catalog, pack: facts.pack, amount_minor: facts.amount_minor, currency: facts.currency, credit_units: facts.credit_units })).toEqual({ ok: false, error: "account_closed" });
+    const balance = (await account.account()).balance_units;
+    await account.open(true);
+    expect((await account.account()).balance_units).toBe(balance);
+    expect(await account.signupState()).toBe("closed");
+  });
+
+  it("does not start deletion when its permanent credit marker cannot be saved", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+    await runInDurableObject(account, (_, state) => {
+      state.storage.sql.exec("CREATE TRIGGER fail_account_close BEFORE INSERT ON purchase_state BEGIN SELECT RAISE(ABORT, 'test storage failure'); END");
+    });
+    try {
+      const response = await call();
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: "account_deletion_failed" });
+      expect(seen).toEqual([]);
+      expect(await account.closed()).toBe(false);
+    } finally {
+      await runInDurableObject(account, (_, state) => { state.storage.sql.exec("DROP TRIGGER fail_account_close"); });
+    }
+  });
+
   const withPreviews = async () => {
     settings = { ...settings, CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_DEPLOY_TOKEN: "cf_token", CLOUDFLARE_API_URL: "https://cf.test/client/v4" } as Env;
     const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
@@ -165,6 +201,24 @@ describe("DELETE /api/account", () => {
     expect(await account.liveDeploys()).toEqual(["site-a", "site-b"]);
     cfStatus = 200;
     expect((await call()).status).toBe(204);
+  });
+
+  it("erases what hosted apps keep for the person, and stops before Clerk when an app can't", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+    const app = `ydp-${"e".repeat(20)}`, meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(app));
+    await account.noteAppData(app);
+    await runInDurableObject(meter, (_, state) => state.storage.put({ "app_index:user_me": {}, "app_value:user_me:words": "1", "app_value:user_other:words": "2" }));
+    const meters = env.DEPLOY_METERS;
+    settings.DEPLOY_METERS = { idFromName: (name: string) => meters.idFromName(name), get: () => ({ eraseAppData: async () => { throw new Error("down"); } }) } as unknown as Env["DEPLOY_METERS"];
+    const refused = await call();
+    expect([refused.status, await refused.json()]).toEqual([502, { error: "app_data_failed" }]);
+    expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
+    expect(await account.appDataNames()).toEqual([app]);
+    settings.DEPLOY_METERS = meters;
+    expect((await call()).status).toBe(204);
+    expect(await runInDurableObject(meter, async (_, state) => [...(await state.storage.list({ prefix: "app_" })).keys()])).toEqual(["app_value:user_other:words"]);
+    expect(await account.appDataNames()).toEqual([]);
+    expect(await account.noteAppData(app)).toBe(false);
   });
 
   it("purges the verified person's Memory before deleting their Clerk user", async () => {

@@ -473,7 +473,7 @@ fn a_request_that_isnt_allowed_gets_one_answer_and_no_file_or_entry() {
     refused(&good);
     desk.share("admins");
     assert!(desk.send("n.md", &good).is_ok(), "unlocked");
-    let id = desk.links().view(&desk.notes.id, false).unwrap()["links"][0]["id"].clone();
+    let id = desk.links().view(&desk.notes.id, "", false).unwrap()["links"][0]["id"].clone();
     desk.links()
         .remove(&desk.notes.id, id.as_str().unwrap(), "Dana")
         .unwrap();

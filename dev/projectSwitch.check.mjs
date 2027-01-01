@@ -28,9 +28,14 @@ const SITE_FIRST = [
   { id: ID, name: 'Yoke', folder: '/Users/me/agents/yoke', kitchen: { host: 'local', name: 'yoke' }, chief: 'AD' },
 ];
 
-const browser = process.env.ENGINE === 'webkit'
+const isWebkit = process.env.ENGINE === 'webkit';
+/** Headless Chromium can leave 150 ms between the frames of an empty page on a busy Mac, longer than
+ *  the switch itself takes. So it draws each frame as soon as it can, and the longest wait for one
+ *  on a 60 Hz screen is added to every time. */
+const FRAME_MS = isWebkit ? 0 : 1000 / 60;
+const browser = isWebkit
   ? await webkit.launch({ headless: true })
-  : await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+  : await chromium.launch({ headless: true, args: ['--disable-gpu-vsync', '--disable-frame-rate-limit'], ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const errors = [];
 
 /** The app, launched in a profile of its own on `projects` (the mock's, unless given). Without
@@ -105,7 +110,7 @@ async function timeSwitch(page, digit) {
   const { ms, draws } = await page.evaluate(() => window.__shown);
   const held = await page.evaluate(() => { window.__hold = false; const h = window.__held.splice(0); h.forEach((x) => x.go()); return h.map((x) => x.cmd); });
   assert.ok(held.includes('kitchen_status'), 'the switch read the project’s status, held here');
-  return { ms: Math.round(ms), draws };
+  return { ms: Math.round(ms + FRAME_MS), draws };
 }
 
 const slow = [];

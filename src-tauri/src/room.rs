@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
@@ -1356,6 +1357,16 @@ pub trait Sous {
     ) -> Result<crate::accountable::Changed, String> {
         Err("The owner's Yoke can't change who is Accountable".into())
     }
+    /// Answer `ask` about the project's links to the host's others, for the Owner with member id
+    /// `member`, called `name`, whose role here the room has just checked.
+    fn project_links(
+        &self,
+        _ask: &OwnerAsk,
+        _member: &str,
+        _name: &str,
+    ) -> Result<serde_json::Value, String> {
+        Err("The owner's Yoke can't link projects".into())
+    }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
     fn steer(
         &self,
@@ -1680,6 +1691,17 @@ pub enum OwnerAsk {
     LeaveChannel {
         channel: String,
     },
+    /// The project's links to the host's other projects, as an Owner may see them.
+    ProjectLinks,
+    /// Let the project's agents read `source`, another of the host's projects, where the asker is
+    /// an Owner too. The answer to any that isn't allowed is the same, whether or not it exists.
+    LinkProject {
+        source: String,
+    },
+    /// Remove the project's link `id`, whichever way it goes.
+    UnlinkProject {
+        id: String,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1865,6 +1887,8 @@ pub enum Answer {
         channel: String,
         joined: bool,
     },
+    /// The project's links after the ask (`project_links::ProjectLinks::view`).
+    ProjectLinks(serde_json::Value),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -3391,7 +3415,8 @@ impl HostRoom {
             return Err(Shut::Viewer);
         }
         // Nothing an invited person sends starts the host's agents until the host approves it,
-        // unless the agent asked lets it through.
+        // unless the agent asked lets it through. Nor are they told that its channel is gone or closed
+        // to them: that is for those let in, and is checked once they are.
         if !m.admitted {
             return Err(Shut::Waiting);
         }
@@ -4104,6 +4129,13 @@ impl HostRoom {
                 }
                 OwnerAsk::LeaveChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, false))
+                }
+                OwnerAsk::ProjectLinks
+                | OwnerAsk::LinkProject { .. }
+                | OwnerAsk::UnlinkProject { .. } => {
+                    let name = self.member(member).map_or("", |m| m.name.as_str());
+                    let done = sous.project_links(&a.ask, member, name);
+                    (Vec::new(), done.map(Answer::ProjectLinks))
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -5013,6 +5045,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                card,
                 follows,
             } => {
                 self.confirm_role(
@@ -5030,6 +5063,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    card,
                     follows,
                     ..NewItem::default()
                 };
@@ -7876,8 +7910,9 @@ impl HostRoom {
             going.readers.insert(self.readers(&s));
         }
         let mut out = self.channel_keys(&view, &written, spells, events);
+        let mut names = answer_names::AnswerNames::new(events, &view, &written, since);
         for at in again {
-            let Some(e) = fit_event(events[at].clone()) else {
+            let Some(e) = fit_event(names.named(at)) else {
                 continue;
             };
             let Some(spell) = crate::channels::private_at(&view, &written, at, &e) else {
@@ -7908,7 +7943,7 @@ impl HostRoom {
             if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
-            let Some(e) = fit_event(e.clone()) else {
+            let Some(e) = fit_event(names.named(from + i)) else {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
@@ -8999,6 +9034,21 @@ impl Sous for AppSous<'_> {
             v["closed"] = true.into();
         }
         Ok(v)
+    }
+    fn project_links(
+        &self,
+        ask: &OwnerAsk,
+        member: &str,
+        name: &str,
+    ) -> Result<serde_json::Value, String> {
+        let roster = |project: &str| {
+            let file = path(self.bridge.store().dir(), project);
+            let room: Option<Room> = crate::store::read_json(&file).map_err(|e| e.to_string())?;
+            crate::relay::Api::new(&room.ok_or("it isn't shared")?).list()
+        };
+        crate::project_links::ProjectLinks::new(self.bridge)
+            .asked(&self.project, ask, (member, name), roster)
+            .map_err(|e| e.to_string())
     }
     fn jobs(&self) -> Option<crate::jobs::View> {
         crate::jobs::shared(self.bridge.store().dir(), &self.project)
@@ -14384,6 +14434,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_add_with_a_field_the_host_cant_read_is_refused_and_keeps_nothing() {
+        use crate::library_room::{seal, Reply, NOT_AN_ASK};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        crate::store::keep_test_project(dir.path(), &h.room.project);
+        // A field this host doesn't know, as `card` is to a host from before it.
+        let add = serde_json::json!({ "op": "add", "kind": "text", "card_from_later": "yoke-t1" });
+        let parts = seal(&h.key, Sender::Guest, "r1", "q1", &add, b"words").unwrap();
+        let ask = Frame {
+            from: Some("m1".into()),
+            ..parts.into_iter().next().unwrap()
+        };
+        let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
+            panic!("an add with an unknown field is refused");
+        };
+        assert!(error.starts_with(NOT_AN_ASK), "{error}");
+        let lib = crate::library::Library::of(dir.path(), &h.room.project).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
     fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
         use crate::library_room::{Reply, OWNERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
@@ -14726,6 +14797,7 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    card: None,
                     follows: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),
