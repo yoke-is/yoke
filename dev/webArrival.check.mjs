@@ -375,8 +375,13 @@ async function check(name, browser, viewport) {
         await says('Opening your invite…');
         assert.equal(await page.locator('#app > *').count(), 0, `${when}: said before the app is there`);
         configured();
-        // The app may draw its window in this wait, once it knows who is signed in.
+        // The app draws its window in this wait, once it knows who is signed in: under that line, and
+        // not as if there were no projects.
         await says('Opening your project…');
+        await signedIn(page);
+        assert.ok(await page.getByText('Opening your project…').isVisible(), `${when}: still said once the window is drawn`);
+        assert.equal(await box(page).count(), 0, `${when}: no form before the list`);
+        assert.equal(await page.getByText('No projects yet').count(), 0, `${when}: no claim about a list not read yet`);
         listed();
         await page.locator('.web-join-return').getByText('Opening your project…').waitFor();
         await page.waitForTimeout(1000);

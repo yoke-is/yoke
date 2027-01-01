@@ -29,7 +29,7 @@ beforeEach(async () => {
   platform.browser = false;
   setup.roleAtSetup = "";
   for (const key of Object.keys(app.state)) delete (app.state as Record<string, unknown>)[key];
-  Object.assign(app.state, { role: "guest", mode: { kind: "view" }, joined: [], selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
+  Object.assign(app.state, { role: "guest", mode: { kind: "view" }, joined: [], selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true, loaded: true });
   for (const mock of [app.call, app.render, app.setMode, app.select]) mock.mockReset();
   ({ addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest"));
   ({ resetClosedBanners } = await import("./components/bannerClose"));
@@ -61,6 +61,10 @@ describe("the web app's first screen", () => {
     app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
     expect(welcome(() => {}).querySelector(".web-no-projects")).toBeNull();
     await loadPerson();
+    // Before the list is read, it doesn't say there are none.
+    Object.assign(app.state, { loaded: false });
+    expect(welcome(() => {}).querySelector(".web-no-projects")?.textContent).toBe("Loading your projects…");
+    Object.assign(app.state, { loaded: true });
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
