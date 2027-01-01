@@ -1,5 +1,5 @@
 // Headless check of the keyboard shortcuts: each ⌘ key does what the list says; F, C and B work alone;
-// "f" typed in every text box on every screen is typed; one setting turns the letters and their hints off.
+// ⌘F opens Find from every screen but Settings; "f" typed in every text box on every screen is typed; one setting turns the letters and their hints off.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/oneKey.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -66,6 +66,22 @@ async function run(engine) {
     await find.waitFor();
     await page.keyboard.press('Meta+k');
     await find.waitFor({ state: 'detached' });
+
+    // ⌘F opens Find from every screen but Settings, and leaves a text box alone.
+    for (const [mode, view] of [['view', 'chat'], ['view', 'board'], ['view', 'library'], ['view', 'deploy'], ['inbox'], ['people'], ['add']]) {
+      await go(mode, view);
+      await page.keyboard.press('Meta+f');
+      await find.waitFor();
+      assert.equal(await find.inputValue(), '');
+      if (out && view === 'board') await page.screenshot({ path: `${out}/cmd-f-${name}-board.png` });
+      await page.keyboard.press('Escape');
+      await find.waitFor({ state: 'detached' });
+    }
+    await go('view', 'chat');
+    await page.locator('.composer-wrap .vc-text').first().focus();
+    await page.keyboard.press('Meta+f');
+    await page.waitForTimeout(200);
+    assert.equal(await find.count(), 0, `${name}: ⌘F in the message box opens nothing`);
 
     // The letters alone.
     await go('view', 'board');

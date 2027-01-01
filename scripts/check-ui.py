@@ -86,6 +86,40 @@ def server_log(log, limit=8192):
         print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
 
 
+# check-ui's exit status for a check that didn't pass while files changed under it (EX_TEMPFAIL: try again).
+INVALID = 75
+
+
+def source_changes(log, repo):
+    """The files Vite named when it updated or reloaded pages, or itself, after a source file changed."""
+    try:
+        text = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
+    except OSError:
+        return []
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    named = re.findall(r"\[vite\] (?:\(client\) )?(?:"
+                       r"(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$"
+                       r"|(.+) changed, restarting server"
+                       r"|changed tsconfig file detected: (.+) - Clearing cache)", text, re.M)
+    return list(dict.fromkeys(file.split("?")[0].removeprefix(f"{repo}/").lstrip("/") for found in named for file in "".join(found).split(", ")))
+
+
+def judged(result, log, repo):
+    """The run's exit status, once it is known whether the page's sources changed under it."""
+    changed = source_changes(log, repo)
+    if not changed:
+        return result
+    files = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    if result == 0:
+        print(f"Source files changed while this check ran, and Vite updated its page ({files}). It passed, but not on one "
+              "version of the code: run it again before you count on it.", file=sys.stderr, flush=True)
+        return 0
+    print(f"INVALID RUN: source files changed while this check ran, and Vite updated or reloaded its page ({files}). "
+          f"Don't read its result ({result}) as a bug in the app: run it again while nothing edits this checkout, "
+          "or from a worktree of its own.", file=sys.stderr, flush=True)
+    return INVALID
+
+
 def chromium_path(repo):
     """The Chromium build the repo's pinned playwright-core launches, or "" when it can't say."""
     probe = "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())"
@@ -266,11 +300,11 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         result = wait_for(checker, timeout)
         if result != 0:
             server_log(log)
-        return (result if result >= 0 else 128 - result), True
+        return judged(result if result >= 0 else 128 - result, log, repo), True
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         server_log(log)
-        return 124, True
+        return judged(124, log, repo), True
     except NotStarted as error:
         print(str(error), file=sys.stderr)
         server_log(log)
@@ -342,6 +376,9 @@ def compare_both(repo, command, base, **options):
               "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
               "and make the check fail when its premise didn't hold.", flush=True)
     after, after_started = run_check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
+    if after == INVALID:
+        print(f"The run on this checkout doesn't count, so {base} wasn't tried", flush=True)
+        return after, True
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
         archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
         untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
