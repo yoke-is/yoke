@@ -271,8 +271,8 @@ pub fn bring_back(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: Option<&st
 /// `bring_back` with `kitchen open --resume`, for a Kitchen without `resume-only`. It continues each
 /// saved conversation, and starts an agent afresh only when its conversation can't be continued. One
 /// that runs already stays as it is. It answers before the lead is ready, so `Up` here means asked
-/// for, and the kitchen reads as starting until its lead checks in. It takes Stop's kitchen turn: a
-/// Stop pressed meanwhile waits for the answer, then suspends what was opened.
+/// for, and the kitchen reads as starting until its lead checks in. As with `resume-only`, a Stop
+/// pressed meanwhile doesn't wait for it, and what came up after that Stop is suspended.
 fn open_again(
     b: &KitchenBridge,
     stop: &Stop,
@@ -280,17 +280,18 @@ fn open_again(
     id: Option<&str>,
     unstopped: &dyn Fn() -> bool,
 ) -> Started {
-    let id = id
-        .map(str::to_string)
-        .or_else(|| crate::kitchen_revive::last_id(b.store().dir(), k));
-    let opened = stop.unless_stopped_in_turn(k, || {
-        unstopped().then(|| b.reopen_kitchen(k, id.as_deref()))
-    });
-    let started = match opened.flatten() {
-        None => return Started::Stopped,
-        Some(Ok(())) => Started::Up { attempt: None },
+    let id = id.map_or_else(|| recorded(b, k), str::to_string);
+    let id = match named(b, k, &id) {
+        Ok(target) => target.kitchen.id,
+        Err(why) => return why,
+    };
+    if !unstopped() || stop.suspended(k) {
+        return Started::Stopped;
+    }
+    let started = match b.reopen_kitchen(k, Some(&id)) {
+        Ok(()) => Started::Up { attempt: None },
         // It may have opened all the same, or someone else opened it.
-        Some(Err(e)) => match named(b, k, id.as_deref().unwrap_or(&k.name)) {
+        Err(e) => match named(b, k, &id) {
             Ok(target) if target.kitchen.running => Started::Up { attempt: None },
             _ => unconfirmed(&e),
         },
@@ -299,10 +300,15 @@ fn open_again(
         "yoke: kitchen {} on {} has no {RESUME_ONLY}; open --resume: {started:?}",
         k.name, k.host
     );
-    if matches!(started, Started::Up { .. }) {
-        crate::kitchen_revive::opened(b.store().dir(), k);
-        log_recovery(b, k, "Asked Kitchen to bring this project's agents back with their saved conversations. Stop everything stops them.");
+    let started = ended(stop, k, &id, &key(b, k), started);
+    if !matches!(started, Started::Up { .. }) {
+        return started;
     }
+    if !unstopped() {
+        return Started::Stopped;
+    }
+    crate::kitchen_revive::opened(b.store().dir(), k);
+    log_recovery(b, k, "Asked Kitchen to bring this project's agents back with their saved conversations. Stop everything stops them.");
     started
 }
 
@@ -1687,7 +1693,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
-    fn a_stop_while_an_older_kitchen_opens_suspends_what_it_opened() {
+    fn a_stop_while_an_older_kitchen_opens_does_not_wait_and_suspends_what_came_up() {
         for host in ["local", "box"] {
             let f = Fake::on(host);
             f.set("old-kitchen");
@@ -1698,12 +1704,25 @@ echo "Connection to box closed by remote host." >&2; exit 255
             f.stop.resume(&[]).unwrap();
             until("the open is under way", || f.has("opening"));
             f.stop.stop("button");
-            f.unset("open-block");
             until("Stop settles", || f.stop.state().settled);
+            assert!(!f.has("up"), "{host}: the open is still under way");
+            f.unset("open-block");
             f.stop.wait_for_reopens();
             assert!(!f.has("up"), "{host}");
             assert_eq!(f.asked("suspend"), before + 1, "{host}");
-            assert_eq!(starts(&f), [REOPENED], "{host}");
+            let asked = || {
+                let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+                let entries = audit.entries.into_iter();
+                entries
+                    .filter(|e| e.action.contains("Asked Kitchen to bring"))
+                    .count()
+            };
+            assert_eq!(asked(), 0, "{host}");
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert_eq!(starts(&f), [REOPENED, REOPENED], "{host}");
+            assert_eq!(asked(), 1, "{host}");
         }
     }
 

@@ -906,10 +906,7 @@ pub fn status(
                     || with_opened(b.store().dir(), &kitchen, |all, key| all.contains_key(&key)))
             {
                 return Err(down.unwrap_or_else(|| {
-                    Down::Failed(
-                        "The agents did not become ready after starting. Use Start agents in this project to try again safely."
-                            .into(),
-                    )
+                    Down::Failed("The agents did not become ready after starting.".into())
                 }));
             }
             // A read that answers while the stop holds this swarm (one begun before its

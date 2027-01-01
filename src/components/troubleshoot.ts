@@ -17,7 +17,7 @@ type Trouble = { failed: boolean; otherMac: boolean; tried?: string | null };
 export const troubleshootText = (o: Trouble, diagnostics: string): string => {
   const whose = o.otherMac ? "my project's agents on this Mac" : "my project's agents";
   const wrong = o.failed ? `Yoke couldn't start ${whose} again` : `${whose[0].toUpperCase()}${whose.slice(1)} aren't running`;
-  return `I use Yoke, a Mac app that runs a team of coding agents for each project. ${wrong}${o.tried === undefined ? ", and this version of Yoke can't restart them safely yet." : o.tried === null ? "." : `. I pressed Start agents, and Yoke said: "${o.tried}"`}\n\n${ASK}\n\nDiagnostics from Yoke${o.otherMac ? ", which I run on another Mac" : " on this Mac"}:\n${diagnostics}`;
+  return `I use Yoke, a Mac app that runs a team of coding agents for each project. ${wrong}${o.tried === undefined ? ", and Kitchen on their Mac is too old to restart them safely from Yoke." : o.tried === null ? "." : `. I pressed Start agents, and Yoke said: "${o.tried}"`}\n\n${ASK}\n\nDiagnostics from Yoke${o.otherMac ? ", which I run on another Mac" : " on this Mac"}:\n${diagnostics}`;
 };
 
 export function openTroubleshoot(o: Trouble) {

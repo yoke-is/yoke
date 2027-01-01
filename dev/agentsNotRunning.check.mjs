@@ -18,7 +18,7 @@ const shoot = async (panel, path) => {
 };
 const VERSION = "Yoke can't work with this project's agents yet.";
 const says = { off: "This project's agents aren't running.", 'mac-off': "Agents on imac aren't running.", closed: "This project's agents aren't running.", refused: "Yoke couldn't read this project's agents.", exited: 'Not running', 'mac-exited': 'Not running', newer: VERSION, older: VERSION, 'mac-newer': VERSION.replace("this project's agents", 'the agents on imac'), 'mac-older': VERSION.replace("this project's agents", 'the agents on imac') };
-const UNSAFE = "This version of Yoke can't restart them safely yet. File a ticket for help bringing them back. File a ticket Troubleshoot in Claude Code";
+const UNSAFE = "Kitchen on their Mac is too old to restart them safely from here. File a ticket for help bringing them back. File a ticket Troubleshoot in Claude Code";
 const tag = process.env.SHOT_TAG ?? 'after';
 try {
   const errors = [];

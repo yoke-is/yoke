@@ -1208,7 +1208,7 @@ describe("remote agents", () => {
       expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume"]);
       details.remove();
       // Stopped, Resume is what brings them back.
-      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code`);
+      expect(note.textContent).toBe(stopped ? says : `${says}Kitchen on their Mac is too old to restart them safely from here. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code`);
       expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
       expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
     }

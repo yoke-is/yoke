@@ -1888,10 +1888,12 @@ impl KitchenBridge {
 
     /// `kitchen open --resume` on `k`, by `id` when known, with its sous in the kitchen's own host
     /// rather than a terminal. Only for a Kitchen without `resume-only` (`agents_start::bring_back`).
+    /// A busy Mac can take as long over it as over `resume-only`.
     pub(crate) fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
         let (flag, which) = id.map_or(("--kitchen", k.name.as_str()), |id| ("--kitchen-id", id));
         let args = ["open", flag, which, "--resume", "--detach", "--no-wait"];
-        self.kitchen_call(&k.host, "", &args).map(drop)
+        self.kitchen_call_within(&k.host, "", &args, crate::agents_start::START_TIMEOUT)
+            .map(drop)
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
