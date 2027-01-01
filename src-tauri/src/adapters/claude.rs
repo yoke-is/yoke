@@ -16,14 +16,15 @@
 // Teammate and Senior an agent can't push, open a PR, fetch packages, write caches under `~`, or
 // commit in a worktree whose git folder is outside it, as with Codex's writable folder. The
 // folder's CLAUDE.md still loads, through `--add-dir`, but not a parent folder's or the
-// person's own. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`)
+// person's own; a bare agent isn't given the folder, so no CLAUDE.md loads at all. A sign-in kept
+// in a settings file (an `apiKeyHelper`, a provider's `env`)
 // doesn't carry over: the agent uses Claude Code's own sign-in.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
 use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Tool, Want};
 use serde_json::{json, Value};
-use std::io::{Read, Seek};
+use std::io::{ErrorKind, Read, Seek};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -101,13 +102,19 @@ impl Adapter for Claude {
         // folder's allow rules, hooks, skills or subagents can let a tool run unasked, and no MCP
         // server from the person's config or the folder's `.mcp.json` starts. Claude Code still
         // reads `--settings` and the sign-in (OAuth in the Keychain). With no project source it
-        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there.
+        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there, but
+        // for a bare agent, which gets no built-in tool either.
         args.extend([
             "--setting-sources".into(),
             String::new(),
             "--strict-mcp-config".into(),
-            "--add-dir".into(),
-            want.folder.display().to_string(),
+        ]);
+        args.extend(if want.bare {
+            ["--tools".into(), String::new()]
+        } else {
+            ["--add-dir".into(), want.folder.display().to_string()]
+        });
+        args.extend([
             "--name".into(),
             want.name.into(),
             "--settings".into(),
@@ -118,20 +125,52 @@ impl Adapter for Claude {
                 args.extend([flag.into(), value.into()]);
             }
         }
-        let env = [
+        if let Some(system) = want.system {
+            // In a file, as every process on the Mac can read a command line.
+            let file = dir.join("system-prompt.txt");
+            std::fs::write(&file, system)
+                .map_err(|e| format!("couldn't write the agent's system prompt: {e}"))?;
+            args.extend([
+                "--system-prompt-file".into(),
+                file.display().to_string(),
+                // On, the default, a resumed conversation keeps the prompt it began with and
+                // drops this one without a word.
+                "--system-prompt-snapshot".into(),
+                "off".into(),
+            ]);
+        }
+        if want.partial {
+            args.push("--include-partial-messages".into());
+        }
+        if want.unsaved {
+            args.push("--no-session-persistence".into());
+        }
+        let mut env = vec![
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
-            ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+        ];
+        env.extend(if want.bare {
+            // With no tool at all, Claude Code itself still puts the file a message names as
+            // `@path` into it, from anywhere on the Mac, and the folder's branch and latest
+            // commits into its own system prompt.
+            vec![
+                ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
+                ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
+            ]
+        } else {
+            vec![("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
+        });
+        let env = env
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Ok(Launch {
             program: "claude".into(),
             args,
             env,
             ..Launch::default()
-        })
+        }
+        .on(want.login))
     }
 
     fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
@@ -373,6 +412,15 @@ impl Protocol for Talk {
                     .map(|t| Event::Text(t.into()))
                     .collect()
             }
+            // Sent only when asked for; its thinking and a tool's arguments come this way too.
+            Some("stream_event") if v["parent_tool_use_id"].is_null() => {
+                let delta = &v["event"]["delta"];
+                let text = delta["text"].as_str();
+                text.filter(|_| delta["type"] == "text_delta")
+                    .map(|t| Event::Delta(t.into()))
+                    .into_iter()
+                    .collect()
+            }
             Some("result") => self.ended(&v),
             _ => Vec::new(),
         };
@@ -419,7 +467,10 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
         .stdout(output.try_clone().map_err(|e| e.to_string())?)
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "Claude Code isn't installed on this Mac's PATH.".to_string())?;
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => "Claude Code isn't installed on this Mac's PATH.".to_string(),
+            _ => format!("Couldn't start Claude Code's sign-in check: {e}."),
+        })?;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -435,9 +486,12 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
     output.rewind().map_err(|e| e.to_string())?;
     output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
     // Nothing written (killed, or exited with at most an error on stderr): no answer about the
-    // sign-in at all, so it isn't reported as an answer Yoke couldn't read.
+    // sign-in at all, so it isn't reported as an answer Yoke couldn't read. How it ended tells a kill
+    // (a signal) from a shell this Mac wouldn't let start another process (exit status 128).
     if stdout.iter().all(u8::is_ascii_whitespace) {
-        return Err("Claude Code's sign-in check ended without an answer.".into());
+        return Err(format!(
+            "Claude Code's sign-in check ended without an answer ({status})."
+        ));
     }
     let v: Value = serde_json::from_slice(&stdout)
         .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
@@ -463,6 +517,11 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         let at = l
@@ -504,6 +563,11 @@ mod tests {
                 resume: None,
                 access,
                 tools: &[],
+                bare: false,
+                system: None,
+                partial: false,
+                unsaved: false,
+                login: None,
             };
             let l = Claude.launch(d.path(), &want).unwrap();
             assert!(
@@ -556,6 +620,11 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         Claude.launch(d.path(), &want).unwrap();
         serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
@@ -592,6 +661,11 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -646,15 +720,25 @@ mod tests {
             c.env("PATH", "/usr/bin:/bin");
             c
         };
-        let none = "Claude Code's sign-in check ended without an answer.";
-        // Killed partway, as a check another process ends, or one whose shell can't fork, does.
+        let none =
+            |how: &str| format!("Claude Code's sign-in check ended without an answer ({how}).");
+        // Killed partway, as a check another process ends is.
         let e = login_status(fake("kill -9 $$"), Duration::from_secs(5));
-        assert_eq!(e.unwrap_err(), none);
+        assert_eq!(e.unwrap_err(), none("signal: 9 (SIGKILL)"));
+        // Its shell refused another process, as when this account runs as many as it may.
+        #[cfg(target_os = "macos")]
+        {
+            let e = login_status(
+                fake("ulimit -u 1; sleep 0; echo '{\"loggedIn\": true}'"),
+                Duration::from_secs(5),
+            );
+            assert_eq!(e.unwrap_err(), none("exit status: 128"));
+        }
         // Exited with nothing written, cleanly or with an error only on stderr.
         let e = login_status(fake("exit 0"), Duration::from_secs(5));
-        assert_eq!(e.unwrap_err(), none);
+        assert_eq!(e.unwrap_err(), none("exit status: 0"));
         let e = login_status(fake("echo broken >&2; exit 1"), Duration::from_secs(5));
-        assert_eq!(e.unwrap_err(), none);
+        assert_eq!(e.unwrap_err(), none("exit status: 1"));
         // Signed out, said with a failing exit, is still an answer.
         let e = login_status(
             fake(r#"echo '{"loggedIn": false}'; exit 1"#),
@@ -664,6 +748,20 @@ mod tests {
         // An answer that isn't Claude Code's JSON is still a different failure.
         let e = login_status(fake("echo not json"), Duration::from_secs(5));
         assert_eq!(e.unwrap_err(), "Can't read Claude Code's sign-in status.");
+    }
+
+    #[test]
+    fn only_a_missing_claude_code_is_said_not_to_be_installed() {
+        let d = tempfile::tempdir().unwrap();
+        let claude = d.path().join("claude");
+        let check = || login_status(Command::new(&claude), Duration::from_secs(5)).unwrap_err();
+        assert_eq!(check(), "Claude Code isn't installed on this Mac's PATH.");
+        // Installed, but this Mac won't run it.
+        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            check(),
+            "Couldn't start Claude Code's sign-in check: Permission denied (os error 13)."
+        );
     }
 
     /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
@@ -703,6 +801,11 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -773,6 +876,11 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &tools,
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         // No one is there to approve each call, so the launch allows exactly these.
         let l = Claude.launch(d.path(), &want).unwrap();
@@ -915,6 +1023,11 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
+            unsaved: false,
+            login: None,
         };
         assert_eq!(
             parsed(&Claude.protocol(&want).open()),

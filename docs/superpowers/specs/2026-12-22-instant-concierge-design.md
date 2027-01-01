@@ -1,6 +1,6 @@
 # Instant concierge: a real reply within two seconds
 
-**Status:** DROdio chose this approach on 2026-12-22 and asked for this design so Yoke can implement it. Sections 15 and 16 were added in review. Where they differ from an earlier section, they apply, and section 16 applies over section 15.
+**Status:** The founder chose this approach on 2026-12-22 and asked for this design so Yoke can implement it. Sections 15 and 16 were added in review. Where they differ from an earlier section, they apply, and section 16 applies over section 15.
 **Code read at:** `yoke-is/yoke` main `18e281cec0`. Line numbers are from that commit.
 **For:** Dragon (the project lead) and the agents who build it. Section 12 is the task list to file.
 
@@ -8,7 +8,7 @@
 
 When a person posts in Yoke, they should feel at once that someone has them. Today they wait minutes.
 
-DROdio's words: "I don't want the human to be waiting more than a couple seconds. Ideally, even less than a second... I'm just looking for the human to feel held and taken care of." Replies such as "I passed this to a researcher" or "I'm reading your message, and I'll reply once I have a more in-depth answer" are fine. DROdio is happy to spend tokens, and to use several Claude accounts, to get this.
+The founder's words: "I don't want the human to be waiting more than a couple seconds. Ideally, even less than a second... I'm just looking for the human to feel held and taken care of." Replies such as "I passed this to a researcher" or "I'm reading your message, and I'll reply once I have a more in-depth answer" are fine. The founder is happy to spend tokens, and to use several Claude accounts, to get this.
 
 **The change in one line:** split Dragon into a *front line* that only talks to people and a *lead* that runs the agents. People still see one Dragon.
 
@@ -54,7 +54,7 @@ From this project's chat history, 2026-12-11 to 2026-12-22, for messages from th
 Measured on the MacBook Pro on 2026-12-22, over about 3 hours unless stated:
 
 1. **One agent does two jobs.** The lead handled 273 agent reports and 13 messages from people. It was mid-turn for 137 of 180 minutes, and its longest turn was 352 s. A person can't be answered during a turn, even with an empty queue.
-2. **The swarm's queue is first in, first out.** At 6:56 PM the lead had 26 queued tickets, nearly all automated. A message DROdio sent at 5:46 PM was 22nd. Reports appeared to be delivered ahead of queued tickets. This is what we observed; it wasn't confirmed in Kitchen's code.
+2. **The swarm's queue is first in, first out.** At 6:56 PM the lead had 26 queued tickets, nearly all automated. A message the founder sent at 5:46 PM was 22nd. Reports appeared to be delivered ahead of queued tickets. This is what we observed; it wasn't confirmed in Kitchen's code.
 3. **Later messages wait on the first.** Messages in the waiting folder (`src-tauri/src/waiting.rs`) are read only when the queued one they joined gets its turn. Three were stuck this way.
 4. **The tracker blocks turns.** Commands that used `bd` had a median of 26 s and a maximum of 142 s, against 0.9 s median on the iMac. Between 8 and 13 `bd` commands were waiting on one lock. Some came from the Yoke app itself.
 5. **The app adds delay of its own.**
@@ -120,7 +120,7 @@ The older Front desk (`src-tauri/src/chat/front_desk.rs`) had the right idea but
 ### What a person sees
 
 ```
-DROdio   Can you look into why the sidebar is slow?
+Marlow   Can you look into why the sidebar is slow?
          ✓ Received
 Dragon   I'm passing the slow sidebar to a researcher now. If you know
          when it started, tell me and I'll add it.
@@ -164,7 +164,7 @@ Keep these in the shared interface, because the house rule is that no feature ma
 
 ### 6.2 Where it runs
 
-The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node owns the pool, and Stop ends every front-line process tree as it does for other agents.
+The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node runs the sessions, and Stop ends every front-line process tree as it does for other agents. The app decides which to keep, start and end (`src-tauri/src/instant/pool.rs`), since it knows the accounts, the settings and who may read each channel. They end when it does.
 
 **Check this first:** no node was running on the MacBook Pro on 2026-12-22. The app must make sure it's installed and running (`node_local::ensure`) before turning this feature on. If the node isn't there, messages take today's path and the app says so.
 
@@ -240,7 +240,7 @@ A running session remembers what it has seen, so sharing one between channels co
 - A spare session has seen no project content.
 - On its first message it is **bound** to one project, one channel and one audience (the host, or a particular invited person).
 - It never serves any other combination. After 10 idle minutes it is ended, not returned to the pool.
-- It also ends after 40 messages or 60,000 tokens, and a spare takes over using the recent chat.
+- It also ends after 40 messages or 60,000 tokens (counted as a third of the bytes it was sent and answered), and a spare takes over using the recent chat.
 - The snapshot is built from what that person is allowed to see. Section 16.2 says how; it covers task titles, counts and notes as well as chat.
 - Invited people's handoffs keep today's limits. Their words never approve merging, spending or destructive work.
 
@@ -252,7 +252,7 @@ A running session remembers what it has seen, so sharing one between channels co
 | Accounts for those spares | Different, when two have room |
 | When a spare is taken | Start a replacement immediately |
 | Most front-line processes at once | 8, about 1.7 GB |
-| Several messages arriving in a burst | Raise spares to 4 for 10 minutes |
+| Several messages arriving in a burst (3 within a minute) | Raise spares to 4 for 10 minutes |
 | Memory under pressure | Drop to 1 spare; never 0 while the feature is on |
 
 A new spare counts as ready only after it has answered a short warm-up message containing no project content.
@@ -288,7 +288,7 @@ The 1.8-second line is what guarantees the 2-second target. When the real reply 
 
 **Model:** Sonnet 5.6 at low effort, as a setting. Haiku 5.5 was about twice as fast, but in our small test it handed off a simple question about what an agent was doing. Try both on the test set in section 11 and choose with data.
 
-**Token use:** roughly 12,000 to 14,000 input tokens per message, mostly cached, and about 100 output tokens. A raced message costs up to twice that. DROdio has said yes to spending for speed.
+**Token use:** roughly 12,000 to 14,000 input tokens per message, mostly cached, and about 100 output tokens. A raced message costs up to twice that. The founder has said yes to spending for speed.
 
 ### 6.10 Reply review
 
@@ -368,7 +368,7 @@ Start with those seen piling up: new review verdicts (at least 8 unread copies, 
 
 ### 9.3 Fewer interruptions for the lead
 
-273 reports in 3 hours was the largest load. Ask agents to report only when finished, blocked, or needing a decision, and send routine passes to a log the lead can read. Batching reports inside Kitchen would help more, but **changing the Kitchen repo needs DROdio's yes before any push.**
+273 reports in 3 hours was the largest load. Ask agents to report only when finished, blocked, or needing a decision, and send routine passes to a log the lead can read. Batching reports inside Kitchen would help more, but **changing the Kitchen repo needs the founder's yes before any push.**
 
 ### 9.4 The tracker
 
@@ -385,7 +385,7 @@ Another agent was asked on 2026-12-22 to find what holds the lock. Start from it
 |---|---|---|
 | 0 | Timing for every stage (section 11) | A day of numbers from today's path |
 | 1 | Part A, for everyone | "Received" meets its target and no messages are lost |
-| 2 | Front line with 2 spares, Yoke project, DROdio's messages only | 3 days, or 100 messages, meeting the targets, with no false claims |
+| 2 | Front line with 2 spares, Yoke project, the founder's messages only | 3 days, or 100 messages, meeting the targets, with no false claims |
 | 3 | Racing, account switching, bursts, and handoff follow-up | Forced-failure tests pass |
 | 4 | Invited people, then all projects | Private-channel tests pass and an adversarial review is done |
 | 5 | Front line on the Yoke server, for when Macs are off | Follows the hosted project server in the nodes design; needs its own design |
@@ -465,7 +465,7 @@ PR #2689, people's messages ahead of tickets Yoke queued, is a task of its own a
 
 **Start with 1, 3, 6, 15, 17 and 19.** They don't depend on one another. #2689 and task 15 bring relief soonest. Task 19 comes before everything in Part B but the snapshot (task 6), which takes its scope as section 16.2 gives it. Tasks 13 and 20 are done before step 2 is turned on.
 
-## 13. Choices made here that DROdio can change
+## 13. Choices made here that the founder can change
 
 1. The front line **answers simple questions itself**, not only acknowledges them.
 2. People see one Dragon, not separate names for each concierge.
@@ -484,9 +484,9 @@ PR #2689, people's messages ahead of tickets Yoke queued, is a task of its own a
 
 These close gaps found when the design was checked against `AGENTS.md` and the code on main. None changes a choice in section 13.
 
-1. **Researchers find, the lead answers.** Today Yoke gives a host's message to a researcher only when the host names one (tests in `src-tauri/src/chat/front_desk.rs`). Section 1 quotes DROdio accepting "I passed this to a researcher", so `HANDOFF researcher` changes that, for the host's own messages only. DROdio's rule that the lead owns the final answer stays (msg-01MAEWX9CWKVAXHPXRZCN9RRVK). Findings show in the thread and the handoff becomes `findings in`: "Findings are in, waiting for Dragon", then "Dragon is finishing the answer" once the lead picks them up. At 60 s Yoke moves the findings up at the lead, at 5 min it says what is ahead of them, and at 15 min it marks the handoff as needing attention. It never goes back to a researcher. The lead's answer marks it `answered`. The PR that turns this on updates `AGENTS.md` and those tests.
+1. **Researchers find, the lead answers.** Today Yoke gives a host's message to a researcher only when the host names one (tests in `src-tauri/src/chat/front_desk.rs`). Section 1 quotes the founder accepting "I passed this to a researcher", so `HANDOFF researcher` changes that, for the host's own messages only. The founder's rule that the lead owns the final answer stays (msg-01MAEWX9CWKVAXHPXRZCN9RRVK). Findings show in the thread and the handoff becomes `findings in`: "Findings are in, waiting for Dragon", then "Dragon is finishing the answer" once the lead picks them up. At 60 s Yoke moves the findings up at the lead, at 5 min it says what is ahead of them, and at 15 min it marks the handoff as needing attention. It never goes back to a researcher. The lead's answer marks it `answered`. The PR that turns this on updates `AGENTS.md` and those tests.
 2. **Yoke settles who gets a message before it calls the model.** The first line that fits decides:
-   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, or a Send to agents from a canvas, take today's path.
+   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, a Send to agents from a canvas, or a message that @mentions only people (`only_people` in `src-tauri/src/chat/people.rs`), which nobody waits on, take today's path.
    2. It has an attachment or a link: the lead.
    3. An agent has an open question to that person in that thread: the lead. A question is an agent's message marked `yoke:needs-answer`, or one `asks_unmarked` (`src-tauri/src/presence.rs`) finds. The front line's own questions don't count. It closes when an agent next posts there without asking, at `yoke:resolved`, or after 24 hours. Task 7 keeps this record.
    4. It is a bare approval or refusal ("yes", "approve", "go ahead", "no"), by a short word list in code: the lead.
@@ -497,7 +497,7 @@ These close gaps found when the design was checked against `AGENTS.md` and the c
 3. **Notes don't cross channels.** One lead sees every channel, and room filters can't spot private content in its free text. So its "what matters now" note goes only into a snapshot for a channel that nobody but the host can read. The running note of direct answers goes to the lead and into no snapshot. A test checks both.
 4. **The reply names the real target.** The model is told the target when Yoke has settled it. If the final target still differs from the one the model chose, Yoke shows a fixed line naming the real one in place of the model's reply. So text isn't shown until the decision line has been read and checked.
 5. **AI Enabled covers the front line.** With that setting off, every front-line session ends, no spare or warm-up starts, and messages take today's path.
-6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or DROdio agrees to an exception that `AGENTS.md` records. Task 18 includes whichever it is.
+6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or the founder agrees to an exception that `AGENTS.md` records. Task 18 includes whichever it is.
 7. **`AGENTS.md` and the setting come first.** Task 13 lands before step 2 is turned on. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
 8. **At the limit of 8.** The limit includes the spares. A new conversation takes a spare even if it is the last, and the bound session idle longest is ended to make room for a new one. If there is neither a spare nor an idle session, the message goes at once to the target Yoke settled, else the lead, with a fixed line saying so.
 9. **The quality set is part of task 7.**
@@ -509,7 +509,9 @@ Task 19 puts these types on main before anything is built on them. Names may cha
 ### 16.1 Receipt and delivery
 
 - `Event::Sent` is saved first, with `ticket` empty. Its line in the file is the receipt.
-- `Event::Delivery { id, at, attempt, state, ticket }` follows once the result is known. `id` is the message's id, and `state` is `queued`, `unconfirmed` or `refused`. The latest line for an id holds.
+- `Event::Delivery { id, at, attempt, state, ticket, lead }` records each step of sending it. `id` is the message's id. The latest line for an id holds. `state` is `saved`, written with `Event::Sent` in one write; `sending`, written just before the ticket is asked for; then `queued`, `unconfirmed` or `refused` once the result is known. `lead` is set only when the agent `Event::Sent` names had left the swarm and the lead took the message: it is the lead's label, and readers take the message as the lead's.
+- After a restart, a message still at `saved` is sent, unless it is a day old or its sender may no longer write there (then it is `refused`, with a note), and one at `sending` becomes `unconfirmed` and is never sent again on its own. Yoke's timed resend skips both. A message sent before this has no `Delivery` line and is never taken for one that waits. Whoever sends a message holds a lock on it, so another process can tell that it is still being sent.
+- A send that fails for certain while its sender waits is recorded as `refused` and taken back out of the thread with a deleted `Event::Cancelled`, and the error goes to the sender, who still has the words. One that fails so after a restart stays in the thread, with a note.
 - Readers ask one function for a message's ticket. It returns the latest `Delivery`, else the ticket in `Sent`, so threads written before this still work.
 - An older app skips a line it can't read (`Threads::load`). It then sees a message with no ticket, which it already treats as one it can't look up. The host's app keeps `Delivery` lines out of what it sends the room.
 

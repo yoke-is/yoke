@@ -134,6 +134,7 @@ it("the Inbox says what its count is made of, and each part goes to its section,
   const section = el.querySelector<HTMLElement>("section[aria-label='Only you can do']")!;
   const scrolled = vi.fn();
   section.scrollIntoView = scrolled;
+  section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][3].click();
   expect(section.classList.contains("collapsed")).toBe(false);
@@ -160,4 +161,19 @@ it("an Inbox with nothing in it, or a search, has no such line", async () => {
   view = await read();
   view.searchInbox("docs");
   expect(view.inboxView().querySelector(".inbox-sum")).toBeNull();
+});
+
+it("says where a shipped ask is when it was written inside an Inbox card, which the chat leaves out", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { showInChat } = await import("./chatView");
+  const id = "01MADK2QG7A1B2C3D4E5F6G7H8";
+  localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: 0, answered: {} }));
+  world.beads = [{ ...bead("t-1", "Blue"), description: `msg-${id}`, status: "closed", labels: [], closed_at: new Date().toISOString(), close_reason: "Merged in #12" }];
+  world.threads.set("p", [{ type: "sent", id, at: 1, text: "Make it blue", to: "p", label: "AD", context: encodeCardChat({ card: "ask:p:q1", about: "AD asks: Which colour?" }) }]);
+  app.call.mockImplementation(async (cmd: string) => (cmd === "pull_request_stage" ? { state: "merged", live: "release v1" } : null));
+  (await import("../stopSignal")).observeStop(false);
+  const { inboxView } = await read();
+  inboxView().querySelector<HTMLButtonElement>(".shipped-ask")!.click();
+  vi.mocked(showInChat).mock.lastCall![2]!();
+  expect(text(document.querySelector(".toast"))).toBe("You wrote that inside an Inbox card, not in the chat. The card is about: AD asks: Which colour?");
 });

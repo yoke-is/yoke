@@ -1,5 +1,6 @@
 // What the Share this Project dialog shows for secret links and the invite history.
 import type { RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { ROLE_NAMES } from "./roleNames";
 
 /** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
@@ -78,8 +79,15 @@ export function joinedNote(link: Pick<LinkView, "joined"> | undefined, named: nu
   return more > 0 ? `${more} ${named ? "more " : ""}joined` : "";
 }
 
-/** What Create says when `label`'s role already had a live link: a role has one, so Create gives
- *  that one, and any other length picked for it wasn't used. */
+/** What to do with a link just copied, and what it lets its reader do. */
+export const copiedNext = (l: Pick<LinkView, "role" | "expires">, now = Date.now()) =>
+  `${ROLE_NAMES[l.role]} link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as ${ROLE_NAMES[l.role]}. It ${l.expires ? `stops working ${stopsAt(l.expires, now)}` : "works until you revoke it"}.`;
+
+/** How long new links last, as the end of a sentence about them. */
+export const lastsWords = (ms: number | null) => (ms === null ? "never expire" : `last ${LINK_LASTS.find((l) => l.ms === ms)?.label ?? "a while"}`);
+
+/** What Copy secret link says when `label`'s role already had a live link: a role has one, so that
+ *  one is copied, and any other length picked for it wasn't used. */
 export const alreadyMade = (label: string, l: Pick<LinkView, "expires">, now = Date.now()) =>
   `${label} already had a secret link, so no new one was made. It ${l.expires ? `expires ${stopsAt(l.expires, now)}` : "never expires"}. You can change that in Invite history.`;
 
@@ -172,4 +180,4 @@ export const personOutcome = (p: { admitted: boolean; asked_again?: boolean }) =
 
 /** The heading of the card for someone waiting to join. */
 export const waitingTitle = (m: { name: string; asked_again?: boolean }) =>
-  m.asked_again ? `${m.name} asked to join again` : `${m.name} is waiting to join`;
+  m.asked_again ? `${spelled(m.name)} asked to join again` : `${spelled(m.name)} is waiting to join`;
