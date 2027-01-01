@@ -1,8 +1,9 @@
 //! Start agents: brings a project's stopped kitchen back with the same agents, one attempt at a
 //! time. It runs `kitchen resume-only`, which brings the saved agents back with their own
-//! conversations or changes nothing, and never `close`. `open --resume` is only for
-//! `bring_back`, where Kitchen has no `resume-only` (`open_again`), and only `start_over`, for a
-//! person who asked, gives the lead a new conversation.
+//! conversations or changes nothing, and never `close`. Only `start_over`, for a person who asked,
+//! asks for a new conversation. `open --resume` is only for `bring_back`, where Kitchen has no
+//! `resume-only` (`open_again`): it may start an agent afresh, the lead too, when its conversation
+//! can't be continued.
 //!
 //! The kitchen is the one Yoke recorded for the project. Its Mac's `kitchen ls` has to show the
 //! same id and folder, or nothing is started.
