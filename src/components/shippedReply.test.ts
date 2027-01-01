@@ -129,12 +129,14 @@ describe("the question under a post that someone's ask is out", () => {
     expect(await draw()).toBeNull();
   });
 
-  it("asks once, again only when the answer was cancelled or refused", async () => {
+  it("asks once, again only when the answer was cancelled, refused or not sent", async () => {
     const said = sent("A", sam, "@rev It works: demo-1.", quote);
     thread(sent("M", sam, "Export?"), post(), said);
     expect(await draw()).toBeNull();
     thread(sent("M", sam, "Export?"), post(), said, { type: "cancelled", id: "A", at: Date.now() });
     expect(await draw()).not.toBeNull();
+    thread(sent("M", sam, "Export?"), post(), said, { type: "delivery", id: "A", at: Date.now(), attempt: 1, state: "refused" });
+    expect(await draw(), "no agent got it").not.toBeNull();
     thread(sent("M", sam, "Export?"), post(), sent("A", sam, "Thanks, where is it?", quote), sent("B", { ...sam, id: "kim" }, "It works: demo-1.", quote));
     expect(await draw(), "another reply, and another person's").not.toBeNull();
     for (const [status, asks] of [[null, false], ["held", false], ["refused", true], ["failed", true]] as const) {

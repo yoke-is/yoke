@@ -15,10 +15,11 @@ const run = async (name, engine) => {
       await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up&calm=1&silent=1&update=none&${query}`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       // The channels can be there before the messages are.
-      await page.waitForFunction(async (plans) => {
-        const { state } = await import('/src/app.ts');
-        if (plans) (await import('/src/components/channelsPanel.ts')).showChannel(state.selected, '01PLANS');
-        return (await import('/src/components/chatView.ts')).openThreadOf(state.projects.find((p) => p.id === state.selected), '01SHIPPEDASK');
+      await page.evaluate(async () => Object.assign(window, { app: await import('/src/app.ts'), channels: await import('/src/components/channelsPanel.ts'), chatView: await import('/src/components/chatView.ts') }));
+      await page.waitForFunction((plans) => {
+        const { projects, selected } = window.app.state;
+        if (plans) window.channels.showChannel(selected, '01PLANS');
+        return window.chatView.openThreadOf(projects.find((p) => p.id === selected), '01SHIPPEDASK');
       }, query.includes('plans'), { polling: 250 });
       await page.locator('.shipped-reply').waitFor();
       return page;
