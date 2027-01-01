@@ -21,7 +21,7 @@ import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessa
 import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
-import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, citedMessages, mergeAsk, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
 import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
@@ -196,7 +196,8 @@ function checkedPill(c: Extract<MergeCheck, { status: "confirmed" }>): HTMLEleme
 }
 
 /** What the card says of each pull request its approval names, and whether Approve may be offered:
- *  only once each is confirmed in this project, and, when it names just one, while that one is open.
+ *  only once each is confirmed in this project, and, when it asks to merge, while one of them is open.
+ *  `only` is the one Approve would merge, when the words ask for that and nothing else.
  *  `projectId` is null for a project no longer in Yoke, where nothing can be opened. */
 function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null, projectId: string | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
   if (!checks) return { lines: [], approvable: true, only: null };
@@ -205,15 +206,21 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
     return { lines: [part("Pull requests it names", ...all, `. More than ${MAX_CHECKED}, too many to check here. Look at each before approving.`)], approvable: false, only: null };
   }
   const one = checks.length === 1;
+  const ask = card ? mergeAsk(card) : "unclear";
+  const merging = ask === "merge" || ask === "both";
+  const over = (c: MergeCheck) => c.status === "confirmed" && c.state !== "open";
+  // A merged one leaves the rest of what is asked to approve; a closed one was never merged.
+  const rest = ask === "both" && checks.every((c) => c.status === "confirmed" && c.state === "merged");
+  const nothing = merging && !rest && checks.every(over);
   const said = checks.map((c): { text: Child[]; ok: boolean } => {
     const named = namedPr(c, projectId);
     switch (c.status) {
       case "checking":
         return { text: [named, " · checking on GitHub…"], ok: false };
       case "confirmed":
-        // A merged or closed one has nothing left to approve. Of several, the words don't say which
-        // is the one to merge, so each one's state is shown for the person to weigh.
-        return one && c.state !== "open" ? { text: [checkedPill(c), ", so there's nothing to merge"], ok: false } : { text: [checkedPill(c)], ok: true };
+        // Of several, the words don't say which is the one to merge, so each one's state is shown for
+        // the person to weigh, and Approve goes only when none of them can be.
+        return { text: [checkedPill(c), ...(merging && over(c) ? [", so there's nothing to merge"] : [])], ok: !nothing };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
         return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here", projectId)}`], ok: true };
@@ -224,10 +231,17 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
     }
   });
   const approvable = said.every((x) => x.ok);
-  const only = one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
+  const only = ask === "merge" && one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
+  // Beside an Approve that isn't a merge's, a state alone would read as the pull request being cleared.
+  const its = one ? "its state was" : "their states were";
+  const note = !checks.every((c) => c.status === "confirmed") ? ""
+    : rest ? "Approve is for the rest of the request."
+    : ask === "other" ? `Only ${its} checked. Approve is for the request above, not for merging ${one ? "it" : "them"}.`
+    : ask === "unclear" ? `Only ${its} checked. The words don't make clear whether this asks to merge ${one ? "it" : "them"}, so read them before approving.`
+    : "";
   const lines = one
-    ? [part("Pull request", ...said[0].text)]
-    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, ...x.text)))];
+    ? [part("Pull request", ...said[0].text, note && `. ${note}`)]
+    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, ...x.text)), ...(note ? [h("p", {}, note)] : []))];
   return { lines, approvable, only };
 }
 
@@ -584,7 +598,7 @@ export function inboxCardOverlay(): HTMLElement | null {
     const leads = !approveButton && !done;
     // Held in the lead's place until it is known, as wide as what may follow, so no button turns
     // into Approve under a press.
-    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 ? `Approve merge #${merge[0].number}` : "Approve") : lead.kind === "wait" && lead.number ? `Open PR #${lead.number}` : "";
+    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 && mergeAsk(card) === "merge" ? `Approve merge #${merge[0].number}` : "Approve") : lead.kind === "wait" && lead.number ? `Open PR #${lead.number}` : "";
     const step = !leads || inOtherCard(source) ? null
       : lead.kind === "wait" ? h("button", { type: "button", disabled: "", "data-holds": waited }, "Checking…")
       : lead.kind === "chat" ? button("Show in the chat", () => openChat(id, lead.key))

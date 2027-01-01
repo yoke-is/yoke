@@ -924,6 +924,61 @@ const openWithPrs = async (note: string, pr: (a: { repo: string | null; number: 
 };
 const linksIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-part button.link")].map((b) => b.textContent);
 
+const DEPLOY = "\nThe blocker: PR #901 had to merge before the site could go live.\nProposed fix: Deploy the site from main.\nWhat you can do: Approve the deploy.";
+const BUY = "\nThe blocker: The plan is full, so PR #901 can't merge.\nProposed fix: Buy 5 more seats for $40 a month.\nWhat you can do: Approve buying the seats.";
+const inState = (state: string) => () => ({ repo: "yoke-is/yoke", state, url: "" });
+
+it("a deploy or a purchase that mentions a merged or closed pull request can be approved, and says what was checked", async () => {
+  for (const note of [DEPLOY, BUY]) for (const state of ["merged", "closed", "open"]) {
+    await openWithPrs(note, inState(state));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain(`yoke-is/yoke #901 · ${state}`));
+    const el = await shown();
+    expect(actions(el)[0]).toEqual(["Approve", "approve"]);
+    expect(el.textContent).toContain("Only its state was checked. Approve is for the request above, not for merging it.");
+    expect(el.textContent).not.toContain("nothing to merge");
+  }
+  buttonNamed(await shown(), "Approve")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "yoke-9", write: { kind: "comment", text: "Approved. Go ahead." } }));
+});
+
+it("a merge of a merged or closed pull request can't be approved, however it is asked", async () => {
+  for (const note of [
+    "approve merging PR #901.",
+    "Approve PR #901. It merges the new menu.",
+    "\nThe blocker: The release waits.\nProposed fix: Merge PR #901.\nWhat you can do: Approve.",
+    "approve merging PR #901 and PR #902.",
+  ]) for (const state of ["merged", "closed"]) {
+    await openWithPrs(note, inState(state));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain(`${state}, so there's nothing to merge`));
+    expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  }
+});
+
+it("a merge and a deploy: once merged, Approve is for the rest; closed, there is none", async () => {
+  await openWithPrs("approve merging PR #901 and deploying it.", inState("merged"));
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("merged, so there's nothing to merge. Approve is for the rest of the request."));
+  expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
+  await openWithPrs("approve merging PR #901 and deploying it.", inState("closed"));
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("closed, so there's nothing to merge"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  expect((await shown()).textContent).not.toContain("Approve is for");
+});
+
+it("when the words don't say whether it is a merge, Approve names no merge and the card says so", async () => {
+  for (const state of ["merged", "open"]) {
+    await openWithPrs("approve desplegar la web sin hacer merge de PR #901.", inState(state));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("Only its state was checked. The words don't make clear whether this asks to merge it, so read them before approving."));
+    expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
+  }
+});
+
+it("of two pull requests to merge, says which has nothing left to merge", async () => {
+  await openWithPrs("approve merging PR #901 and PR #902.", (a) => inState(a.number === 901 ? "merged" : "open")());
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #901 · merged, so there's nothing to merge"));
+  expect((await shown()).textContent).toContain("yoke-is/yoke #902 · open");
+  expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
+});
+
 it("checks the pull request a step names, though nothing speaks of merging: a merged or closed one doesn't lead", async () => {
   for (const state of ["merged", "closed"]) {
     const answers: ((x: unknown) => void)[] = [];

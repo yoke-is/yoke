@@ -148,6 +148,36 @@ it("names no recommendation when the agent's names nothing", () => {
   }
 });
 
+it("tells a request to merge from one that only mentions a merge", async () => {
+  const { mergeAsk } = await import("./inboxCardLogic");
+  const cases: Record<ReturnType<typeof mergeAsk>, (string | [string, string])[]> = {
+    merge: [
+      "Approve merging PR #12.", "Approve: merge #12.", "Approve the merge of #12.", "approve merging #30 once #12 lands.",
+      "Approve merging #30 once #12 merges.", "Approve merging the release PR #12.", "Approve merging the Vite upgrade, PR #12.",
+      "Approve PR #12.", ["Approve.", "Merge PR #12."], ["Approve the proposed fix.", "Merge PR #12 once CI is green."],
+      "Approve: Hazel merges the menu, #12.", "Approve merge del PR #12.", "Approve merge von PR #12 für die Website.",
+    ],
+    both: [
+      "Approve merging #12 and deploying it.", "Approve the deploy and merge #12.", "Approve deploying the merge of #12.",
+      "Approve the deploy. Merge #12 first.", ["Approve the deploy.", "Merge #12, then deploy."],
+    ],
+    other: [
+      "Approve the deploy; #12 was merged.", "Approve deploying once #12 merges.", "Approve: once #12 merges, deploy the site.",
+      "Approve the release without merging #12.", ["Approve.", "Buy the seats, as #12 can't merge without them."],
+      "Approve buying the domain. The merge of #12 is done.", "Approve reverting the merge of #12.",
+    ],
+    unclear: [
+      "Approve the new settings before we merge #12.", "Approve not merging #12.",
+      "Approve desplegar la web después del merge de #12.", "Approve hacer merge de #12.", "Approve #12 を merge する。",
+    ],
+  };
+  for (const [want, asked] of Object.entries(cases))
+    for (const a of asked) {
+      const [needs, recommend] = typeof a === "string" ? [a, ""] : a;
+      expect([a, mergeAsk({ needs, recommend })]).toEqual([a, want]);
+    }
+});
+
 it("lists every pull request a merge approval names, once, only when it asks about merging", () => {
   const card = (needs: string, recommend = "") => ({ needs, why: "", recommend, approve: true, recommended: false });
   expect(mergePrs(card("Approve merging PR #1072."))).toEqual([{ repo: null, number: 1072 }]);
