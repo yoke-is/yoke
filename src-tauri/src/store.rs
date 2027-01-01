@@ -8,13 +8,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const LOCAL: &str = "local";
 
 /// Before a swarm's id in `KitchenRef::name`, it selects that swarm by the runtime's id alone
 /// (`--kitchen-id`), never by a name that another swarm could take.
 pub const BY_KITCHEN_ID: &str = "kitchen-id:";
+
+/// Before a project's id in `KitchenRef::name`, it says the project was made without agents, so it
+/// has no swarm until the person starts one. An empty name means its swarm is still to be found.
+const NO_SWARM: &str = "no-swarm:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
@@ -72,7 +76,36 @@ impl OldSplit {
     }
 }
 
+impl KitchenRef {
+    /// What project `project` on this Mac has when it was made without agents.
+    pub fn no_swarm(project: &str) -> Self {
+        Self {
+            host: LOCAL.into(),
+            name: format!("{NO_SWARM}{project}"),
+        }
+    }
+
+    pub fn is_no_swarm(&self) -> bool {
+        self.name.starts_with(NO_SWARM)
+    }
+
+    /// Whether it names a swarm.
+    pub fn is_named(&self) -> bool {
+        !self.name.is_empty() && !self.is_no_swarm()
+    }
+}
+
+/// The project whose lead is the Concierge of all of them: the first that has agents.
+pub fn concierge_of(projects: &[Project]) -> Option<&Project> {
+    projects.iter().find(|p| !p.without_agents())
+}
+
 impl Project {
+    /// Whether its people use it without a swarm of its own (`KitchenRef::no_swarm`).
+    pub fn without_agents(&self) -> bool {
+        self.kitchen.is_no_swarm()
+    }
+
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
     }
@@ -140,6 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
@@ -338,6 +375,16 @@ pub enum ActionKind {
     /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
     /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
     ClaudePointer,
+    /// Removed the Codex hooks file `bd init` wrote. Undo puts it back, and Yoke then leaves it.
+    CodexHooks,
+}
+
+impl ActionKind {
+    /// Whether it changed one file in the folder, so it only holds the project's Undo while open:
+    /// undone or closed, it gives an earlier action its Undo back.
+    pub fn one_file(&self) -> bool {
+        matches!(self, Self::ClaudePointer | Self::CodexHooks)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -353,7 +400,7 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
-    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    /// The file the action wrote or removed, for one that did; Undo acts on this path only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(default)]
@@ -404,12 +451,16 @@ struct SeedFile {
     projects: Vec<SeedProject>,
 }
 
+type Told = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// Told a project's id once its log of actions changes.
+    on_action: OnceLock<Told>,
 }
 
 impl Store {
@@ -418,7 +469,14 @@ impl Store {
             dir,
             lock: Mutex::new(()),
             memory_writes: Default::default(),
+            on_action: OnceLock::new(),
         }
+    }
+
+    /// Call `tell` with a project's id each time an action on it is logged, undone or closed. Set
+    /// once, by the app.
+    pub fn on_action(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        drop(self.on_action.set(Box::new(tell)));
     }
 
     /// Hold this across a load-change-save of `projects.json`.
@@ -637,59 +695,38 @@ impl Store {
         apply(old, &|| self.save_projects_file(&file))
     }
 
-    // The change log, current list and undo target are one atomic write.
-    pub(crate) fn registry(
-        &self,
-        id: &str,
-        edit: Option<crate::registry::Edit>,
-    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
-        use crate::registry::{repositories, Change, Registry};
+    pub(crate) fn registry(&self, id: &str) -> io::Result<crate::registry::Registry> {
+        use crate::registry::{repositories, Registry};
         let _guard = self.lock();
-        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        let file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
         if !file.projects.iter().any(|p| p.id == id) {
             return Err(not_found(id));
         }
-        let history = file.repo_history.entry(id.to_owned()).or_default();
-        let mut current = match history.last() {
-            Some(c) => repositories(&c.repositories)?,
-            None => Vec::new(),
-        };
-        let mut changed = false;
-        if let Some(edit) = edit {
-            if edit.revision != history.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The repository list changed. Reopen the registry and try again.",
-                ));
-            }
-            let next = repositories(&edit.repositories)?;
-            if next != current {
-                current = next;
-                history.push(Change {
-                    at: crate::chat::now_ms(),
-                    repositories: current.clone(),
-                });
-                changed = true;
-            }
-        }
-        let revision = history.len();
-        let previous = match revision {
-            0 => None,
-            1 => Some(Vec::new()),
-            n => Some(repositories(&history[n - 2].repositories)?),
-        };
-        if changed {
-            self.save_projects_file(&file)?;
-        }
-        Ok((
-            Registry {
-                project_id: id.into(),
-                repositories: current,
-                storage: file.storage.get(id).copied().unwrap_or_default(),
-                revision,
+        let history = file.repo_history.get(id).map_or(&[][..], Vec::as_slice);
+        Ok(Registry {
+            project_id: id.into(),
+            repositories: match history.last() {
+                Some(c) => repositories(&c.repositories)?,
+                None => Vec::new(),
             },
-            previous,
-        ))
+            storage: file.storage.get(id).copied().unwrap_or_default(),
+            revision: history.len(),
+        })
+    }
+
+    /// A repository list as an earlier version saved it: this one only reads them.
+    #[cfg(test)]
+    pub(crate) fn save_repositories(&self, id: &str, repositories: &[&str]) {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file().unwrap().unwrap();
+        file.repo_history
+            .entry(id.to_owned())
+            .or_default()
+            .push(crate::registry::Change {
+                at: 1,
+                repositories: repositories.iter().map(|r| r.to_string()).collect(),
+            });
+        self.save_projects_file(&file).unwrap();
     }
 
     pub(crate) fn add_with_storage(
@@ -738,6 +775,7 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
+        refuse_help(&p.name)?;
         if plan != Default::default() {
             file.storage.insert(p.id.clone(), plan);
         }
@@ -763,6 +801,13 @@ impl Store {
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
+        // One already called "help" keeps its name through any other change.
+        if p.name != slot.name {
+            refuse_help(&p.name)?;
+        }
+        if p.chief != slot.chief {
+            refuse_help(&p.chief)?;
+        }
         *slot = p.clone();
         self.save_projects_file(&file)?;
         Ok(p)
@@ -839,6 +884,9 @@ impl Store {
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
         }
+        if let Err(e) = crate::worker_keys::forget_project(id) {
+            eprintln!("yoke: couldn't delete a forgotten project's Worker keys: {e}");
+        }
         // Its agents' output stops going to the server now, not once its room is closed.
         crate::node_server::follow_later(self.dir.clone());
         Ok(())
@@ -870,15 +918,30 @@ impl Store {
     }
 
     pub fn log_action(&self, a: &ProjectAction) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         actions.push(a.clone());
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        self.save_actions(g, actions, &a.project)
+    }
+
+    /// Save the log, let go of the lock, then say `project`'s actions changed.
+    fn save_actions(
+        &self,
+        locked: MutexGuard<'_, ()>,
+        actions: Vec<ProjectAction>,
+        project: &str,
+    ) -> io::Result<()> {
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        drop(locked);
+        if let Some(tell) = self.on_action.get() {
+            tell(project);
+        }
+        Ok(())
     }
 
     /// Mark action `id` undone, once: a second undo is refused.
     pub fn mark_undone(&self, id: &str) -> io::Result<ProjectAction> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
@@ -892,32 +955,34 @@ impl Store {
         }
         a.undone = true;
         let out = a.clone();
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        self.save_actions(g, actions, &out.project)?;
         Ok(out)
     }
 
     /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
     pub fn dismiss(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.dismissed = true;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     /// Hand an undo back: action `id` can be undone again.
     pub fn reopen(&self, id: &str) -> io::Result<()> {
-        let _g = self.lock();
+        let g = self.lock();
         let mut actions = self.actions()?;
         let a = actions
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| not_found(id))?;
         a.undone = false;
-        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+        let project = a.project.clone();
+        self.save_actions(g, actions, &project)
     }
 
     pub fn get_project(&self, id: &str) -> io::Result<Project> {
@@ -980,6 +1045,10 @@ fn validate(p: &Project) -> io::Result<()> {
         return bad("kitchen host is empty");
     }
     Ok(())
+}
+
+fn refuse_help(name: &str) -> io::Result<()> {
+    crate::preamble::refuse_help(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
 fn not_found(id: &str) -> io::Error {
@@ -1241,6 +1310,49 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn nothing_saved_is_newly_named_help_and_a_project_already_named_it_keeps_it() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let refused = [
+                s.add_project(name, "/tmp/b", local("b")),
+                s.add_mac(name, "/tmp/b", local("b")),
+                s.rename_project(&a.id, name, None),
+                s.set_chief(&a.id, name),
+            ];
+            for r in refused {
+                let e = crate::bridge::BridgeError::from(r.unwrap_err());
+                assert_eq!(e, crate::bridge::BridgeError::Invalid(why.clone()));
+            }
+        }
+        assert_eq!(
+            s.load_projects().unwrap().unwrap(),
+            std::slice::from_ref(&a)
+        );
+        s.add_project("helper", "/tmp/c", local("c")).unwrap();
+
+        // Saved before the name was kept for Help.
+        let old = Project {
+            name: "Help".into(),
+            chief: "help".into(),
+            ..a
+        };
+        s.save_projects(std::slice::from_ref(&old)).unwrap();
+        let s = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(s.get_project(&old.id).unwrap(), old);
+        let p = s.rename_project(&old.id, "Help", Some("the desk")).unwrap();
+        assert_eq!((p.name.as_str(), p.subtitle.as_str()), ("Help", "the desk"));
+        let p = s.set_improving(&old.id, true).unwrap();
+        assert_eq!((p.name.as_str(), p.chief.as_str()), ("Help", "help"));
+        assert_eq!(s.set_chief(&old.id, "AD").unwrap().name, "Help");
+        assert_eq!(
+            s.rename_project(&old.id, "Desk", None).unwrap().name,
+            "Desk"
+        );
     }
 
     #[test]

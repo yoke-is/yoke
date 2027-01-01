@@ -1,7 +1,7 @@
 //! The person's own confirm, with Touch ID or their account password, shown by macOS itself
-//! (LocalAuthentication). The node asks it before pairing its key and before raising what an
-//! agent may do, every time: nothing a caller sends can stand in for it, so an agent can never
-//! approve itself.
+//! (LocalAuthentication). The node asks it before pairing its key and before raising what a running
+//! agent may do, every time: nothing a caller sends can stand in for it. Starting an agent never
+//! asks, at any level.
 
 use std::time::Duration;
 
@@ -16,11 +16,41 @@ pub trait Confirm: Send + Sync {
 /// What a refused or unanswered confirm says.
 pub const NOT_CONFIRMED: &str = "Not confirmed with Touch ID or your password.";
 
-/// macOS's own prompt.
+/// Whether this build refuses to ask: any but a release.
+pub const DEVELOPMENT: bool = cfg!(any(
+    test,
+    debug_assertions,
+    feature = "dev-tools",
+    feature = "update-e2e"
+));
+
+/// Set to 1 by hand, it lets a development build ask with the real prompt.
+#[cfg(any(test, debug_assertions, feature = "dev-tools", feature = "update-e2e"))]
+pub const REAL_PROMPT: &str = "YOKE_REAL_PROMPT";
+
+/// What any build but a release says instead of asking. `scripts/verify-bundle.sh` fails a release
+/// whose node holds these words, and `tests/node_e2e.rs` looks for them.
+#[cfg(any(test, debug_assertions, feature = "dev-tools", feature = "update-e2e"))]
+pub const REFUSED: &str = "This development build of Yoke never asks for Touch ID or a password.";
+
+/// Whether a build that isn't a release may ask: never in a unit test, else only when `by_hand`,
+/// [`REAL_PROMPT`]'s value, is 1.
+#[cfg(any(test, debug_assertions, feature = "dev-tools", feature = "update-e2e"))]
+fn may_ask(unit_test: bool, by_hand: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    if !unit_test && by_hand.is_some_and(|v| v == "1") {
+        return Ok(());
+    }
+    Err(REFUSED.into())
+}
+
+/// macOS's own prompt, which only a release opens unasked: a test that forgets its stand-in is
+/// refused, so it fails instead of opening a window on someone's Mac.
 pub struct Owner;
 
 impl Confirm for Owner {
     fn confirm(&self, reason: &str) -> Result<(), String> {
+        #[cfg(any(test, debug_assertions, feature = "dev-tools", feature = "update-e2e"))]
+        may_ask(cfg!(test), std::env::var_os(REAL_PROMPT).as_deref())?;
         imp::confirm(reason, WAIT)
     }
 }
@@ -116,5 +146,36 @@ impl Confirm for StandIn {
         } else {
             Err(NOT_CONFIRMED.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn only_a_person_lets_a_development_build_ask() {
+        assert_eq!(may_ask(false, None), Err(REFUSED.into()));
+        for other in ["", "0", "true"] {
+            assert_eq!(may_ask(false, Some(OsStr::new(other))), Err(REFUSED.into()));
+        }
+        assert_eq!(may_ask(false, Some(OsStr::new("1"))), Ok(()));
+        assert_eq!(
+            may_ask(true, Some(OsStr::new("1"))),
+            Err(REFUSED.into()),
+            "a unit test never asks"
+        );
+    }
+
+    #[test]
+    fn a_test_that_forgot_its_stand_in_is_refused() {
+        assert_eq!(Owner.confirm("test this"), Err(REFUSED.into()));
+    }
+
+    #[test]
+    fn the_release_check_looks_for_the_refusal() {
+        let check = include_str!("../../../scripts/verify-bundle.sh");
+        assert!(check.contains(&format!("grep -qaF '{REFUSED}'")));
     }
 }

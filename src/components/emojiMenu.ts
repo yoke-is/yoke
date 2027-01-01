@@ -6,6 +6,8 @@ import { h } from "../dom";
 import { EMOJI_GROUPS, emojiAt, emojiCalled, findEmoji, stepGrid, type Emoji } from "../emojiLogic";
 import { stepRow } from "../mentionMenuLogic";
 import type { TextBox } from "../voice/textBox";
+import { DRAFT_REPLACED } from "../voice/draftReplaced";
+import { pointBoxTo, pointTo } from "./activeOption";
 import { iconButton } from "./icons";
 
 const SUGGESTIONS = 8;
@@ -17,7 +19,7 @@ let ids = 0;
  *  them on the box; `key` takes a keydown in the box that the open suggestions use. */
 export function emojiMenu(project: () => string | undefined) {
   const id = `emoji-${++ids}`;
-  const list = h("div", { class: "emoji-suggestions", role: "listbox", "aria-label": "Emoji", hidden: "" });
+  const list = h("div", { class: "emoji-suggestions", id: `${id}-names`, role: "listbox", "aria-label": "Emoji", hidden: "" });
   let text: TextBox;
 
   // Suggestions after a colon.
@@ -37,12 +39,13 @@ export function emojiMenu(project: () => string | undefined) {
     document.removeEventListener("selectionchange", moved);
     found = [];
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   };
   const mark = () => {
-    [...list.querySelectorAll<HTMLElement>('[role="option"]')].forEach((li, i) => {
-      li.setAttribute("aria-selected", String(i === selected));
-      if (i === selected) li.scrollIntoView?.({ block: "nearest" });
-    });
+    const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
+    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options[selected]?.scrollIntoView?.({ block: "nearest" });
+    pointBoxTo(text, list, options[selected]);
   };
   const write = (e: Emoji, start: number, end: number) => {
     hide();
@@ -72,7 +75,7 @@ export function emojiMenu(project: () => string | undefined) {
     named = at;
     selected = 0;
     list.replaceChildren(h("ul", {}, ...found.map((e) => {
-      const li = h("li", { role: "option", class: "emoji-row" }, h("span", { class: "emoji-char", "aria-hidden": "true" }, e.char), h("div", { class: "emoji-code" }, `:${e.code}:`));
+      const li = h("li", { id: `${id}-named-${e.code}`, role: "option", class: "emoji-row" }, h("span", { class: "emoji-char", "aria-hidden": "true" }, e.char), h("div", { class: "emoji-code" }, `:${e.code}:`));
       li.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
         accept(e);
@@ -123,8 +126,7 @@ export function emojiMenu(project: () => string | undefined) {
     const option = options[at];
     option?.setAttribute("aria-selected", "true");
     option?.scrollIntoView?.({ block: "nearest" });
-    if (option) search.setAttribute("aria-activedescendant", option.id);
-    else search.removeAttribute("aria-activedescendant");
+    pointTo(search, option);
     name.textContent = shown[at] ? `:${shown[at].code}:` : "No emoji by that name";
   };
   const draw = () => {
@@ -211,6 +213,7 @@ export function emojiMenu(project: () => string | undefined) {
       box.prepend(list);
       text.addEventListener("input", suggest);
       text.addEventListener("pointerdown", hide);
+      text.addEventListener(DRAFT_REPLACED, moved);
       // Moving the box blurs it, and keepingFocus focuses it again once that's done.
       text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && hide()));
     },

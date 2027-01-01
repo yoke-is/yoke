@@ -38,6 +38,11 @@ describe("card chat context", () => {
 });
 
 describe("card conversation", () => {
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const lines = cardLines([turn("a", "that's the one", undefined, [reply("a#0", "<!-- yoke:room-conversation -->"), reply("a#1", "Shipped.")])]);
+    expect(lines.map((l) => l.key)).toEqual(["a", "a#1"]);
+  });
+
   const ctx = encodeCardChat({ card: "ask:p1:m1", about: "Otter asks" });
   const other = encodeCardChat({ card: "task:p1:t2", about: "A task" });
   const turns = [
@@ -92,5 +97,9 @@ describe("card conversation", () => {
       { key: "c1#1", at: 2, who: "Concierge", text: "Because the release is Friday.", reply: true },
     ]);
     expect(movedMessage("Ship it?", lines)).toBe("Taking our discussion of “Ship it?” to the main chat.\n\n**Dana:** why now?\n\n**Concierge:** Because the release is Friday.");
+  });
+
+  it("takes a heading's and a quote's marks off when a line moves to the main chat, where they'd sit mid-line", () => {
+    expect(movedMessage("T", [{ key: "k", at: 1, who: "Dana", text: "## Testing\n> **why** now?", reply: false }])).toBe("Taking our discussion of “T” to the main chat.\n\n**Dana:** Testing **why** now?");
   });
 });

@@ -6,10 +6,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::bridge::{BridgeError, Result};
-use crate::channels::{self, Channel, Listed, Took, View};
+use crate::channels::{self, Channel, Listed, Took, View, Was};
 use crate::project_tasks::{Refusal, Server};
 use crate::store::Project;
 
@@ -140,6 +141,10 @@ fn carry(
                     Some(still.collect::<Vec<_>>())
                 }
             };
+            // Reading the members took a while.
+            if !running() {
+                return Err("everything was stopped while channels were being added".into());
+            }
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
             Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };
@@ -219,6 +224,68 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
+/// `project`'s channels, read from `server` first when the project moved to it and channel `id`
+/// isn't only here. None is added there for it, but one asked for already may be.
+pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) -> Result<View> {
+    let shared = !channels::is_refused(dir, project, id)?;
+    if let Some(server) = server.filter(|_| shared) {
+        let mut reads = (0..3).map(|_| {
+            look(dir, project, server).map_err(|why| {
+                if stopped(dir) {
+                    refused_stopped()
+                } else {
+                    BridgeError::Refused(why)
+                }
+            })
+        });
+        let settled = reads.find(|r| !matches!(r, Ok(Took::Stale)));
+        settled.unwrap_or_else(|| {
+            Err(BridgeError::Refused(
+                "The project's channels kept changing while they were read. Try again.".into(),
+            ))
+        })?;
+    }
+    channels::view(dir, project)
+}
+
+/// A project's server, asked nothing more once everything is stopped.
+struct UntilStopped<'a> {
+    dir: &'a Path,
+    server: &'a dyn Server,
+}
+
+impl Server for UntilStopped<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        if stopped(self.dir) {
+            return Err(Refusal {
+                code: None,
+                why: crate::beads::STOPPED_ON_SERVER.into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+
+    fn person(&self) -> Option<String> {
+        self.server.person()
+    }
+}
+
+/// Read `project`'s channels from its server without adding this Mac's others there. One asked for
+/// already may be in the list, not known for this Mac's until its answer is recorded, so those are
+/// asked for again first. Ends once everything is stopped.
+fn look(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+    let server = &UntilStopped { dir, server };
+    for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
+        carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
+    }
+    read(dir, project, server)
+}
+
 /// Why the server didn't change a channel, in words for the host.
 fn refused(code: &str, why: String) -> BridgeError {
     BridgeError::Refused(match code {
@@ -256,15 +323,7 @@ fn ask_change(
         Ok(said) => Ok(Some(said)),
         Err(r) if r.code.is_some() => Err(why_not(r)),
         Err(r) => {
-            // This change is no reason to add this Mac's other channels there, but one asked for
-            // already may be in the list, not known for this Mac's until its answer is recorded.
-            let look = || {
-                for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
-                    carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
-                }
-                read(dir, project, server)
-            };
-            let mut reads = (0..3).map(|_| look());
+            let mut reads = (0..3).map(|_| look(dir, project, server));
             let settled = reads.find(|r| *r != Ok(Took::Stale));
             if !settled.is_some_and(|r| r.is_ok()) {
                 return Err(BridgeError::Refused(format!(
@@ -335,6 +394,33 @@ pub fn add(
     Ok((channel, view))
 }
 
+/// Undo of `remove`: `add` a channel as `was`, under a new id, with those who had joined it in it.
+pub fn put_back(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    was: Channel,
+    by: &str,
+) -> Result<(Channel, View)> {
+    let (channel, _) = add(dir, project, server, &was.name, was.agents, was.people, by)?;
+    channels::rejoin(dir, project, &channel.id, was.joined, by)
+}
+
+/// Channel `here` as it was before a change to it that the server `said` it made, which answers with
+/// the channel as it was there. It keeps its id here, and who joined it, which the server doesn't know.
+fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
+    let here = here?;
+    let there = said
+        .and_then(|said| Channel::deserialize(said.get("was")?).ok())
+        .map(|c| Channel {
+            id: here.id.clone(),
+            at: here.at,
+            joined: here.joined.clone(),
+            ..c
+        });
+    Some(Was { here, there })
+}
+
 /// `channels::set_people`, on `server` first when the project moved to it.
 pub fn set_people(
     dir: &Path,
@@ -347,13 +433,14 @@ pub fn set_people(
     let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "people": people }));
-        ask_change(dir, project, server, change, &|all| {
+        let said = ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.people, &people))
         })?;
+        was = was_there(here, said);
     }
     channels::set_people_from(dir, project, id, people, by, was, there.as_deref())
 }
@@ -371,28 +458,31 @@ pub fn set_agents(
     let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
-        ask_change(dir, project, server, change, &|all| {
+        let said = ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.agents, &agents))
         })?;
+        was = was_there(here, said);
     }
     channels::set_agents_from(dir, project, id, agents, by, was, there.as_deref())
 }
 
-/// `channels::remove`, on `server` first when the project moved to it.
+/// `channels::remove`, on `server` first when the project moved to it, and the channel removed.
 pub fn remove(
     dir: &Path,
     project: &str,
     server: Option<&dyn Server>,
     id: &str,
     by: &str,
-) -> Result<View> {
+) -> Result<(View, Channel)> {
     // One the server never took is only here.
     let shared = !channels::is_refused(dir, project, id)?;
     let (mut was, mut there) = (None, None);
+    // Kept until the channel is removed here too.
+    let _removing;
     if let Some(server) = server.filter(|_| shared) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
@@ -403,12 +493,14 @@ pub fn remove(
             return Err(refused("channel_used", String::new()));
         }
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
-        ask_change(dir, project, server, change, &|all| {
+        _removing = channels::Removing::new(dir, project, id);
+        let said = ask_change(dir, project, server, change, &|all| {
             !all.iter().any(|c| c.id == id)
         })?;
+        was = was_there(here, said);
         there = Some(its);
     }
     channels::remove_from(dir, project, id, by, was, there.as_deref())

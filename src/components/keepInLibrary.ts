@@ -3,6 +3,7 @@
 import { Library } from "lucide";
 import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
+import { withImages } from "../chatImages";
 import { libraryRights, replyTitle, type LibraryItem } from "../libraryLogic";
 import { plainWords } from "../logic";
 import { iconButton } from "./icons";
@@ -38,10 +39,11 @@ export function keepAttachmentButton(project: string, msg: string, path: string,
 /** The longest name a snapshot takes: with ".png" it fits the Library's title (`TITLE` in library.rs). */
 const SNAPSHOT_NAME = 190;
 
-/** Keep a picture of a sketch named `name`, a file like any other picture there. */
+/** Keep a picture of a sketch named `name`. Its media type says it is a sketch, which the Library
+ *  labels it with; a host whose Yoke doesn't know that keeps the picture without the label. */
 export function keepSketchSnapshot(project: string, name: string, png: () => Promise<Blob>) {
   const title = `${[...name].slice(0, SNAPSHOT_NAME).join("")}.png`;
-  void keep(`${project}\nsketch`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "file", title, mime: "image/png", data: await blobToBase64(await png()) } }));
+  void keep(`${project}\nsketch`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "file", title, mime: "image/png; yoke=sketch", data: await blobToBase64(await png()) } }));
 }
 
 /** Keep the picture of the sketch `sketch`, just attached, before its message is sent. The core
@@ -56,6 +58,6 @@ export function keepMessageAction(project: string, message: string, text: () => 
   return () => {
     const words = text();
     const title = replyTitle(words, fallbackTitle);
-    void keep(`${project}\n${message}`, project, title, () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: words }, message }));
+    void keep(`${project}\n${message}`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: await withImages(project, words) }, message }));
   };
 }

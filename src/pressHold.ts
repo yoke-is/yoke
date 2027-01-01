@@ -15,7 +15,7 @@ export const SELECT_HOLD_MS = 15_000;
 /** Movement beyond this many pixels is a drag, which needs its redraws now. */
 const DRAG_SLOP = 4;
 const CLICKABLE =
-  'button, a[href], summary, label, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], [role="checkbox"], [role="switch"], input[type="checkbox"], input[type="radio"]';
+  'button, a[href], summary, label, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], [role="checkbox"], [role="switch"], input[type="checkbox"], input[type="radio"], .thread-preview';
 
 let press: { at: number; x: number; y: number; on: Element } | null = null;
 /** When a press on text that may select began, until it ends. */
@@ -53,9 +53,15 @@ export function pressInProgress(): boolean {
   return (press !== null && press.at + PRESS_HOLD_MS > now) || (selecting !== null && selecting + SELECT_HOLD_MS > now);
 }
 
-/** A press on text that may become a selection drag: redraws wait until the press ends. */
+/** A press on text that may become a selection drag, or a word being composed with an input method:
+ *  redraws wait until it ends. */
 export function holdWhileSelecting() {
   selecting = performance.now();
+}
+
+/** The word being composed has ended: what waited for it runs in the next task. */
+export function selectingDone() {
+  setTimeout(release, 0);
 }
 
 function release() {

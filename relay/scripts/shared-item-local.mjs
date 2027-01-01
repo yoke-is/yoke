@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePorts } from "./free-ports.mjs";
 
 const relay = fileURLToPath(new URL("..", import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,16 +47,8 @@ async function stop({ pid }) {
   send("SIGKILL");
 }
 
-async function freePort() {
-  const probe = createServer();
-  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
-  const { port } = probe.address();
-  await new Promise((r) => probe.close(r));
-  return port;
-}
-
 async function check(dir) {
-  const [port, clerkPort] = [await freePort(), await freePort()];
+  const [port, clerkPort] = await freePorts(2);
   const origin = `http://127.0.0.1:${port}`;
   const clerk = start(["scripts/fake-clerk.mjs", dir, String(clerkPort), origin], ["ignore", "pipe", "pipe"]);
   // It says so once every fixture file is written.

@@ -58,11 +58,16 @@ describe("sending again after a failed send", () => {
     };
     const ids = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as Record<string, unknown>).message);
 
+    const { onUsed } = await import("../called");
+    const count = vi.fn();
+    onUsed(count);
     failNext = 1;
     await send("Is the build out?");
+    expect(count).not.toHaveBeenCalled();
     // The words came back with the failure; sending them again is a retry of that press.
     expect(box().value).toBe("Is the build out?");
     await send();
+    expect(count.mock.calls, "only the one that went").toEqual([["message_sent"]]);
     const [first, retry] = ids();
     expect(first).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(retry).toBe(first);
@@ -71,6 +76,31 @@ describe("sending again after a failed send", () => {
     await send("Is the build out?");
     expect(ids()).toHaveLength(3);
     expect(ids()[2]).not.toBe(first);
+  });
+
+  it("gives the same words a new id once the message that didn't go was taken back out of the thread", async () => {
+    const { chat } = await import("../chat");
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const box = () => document.querySelector<TextBox>(".vc-text")!;
+    const press = async () => {
+      box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flush();
+    };
+    const ids = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as Record<string, unknown>).message as string);
+    box().value = "Is the build out?";
+    box().dispatchEvent(new Event("input"));
+    failNext = 1;
+    await press();
+    chat.threads.set("p", [
+      { type: "sent", id: ids()[0], at: 1, text: "Is the build out?", to: "p", label: "AD" },
+      { type: "cancelled", id: ids()[0], at: 2, deleted: true },
+    ]);
+    await press();
+    expect(ids()).toHaveLength(2);
+    expect(ids()[1]).not.toBe(ids()[0]);
   });
 
   it("gives the same words a new id once the failed send is ten minutes old", async () => {

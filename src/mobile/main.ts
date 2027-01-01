@@ -12,13 +12,18 @@ import {
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
+import { nextStep, type MessageLink } from "./openLogic";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
-import type { Link, Tab } from "./shellLogic";
+import { createNameAsk } from "./nameAsk";
+import { emptyState, type Link, type Tab } from "./shellLogic";
+import { createUsage, type UsageRecord, type UsageView } from "./usage";
+import { phoneVoice } from "./voice";
 import "../theme.css";
 import "./mobile.css";
 
@@ -37,12 +42,93 @@ const state: ShellState = {
   accountError: null,
   stop: { kind: "idle" },
   control: null,
+  opening: null,
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
+
+const names = createNameAsk({
+  needed: () => invoke<string | null>("name_needed"),
+  save: (account, name) => invoke<string>("save_name", { account, name }),
+  kept: (account, name) => {
+    if (state.account?.kind !== "signed_in" || state.account.person.sub !== account) return;
+    state.account = { kind: "signed_in", person: { ...state.account.person, name } };
+    render();
+  },
+});
+
+const usage = createUsage({
+  view: () => invoke<UsageView>("usage_view"),
+  noted: (seconds) => invoke<boolean>("usage_noted", { seconds }),
+  set: (on) => invoke("usage_set", { on }),
+  opened: (signedIn) => invoke("usage_opened", { signedIn }),
+  count: (feature) => invoke("usage_count", { feature }),
+  sent: () => invoke<UsageRecord>("usage_sent"),
+  signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
+  covered: () => state.pending !== null,
+  away: () => demo !== null,
+  render: () => render(),
+});
+/** The tab the page was last drawn for. */
+let drawn: Tab | null = null;
+/** The demo was opened, and the app's own page hasn't been drawn since. */
+let inDemo = false;
+
+/** Who is signed in with their projects on screen; null while that isn't so. */
+function atProjects(): string | null {
+  if (state.tab !== "projects" || state.pending || state.scanning || state.account?.kind !== "signed_in") return null;
+  return emptyState("projects", state.link, state.control) ? null : state.account.person.sub;
+}
+
+/** The message link the app was opened with, until its chat is open or the person goes elsewhere. */
+let toOpen: MessageLink | null = null;
+/** It said the Mac doesn't have the project: the link lasts only while that shows. */
+let missed = false;
+
+/** Take a tapped message link as far as the phone can now. */
+function follow() {
+  if (!toOpen || state.scanning) return;
+  const step = nextStep(toOpen, state.link, state.control);
+  state.opening = step.kind === "open" ? null : step.line;
+  if (step.kind === "missing") missed = true;
+  // A project the Mac doesn't list yet can still be in its next list.
+  if (step.kind !== "open") return;
+  const { project, message } = toOpen;
+  toOpen = null;
+  openProject = project;
+  reveal = message;
+}
+/** The message to show once its chat is drawn. */
+let reveal: string | null = null;
+
+function takeMessageLink() {
+  invoke<MessageLink | null>("take_message_link").then(
+    (to) => {
+      if (!to) return;
+      toOpen = to;
+      missed = false;
+      openProject = null;
+      // The demo would cover what the link opens, or what it waits for.
+      if (demo) return leaveDemo();
+      state.tab = "projects";
+      render();
+    },
+    () => {},
+  );
+}
 
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
+  if (demo) return;
+  follow();
   document.documentElement.classList.toggle("scanning", state.scanning);
+  // However the demo ended, the person is now in the app itself.
+  if (inDemo) usage.opened();
+  inDemo = false;
   const root = document.getElementById("app")!;
   const project = state.control?.projects?.find((p) => p.id === openProject);
   // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
@@ -59,9 +145,36 @@ function render() {
       root.replaceChildren(chat.el);
       chat.shown();
     }
+    if (reveal) chat.reveal(reveal);
+    reveal = null;
+    // The name question would cover the chat and take its keyboard: it waits for the list.
+    names.see(null);
     return;
   }
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  if (root.firstElementChild === chat.el) chat.left();
+  const scrolled = drawn === state.tab ? (root.querySelector(".phone-page")?.scrollTop ?? 0) : 0;
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }, usage.parts()));
+  // A new page starts at its top: Settings is longer than the screen, and is drawn again as news comes in.
+  const page = root.querySelector(".phone-page");
+  if (page && scrolled) page.scrollTop = scrolled;
+  drawn = state.tab;
+  if (!state.scanning) usage.shown(state.tab);
+  names.see(atProjects());
+}
+
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(leaveDemo);
+  document.getElementById("app")!.replaceChildren(demo);
+  inDemo = true;
+}
+
+function leaveDemo() {
+  demo = null;
+  state.tab = "projects";
+  render();
+  // What coming back to the app does, which the demo held off.
+  invoke("link_wake").catch(() => {});
 }
 
 /** The project whose chat is open. */
@@ -70,6 +183,8 @@ const chat = createChat({
   send: (project, text) => invoke<string>("send_message", { project, text }),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
+  voice: phoneVoice,
+  voiceUsed: () => usage.voiceUsed(),
   back: () => {
     openProject = null;
     render();
@@ -77,11 +192,19 @@ const chat = createChat({
 });
 
 function open(project: string) {
+  toOpen = null;
+  state.opening = null;
   openProject = project;
   render();
 }
 
 function go(tab: Tab) {
+  // A link that waits for a pairing or a sign-in sends them to Settings, so it goes on waiting.
+  if (missed) {
+    toOpen = null;
+    state.opening = null;
+  }
+  if (tab !== "projects") names.leave();
   state.tab = tab;
   render();
 }
@@ -146,6 +269,7 @@ async function unpair() {
 async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   if (state.pending) return;
   accountTurn++;
+  names.forget();
   state.pending = cmd;
   state.accountError = null;
   render();
@@ -221,6 +345,8 @@ listen<{ id: string; state: CommandState }>("control-command", (e) => {
 }).catch(() => {});
 
 render();
+// Listen before taking the link that launched the app, so one tapped meanwhile is heard too.
+listen("message-link", takeMessageLink).catch(() => {}).then(takeMessageLink);
 // Outside the app (the mock page in a browser) there is no version or pairing to read.
 getVersion().then(
   (v) => {
@@ -253,11 +379,13 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") return chat.quiet();
+  if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
+  usage.opened();
 });
 // The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
 const seen = window.visualViewport;
@@ -281,4 +409,5 @@ invoke<Account>("account_state").then(
     state.account = { kind: "unknown", error: failure(e, "Yoke couldn't check your sign-in.") };
     render();
   },
-);
+).finally(() => usage.opened());
+void usage.start();
