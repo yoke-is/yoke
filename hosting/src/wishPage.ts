@@ -95,7 +95,7 @@ export const WISH_SCRIPT = String.raw`
     if (error === "sign_in_required") store(box.value);
     if (error) { say(WHY[error] || "That couldn't be sent. Try again."); return; }
     add({ id: tried.id, at: Date.now(), wish }, true);
-    tried = null; box.value = ""; say("Sent.");
+    tried = null; box.value = ""; store(""); say("Sent.");
   });
 })();
 `;

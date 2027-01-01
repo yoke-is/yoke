@@ -73,6 +73,12 @@ it("keeps the words when the sign-in ended before Send", async () => {
   open([]);
   expect(box().value).toBe("a darker map");
   expect(ask).toHaveBeenCalledTimes(1);
+  // Signed in again in another tab, and sent from this one: they don't come back.
+  await send();
+  ask.mockResolvedValue(Response.json({ status: "kept" }, { status: 201 }));
+  await send();
+  open([]);
+  expect(box().value).toBe("");
 });
 
 it("lists earlier wishes as text, without a box when none can be sent", () => {
