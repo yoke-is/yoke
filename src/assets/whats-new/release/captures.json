@@ -1,6 +1,6 @@
 {
   "version": "0.1.57",
-  "source": "3cff9b1b20c9222693665b2495f4afd65e625ec1",
+  "source": "6bbd3b8686f36f2cb1cc958830f9181d99f3b01c",
   "images": [
     {
       "id": "format-message",
@@ -16,6 +16,23 @@
           "text": "Press a button, or its key, to format the words you selected.",
           "x": 18,
           "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "task-mention",
+      "file": "task-mention.png",
+      "alt": "A task’s discussion: one message answered by the agent it names, and one picked up by the agent on the task",
+      "steps": [
+        {
+          "text": "Name an agent with @ and the message goes to it, whoever has the task.",
+          "x": 72.5,
+          "y": 34.1
+        },
+        {
+          "text": "Who has your message, and whether they have answered.",
+          "x": 92.7,
+          "y": 27.2
         }
       ]
     },
