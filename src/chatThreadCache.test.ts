@@ -70,6 +70,31 @@ it("reads the thread once at launch: the first poll goes on from where the histo
   expect(polls[0]!.since).toBe(1);
 });
 
+it("a thread asked for again while it is being read is read once, and one that couldn't be read is read again", async () => {
+  const chat = await import("./chat");
+  const p = [{ id: "p" } as never], reads = (of = "chat_history") => app.call.mock.calls.filter(([cmd]) => cmd === of).length;
+  let refusal = "preparing", broken = true;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "chat_outbox") throw { kind: refusal, message: "Refused." };
+    if (cmd !== "chat_history") return null;
+    if (broken) throw { kind: "io", message: "Unreadable." };
+    return { events: [asked], errors: [], cursor: 1, full: true };
+  });
+  await Promise.all([chat.loadThreads(p, true), chat.loadThreads(p)]);
+  expect([reads(), reads("get_settings"), chat.chat.sendError.get("p")]).toEqual([1, 1, "couldn't load this thread: Unreadable."]);
+  chat.startPolling();
+  broken = false;
+  // Its Mac's check still runs, and reads it when it ends.
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(reads()).toBe(1);
+  refusal = "swarm_unresolved";
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect([reads(), chat.savedThread("p"), chat.chat.sendError.get("p")]).toEqual([2, [asked], undefined]);
+  app.render.mockClear();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect([reads(), app.render.mock.calls.length]).toEqual([2, 0]);
+});
+
 it("a backend without the cursor still loads, and its first poll reads the whole thread", async () => {
   const chat = await import("./chat");
   const since: unknown[] = [];

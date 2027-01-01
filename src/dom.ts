@@ -132,6 +132,16 @@ export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbac
   return el;
 }
 
+/** Run `left` when the person leaves `field`, which has a key of its own (focusKeyed). Chromium also blurs a
+ *  field that a redraw takes off the page. By the end of the redraw the field being typed in has the focus
+ *  again, itself or the one drawn in its place: only a real leave counts. */
+export function onLeave(field: HTMLElement, left: () => void) {
+  field.addEventListener("blur", () => queueMicrotask(() => {
+    const at = document.activeElement;
+    if (!document.hasFocus() || !(at instanceof HTMLElement) || at.dataset.focusKey !== field.dataset.focusKey) left();
+  }));
+}
+
 /** The element on the page now carrying `data-focus-key` `key`. */
 function keyed(key: string | undefined): HTMLElement | null {
   if (!key) return null;

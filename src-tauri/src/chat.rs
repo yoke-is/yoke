@@ -31,6 +31,7 @@ pub(crate) mod agent_limits {
         MAX_AGENT_POSTS_IN_A_ROW, MAX_OPEN_THREAD_COPIES, MAX_THREAD_MENTIONS,
     };
 }
+pub(crate) use agent::{is_line_break, ACK_MARKER};
 mod agent_control;
 pub(crate) mod channel_post;
 mod deliver;
@@ -48,6 +49,7 @@ pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
+pub(crate) use people::to_people;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
@@ -138,7 +140,7 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
 }
 
 /// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
-/// delivery of one, a reaction to one, or Yoke's note about one. A new kind of event about a
+/// delivery of one, a reaction to one, or Yoke's note about one or that what it asked for shipped. A new kind of event about a
 /// message belongs here, so that `host_only` covers it.
 pub(crate) fn about_message(e: &Event) -> Option<&str> {
     match e {
@@ -149,7 +151,9 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Delivery { id, .. }
         | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
-        Event::Posted { file, .. } => send_note_about(file),
+        Event::Posted { file, .. } => {
+            send_note_about(file).or_else(|| shipped_post(file).map(|(id, _)| id))
+        }
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
         _ => None,
@@ -1079,6 +1083,8 @@ type Changed = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct Threads {
     dir: PathBuf,
+    /// When this was made, in Unix milliseconds.
+    started: u64,
     write: Mutex<()>,
     /// Projects whose agent activity is being read now; each is read by one poll at a time.
     audit: Mutex<HashSet<String>>,
@@ -1123,6 +1129,8 @@ pub struct Threads {
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
     closed_swarms: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project whose swarm didn't take an answer may next be given one.
+    answers_paused: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
@@ -1202,6 +1210,7 @@ impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
             dir: app_dir.join("threads"),
+            started: now_ms(),
             write: Mutex::new(()),
             audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
@@ -1223,6 +1232,7 @@ impl Threads {
             leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
+            answers_paused: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             activity_stale: Mutex::new(HashSet::new()),
@@ -2423,6 +2433,46 @@ impl Threads {
         Ok(event)
     }
 
+    /// Yoke's post in the thread of `message`, which asked for the tasks `beads`, that they are
+    /// out. It is in the message's channel, which it is placed in before it is in the thread, as
+    /// `send_placed` does. One that answers what was written in private is for the same people,
+    /// though the channel is open, or for others, by now.
+    pub(crate) fn post_shipped(
+        &self,
+        app_dir: &Path,
+        thread: &str,
+        message: &str,
+        beads: &[&str],
+        text: String,
+    ) -> Result<()> {
+        use crate::channels;
+        let events = self.load(thread)?;
+        let view = channels::view(app_dir, thread)?;
+        let written = channels::written(app_dir, thread)?.through(&view, &events);
+        let mut lines = events.iter().enumerate();
+        let ask = lines.find(|(_, e)| channels::message_of(e) == Some(message));
+        let channel = ask.and_then(|(_, e)| channels::added_of(&view, e));
+        let spell = ask.and_then(|(at, e)| channels::private_at(&view, &written, at, e));
+        let id = channels::place_held(
+            app_dir,
+            thread,
+            channel.map(|c| c.id.as_str()),
+            spell.is_some(),
+            spell.map(|s| s.nth),
+        )?
+        .unwrap_or_else(crate::store::new_id);
+        let event = Event::Posted {
+            id,
+            at: now_ms(),
+            file: format!("{SHIPPED}{message}-{}.md", beads.join("+")),
+            text,
+            by_concierge: false,
+            answers: Some(message.to_string()),
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.append(thread, &[event])?)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread
@@ -3577,9 +3627,11 @@ struct OpenIndex {
     noted: HashSet<String>,
     /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
     settled: HashSet<String>,
-    /// Answers to connected sessions (event id, when, session), until one is known to be in its
-    /// inbox.
-    answers: Vec<(String, u64, String)>,
+    /// Requests that agents, not sessions, sent to another project's, outside the agent thread.
+    asked_elsewhere: HashSet<String>,
+    /// Answers to give to who asked (event id, when, who): a connected session's, and an agent's
+    /// from another project. Each is kept until it is known to have been given.
+    answers: Vec<(String, u64, AgentPeer)>,
     /// The thread is a moved project's, whose messages read from its server no agent here was
     /// given (`project_chat`).
     on_server: bool,
@@ -3641,13 +3693,32 @@ impl OpenIndex {
             id,
             at,
             to,
-            reply_to: Some(_),
+            reply_to: Some(request),
             file: Some(_),
+            is_final,
+            text,
             ..
         } = event
         {
-            if to.session {
-                self.answers.push((id.clone(), *at, to.name.clone()));
+            let wanted = *is_final
+                && self.asked_elsewhere.contains(request)
+                && !agent::only_acknowledges(text);
+            if to.session || wanted {
+                self.answers.push((id.clone(), *at, to.clone()));
+            }
+        }
+        if let Event::AgentChat {
+            id,
+            from,
+            to,
+            reply_to: None,
+            activity: None,
+            thread: None,
+            ..
+        } = event
+        {
+            if !from.session && from.project != to.project {
+                self.asked_elsewhere.insert(id.clone());
             }
         }
         match event {
@@ -3877,15 +3948,19 @@ impl OpenIndex {
             .collect()
     }
 
-    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
-    /// session's name.
-    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
-        self.answers
-            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+    /// The answers not `known` to have been given to who asked, each with who that is. An agent's
+    /// from before `since` are left out.
+    fn unsent(
+        &mut self,
+        now: u64,
+        since: u64,
+        known: impl Fn(&str) -> bool,
+    ) -> HashMap<String, AgentPeer> {
+        self.answers.retain(|(id, at, to)| {
+            now.saturating_sub(*at) < POLL_FOR_MS && (to.session || *at >= since) && !known(id)
+        });
         let unsent = self.answers.iter();
-        unsent
-            .map(|(id, _, name)| (id.clone(), name.clone()))
-            .collect()
+        unsent.map(|(id, _, to)| (id.clone(), to.clone())).collect()
     }
 }
 
@@ -4105,6 +4180,18 @@ fn send_note_about(file: &str) -> Option<&str> {
     (file.strip_prefix(UNCONFIRMED))
         .or_else(|| file.strip_prefix(REFUSED))?
         .strip_suffix(".md")
+}
+
+/// How the file name of Yoke's post that an ask is out starts.
+const SHIPPED: &str = "shipped-";
+
+/// The message such a post answers and the ids of the tasks it names, joined with "+"
+/// (`post_shipped`). None for any other post.
+pub(crate) fn shipped_post(file: &str) -> Option<(&str, &str)> {
+    let (message, beads) = (file.strip_prefix(SHIPPED)?)
+        .strip_suffix(".md")?
+        .split_once('-')?;
+    (!beads.is_empty() && check_name(message).is_ok()).then_some((message, beads))
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -6405,7 +6492,13 @@ exit 5
                 .len(),
             4
         );
-        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        let tickets = |kitchen: &str| {
+            let calls = rig.calls();
+            let to = calls.iter().filter(|a| a[0] == "ticket" && a[2] == kitchen);
+            to.count()
+        };
+        assert_eq!(tickets("ap"), 1);
+        assert_eq!(tickets("ad"), 1, "the answer, to the agent that asked");
     }
 
     #[test]
