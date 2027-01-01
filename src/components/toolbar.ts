@@ -9,8 +9,8 @@ import { conciergeName } from "../agentLogic";
 import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { draw, viewing } from "./attachments";
+import { sketchInBox } from "./composer";
 import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
-import { inlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { newChatShown, openThread, threadsListed } from "../threadOpen";
 import { projectView, showChat } from "./projectView";
@@ -205,9 +205,9 @@ export function buildBar(p: Project): HTMLElement {
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
-  // New chat and the list of threads have no message box, so an open sketch isn't on screen there.
+  // Marked only while the sketch is on screen. New chat and the list of threads have no message box to show it.
   const unboxed = !openThread(p.id) && (newChatShown(p.id) || threadsListed(p.id));
-  const sketching = canSketch && !unboxed && !!inlineSketch(p.id);
+  const sketching = canSketch && !unboxed && !!sketchInBox(p.id);
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
     const b = button([icon(glyph, 14), word], go, "");
     b.setAttribute("title", word);

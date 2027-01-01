@@ -664,14 +664,17 @@ describe("toolbar", () => {
       open.listThreads(p.id);
       expect(pressed(), "the list").toEqual(["true", "false"]);
       open.setThread(p.id, "m");
-      expect(pressed(), "a thread beside the list, whose message box holds it").toEqual(["false", "true"]);
+      open.places.set(p.id, "m");
+      expect(pressed(), "a thread beside the list: the sketch is the channel's").toEqual(["true", "false"]);
       open.dropThread();
       open.closeThreadList();
+      open.places.clear();
       expect(pressed(), "back in the channel").toEqual(["false", "true"]);
     } finally {
       sketch.mockRestore();
       open.dropThread();
       open.closeThreadList();
+      open.places.clear();
     }
   });
 

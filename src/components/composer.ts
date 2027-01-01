@@ -274,12 +274,16 @@ export function composer(p: Project, place = ""): HTMLElement {
   return built.wrap;
 }
 
+/** Project `id`'s open sketch while its message box shows it: in the channel or thread the sketch
+ *  belongs to, and not while the box is lent to a selection's chat. Else null. */
+export const sketchInBox = (id: string) => (!mic.parked && placeOf(id) === sketchPlace(id) ? inlineSketch(id) : null);
+
 /** What is attached to the message, why something couldn't be, and the open sketch. */
 function showAttached(b: Built, p: Project) {
   b.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   b.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
   // Anyone who may write can sketch; draw() refuses a Viewer.
-  const sketch = placeOf(p.id) === sketchPlace(p.id) ? inlineSketch(p.id) : null;
+  const sketch = sketchInBox(p.id);
   b.sketch.replaceChildren(...(sketch ? [sketch] : []));
   // An open sketch changes how the composer fits a short window (styles.css).
   b.wrap.classList.toggle("sketching", !!sketch);
@@ -529,6 +533,8 @@ async function switchTo(b: Built) {
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
+    // The bar marks Sketch by where the box is now.
+    if (current && inlineSketch(current.id)) render();
     aimBox(b);
   }
 }
