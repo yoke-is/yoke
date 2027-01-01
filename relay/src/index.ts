@@ -30,6 +30,7 @@ import { Identity } from "./identity";
 
 // Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
 export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
+export { HourCounts } from "./hourCounts";
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;

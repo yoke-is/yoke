@@ -138,6 +138,10 @@ new_sqlite_classes = ["NodeHub"]
 tag = "v6-node-data"
 new_sqlite_classes = ["NodeData"]
 
+[[migrations]]
+tag = "v7-hour-counts"
+new_sqlite_classes = ["HourCounts"]
+
 # Requests per person, or per client address (an IPv6 one by its /64) (per Cloudflare location, best effort).
 [[ratelimits]]
 name = "ROOMS_RL"
