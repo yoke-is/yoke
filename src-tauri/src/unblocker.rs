@@ -322,10 +322,10 @@ it was about, and a question only if you can record the decision and its reason 
 task it is about; otherwise it stays for the host.
 
 Each question is a message: its id and how it starts. Only the agent that asked can mark one settled:
-the one \"from\" names, else the Concierge, the project's lead agent. Never decide or resolve another
-agent's. If one with \"from\" looks settled, ask that agent once, naming only msg-<id>, to recheck it
-and post the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no
-agent has that name, it is the Concierge's, as the rest are. If any of the Concierge's is settled, or
+the one \"from\" names, else the Concierge, the project's lead agent. Never decide one with \"from\": if
+it looks settled, ask that agent once, naming only msg-<id>, to recheck it and post the resolved line
+below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no agent has that name, it is
+the Concierge's, as the rest are. If any of the Concierge's is settled, or
 you may decide it, record any decision as described above, then send the Concierge one short ticket
 covering all of those, with each id and what settled it; send none otherwise. Ask it to post one
 ordinary outbox message, even when nothing was decided. It holds <!-- yoke:resolved msg-<id> --> on a
@@ -1860,6 +1860,7 @@ Ship it?","by_concierge":true}),
         assert!(text.contains(r#""questions":[{"id":"A""#));
         // Another agent's own question goes back to that agent; the rest are the Concierge's.
         assert!(text.contains("Only the agent that asked can mark one settled"));
+        assert!(text.contains(r#"Never decide one with "from":"#));
         assert!(text.contains("ask that agent once, naming only msg-<id>, to recheck it"));
         assert!(text.contains("send the Concierge one short ticket\ncovering all of those"));
     }
