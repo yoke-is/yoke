@@ -8,7 +8,8 @@
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
-import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { APPROVED, UNBLOCK, askIn, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { focusHandledNote } from "./inboxHandled";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
@@ -37,7 +38,7 @@ import { prPill, prText } from "./prPill";
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
 export type CardSource =
   | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void; card?: CardChat }
-  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void };
+  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: (ask: string) => void };
 
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
@@ -241,7 +242,7 @@ export function closeInboxCard() {
   render();
   const focus = opener;
   opener = null;
-  queueMicrotask(() => focus?.isConnected && focus.focus({ preventScroll: true }));
+  queueMicrotask(() => (focus?.isConnected ? focus.focus({ preventScroll: true }) : focusHandledNote()));
 }
 
 /** Where a send from the card goes: a question's own channel, since its words may be for the people
@@ -271,6 +272,8 @@ export async function approve(source: CardSource): Promise<boolean> {
   /** The approval reached the agent: sent to it, or posted on the task with the Concierge told. */
   let reached = false;
   let note = "";
+  /** The task's Unblock note that this approves. */
+  let asked = "";
   try {
     if (source.kind === "ask") {
       const channel = await cardChannel(p, source);
@@ -288,6 +291,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
       // The note unblockPlan reads, found the same way.
       const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
+      asked = askIn(comments);
       const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
@@ -303,7 +307,7 @@ export async function approve(source: CardSource): Promise<boolean> {
   }
   posting = null;
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
-  if (reached) source.approved?.();
+  if (reached) source.approved?.(asked);
   // A card closed or replaced meanwhile keeps its own state.
   if (at === opening) {
     problem = note;

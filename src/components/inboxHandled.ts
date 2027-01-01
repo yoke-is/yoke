@@ -9,6 +9,8 @@ export interface Handled {
   where: string;
   /** Why Yoke marked it handled on its own. */
   why?: string;
+  /** The person approved it. That was sent, so putting it back only lists it again. */
+  approved?: true;
   /** When it was marked handled, when that is known. */
   at?: number;
   putBack: () => void | Promise<void>;
@@ -20,7 +22,12 @@ let latest: string | null = null;
 /** Offer Undo for `key`, once it is marked handled, and move to it: the row that had focus is gone. */
 export function offerUndo(key: string) {
   latest = key;
-  queueMicrotask(() => document.querySelector<HTMLButtonElement>(".inbox-handled-note button")?.focus({ preventScroll: true }));
+  queueMicrotask(focusHandledNote);
+}
+
+/** Move to the note's button, unless a card is open over it. */
+export function focusHandledNote() {
+  if (!document.querySelector("[aria-modal='true']")) document.querySelector<HTMLButtonElement>(".inbox-handled-note button")?.focus({ preventScroll: true });
 }
 
 /** The Undo ends once the person leaves the Inbox; Handled still lists the item. */
@@ -46,15 +53,15 @@ async function restore(item: Handled, next?: string) {
 /** The note on screen, kept while it says the same so it is announced once. */
 let note: { from: string; el: HTMLElement } | null = null;
 
-/** The note after Mark handled; null once the item is no longer among `items`. */
+/** The note after Mark handled or Approve; null once the item is no longer among `items`. */
 export function handledNote(items: readonly Handled[]): HTMLElement | null {
   const item = items.find((i) => i.key === latest);
   if (!item) return (note = null);
   const from = JSON.stringify([item.key, item.title]);
   if (note?.from === from) return note.el;
-  const undo = focusKeyed(button("Undo", () => void restore(item), "link"), "inbox-handled-undo");
-  undo.setAttribute("aria-label", `Undo: ${item.title}`);
-  const el = h("p", { class: "inbox-handled-note", role: "status" }, `Marked “${item.title}” handled. `, undo);
+  const undo = focusKeyed(button(item.approved ? "Put back" : "Undo", () => void restore(item), "link"), "inbox-handled-undo");
+  undo.setAttribute("aria-label", `${item.approved ? "Put back" : "Undo"}: ${item.title}`);
+  const el = h("p", { class: "inbox-handled-note", role: "status" }, item.approved ? `Approved “${item.title}”, so it left the list. ` : `Marked “${item.title}” handled. `, undo);
   note = { from, el };
   return el;
 }
@@ -71,7 +78,7 @@ export function handledSection(items: readonly Handled[]): HTMLElement | null {
     back.setAttribute("aria-label", `Put back ${item.title}`);
     return h("li", { class: "inbox-handled-row" },
       h("span", { class: "inbox-project" }, item.where),
-      h("span", { class: "inbox-handled-about" }, item.title, item.why ? h("span", { class: "hands-settled" }, `Yoke marked this handled: ${item.why}`) : null),
+      h("span", { class: "inbox-handled-about" }, item.title, item.why ? h("span", { class: "hands-settled" }, `Yoke marked this handled: ${item.why}`) : item.approved ? h("span", { class: "hands-settled" }, "You approved this") : null),
       back);
   }));
   list.hidden = !listOpen;

@@ -251,3 +251,64 @@ it("handling the only unread task leaves nothing unread, and Mark all read keeps
   markRead().click();
   expect(readTaskNews().map((n) => n.id)).toEqual(["t-1"]);
 });
+
+/** Open the card behind `row`, approve what it asks there, and draw the Inbox after it. */
+async function approveFrom(inbox: Awaited<ReturnType<typeof launch>>, row: string, ask: string) {
+  document.querySelector<HTMLElement>(row)!.click();
+  const { openInboxCard } = await import("./inboxCard");
+  const source = vi.mocked(openInboxCard).mock.lastCall![0];
+  if (source.kind !== "task") throw new Error("not a task's card");
+  source.approved!(ask);
+  inbox.draw();
+  await settled();
+}
+
+it("an approved merge leaves the Inbox by itself, also once its checklist item comes, and returns for a new request", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
+  let inbox = await launch();
+  expect([text(".merge-ask-title"), inbox.inboxBadge()]).toEqual([["Show the total"], 1]);
+  await approveFrom(inbox, ".merge-review", ASK_12);
+  expect([text(".merge-ask-title"), text(".inbox-item"), inbox.inboxBadge()]).toEqual([[], [], 0]);
+  expect(text(".inbox-handled-note")).toEqual(["Approved “Show the total”, so it left the list. Put back"]);
+  expect(document.activeElement?.textContent).toBe("Put back");
+
+  world.comments["t-1"].push({ author: "Robin", text: "Approved. Go ahead.", created_at: "2026-12-24T09:05:00Z" });
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12 }];
+  inbox = await launch();
+  expect([text(".merge-ask-title"), text(".inbox-item"), text("[data-hands-id]"), inbox.inboxBadge()]).toEqual([[], [], [], 0]);
+  expect(text(".inbox-handled-about")).toEqual(["Show the totalYou approved this"]);
+
+  world.comments["t-1"].push(asks(13, "2026-12-24T12:00:00Z"));
+  inbox = await launch();
+  expect([text(".merge-ask-title"), inbox.inboxBadge(), text(".inbox-handled")]).toEqual([["Show the total"], 1, []]);
+});
+
+it("an approved blocked task leaves, not to come back as a task that needs you, and Put back returns it", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  const ask = "Unblock: approve the new colour.";
+  world.beads.p = [bead("t-2", "Pick a colour")];
+  world.comments["t-2"] = [{ author: "kim", text: ask, created_at: "2026-12-24T09:00:00Z" }];
+  addTaskNews("p", [{ change: { id: "t-2", title: "Pick a colour", to: "blocked" }, why: "accountable" }], HANDLED_AT);
+  const inbox = await launch();
+  expect([text(".inbox-item .inbox-text"), inbox.inboxBadge(), inbox.inboxUnreadCount()]).toEqual([["Pick a colour. You're Accountable for it."], 1, 1]);
+  await approveFrom(inbox, ".inbox-item", ask);
+  expect([text(".inbox-item"), inbox.inboxBadge(), inbox.inboxUnreadCount()]).toEqual([[], 0, 0]);
+  press("Put back", ".inbox-handled-note");
+  await settled();
+  expect([text(".inbox-item .inbox-text"), inbox.inboxBadge(), inbox.inboxUnreadCount()]).toEqual([["Pick a colour. You're Accountable for it."], 1, 1]);
+});
+
+it("a task handled, then approved from its thread, is under Handled once, and Put back returns it", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12, done: true, handled_at: HANDLED_AT }];
+  const inbox = await launch();
+  const { taskApproved } = await import("./hands");
+  taskApproved("p", "t-1", "Show the total", ASK_12);
+  inbox.draw();
+  expect(text(".inbox-handled-about")).toEqual(["Show the totalYou approved this"]);
+  press("Put back", ".inbox-handled-note");
+  await settled();
+  expect([text(".merge-ask-title"), text(".inbox-handled"), inbox.inboxBadge()]).toEqual([["Show the total"], [], 1]);
+});

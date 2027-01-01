@@ -24,7 +24,7 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handledHands: () => [], taskHandledAt: () => undefined, handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ handledHands: () => [], taskApproved: () => {}, taskHandledAt: () => undefined, handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
@@ -105,7 +105,7 @@ it("an approved merge leaves the section once its task is read again", async () 
   const { inboxView } = await inbox();
   press(inboxView().querySelectorAll(".merge-ask")[1], "Review");
   world.comments["t-1"] = [...ASKS("PR #12"), { author: "Robin", text: "Approved. Go ahead.", created_at: null }];
-  card.openInboxCard.mock.calls[0][0].approved();
+  card.openInboxCard.mock.calls[0][0].approved("");
   await vi.waitFor(() => expect(inboxView().querySelectorAll(".merge-ask")).toHaveLength(1));
   expect(text(inboxView().querySelector("section[aria-label='Tasks that need you']"))).toContain("Show the total");
 });

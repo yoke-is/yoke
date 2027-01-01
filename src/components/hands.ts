@@ -16,13 +16,14 @@ import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
 import { askOf } from "./mergeApprovals";
 import { offerUndo, type Handled } from "./inboxHandled";
+import { approvedAsks, dropApproved, keepApproved, type ApprovedAsk } from "../approvedAskStore";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null; ask?: string | null; handled_at?: number | null; todo?: string | null }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
-const pending = () => snapshot.items.filter(i => i.active && !i.done);
+const pending = () => snapshot.items.filter(i => i.active && !i.done && !approvedNow(i.project, taskOf(i)));
 const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
 /** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
@@ -37,13 +38,37 @@ const reasked = (i: HandsItem) => {
   return now !== undefined && typeof i.ask === "string" && now !== i.ask;
 };
 
-/** The items marked handled that still ask only that, for the Inbox's Handled list. */
+/** The items marked handled that still ask only that. */
 const handled = () => snapshot.items.filter(i => i.active && i.done && !reasked(i));
 
+/** What the person approved or marked handled that still asks only that, for the Inbox's Handled list. */
 export function handledHands(): Handled[] {
-  if (state.role !== "host") return [];
+  const approvals = approvedAsks().filter(a => approvedNow(a.project, a.id) && state.projects.some(p => p.id === a.project)).map((a): Handled => ({ key: approvalKey(a), title: a.title, where: projectNamed(a.project), approved: true, at: a.at, putBack: async () => {
+    dropApproved(a);
+    // Its checklist item may have been marked handled too: the row stands for both.
+    const item = handled().find(i => i.project === a.project && taskOf(i) === a.id);
+    if (item) await setDone(item);
+    else render();
+  } }));
+  if (state.role !== "host") return approvals;
   // A gone project's items leave at the backend's next sweep; its merge approvals are listed as such.
-  return handled().filter(i => state.projects.some(p => p.id === i.project)).map(i => ({ key: `hands ${i.id}`, title: i.need.title, where: projectNamed(i.project), why: i.settled ?? undefined, at: i.handled_at ?? undefined, putBack: () => setDone(i) }));
+  return [...approvals, ...handled().filter(i => state.projects.some(p => p.id === i.project) && !approvedNow(i.project, taskOf(i))).map(i => ({ key: `hands ${i.id}`, title: i.need.title, where: projectNamed(i.project), why: i.settled ?? undefined, at: i.handled_at ?? undefined, putBack: () => setDone(i) }))];
+}
+
+/** The person's approval of what this task asks now. */
+function approvedNow(project: string, task: string | null): ApprovedAsk | undefined {
+  const a = task ? approvedAsks().find(x => x.project === project && x.id === task) : undefined;
+  const now = a && askOf(project, a.id);
+  return now === undefined || now === a!.ask ? a : undefined;
+}
+
+const approvalKey = (a: ApprovedAsk) => `approved ${a.project} ${a.id}`;
+
+/** The person approved `ask` on this task, so it leaves the Inbox until it asks something new. */
+export function taskApproved(project: string, id: string, title: string, ask: string) {
+  const a = { project, id, title, ask, at: Date.now() };
+  keepApproved(a);
+  offerUndo(approvalKey(a));
 }
 
 /** When this window opened: stands in for the time of an item marked handled before that was kept. */
@@ -52,16 +77,16 @@ const OPENED = Date.now();
 /** When the person dealt with what this task asks now; undefined while they haven't. */
 export function taskHandledAt(project: string, task: string): number | undefined {
   const item = handled().find(i => i.source === `task/${project}/${task}`);
-  return item && (item.handled_at ?? OPENED);
+  return item ? item.handled_at ?? OPENED : approvedNow(project, task)?.at;
 }
 
 /** The tasks in `project` that a checklist item already stands for, so the Inbox lists and counts
- *  each of them once, with its steps. One marked handled stays out of the Needs you rows too, until
+ *  each of them once, with its steps. One marked handled or approved stays out of the Needs you rows too, until
  *  it asks something new. */
 export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
-  return new Set([...pending(), ...handled()].filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+  return new Set([...[...pending(), ...handled()].filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)), ...approvedAsks().filter(a => a.project === project && approvedNow(project, a.id)).map(a => a.id)]);
 }
 
 /** Marks handled the unhandled checklist item that stands for what this task asks now; null when
