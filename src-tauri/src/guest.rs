@@ -18378,6 +18378,194 @@ pub(crate) mod tests {
         }
     }
 
+    /// The channels' file as Yoke 0.1.55 leaves it: channel `id`, added at `at`, has the record
+    /// `private`. With `settled`, as 0.1.57 leaves that.
+    fn left_by_0_1_55(
+        host_dir: &Path,
+        id: &str,
+        at: u64,
+        private: serde_json::Value,
+        settled: bool,
+    ) {
+        edit_channels(host_dir, |saved| {
+            let channels = saved["channels"].as_array_mut().unwrap();
+            let c = channels.iter_mut().find(|c| c["id"] == id).unwrap();
+            c["at"] = at.into();
+            saved["private"] = serde_json::json!({ id: private });
+            let saved = saved.as_object_mut().unwrap();
+            for later in ["names", "settled", "settled_kept"] {
+                saved.remove(later);
+            }
+            if settled {
+                saved.insert("settled".into(), 1.into());
+            }
+        });
+    }
+
+    #[test]
+    fn an_answer_in_a_channel_from_0_1_34_is_the_hosts_alone_though_0_1_55_kept_a_record_of_it() {
+        const SEALED: &str = crate::room::CHANNEL;
+        let sam = || serde_json::json!(["m1"]);
+        let time = |to, people| serde_json::json!({"from": 0, "to": to, "people": people});
+        let bo = || serde_json::json!(["m2"]);
+        // Who it was for when "the plan" was written, whether it was opened before it was for Sam,
+        // whether the log lacks that, and the record 0.1.55 has by now.
+        let cases = [
+            (
+                "m1",
+                false,
+                false,
+                serde_json::json!({"since": 0, "people": sam()}),
+            ),
+            (
+                "m2",
+                false,
+                false,
+                serde_json::json!({"since": 0, "people": sam()}),
+            ),
+            (
+                "m2",
+                true,
+                false,
+                serde_json::json!({"since": 0, "people": sam()}),
+            ),
+            (
+                "m2",
+                true,
+                true,
+                serde_json::json!({"since": 0, "people": sam()}),
+            ),
+            // Opened by 0.1.34, and private again since; or both since.
+            (
+                "m2",
+                true,
+                true,
+                serde_json::json!({
+                    "since": 1, "people": sam(), "ended": [time(0, serde_json::json!([]))],
+                }),
+            ),
+            (
+                "m2",
+                true,
+                false,
+                serde_json::json!({
+                    "since": 1, "people": sam(), "ended": [time(1, bo())],
+                }),
+            ),
+        ];
+        for (n, (first, opened, lacks, record)) in cases.into_iter().enumerate() {
+            for settled in [false, true] {
+                let case = format!("case {n}, settled {settled}");
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, plans) = private_channel(d.path(), &[first]);
+                let host_dir = d.path().join("host");
+                let set = |people: Option<&str>| {
+                    let people = people.map(|p| vec![p.to_string()]);
+                    crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+                };
+                let mut seq = 0;
+                crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+                let new = [said("s1", "the plan")];
+                round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                if opened {
+                    set(None);
+                }
+                set(Some("m1"));
+                crate::channels::name_thread(&host_dir, "P", "s1", "Selling up", "Dan", false)
+                    .unwrap();
+                if lacks {
+                    let log = serde_json::json!({
+                        "at": 1, "action": "channel_add", "channel": plans, "people": ["m1"],
+                    });
+                    std::fs::write(host_dir.join("channels/P.jsonl"), format!("{log}\n")).unwrap();
+                }
+                let mut h = left_by_0_1_34(&host_dir, h, &plans);
+                left_by_0_1_55(
+                    &host_dir,
+                    &plans,
+                    1_798_000_000_000,
+                    record.clone(),
+                    settled,
+                );
+
+                let new = [progress("s1"), replied("s1", "late")];
+                let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                assert_eq!(kinds, [SEALED, SEALED], "{case}");
+                let host_only = crate::channels::view(&host_dir, "P").unwrap().host_only;
+                assert_eq!(host_only.keys().collect::<Vec<_>>(), ["s1"], "{case}");
+
+                // What is said from now on is for who it is for, and stays so.
+                crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+                let new = [said("s2", "a new plan")];
+                round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                set(None);
+                let new = [replied("s1", "later"), replied("s2", "its answer")];
+                let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &new);
+                assert_eq!(kinds, [SEALED, SEALED], "{case}");
+                let mut reads = vec!["a new plan", "its answer"];
+                if first == "m1" {
+                    reads.insert(0, "the plan");
+                }
+                assert_eq!(lines(&g), reads, "{case}");
+                let names = g.j.shared.clone().unwrap().threads;
+                assert!(names.is_empty(), "{case}: {names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_in_a_channel_0_1_55_kept_a_record_of_from_the_start_is_its_peoples() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+        let host_dir = d.path().join("host");
+        let mut seq = 0;
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let new = [said("s1", "the plan")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        let record = serde_json::json!({"since": 0, "people": ["m1"]});
+        left_by_0_1_55(&host_dir, &plans, 1_798_300_000_000, record, false);
+        round(
+            &host_dir,
+            &mut h,
+            &mut g,
+            &mut seq,
+            &[replied("s1", "late")],
+        );
+        assert_eq!(lines(&g), ["the plan", "late"]);
+    }
+
+    #[test]
+    fn a_channel_from_0_1_34_first_private_after_the_update_keeps_its_answers_for_its_people() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let (c, _) = crate::channels::add(&host_dir, "P", "Later", None, None, "Dan").unwrap();
+        edit_channels(&host_dir, |saved| {
+            let channels = saved["channels"].as_array_mut().unwrap();
+            channels
+                .iter_mut()
+                .for_each(|c| c["at"] = 1_798_000_000_000_u64.into());
+            saved["private"] = serde_json::json!({});
+            saved.as_object_mut().unwrap().remove("settled");
+            saved.as_object_mut().unwrap().remove("settled_kept");
+        });
+        let mut seq = 0;
+        round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+        let sam = Some(vec!["m1".into()]);
+        crate::channels::set_people(&host_dir, "P", &c.id, sam, "Dan").unwrap();
+        crate::channels::place(&host_dir, "P", "s1", &c.id).unwrap();
+        let new = [said("s1", "the plan"), replied("s1", "its answer")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &new);
+        round(
+            &host_dir,
+            &mut h,
+            &mut g,
+            &mut seq,
+            &[replied("s1", "late")],
+        );
+        assert_eq!(lines(&g), ["the plan", "its answer", "late"]);
+    }
+
     #[test]
     fn a_name_given_to_a_thread_0_1_34_had_in_private_stays_with_the_host() {
         let d = tempfile::tempdir().unwrap();
