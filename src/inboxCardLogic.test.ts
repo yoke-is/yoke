@@ -166,6 +166,12 @@ it("lists every pull request a merge approval names, once, only when it asks abo
   expect(mergePrs(card("Approve the merger announcement, see #12."))).toBeNull();
 });
 
+it.each(["s-01MAMSQCNJYYXRXE45Z0TJJ6WP", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"])("reads a cited message from the project's server (%s)", async (id) => {
+  const { citedMessages, stepPlace } = await import("./inboxCardLogic");
+  expect(citedMessages(`Asked in msg-${id}.`)).toEqual([id]);
+  expect(stepPlace(`Answer msg-${id} about PR #12.`, (m) => m === id)).toEqual({ kind: "message", id });
+});
+
 it("finds the place a step names first, a message only when the chat holds it", async () => {
   const { stepPlace } = await import("./inboxCardLogic");
   const id = "01MAMSQCNJYYXRXE45Z0TJJ6WP";

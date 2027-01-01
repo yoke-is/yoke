@@ -534,14 +534,16 @@ impl Threads {
             None => Err(LinkRefusal::No(UNREADABLE.into())),
         };
         let (ask, asker, asked, made) = match answer {
-            Ok(done) => done,
-            Err(LinkRefusal::Stopped) => return Ok(false),
+            // Neither logged nor handed over once stopped: the read after Resume finds this link.
+            Ok(done) if deliver() => done,
+            Ok(_) | Err(LinkRefusal::Stopped) => return Ok(false),
             Err(LinkRefusal::No(why)) => {
                 // Asked once, so the reason is left and the file is done with, or neither.
                 if !deliver() {
                     return Ok(false);
                 }
-                let why = format!("No link was made: {}.", why.trim_end_matches('.'));
+                // Not "made": one made as Stop came may be live though its request is now refused.
+                let why = format!("No link was given: {}.", why.trim_end_matches('.'));
                 let why = (why.as_str(), crate::session_inbox::NOT_SENT);
                 agent::tell_session(bridge, project, &from, (&post.file, None), why, &|| true);
                 return Ok(true);

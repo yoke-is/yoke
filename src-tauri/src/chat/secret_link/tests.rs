@@ -630,7 +630,7 @@ fn nothing_is_made_for_an_invite_or_for_anyone_but_the_owner() {
         d.ask(&file, body);
         let said = d.beside(&format!("{file}.why")).unwrap_or_default();
         assert!(
-            said.starts_with("No link was made: ") && said.contains(why),
+            said.starts_with("No link was given: ") && said.contains(why),
             "{body}: {said}"
         );
         assert!(d.beside(&format!("{file}.link")).is_none(), "{body}");
@@ -865,7 +865,7 @@ fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
     d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
     assert_eq!(
         d.beside("s.md.why").unwrap(),
-        "No link was made: the relay is down.\n"
+        "No link was given: the relay is down.\n"
     );
     assert!(d.beside("s.md.link").is_none() && d.audited().is_empty());
 }
@@ -889,9 +889,45 @@ fn a_request_refused_as_stop_comes_waits_and_its_reason_is_left_after_resume() {
     read();
     assert_eq!(
         d.beside("r.md.why").unwrap(),
-        "No link was made: there is no \"task-9\" in this project.\n"
+        "No link was given: there is no \"task-9\" in this project.\n"
     );
     assert!(d.beside("r.md").is_some() && !d.dir().join("claimed/r.md").exists());
+}
+
+#[test]
+fn a_session_refused_a_link_made_as_stop_came_is_told_once_after_resume() {
+    use crate::session_inbox::{tests::inbox, NOT_SENT};
+    let d = desk();
+    crate::session_members::connect(&d.rig.bridge, &d.p, "Dragon", "Ana").unwrap();
+    let body = r#"{"from":"Dragon","asked":"msg-ask","message":"msg-news"}"#;
+    fs::create_dir_all(d.dir()).unwrap();
+    fs::write(d.dir().join("l.md"), format!("{MARKER}\n{body}")).unwrap();
+    // Everything is stopped from the moment the link is there.
+    let running = || d.asks().is_empty();
+    (d.t.outbox_while(&d.rig.bridge, &d.p.id, &running)).unwrap();
+    assert_eq!(d.asks().len(), 1);
+    assert!(d.dir().join("claimed/l.md").exists() && d.audited().is_empty());
+    assert!(inbox(&d.rig, &d.p, "Dragon").is_empty());
+    // Its request is cancelled before Resume. The link is live, so none was "made" would be false.
+    let cancelled = Event::Cancelled {
+        id: "ask".into(),
+        at: now_ms(),
+        deleted: false,
+    };
+    d.t.append(&d.p.id, &[cancelled]).unwrap();
+    for _ in 0..2 {
+        d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
+    }
+    let said = "No link was given: the owner cancelled the message that asked for it.";
+    assert_eq!(d.beside("l.md.why").unwrap().trim_end(), said);
+    let [(_, told)] = &inbox(&d.rig, &d.p, "Dragon")[..] else {
+        panic!("expected one refusal")
+    };
+    assert_eq!(
+        (&told["text"], &told["context"]),
+        (&said.into(), &NOT_SENT.into())
+    );
+    assert!(d.beside("l.md.link").is_none() && d.audited().is_empty());
 }
 
 #[test]
