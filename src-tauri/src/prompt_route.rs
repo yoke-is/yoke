@@ -1406,9 +1406,10 @@ mod tests {
             ..Definitions::default()
         }
     }
-    /// A picked YOLO set to ask before other actions at `level`.
+    /// A YOLO as the slider saves it, merges at Very high too, but asking before other actions at `level`.
     fn asking_at(level: Level) -> Definitions {
         Definitions {
+            ask_before_merging_at: Level::VeryHigh,
             ask_before_acting_at: Some(level),
             ..picked(Autonomy::Yolo)
         }
