@@ -91,3 +91,13 @@ it("finds a message by the marks inside its code, and shows them", () => {
   const hits = messageMatches([{ id: "p" }], new Map([["p", events]]), "*.ts");
   expect(hits.map((m) => m.text)).toEqual(['Run find -name "*.ts" -o -name "*.rs"']);
 });
+
+it.each([
+  ["~~# hi~~", "hi", "# hi"],
+  ["~~`a`~~`b`", "ab", "ab"],
+  ["`~~x~~`", "~~x~~", "~~x~~"],
+  ["https://x.is/~~a~~", "x.is", "https://x.is/~~a~~"],
+])("searches and previews the rendered words of %s", (text, query, words) => {
+  const events: ChatEvent[] = [{ type: "sent", id: "preview", at: 1, text, to: "p", label: "AP" }];
+  expect(messageMatches([{ id: "p" }], new Map([["p", events]]), query).map((m) => m.text)).toEqual([words]);
+});

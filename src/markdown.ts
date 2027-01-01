@@ -221,23 +221,23 @@ export function afterPrefix(prefix: string, words: string): string {
 /** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
 export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
 
-/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. What code holds stays as typed. */
+/** The words Chat draws, without interpreting their literal punctuation a second time. */
 export function previewWords(text: string): string {
-  // While the marks go, U+E000 stands in for each line of code, and for itself, so that putting the
-  // kept pieces back in order puts each in its own place.
-  const kept: string[] = [];
-  const keep = (piece: string) => (kept.push(piece), "\ue000");
-  let masked = "";
-  let at = 0;
-  for (const { start, end, kind } of codeRanges(text)) {
-    if (kind !== "code") continue;
-    masked += text.slice(at, start).replace(/\ue000/g, keep) + text.slice(start, end).replace(/[^\n]+/g, keep);
-    at = end;
-  }
-  masked += text.slice(at).replace(/\ue000/g, keep);
-  let next = 0;
-  return withoutLineMarks(masked).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2")
-    .replace(/\ue000/g, () => kept[next++] ?? "");
+  return parseMarkdown(text).map(blockWords).join("\n");
+}
+
+/** Plain words in one parsed block; line breaks keep separate rows separate in previews. */
+function blockWords(b: Block): string {
+  if (b.kind === "image") return b.alt;
+  if (b.kind === "code") return b.text;
+  if (b.kind === "p" || b.kind === "heading") return inlineText(b.inline);
+  if (b.kind === "quote") return b.blocks.map(blockWords).join("\n");
+  if (b.kind === "table") return [b.header, ...b.rows].map(row => row.map(inlineText).join(" ")).join("\n");
+  return b.items.map(inlineText).join("\n");
+}
+
+export function inlineText(xs: Inline[]): string {
+  return xs.map(x => x.kind === "text" || x.kind === "code" ? x.text : inlineText(x.children)).join("");
 }
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
@@ -348,32 +348,13 @@ export function formatSpans(text: string): readonly FormatSpan[] {
   // A key press asks several times about the same draft.
   if (lastSpans?.text === text) return lastSpans.spans;
   const out: FormatSpan[] = [];
-  let at = 0;
-  const lines = text.split("\n").map((words) => {
-    const line = { words, at };
-    at += words.length + 1;
-    return line;
-  });
+  const lines = Array.from(text.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g), m => ({ words: m[1], at: m.index }));
   blockSpans(lines, 0, out);
   out.sort((a, b) => a.start - b.start || b.end - a.end);
   lastSpans = { text, spans: out };
   return out;
 }
 let lastSpans: { text: string; spans: readonly FormatSpan[] } | null = null;
-
-/** `text` without the marks around the words its message strikes out, for a preview drawn as plain text. */
-export function withoutStrikes(text: string): string {
-  if (!text.includes("~~")) return text;
-  const marks = formatSpans(text).filter((s) => s.kind === "del")
-    .flatMap((s) => [[s.start, s.start + s.open], [s.end - s.close, s.end]]).sort((a, b) => a[0] - b[0]);
-  let out = "";
-  let at = 0;
-  for (const [start, end] of marks) {
-    out += text.slice(at, start);
-    at = end;
-  }
-  return out + text.slice(at);
-}
 
 type DraftLine = { words: string; at: number };
 
@@ -411,6 +392,10 @@ function blockSpans(lines: DraftLine[], depth: number, out: FormatSpan[]) {
       }
       i--;
       blockSpans(inner, depth + 1, out);
+      continue;
+    }
+    if (readImageLine(line)) {
+      flush();
       continue;
     }
     const fence = codeFenceMarker(line);

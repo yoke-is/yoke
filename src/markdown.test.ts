@@ -85,13 +85,35 @@ describe("parseMarkdown blocks", () => {
     expect(previewWords('run `find -name "*.ts" -o -name "*.rs"` **now**')).toBe('run find -name "*.ts" -o -name "*.rs" now');
     expect(previewWords("**`*.ts`** and **all of `**/*.rs` too**")).toBe("*.ts and all of **/*.rs too");
     expect(previewWords("``a `*b*` c`` *d*")).toBe("a `*b*` c d");
-    expect(previewWords("## Try\n```sh\n# list *all* files\n> out.txt\n```\n# Done")).toBe("Try\n```sh\n# list *all* files\n> out.txt\n```\nDone");
-    expect(previewWords("> ~~~\n> # a *b*\n> ~~~\n> **c**")).toBe("~~~\n# a *b*\n~~~\nc");
+    expect(previewWords("## Try\n```sh\n# list *all* files\n> out.txt\n```\n# Done")).toBe("Try\n# list *all* files\n> out.txt\nDone");
+    expect(previewWords("> ~~~\n> # a *b*\n> ~~~\n> **c**")).toBe("# a *b*\nc");
     // A lone backtick in one list item or heading doesn't pair with the next one's code.
-    expect(previewWords("- press ` to open\n- run `*.ts *.rs`\n- **Then** `go`")).toBe("- press ` to open\n- run *.ts *.rs\n- Then go");
+    expect(previewWords("- press ` to open\n- run `*.ts *.rs`\n- **Then** `go`")).toBe("press ` to open\nrun *.ts *.rs\nThen go");
     expect(previewWords("# The ` key\nrun `*.ts *.rs`")).toBe("The ` key\nrun *.ts *.rs");
-    // The character that stands in for code while the marks go, typed by a person.
+    // A literal private-use character remains part of the person's words.
     expect(previewWords("\ue000 `*x*` \ue000 *y*")).toBe("\ue000 *x* \ue000 y");
+  });
+
+  it.each([
+    ["`~~x~~`", "~~x~~"],
+    ["https://x.is/~~a~~", "https://x.is/~~a~~"],
+    ["https://x.is/*a*", "https://x.is/*a*"],
+    ["~~a ~~ b~~", "a ~~ b"],
+    ["~~a~~~", "a~"],
+    ["~~a\nb~~", "a\nb"],
+    ["~~# hi~~", "# hi"],
+    ["~~`a`~~`b`", "ab"],
+    ["~~a\n![diagram](data:image/png;base64,iVBORw0KGgo=)\nb~~", "~~a\ndiagram\nb~~"],
+    ["~~a\r\n- item\r\nb~~", "~~a\nitem\nb~~"],
+  ])("previews parsed words without rereading their literal marks: %s", (source, words) => {
+    expect(previewWords(source)).toBe(words);
+  });
+
+  it("previews a long message promptly on its first read", () => {
+    const source = `${"word ".repeat(40_000)}last`;
+    const start = workMs();
+    expect(previewWords(source)).toBe(`${"word ".repeat(40_000)}last`);
+    expect(workMs() - start).toBeLessThan(1000);
   });
 
   it("is empty for blank input", () => {

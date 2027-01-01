@@ -101,6 +101,16 @@ describe("what one agent asks another", () => {
 });
 
 describe("firstLine", () => {
+  it.each([
+    ["~~# hi~~", "# hi"],
+    ["~~`a`~~`b`", "ab"],
+    ["`~~x~~`", "~~x~~"],
+    ["https://x.is/*a*", "https://x.is/*a*"],
+    ["~~a\nb~~", "a"],
+  ])("keeps the rendered first line of %s", (text, words) => {
+    expect(firstLine(text)).toBe(words);
+  });
+
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");

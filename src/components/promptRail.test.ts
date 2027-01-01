@@ -231,6 +231,18 @@ describe("the rail", () => {
     expect(document.querySelector(".rail-text")?.textContent).toBe('run find -name "*.ts" -o -name "*.rs"');
   });
 
+  it.each([
+    ["~~# hi~~", "# hi"],
+    ["~~`a`~~`b`", "ab"],
+    ["`~~x~~`", "~~x~~"],
+    ["https://x.is/~~a~~", "https://x.is/~~a~~"],
+  ])("shows the rendered words of a prompt: %s", (text, words) => {
+    prompts[0].text = text;
+    const el = mount();
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe(words);
+  });
+
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);

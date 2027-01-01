@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { speaksToAgent, type AgentNames } from "./addressedLogic";
 import { conciergeName } from "./agentLogic";
+import { previewWords } from "./markdown";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
@@ -119,10 +120,9 @@ export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\
 /** A message's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
   const line =
-    stripMarkers(text)
-      .replace(REF_LINE, "")
+    previewWords(stripMarkers(text).replace(REF_LINE, ""))
       .split("\n")
-      .map((l) => l.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "").replace(/[*_`]/g, "").trim())
+      .map((l) => l.trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }

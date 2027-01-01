@@ -1,5 +1,5 @@
-import { inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
-import { parseMarkdown, type Block } from "./markdown";
+import { stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { previewWords } from "./markdown";
 import { LOCAL } from "./logic";
 import { beadReferences } from "./beadReferenceLogic";
 
@@ -67,8 +67,7 @@ export function agentPreview(e: AgentChat): string {
 }
 
 function oneLine(e: AgentChat): string {
-  const text = (b: Block): string => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" || b.kind === "heading" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.kind === "quote" ? b.blocks.map(text).join(" ") : b.items.map(inlineText).join(" ");
-  return parseMarkdown(stripMarkers(e.text)).map(text).join(" ").replace(/\s+/g, " ").trim();
+  return previewWords(stripMarkers(e.text)).replace(/\s+/g, " ").trim();
 }
 
 /** The most of a line its log row shows; opening the row shows all of it. */
