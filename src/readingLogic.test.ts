@@ -127,6 +127,11 @@ describe("an answered card", () => {
     expect(answerLine(given({ undone: ["Dan", 6_000] }), false)).toBe("Dan took back Pick A. Work already done under it isn't undone.");
     expect(answerLine(given({ undone: ["Dan", 6_000], waits: "notice" }), true)).toBe("Dan took back Pick A. Agents are told after Resume. Work already done under it isn't undone.");
   });
+  it("never says anyone was told of an answer given while the project had no agents", () => {
+    expect(answerLine(given({ untold: true }), false)).toBe("Dan chose Pick A.");
+    expect(answerLine(given({ untold: true, waits: "label" }), false)).toBe("Dan chose Pick A. It isn't finished yet.");
+    expect(answerLine(given({ untold: true, undone: ["Dan", 6_000], waits: "label" }), false)).toBe("Dan took back Pick A. It isn't finished yet. Work already done under it isn't undone.");
+  });
   it("can't pick an ask whose words aren't in the chat", () => {
     const card = draw([], thread.filter((e) => e.id !== A));
     expect(choiceRefusal(card, "pick_a", "x")).toBeTruthy();

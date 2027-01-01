@@ -62,6 +62,18 @@ try {
     await shot({ path: `${out}/shipped-note-${width}.png` });
   }
   await page.setViewportSize({ width: 1280, height: 860 });
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme });
+    await page.locator(`html[data-theme=${colorScheme}]`).waitFor({ state: 'attached' });
+    await shot({ path: `${out}/shipped-note-${colorScheme}.png` });
+    const [typed, ink] = await note.evaluate((el) => {
+      const probe = document.body.appendChild(Object.assign(document.createElement('i'), { style: 'color: var(--ink)' }));
+      const colors = [el, probe].map((x) => getComputedStyle(x).color);
+      probe.remove();
+      return colors;
+    });
+    assert.equal(typed, ink, `typed words are ink in ${colorScheme}`);
+  }
   await press('Reopen the task');
   await says('Reopened with your note.');
   let t = await task();
@@ -73,6 +85,17 @@ try {
   assert.match(await page.evaluate(() => document.activeElement?.className), /shipped-ask/, 'the keyboard stays on the row once its Undo is gone');
   t = await task();
   assert.deepEqual([t.bead.status, t.bead.close_reason], ['closed', 'Merged in #213 (c38c9287)']);
+
+  // An ask written inside an Inbox card isn't in the chat, so pressing it says where it is.
+  await page.evaluate(async () => {
+    const { encodeCardChat } = await import('/src/cardChatLogic.ts');
+    const key = 'yoke-mock-thread-01SEEDLOCAL';
+    const context = encodeCardChat({ card: 'task:01SEEDLOCAL:yoke-7k2.7', about: 'Blocked task 7k2.7: Pick a voice' });
+    localStorage.setItem(key, JSON.stringify(JSON.parse(localStorage.getItem(key)).map((e) => (e.id === '01MADK2QG7A1B2C3D4E5F6G7H8' ? { ...e, context } : e))));
+  });
+  await open('shipped');
+  await row.locator('.shipped-ask').click();
+  await page.locator('.toast', { hasText: 'inside an Inbox card' }).waitFor({ timeout: 15000 }).finally(() => page.screenshot({ path: `${out}/shipped-card-ask.png` }));
 
   // Without the flag there is no such section.
   await page.evaluate(() => localStorage.clear());

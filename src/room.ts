@@ -17,7 +17,7 @@ import type { ChatEvent } from "./thread";
 import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, copiedNext, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, lastsWords, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
@@ -26,10 +26,10 @@ import { browserStore } from "./mentionMarksLogic";
 import { threadLinked } from "./threadLogic";
 import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
-import { domainShare } from "./components/domainShare";
+import { domainShare, domainsTitle } from "./components/domainShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
 import { spelled } from "./spelledName";
-import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
+import { Check, Globe, History, Link, Trash2, UserPlus, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
@@ -414,7 +414,7 @@ function requestFrom(x: JoinRequest): string {
   return `Asked from ${beadLabel(x.item.id, x.item.kind === "epic")}`;
 }
 
-/** The role the next email invite for each project carries; Collaborator until the host picks another. */
+/** The role the next invite for each project gives, link or email; Collaborator until the host picks another. */
 const inviteRoles = new Map<string, RoomRole>();
 
 /** Project and member pairs whose held message led to a read of who has joined. A member id is
@@ -433,8 +433,10 @@ const staleInvites = new Set<string>();
  *  live links last read, so they can still be copied and revoked, and says it couldn't check who
  *  joined. */
 const inviteErrors = new Map<string, string>();
-/** Projects whose Invite history the host folded: it starts open. */
+/** Projects whose Invite history is folded. It starts folded, then stays as the host leaves it. */
 const historyClosed = new Set<string>();
+/** Projects whose Invite history had its folded start. */
+const historyStarted = new Set<string>();
 /** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
 const linkEdits = new Map<string, number>();
 const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
@@ -474,6 +476,7 @@ function tryAgain(p: Project): HTMLElement {
  *  or revoked, and who joined through it. A secret link's row copies it, changes how long it
  *  lasts and revokes it. */
 function inviteHistory(p: Project, members: readonly Member[], bead?: string, canvas?: string): HTMLElement | null {
+  if (!historyStarted.has(p.id)) (historyStarted.add(p.id), historyClosed.add(p.id));
   const live = liveLinks(links.get(p.id)) ?? [];
   const all = inviteRows(history.get(p.id) ?? [], live);
   if (!all.length) return null;
@@ -545,7 +548,7 @@ const lastsOptions = (placeholder?: string) => [
 function lastsPicker(p: Project): HTMLElement {
   const pick = focusKeyed(h("select", { class: "share-lasts", "aria-label": "Secret link expiry" }, ...lastsOptions()) as HTMLSelectElement, `share-lasts-${p.id}`);
   pick.value = lastsValue(newLasts.get(p.id) ?? null);
-  pick.addEventListener("change", () => newLasts.set(p.id, lastsFrom(pick.value)));
+  pick.addEventListener("change", () => (newLasts.set(p.id, lastsFrom(pick.value)), render()));
   return h("label", { class: "share-lasts-row" }, "Expiry ", pick);
 }
 
@@ -573,16 +576,22 @@ function changeLasts(p: Project, v: InviteView, ms: number | null) {
 
 /** How long Copied shows after a copy. */
 export const COPIED_MS = 2000;
+/** The id of the link last copied since Share opened, per project: its line says what to do with it. */
+const lastCopied = new Map<string, string>();
 /** The id of the link just copied, per project, until COPIED_MS passes. */
 const copied = new Map<string, string>();
 const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** The id of the link the clipboard refused, per project: its row shows the link to select. */
 const uncopied = new Map<string, string>();
 const COPY_FAILED = "Couldn't copy. Select the link in Invite history and copy it.";
+const INVITE_COPIED = "Invite link copied.";
 function showCopied(p: Project, link: string) {
-  if (notes.get(p.id)?.endsWith(COPY_FAILED)) notes.delete(p.id);
+  const note = notes.get(p.id);
+  // The clipboard holds this link now, not the invite the note is about.
+  if (note?.endsWith(COPY_FAILED) || note?.startsWith(INVITE_COPIED)) notes.delete(p.id);
   uncopied.delete(p.id);
   copied.set(p.id, link);
+  lastCopied.set(p.id, link);
   clearTimeout(copiedTimers.get(p.id));
   copiedTimers.set(
     p.id,
@@ -595,6 +604,9 @@ function showCopied(p: Project, link: string) {
   render();
 }
 function copyFailed(p: Project, link: string, also = "") {
+  // An earlier copy's Copied and its line would read as this one's.
+  copied.delete(p.id);
+  lastCopied.delete(p.id);
   uncopied.set(p.id, link);
   historyClosed.delete(p.id);
   say(p.id, `${also}${COPY_FAILED}`);
@@ -648,17 +660,14 @@ function clipboardSlot() {
   };
 }
 
-/** The role each project's next secret link gives, as the host last chose. */
-const linkRoles = new Map<string, RoomRole>();
 /** Projects with a secret link being made. */
 const makingLink = new Set<string>();
 
-/** Make the role's secret link, or get the live one it has, and copy it. Its row in the history,
- *  opened if it was folded, shows it. */
+/** Make the role's secret link, or get the live one it has, and copy it. */
 function createLink(p: Project, bead?: string, canvas?: string) {
   if (makingLink.has(p.id)) return;
   // As picked now: a change while the link is being made, or before Retry, is for the next one.
-  const role = linkRoles.get(p.id) ?? "collaborator";
+  const role = inviteRoles.get(p.id) ?? "collaborator";
   const lasts = newLasts.get(p.id) ?? null;
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
@@ -681,10 +690,9 @@ function createLink(p: Project, bead?: string, canvas?: string) {
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), had ? { ...l, joined: had.joined } : l]);
       void loadInvites(p);
-      historyClosed.delete(p.id);
       render();
       // The host's app counts who joined a link it just made (none), but not one already there.
-      const already = had || l.joined === null ? alreadyMade(roleLabel(role), l) : "";
+      const already = newLasts.has(p.id) && (had || l.joined === null) && (lasts !== null || l.expires) ? alreadyMade(roleLabel(role), l) : "";
       if (!(await slot.give(linkOn(l.url, bead, canvas)))) return copyFailed(p, l.id, already && `${already} `);
       if (already) say(p.id, already);
       showCopied(p, l.id);
@@ -729,29 +737,53 @@ function revokeAll(p: Project) {
   );
 }
 
-/** What each role can do, as the line under its picker says. */
-const roleCan = (role: RoomRole) => ROLE_CARDS.find((c) => c.role === role)?.can ?? "";
+/** Who to invite as: every role with what it can do, for the link and the email alike. */
+function roleChoice(p: Project): HTMLElement {
+  const picked = inviteRoles.get(p.id) ?? "collaborator";
+  return h("fieldset", { class: "share-roles" }, h("legend", {}, "They join as"), ...ROLE_CARDS.map(({ role, label, can }) => {
+    const pick = h("input", { type: "radio", name: `share-role-${p.id}`, value: role }) as HTMLInputElement;
+    pick.checked = role === picked;
+    pick.addEventListener("change", () => {
+      inviteRoles.set(p.id, role);
+      // The person's own pick now, so the next open keeps it.
+      sharedAs.delete(p.id);
+      render();
+    });
+    return h("label", { class: "share-role" }, focusKeyed(pick, `share-role-${p.id}-${role}`), h("span", { class: "share-role-name" }, label), h("span", { class: "share-role-can" }, can));
+  }));
+}
 
-/** Pick a role and how long the link lasts, and Create secret link. */
+/** Copy secret link, for the picked role, and what to do with the link once it is copied. */
 function linkForm(p: Project, bead?: string, canvas?: string): HTMLElement {
-  const role = linkRoles.get(p.id) ?? "collaborator";
-  const pick = h("select", { class: "share-link-role", "aria-label": "Secret link role" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
-  pick.value = role;
-  const can = h("div", { class: "share-role-can" }, roleCan(role));
-  pick.addEventListener("change", () => {
-    linkRoles.set(p.id, pick.value as RoomRole);
-    can.textContent = roleCan(pick.value as RoomRole);
-  });
+  const role = inviteRoles.get(p.id) ?? "collaborator";
+  const live = liveLinks(links.get(p.id));
+  const l = linkFor(live, role);
+  // Said whatever role is picked now: a pick made while the link was on its way is for the next one.
+  const last = live?.find((x) => x.id === lastCopied.get(p.id));
   const making = makingLink.has(p.id);
-  // Creating… stays focusable, so a keyboard user who pressed it is still on it after the redraw.
-  const create = button(making ? "Creating…" : [icon(Link, 14), "Create secret link"], () => createLink(p, bead, canvas), "btn primary share-create");
-  create.setAttribute("aria-disabled", String(making));
+  const done = !!l && copied.get(p.id) === l.id;
+  // Both words stay focusable, so a keyboard user who pressed it is still on it after the redraw.
+  const copy = button(making ? "Getting the link…" : done ? [icon(Check, 14), "Copied"] : [icon(Link, 14), "Copy secret link"], () => createLink(p, bead, canvas), `btn primary share-create${done ? " sent" : ""}`);
+  copy.setAttribute("aria-disabled", String(making));
   return h(
     "div",
-    {},
-    h("div", { class: "share-link-form" }, focusKeyed(pick, `share-link-role-${p.id}`), lastsPicker(p), withContext(focusKeyed(create, `share-create-${p.id}`), controlContext("Create a secret link for the picked role", p))),
-    can,
+    { class: "share-link-form" },
+    withContext(focusKeyed(copy, `share-create-${p.id}`), controlContext("Copy a secret link for the picked role", p)),
+    last ? h("p", { class: "share-next", role: "status" }, copiedNext(last)) : null,
   );
+}
+
+/** Parts of Share the host opened (a project and a part): each starts folded. */
+const unfolded = new Set<string>();
+function fold(p: Project, part: string, ic: Parameters<typeof icon>[0], title: string, ...body: (Node | null)[]): HTMLElement {
+  const key = `share-${part}-${p.id}`;
+  const el = h("details", { class: `share-card share-fold share-${part}` }, focusKeyed(h("summary", {}, icon(ic), title), key), ...body) as HTMLDetailsElement;
+  el.open = unfolded.has(key);
+  const keep = (open: boolean) => void (open ? unfolded.add(key) : unfolded.delete(key));
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  el.querySelector("summary")?.addEventListener("click", (e) => void (e.defaultPrevented || keep(!el.open)));
+  el.addEventListener("toggle", () => keep(el.open));
+  return el;
 }
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
@@ -810,10 +842,13 @@ function copyUnsent(p: Project, x: Unsent) {
       letIn(p.id);
       edited(p.id);
       void loadInvites(p);
-      const copied = await slot.give(made.link);
-      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: copied ? "copied" : "made", invite: made.id }]);
+      const given = await slot.give(made.link);
+      // A secret link copied before would read as this one.
+      copied.delete(p.id);
+      lastCopied.delete(p.id);
+      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: given ? "copied" : "made", invite: made.id }]);
       // The invite works once, so a refused copy shows it rather than losing it.
-      say(p.id, copied ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+      say(p.id, given ? `${INVITE_COPIED} Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
     }),
   );
 }
@@ -840,7 +875,7 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   send.dataset.send = key;
   const paint = () => {
     const now = sending.has(key) ? "sending" : justSent.has(key) ? "sent" : "ready";
-    send.className = `btn primary share-send${now === "sent" ? " sent" : ""}`;
+    send.className = `btn share-send${now === "sent" ? " sent" : ""}`;
     send.setAttribute("aria-disabled", String(now === "sending"));
     send.replaceChildren(...(now === "sending" ? ["Sending…"] : now === "sent" ? [icon(Check, 14), "Sent"] : ["Email invite"]));
   };
@@ -911,17 +946,6 @@ function emailSent(p: Project): HTMLElement | null {
   return sent;
 }
 
-function rolePicker(p: Project): HTMLSelectElement {
-  const pick = h(
-    "select",
-    { class: "room-role", "aria-label": "Invite as" },
-    ...ROLES.map((r) => h("option", { value: r.role }, r.label)),
-  ) as HTMLSelectElement;
-  pick.value = inviteRoles.get(p.id) ?? "collaborator";
-  pick.addEventListener("change", () => inviteRoles.set(p.id, pick.value as RoomRole));
-  return pick;
-}
-
 /** Check the relay at launch and hourly, and redraw when that changes what shows. While it
  *  doesn't answer, check again after `retry`, doubling each time up to the hourly check. */
 export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
@@ -954,23 +978,23 @@ const preparing = new Set<string>();
 const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || awaitsSignIn(sharing(p));
 /** What Share draws until the room is known: its cards, with nobody in it yet. */
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
-/** The Invite people action resumes the same project after sign-in. */
 /** The projects whose Share a button opened on a role of its own choosing (`shareAs`). */
 const sharedAs = new Set<string>();
 /** Open project `id`'s Share on `role`. With none, a role an earlier button chose is forgotten, so it
  *  is never what the next person is invited as unasked. */
 export function shareAs(id: string, role: RoomRole | null) {
   if (role) {
-    linkRoles.set(id, role);
     inviteRoles.set(id, role);
     sharedAs.add(id);
   } else if (sharedAs.delete(id)) {
-    linkRoles.delete(id);
     inviteRoles.delete(id);
   }
 }
 
+/** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
+  copied.delete(p.id);
+  lastCopied.delete(p.id);
   preparing.add(p.id);
   try {
     if (!rooms.has(p.id)) {
@@ -1165,13 +1189,13 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     r.movable ? moveCard(p) : null,
     r.moved ? oldLinks(p) : null,
     section(
-      Link,
-      "Share a secret link",
+      UserPlus,
+      "Invite people",
+      roleChoice(p),
       linkForm(p, bead, canvas),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
+      h("div", { class: "share-email" }, h("span", { class: "share-or" }, "or"), emailInvite(p, bead, canvas), emailSent(p)),
     ),
-    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
-    domain ? section(Globe, "Share with a domain", ...domain) : null,
     r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id) || leftDomain.length
       ? section(
           Users,
@@ -1212,6 +1236,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
           ),
         )
       : null,
+    fold(p, "settings", Link, `Link settings: new links ${lastsWords(newLasts.get(p.id) ?? null)}`, lastsPicker(p)),
+    domain ? fold(p, "domains", Globe, domainsTitle(p), ...domain) : null,
     inviteHistory(p, r.members, bead, canvas),
     r.held.some(needsHost) ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
@@ -1242,7 +1268,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   if (waiting) {
     root.setAttribute("aria-busy", "true");
     // The address box stays live: what's typed there is kept for when the room is ready.
-    for (const c of root.querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select")) c.disabled = true;
+    for (const c of root.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>("button, select, input[type=radio]")) c.disabled = true;
   }
   return root;
 }
@@ -1322,7 +1348,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them${withoutAgents(p) ? "" : ", then for your Approve"}.`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them.${withoutAgents(p) ? "" : " Then those to agents wait for your Approve, and those only to people go in the chat."}`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },
