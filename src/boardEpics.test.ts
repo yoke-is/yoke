@@ -3,6 +3,7 @@ import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
+import { readContext } from "./context";
 import type { Project } from "./logic";
 import { room, beads } from "./boardTestFixtures";
 
@@ -73,6 +74,24 @@ describe("the board's layout", () => {
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("in_progress");
     card.click();
     expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["demo-1", "e-1", "e-1.1", "e-1.2", "e-1.3"]);
+  });
+
+  it("tells an agent each epic's counts, and none while the host's snapshot leaves tasks out", async () => {
+    const held = { ...beads[0], id: "e-1.4", parent: "e-1", labels: ["blocked"] };
+    const empty = { ...epic, id: "e-2", title: "Later" };
+    let leftOut = false;
+    const links = { mentions: () => [], show: () => {}, tasksLeftOut: () => leftOut };
+    const el = boardView(room, vi.fn(async () => [epic, ...kids, held, empty]) as never, true, undefined, undefined, links as never);
+    const told = () => ["e-1", "e-2"].map((id) => readContext(el.querySelector(`[data-epic="${id}"]`)!));
+    await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
+    expect(told()).toEqual([
+      { kind: "epic", id: "e-1", title: "Voice", done: 2, total: 4, blocked: 1 },
+      { kind: "epic", id: "e-2", title: "Later", done: 0, total: 0, blocked: 0 },
+    ]);
+    // A new task that didn't fit changes no card here, only how many were left out.
+    leftOut = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(told()).toEqual([{ kind: "epic", id: "e-1", title: "Voice" }, { kind: "epic", id: "e-2", title: "Later" }]));
   });
 
   it("puts a task card's pill first, then what it waits on, then its title", async () => {

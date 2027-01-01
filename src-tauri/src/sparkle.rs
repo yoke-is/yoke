@@ -406,7 +406,7 @@ pub(crate) fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
@@ -470,6 +470,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let hidden = |e: &Event| match e {
+        Event::Reply { id, file, text, .. } => {
+            gone.contains(id.as_str()) || crate::project_chat::reply_gone(id, file, text, &deleted)
+        }
+        Event::Posted { id, text, .. } => crate::project_chat::post_gone(id, text, &deleted),
+        _ => false,
+    };
     for e in events {
         // The host's iMessages, and the answers to them, are the host's alone.
         if crate::chat::host_only(e, &private) {
@@ -548,12 +555,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 text,
                 from,
                 ..
-            } => {
-                if gone.contains(id.as_str())
-                    || crate::project_chat::reply_gone(id, file, text, &deleted)
-                {
-                    continue;
-                }
+            } if !hidden(e) => {
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())
@@ -567,9 +569,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. }
-                if !crate::project_chat::post_gone(id, text, &deleted) =>
-            {
+            Event::Posted { id, at, text, .. } if !hidden(e) => {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -660,7 +660,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => {}
         }
     }
-    let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
+    // A deleted edit replaces nothing: the chat shows what was first said again.
+    let replaced: HashSet<String> = (events.iter())
+        .filter(|e| !hidden(e))
+        .filter_map(superseded)
+        .collect();
     said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
     let agent = |id: &str| id.starts_with("agent-") && !session(id);
     let mut older_agent_turns = said
@@ -1215,12 +1219,26 @@ pub fn read_held(
         return Err("This chat line needs more credits before Memory can read it.".into());
     }
     new.truncate(allowed);
-    // Only lines still in the chat's window are remembered: one that scrolled out never returns.
-    cache.turn_ids = turns
-        .iter()
-        .filter(|t| sent.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect();
+    // Remembered are the lines in the chat's window, session pieces still in their log (those of a
+    // swarm the project left return when it does), and the last lines sent, twice what a window
+    // holds: one comes back when agents' lines are no longer read, or a later line is deleted.
+    let logged = crate::transcripts::ids(dir, project);
+    let in_log = |id: &str| {
+        let piece = id.strip_prefix("agent-").unwrap_or(id);
+        session(id) && logged.as_ref().is_none_or(|ids| ids.contains(piece))
+    };
+    let window: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+    let (mut chat, mut agents) = (2 * MAX_TURNS, 2 * MAX_AGENT_TURNS);
+    let mut last = |id: &str| {
+        let agent = id.starts_with("agent-");
+        let left = if agent { &mut agents } else { &mut chat };
+        let kept = !session(id) && *left > 0;
+        *left -= usize::from(kept);
+        kept
+    };
+    cache.turn_ids.reverse();
+    (cache.turn_ids).retain(|id| last(id) || window.contains(id.as_str()) || in_log(id));
+    cache.turn_ids.reverse();
     let now = crate::chat::now_ms();
     if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.
@@ -2851,6 +2869,55 @@ mod tests {
     }
 
     #[test]
+    fn what_a_deleted_edit_corrected_is_remembered_as_first_said() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+            answers: None,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "post, first"),
+            post(
+                "e",
+                "_Reviewer edit: shorter_\n\npost, edited\n\nReply check for msg-p.",
+            ),
+            answer("r1.md", "answer, first"),
+            answer(
+                "r2.md",
+                "_Reviewer edit: shorter_\n\nanswer, edited\n\n<!-- yoke:reviews r1.md -->",
+            ),
+        ];
+        let left = |events: &[Event]| -> Vec<String> {
+            turns(events, "Hana")
+                .0
+                .into_iter()
+                .map(|t| t.text)
+                .collect()
+        };
+        assert_eq!(left(&said), ["ask", "post, edited", "answer, edited"]);
+        let events = [&said[..], &[gone("e"), gone("m1/r2.md")]].concat();
+        assert_eq!(left(&events), ["ask", "post, first", "answer, first"]);
+    }
+
+    #[test]
     fn turns_credit_people_and_agents_and_skip_progress_notes() {
         let events = vec![
             sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
@@ -3686,6 +3753,57 @@ mod tests {
             "the next slot after the chat line"
         );
         assert_eq!(added[1].1[1].start, 2.0 * SLOT);
+    }
+
+    #[test]
+    fn a_line_goes_once_whatever_leaves_the_window_and_one_never_sent_still_goes() {
+        type Reads = Vec<Vec<Event>>;
+        // `n` chat lines, then `more` agents' lines whose ids start with `kind`.
+        let said = |n: usize, kind: &str, more: usize| -> Vec<Event> {
+            let line = |i| sent(&format!("m{i}"), 1, "Ship it", Author::default(), None);
+            let agent = |i| agent_chat(&format!("{kind}{i}"), 2, "e", "", "ok", None, true, None);
+            (0..n).map(line).chain((0..more).map(agent)).collect()
+        };
+        let (chat, all) = (said(300, "", 0), said(300, "a", 100));
+        let pieces = said(300, crate::transcripts::ID_PREFIX, 50);
+        let long = |chat: usize, agents| (1..6).map(|n| said(n * chat, "a", n * agents)).collect();
+        // A long chat whose newest line is then deleted, so an older one is back in the window.
+        let mut deleted: Reads = long(300, 0);
+        deleted.push(deleted[4].clone());
+        deleted[5].push(Event::Cancelled {
+            id: "m1499".into(),
+            at: 3,
+            deleted: true,
+        });
+        // Each project's reads, how many lines each sends, and the most that are remembered.
+        let projects: [(Reads, &[usize], usize); 5] = [
+            (vec![chat.clone(), pieces, chat.clone()], &[300, 50, 0], 350),
+            (
+                vec![chat.clone(), all.clone(), chat.clone(), all.clone()],
+                &[300, 100, 0, 0],
+                400,
+            ),
+            // The oldest hundred didn't fit beside the agents' lines: they go once there is room.
+            (vec![all.clone(), chat, all], &[300, 100, 0], 400),
+            (deleted, &[300, 300, 300, 300, 300, 0], 900),
+            (long(0, 100), &[100; 5], 300),
+        ];
+        for (reads, sends, most) in projects {
+            let (dir, api) = (tempfile::tempdir().unwrap(), fake());
+            let send = |events: &Vec<Event>| {
+                let before = api.sent_ids().concat().len();
+                go(&api, dir.path(), events).unwrap();
+                api.sent_ids().concat().len() - before
+            };
+            assert_eq!(reads.iter().map(send).collect::<Vec<_>>(), sends);
+            let ids = api.sent_ids().concat();
+            assert_eq!(
+                ids.iter().collect::<HashSet<_>>().len(),
+                ids.len(),
+                "each once"
+            );
+            assert!(kept(dir.path())["turn_ids"].as_array().unwrap().len() <= most);
+        }
     }
 
     #[test]

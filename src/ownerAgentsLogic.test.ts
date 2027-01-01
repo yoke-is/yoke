@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, ownerAgentMentions, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentCounts, ownerAgentGroups, ownerAgentLine, ownerAgentMentions, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -109,4 +109,9 @@ describe("An agent of this person's that only the host's list names", () => {
     // An older Yoke doesn't say whether it was added.
     expect(offerActions({ ...o, chosen: undefined }).add).toBe(false);
   });
+});
+
+it("counts each agent in the project as unknown, and not one waiting for Approve", () => {
+  const a = { member: "m1", owner: "Sam Ortiz", name: "finch", runtime: "codex" };
+  expect(ownerAgentCounts([a, { ...a, name: "wren" }, { ...a, name: "scout", waiting: true }])).toEqual({ green: 0, gray: 0, amber: 0, red: 0, stopped: 0, unknown: 2 });
 });

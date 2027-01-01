@@ -1,9 +1,10 @@
 // Anonymous usage in the window: the note that asks once, the switch in Settings, and telling the
 // Mac which feature was used. The Mac decides whether anything is counted (src-tauri/src/usage.rs).
-import { call, render, state } from "./app";
+import { call, render, selectedProject, state } from "./app";
 import { onCalled, onUsed } from "./called";
 import { closeX } from "./components/closeX";
-import { button, focusAgain, h } from "./dom";
+import { modal } from "./components/modal";
+import { button, h } from "./dom";
 import { guestWindow, isGuestIn } from "./role";
 import { signedInYet } from "./signin";
 import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
@@ -21,6 +22,8 @@ const LOADING_MS = 60_000;
 
 let view: UsageView | null = null;
 let page: Page | null = null;
+/** A draw came whose page isn't looked at yet. */
+let drawn = false;
 let telling = false;
 /** The Mac knows the note is up; until then it counts nothing, so nothing is reported. */
 let seen = false;
@@ -112,13 +115,25 @@ function inUse() {
   // on a Mac that doesn't answer, may never get a status, so that wait ends.
   if (Date.now() - since < LOADING_MS && state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
   told = true;
-  quietly("usage_day", { ...agentsSeen([...state.status].flatMap(([id, s]) => (isGuestIn(id) ? [] : [s]))), signedIn });
+  const host = (id: string) => state.projects.find((p) => p.id === id)?.kitchen?.host;
+  quietly("usage_day", { ...agentsSeen([...state.status].flatMap(([id, s]) => (isGuestIn(id) ? [] : [[host(id), s] as const]))), signedIn });
 }
 
 /** Counts a page once each time the window turns to it. Called by every draw. */
 export function pageDrawn(): void {
   if (!told) inUse();
-  const now = pageOf(state.mode, state.view);
+  if (drawn) return;
+  drawn = true;
+  // Going somewhere can take several draws, the first of them of the page that was last open. The
+  // person sees only where it ends.
+  queueMicrotask(() => {
+    drawn = false;
+    countPage();
+  });
+}
+
+function countPage() {
+  const now = pageOf(state.mode, state.view, !!selectedProject());
   if (now === page || !view || (view.ask && !seen)) return;
   page = now;
   if (now && view.on) quietly("usage_count", { feature: now });
@@ -256,13 +271,16 @@ export function usageSection(): HTMLElement | null {
 export function openUsage(): void {
   const section = usageSection();
   if (!section || document.querySelector("dialog.usage-dialog")) return;
-  // The role is said outright for the window's Escape, which looks for it before closing a page.
-  const dialog = h("dialog", { class: "usage-dialog", role: "dialog", "aria-label": "Anonymous usage" }, closeX(() => dialog.close()), section);
-  const back = document.querySelector<HTMLElement>(".account button.account-row, .account .account-more");
-  dialog.addEventListener("close", () => {
+  const close = () => {
+    release(false);
+    if (dialog.open) dialog.close();
     dialog.remove();
-    if (back) focusAgain(back);
-  });
+    // Looked for now: a redraw while this was open replaced the row it was opened from.
+    document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
+  };
+  const dialog = h("dialog", { class: "usage-dialog", "aria-label": "Anonymous usage" }, closeX(close), section);
+  const release = modal(dialog, { escape: close });
+  dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
   document.body.append(dialog);
   dialog.showModal();
   section.querySelector("input")?.focus();
@@ -279,7 +297,7 @@ export function resetUsage(): void {
   onUsed(null);
   view = null;
   page = null;
-  telling = seen = told = saving = closed = false;
+  telling = seen = told = saving = closed = drawn = false;
   was = null;
   problem = null;
   built = null;

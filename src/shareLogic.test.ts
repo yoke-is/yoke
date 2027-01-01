@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, LINK_LASTS, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, liveLinks, personOutcome, revokedAllNote, ROLE_CARDS, stopsAt, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, LINK_LASTS, copiedNext, lastsWords, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, linkOn, liveLinks, personOutcome, revokedAllNote, ROLE_CARDS, stopsAt, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the four roles, most access first, and says what a Team lead can do", () => {
@@ -121,4 +121,11 @@ describe("the history Share draws", () => {
     expect(joinedNote({ joined: 3 }, 1, false)).toBe("2 more joined");
     expect(joinedNote(undefined, 0, true)).toBe("");
   });
+});
+
+it("says what to do with a copied link, and when it stops", () => {
+  const now = new Date(2026, 11, 14, 12).getTime();
+  expect(copiedNext({ role: "owner", expires: null }, now)).toMatch(/joins as Admin\. It works until you revoke it\.$/);
+  expect(copiedNext({ role: "viewer", expires: now + 7 * 86_400_000 }, now)).toMatch(/joins as Viewer\. It stops working Dec 21\.$/);
+  expect([lastsWords(null), lastsWords(3_600_000)]).toEqual(["never expire", "last 1 hour"]);
 });
