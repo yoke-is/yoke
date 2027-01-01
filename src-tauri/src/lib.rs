@@ -11151,18 +11151,21 @@ async fn agent_prompts(
 #[tauri::command]
 async fn agent_answer(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
     ask: String,
     option: usize,
 ) -> R<agents::Answered> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::answer_prompt(
+        Ok(agents::answer_click(
             b,
             &b.store().get_project(&id)?,
             &cook,
             &ask,
             option,
+            &|| !s.is_stopped(),
         )?)
     })
     .await
