@@ -82,6 +82,13 @@ describe("a thread's name", () => {
     expect(name(...first, sent("c", 5, of("b")), named("c", 6, "Done, with no name."))).toBe("Checkout crash");
   });
 
+  it("comes with the key of the answer it is from, which is the one the Share dialog asks about", () => {
+    const key = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", false)?.key;
+    const all = [sent("a", 1), named("a", 2, mark("Checkout crash")), sent("b", 3, of("a")), named("b", 4, mark("Card payments")), named("b", 5, "Done, with no name.")];
+    expect(key(...all)).toBe("b@4 name");
+    expect(key(...all, { type: "cancelled", id: "b", at: 9, deleted: true })).toBe("a@2 name");
+  });
+
   it("is replaced for an invited person only by one the host's Mac checked", () => {
     const first = [sent("a", 1), named("a", 2, mark("Checkout crash")), sent("b", 3, of("a"))];
     const checked = (words: string) => `${mark(words)}\n<!-- yoke:thread-name-checked -->`;

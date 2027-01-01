@@ -763,7 +763,7 @@ describe("the thread panel", () => {
       document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']")!.click();
       expect(open.mock.calls[0][0].title).toMatch(/^Logo choice · Thread started by Owner, /);
       expect(open.mock.calls[0][0].text).not.toContain("Logo choice");
-      expect(open.mock.calls[0][0].named).toBe("b@6");
+      expect(open.mock.calls[0][0].named).toBe("b@6 name");
       expect(pencil().hidden).toBe(false);
       chat.threads.set("p", [sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)] as never);
       draw();

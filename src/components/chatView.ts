@@ -1217,7 +1217,7 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
     // The first stays first, whatever the clocks of those who answered it say.
     const [top, ...rest] = rows;
     if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
-    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.line };
+    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.key };
   }) : null;
 }
 

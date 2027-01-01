@@ -59,6 +59,14 @@ impl<'a> AnswerNames<'a> {
         e
     }
 
+    /// Whether line `at` is an answer that names its thread, with a name not everyone may read: it, or
+    /// what came before it in the thread, was for chosen people only.
+    pub(crate) fn kept(&mut self, at: usize) -> bool {
+        let e = &self.events[at];
+        matches!(e, Event::Reply { text, .. } if text.contains(NAME))
+            && (private_at(self.view, self.written, at, e).is_some() || !self.all_readable(at))
+    }
+
     /// Whether everyone answer `at` goes to was sent all that came before it in its thread.
     fn all_readable(&mut self, at: usize) -> bool {
         if self.above.is_empty() {

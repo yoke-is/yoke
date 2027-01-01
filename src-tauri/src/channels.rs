@@ -1886,7 +1886,8 @@ pub fn threads_shared(
 }
 
 /// Which of `project`'s lines are for chosen people only (`private_at`), each as its message's id and
-/// time (`id@at`, never its words), with `root` itself when the name the host gave that thread is.
+/// time (`id@at`, never its words), with `root` itself when the name the host gave that thread is, and
+/// `id@at name` for each answer that gives its thread a name not everyone may read.
 pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String>> {
     let events = crate::chat::Threads::new(dir).load(project)?;
     // Read after the thread: a message is in its channel before it is in the thread.
@@ -1901,6 +1902,11 @@ pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String
         .find(|c| view.placed.get(root) == Some(&c.id));
     let now = at.is_some_and(|c| c.people.is_some());
     let named = name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()));
+    let mut answers = crate::room::answer_names::AnswerNames::new(&events, &view, &written, 0);
+    let given: Vec<String> = (events.iter().enumerate())
+        .filter(|(at, _)| answers.kept(*at))
+        .filter_map(|(_, e)| Some(format!("{}@{} name", message_of(e)?, e.at())))
+        .collect();
     Ok((events.iter().enumerate())
         .filter(|(at, e)| private_at(&view, &written, *at, e).is_some())
         .filter_map(|(_, e)| {
@@ -1911,6 +1917,7 @@ pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String
             };
             Some(format!("{id}@{}", e.at()))
         })
+        .chain(given)
         .chain(named.then(|| root.to_string()))
         .collect())
 }
@@ -3324,6 +3331,74 @@ mod tests {
         std::fs::remove_file(&thread).unwrap();
         std::fs::create_dir(&thread).unwrap();
         assert!(private_lines(d.path(), "P", "M1").is_err(), "unread");
+    }
+
+    #[test]
+    fn a_name_an_answer_gives_is_private_when_it_or_what_came_before_it_in_its_thread_was() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |people| set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        let line = |e: serde_json::Value| {
+            let e = [serde_json::from_value(e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &e)).unwrap();
+        };
+        let ask = |id: &str, at: u64, to: Option<&str>| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            let quote = |to| {
+                format!("[Quoted Yoke message]\n{{\"source\":\"reply\",\"id\":\"{to}\",\"created_at\":1,\"text\":\"\"}}")
+            };
+            line(
+                serde_json::json!({"type": "sent", "id": id, "at": at, "text": "?", "to": "P", "label": "C", "context": to.map(quote)}),
+            );
+        };
+        let answer = |id: &str, at: u64| {
+            let text = "Done.\n\n<!-- yoke:thread-name Plan -->";
+            line(
+                serde_json::json!({"type": "reply", "id": id, "at": at, "file": format!("{id}-{at}.md"), "seq": null, "is_final": true, "text": text}),
+            );
+        };
+        let names = || {
+            let mut lines = private_lines(d.path(), "P", "A").unwrap();
+            lines.retain(|l| l.ends_with(" name"));
+            lines
+        };
+        ask("A", 1, None);
+        answer("A", 2);
+        ask("X", 3, None);
+        answer("X", 4);
+        assert!(names().is_empty(), "always open");
+        turn(Some(vec!["m1".into()]));
+        ask("B", 5, Some("A"));
+        answer("B", 6);
+        assert_eq!(
+            names(),
+            ["A@2 name", "X@4 name", "B@6 name"],
+            "while private"
+        );
+        turn(None);
+        assert_eq!(names(), ["B@6 name"], "its answer was written in private");
+        ask("D", 7, Some("A"));
+        answer("D", 8);
+        answer("X", 9);
+        let both = ["B@6 name", "D@8 name"];
+        assert_eq!(names(), both, "an open answer sums up the private one too");
+        let lines = private_lines(d.path(), "P", "A").unwrap();
+        assert!(
+            !lines.contains(&"D@8".to_string()),
+            "its words are everyone's"
+        );
+        line(serde_json::json!({"type": "cancelled", "id": "B", "at": 10, "deleted": true}));
+        assert_eq!(names(), both, "nor does deleting that one change it");
+        // As an older Yoke leaves it: its log still tells of it.
+        let path = file(d.path(), "P").unwrap();
+        let mut saved = load(d.path(), "P").unwrap();
+        (saved.private, saved.settled) = (BTreeMap::new(), None);
+        write_json(&path, &saved).unwrap();
+        let found = names();
+        assert!(
+            both.iter().all(|n| found.contains(&n.to_string())),
+            "{found:?}"
+        );
     }
 
     #[test]
