@@ -9,9 +9,9 @@ const out = process.argv[2] ?? "/tmp/share-sites";
 const tag = process.env.SHOT_TAG ?? "after";
 mkdirSync(out, { recursive: true });
 const SITES = [
-  ["Open X composer", "https://x.com/intent/tweet?text=Look"],
-  ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true&text=Look"],
-  ["Open Facebook", "https://www.facebook.com/post/create"],
+  ["X", "https://x.com/intent/tweet?text=Look"],
+  ["LinkedIn", "https://www.linkedin.com/feed/?shareActive=true&text=Look"],
+  ["Facebook", "https://www.facebook.com/post/create"],
 ];
 
 async function check(engine, name) {
@@ -41,13 +41,13 @@ async function check(engine, name) {
         await share.click();
         await options.locator("textarea").fill("Look");
         if (label === SITES[0][0]) await page.screenshot({ path: `${out}/share-sites-${name}-${colorScheme}-${tag}.png` });
-        await options.getByRole("button", { name: label }).click();
+        await options.getByRole("button", { name: label, exact: true }).click();
         await options.waitFor({ state: "hidden" });
         await page.waitForFunction(() => document.querySelector(".viewer-note")?.textContent);
         const done = await page.evaluate(() => window.done.splice(0));
         // Each post opened has a mark of its own, the only one Yoke pastes in.
         const mark = done[1][1].match(/#yoke-[0-9a-f]{8}$/)?.[0] ?? "";
-        assert.equal(!!mark && !marks.has(mark), label !== "Open LinkedIn composer", `${name} ${label} mark`);
+        assert.equal(!!mark && !marks.has(mark), label !== "LinkedIn", `${name} ${label} mark`);
         marks.add(mark);
         assert.deepEqual(done, [["copied", true], ["open_url", url + mark], ["share_hint", url + mark]], `${name} ${label}`);
       }

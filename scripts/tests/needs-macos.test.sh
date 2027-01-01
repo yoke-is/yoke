@@ -51,6 +51,7 @@ expect scripts package.json
 expect scripts .github/workflows/cache-warm.yml scripts/notary.sh AGENTS.md src/main.ts
 expect full scripts/build-tmux.sh
 expect full scripts/ci/voice-tests.sh
+expect full scripts/ci/voice-leg-share.txt
 # The order of the paths doesn't matter.
 expect full scripts/notary.sh src-tauri/src/lib.rs
 expect full src-tauri/src/lib.rs scripts/notary.sh

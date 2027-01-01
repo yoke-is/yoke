@@ -50,7 +50,7 @@ async function run(engine) {
       await page.evaluate(() => window.letGo());
 
       if (why === 'refused') {
-        await page.locator('.add-form .error').filter({ hasText: "This link can't let your Yoke account in." }).waitFor();
+        await page.locator('.first-run-join .error').filter({ hasText: "This link can't let your Yoke account in." }).waitFor();
       } else {
         const step = page.getByRole('dialog', { name: 'Sign up or log in' });
         await step.waitFor();

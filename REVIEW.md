@@ -27,13 +27,16 @@ Yoke can't do it in-app.
   refused-request notices, which ticket the agent whose request or thread post Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` in `src-tauri/src/chat/agent.rs`),
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
   Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
+  answers from another project, which ticket the agent that asked with the final answer, once (`send_answers` in `src-tauri/src/chat/agent.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
+  retries of the host's unanswered messages, which ask the message's agent again after gaps that double, at most 13 times within a day, and send the words again only when their delivery failed or a pause cut them off (`src-tauri/src/chat/ask_again.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   safe recovery of saved swarms on Resume and after a confirmed Mac restart, only through the swarm engine's advertised `resume-only` and `start-delivery`, respecting Stop and verifying a live, ready lead before reporting success (`src-tauri/src/agents_start.rs`, `src-tauri/src/kitchen_revive.rs`; DROdio's 2026-12-24 Plow DM, Owner fast-lane ticket 73f95a62),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
   a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
+  crash restarts, which bring a project's agents back with their own conversations when nobody suspended or closed them, at most twice in 15 minutes and never while stopped (`src-tauri/src/kitchen_revive.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and

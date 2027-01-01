@@ -26,7 +26,7 @@ it("exchanges a namespace preview bootstrap through the real relay and meter bef
   const asset = await handle(new Request(root + "/asset", { headers: { cookie: cookie.split(";")[0] } }), hosting, transport);
   expect(asset.status).toBe(200); expect(await asset.text()).toBe("real authorized asset"); expect(get).toHaveBeenCalledOnce();
   const spent = await handle(new Request(root + "/__yoke/access?grant=" + bootstrap + "&return=%2Fasset"), hosting, transport);
-  expect(spent.status).toBe(403); const page = await spent.text(); expect(page).toContain("#return=%2Fasset"); expect(page).not.toContain(bootstrap);
+  expect(spent.status).toBe(403); const page = await spent.text(); expect(page).toContain('href="/__yoke/sign-in?return=%2Fasset"'); expect(page).not.toContain(bootstrap);
 });
 
 const secret = "local-only-test-key-not-a-real-secret";
