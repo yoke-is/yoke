@@ -1191,10 +1191,10 @@ impl Threads {
     }
 
     /// Tickets the agent that asked with `answer` to its request `(id, words)`, and says whether
-    /// the swarm can be given the next one now. After an error, a Stop, or
-    /// when the swarm isn't open or can't be marked, nothing was sent and a later poll tries again. One
-    /// that may have arrived is only recorded: the answer is in the log, and there is nothing for
-    /// the person to do.
+    /// the swarm can be given the next one now. After an error or a
+    /// Stop, or when the swarm isn't open or can't be marked, nothing was sent and a later poll tries
+    /// again. One that may have arrived is only recorded: the answer is in the log, and there is
+    /// nothing for the person to do.
     fn hand_answer(
         &self,
         bridge: &KitchenBridge,
@@ -4467,7 +4467,8 @@ mod tests {
         t.answers_paused.lock().unwrap().clear();
         // Stopped while Yoke was marking the swarm: it waits for Resume.
         let going = || !rig.bridge.config().imessage_swarms.contains(&"i9".into());
-        t.outbox_since(&rig.bridge, &source.id, &going, None).unwrap();
+        t.outbox_since(&rig.bridge, &source.id, &going, None)
+            .unwrap();
         assert!(!going());
         assert_eq!(sent(), 0);
 

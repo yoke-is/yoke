@@ -200,7 +200,7 @@ fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
 const REPEATED_WORDS: usize = 3;
 
 /// The words of `text`, however it is cased and punctuated. In a script written without spaces
-/// each character is one.
+/// each character is one, and "can't" is one word.
 fn words_in(text: &str) -> Vec<String> {
     use unicode_normalization::UnicodeNormalization;
     static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -211,7 +211,7 @@ fn words_in(text: &str) -> Vec<String> {
         .unwrap()
     });
     let text: String = text_only(text).nfkc().collect();
-    WORD.find_iter(&text.to_lowercase())
+    WORD.find_iter(&text.to_lowercase().replace(['\'', '’'], ""))
         .map(|word| word.as_str().to_string())
         .collect()
 }
@@ -7861,6 +7861,8 @@ exit 5
             reply("a", "The clinic is booked for noon."),
             sent("b", imessage_text(&from, "Yes")),
             sent("c", imessage_text(&from, "Zorn Blick")),
+            sent("g", imessage_text(&from, "Can't.")),
+            sent("h", imessage_text(&from, "Don't tell Mira")),
             sent("f", imessage_text(&from, "Call me on 555-0123 by 4")),
             sent("d", imessage_text(&from, "明日は病院です")),
             sent("e", "Ship the blue button today".into()),
@@ -7873,6 +7875,7 @@ exit 5
             "I hear the clinic is\nbooked",
             "ring (555-0123), please",
             "ask zorn blick",
+            "so don’t tell Mira",
             "彼は病院です",
         ] {
             assert!(repeats_private(&events, repeated), "{repeated}");
@@ -7882,6 +7885,7 @@ exit 5
             "Yes",
             "Is the clinic open?",
             "Is it 4 yet?",
+            "I can't find it",
             "Ship the blue button today",
             "The blue button has shipped.",
         ] {
