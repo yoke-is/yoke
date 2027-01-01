@@ -86,7 +86,7 @@ pub struct Job {
     /// Each agent's level says whether the host approves what that person asks of it: nothing lets
     /// everyone's requests through.
     pub by_agent: bool,
-    /// The names of the host and everyone let in, those they went by before included.
+    /// The host's name, and everyone let in by each name they go by or went by before.
     pub people: Vec<String>,
 }
 
