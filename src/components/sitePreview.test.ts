@@ -4,7 +4,7 @@ vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { keepingFocus } from "../dom";
 import { open } from "@tauri-apps/plugin-dialog";
-import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, showPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -703,4 +703,26 @@ it("says what a picked product folder deploys, a Worker's build included, and on
   held[0]({ site: null, worker: null, refused: "No site here.", without_worker: null });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(form()!.textContent).toContain("Publishes apps/web/.");
+});
+
+it("lands on the app it was asked to show, once every app above it is read", async () => {
+  const p = { id: "landing", name: "Shop", folder: "/code/shop" } as Project;
+  const site = { local: true, site: "dist", live: null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
+  const product = { id: `${p.id}.0123456789abcdef`, name: "Sales", folder: "sales" };
+  let read!: (v: unknown) => void;
+  vi.mocked(call).mockImplementation(async (_cmd, args) => (args as { id: string }).id === p.id ? { ...site, products: [product] } : new Promise((r) => { read = r; }));
+  onTestFinished(() => document.body.replaceChildren());
+  const draw = () => document.body.replaceChildren(sitePreview(p) ?? "");
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  showPreview(product.id);
+  await vi.waitFor(() => { draw(); expect(read).toBeDefined(); });
+  draw();
+  await frame();
+  expect(document.activeElement).toBe(document.body);
+  read(site);
+  await vi.waitFor(async () => { draw(); await frame(); expect(document.activeElement?.textContent).toBe("Sales"); });
+  // Once: a later redraw leaves focus where the person put it.
+  draw();
+  await frame();
+  expect(document.activeElement).toBe(document.body);
 });

@@ -63,6 +63,8 @@ it("keeps every word of the agent's inside its own group", async () => {
   said.remove();
   for (const words of [AGENT.key, AGENT.from, AGENT.why]) expect(box()!.outerHTML).not.toContain(words);
   expect(box()!.textContent).toContain("New to Shop: it has no key with this name yet.");
+  // Nor can any of it be dragged into a message to an agent.
+  expect(box()!.hasAttribute("data-host-only")).toBe(true);
 });
 
 it("saves what it showed, once, and holds the key nowhere after", async () => {
@@ -118,6 +120,14 @@ it("a refused save keeps what was typed and shows what changed, or ends with the
   box()!.querySelector<HTMLElement>(".dialog-x")!.click();
   expect(typed.value).toBe("");
   expect(box()).toBeNull();
+});
+
+it("keeps a dropped key of several lines whole", async () => {
+  await open();
+  const pem = "-----BEGIN MADE UP-----\nzqxv\n-----END MADE UP-----";
+  field().dispatchEvent(Object.assign(new Event("drop", { cancelable: true }), { dataTransfer: { getData: () => `${pem}\n` } }));
+  submit();
+  expect(saves()[0][1].value).toBe(pem);
 });
 
 it("names one app throughout, also when the ask's app changed while it was open", async () => {

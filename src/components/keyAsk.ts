@@ -2,7 +2,7 @@
 // of Yoke's own, the only place the key is pasted. What the agent wrote shows under "The agent says"
 // and nowhere else; the rest is what Yoke worked out itself.
 import "./keyAsk.css";
-import { call, inboxShown, render, select, setView, state } from "../app";
+import { call, inboxShown, render, select, setView } from "../app";
 import { inFront } from "../attention";
 import { button, focusAgain, h } from "../dom";
 import { HOST_ONLY } from "../imessageLogic";
@@ -42,7 +42,6 @@ function tell(a: KeyAsk) {
 }
 
 export async function refreshKeyAsks() {
-  if (state.role !== "host") return;
   const read = ++reads;
   const here = ownProjects().filter(p => p.kitchen.host === "local" && !p.on_mac && !isRemoteAgent(p));
   // A project that couldn't be read keeps what it had.

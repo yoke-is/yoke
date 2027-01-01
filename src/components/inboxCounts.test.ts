@@ -162,3 +162,17 @@ it("an Inbox with nothing in it, or a search, has no such line", async () => {
   view.searchInbox("docs");
   expect(view.inboxView().querySelector(".inbox-sum")).toBeNull();
 });
+
+it("lists a key an agent asks for, in Yoke's words, and counts it in the badge", async () => {
+  const rest = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => cmd !== "key_asks" ? rest(cmd, args) : args.id !== "p" ? []
+    : [{ id: "a1", preview: "p", key: "STRIPE_KEY", from: "Fern", service: "Stripe", why: "It expired", at: 5, app: "Orchard", url: null, replaces: false }]);
+  const view = await read();
+  const { refreshKeyAsks } = await import("./keyAsk");
+  await refreshKeyAsks();
+  expect([view.inboxBadge(), view.inboxUnreadCount()]).toEqual([1, 1]);
+  const el = view.inboxView();
+  expect(counts(el)).toEqual({ "Keys your agents ask for": [1, 1] });
+  expect(text(el.querySelector(".inbox-item"))).toContain("An agent asks for a key for Orchard");
+  expect(text(el)).not.toMatch(/STRIPE_KEY|Fern|expired/);
+});
