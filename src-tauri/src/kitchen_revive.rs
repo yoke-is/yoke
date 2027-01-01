@@ -1445,7 +1445,7 @@ case "$1" in
     if [ -e "$root/refuses" ]; then echo '{"code":"not_signed_in","text":"Claude is signed out."}'; exit 0; fi
     : > "$root/up"; echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   open)
-    if [ -e "$root/refuses" ]; then echo "Claude is signed out." >&2; exit 1; fi
+    if [ -e "$root/refuses" ]; then echo "ERR_KITCHEN Claude is signed out." >&2; exit 1; fi
     : > "$root/up"; exit 0 ;;
   suspend) rm -f "$root/up"; exit 0 ;;
   start-delivery) echo '{"code":"released"}'; exit 0 ;;

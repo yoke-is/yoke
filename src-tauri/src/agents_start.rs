@@ -293,7 +293,7 @@ fn open_again(
     }
     let mut started = match b.reopen_kitchen(k, Some(&id)) {
         Ok(()) => Started::Up { attempt: None },
-        Err(e) => unconfirmed(&e),
+        Err(e) => unconfirmed(&open_failed(e)),
     };
     // Until it is listed as running, a Stop finds it down and leaves it. One that failed is looked
     // for once: it may run all the same, or someone else opened it.
@@ -1162,6 +1162,33 @@ fn resume_only(b: &KitchenBridge, host: &str, program: &str, id: &str) -> Starte
     }
 }
 
+/// A failed `open` in Kitchen's own words, or Yoke's: the project's `on-open.sh` prints there too, and
+/// that can hold anything. Words that name a `kitchen` command are left out: nobody runs it here.
+fn open_failed(e: BridgeError) -> BridgeError {
+    let BridgeError::Failed(said) = &e else {
+        return e;
+    };
+    if said.contains(crate::bridge::MAY_STILL_FINISH) {
+        return BridgeError::Failed(format!(
+            "Starting its agents again took too long and {}.",
+            crate::bridge::MAY_STILL_FINISH
+        ));
+    }
+    let own = said.lines().rev().find_map(|line| {
+        let why = line.split_once("ERR_KITCHEN ").map(|(_, why)| why);
+        why.or_else(|| line.find(NO_DESKTOP).map(|at| &line[at..]))
+    });
+    let shown = own.filter(|why| !why.contains("kitchen "));
+    BridgeError::Failed(
+        shown
+            .unwrap_or("Kitchen couldn't start its agents again.")
+            .into(),
+    )
+}
+
+/// How `remote_resume_script` says that Mac's account has no desktop session.
+const NO_DESKTOP: &str = "Starting agents requires a logged-in desktop session";
+
 /// A start that Kitchen didn't confirm: `Unknown` when it may have gone through.
 fn unconfirmed(e: &BridgeError) -> Started {
     let problem = e.to_string();
@@ -1243,7 +1270,7 @@ mod tests {
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   open) root=$(dirname "$0"); rm -f "$root/says"
     while [ -e "$root/open-block" ]; do : > "$root/opening"; sleep 0.05; done
-    [ -e "$root/open-fails" ] && { echo "Claude is not logged in" >&2; exit 1; }
+    [ -e "$root/open-fails" ] && { echo "zqxv from on-open.sh" >&2; echo "ERR_KITCHEN Claude is not logged in" >&2; echo "zqxv again" >&2; exit 1; }
     if [ -e "$root/open-lags" ]; then (while [ -e "$root/open-lags" ]; do sleep 0.05; done; : > "$root/up") >/dev/null 2>&1 & : > "$root/answered"; exit 0; fi
     : > "$root/up"; [ -e "$root/open-late" ] && exit 1; exit 0 ;;
   start-delivery)
@@ -1667,8 +1694,37 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let left = f.stop.state().not_reopened;
         let why = &left[0];
         assert!(why.contains("Claude is not logged in"), "{why}");
-        assert!(!why.contains("Yoke"), "{why}");
+        assert!(!why.contains("Yoke") && !why.contains("zqxv"), "{why}");
         assert!(!f.has("up"));
+    }
+
+    #[test]
+    fn a_failed_open_is_told_in_kitchens_words_or_yokes_alone() {
+        let told = |said: &str| match unconfirmed(&open_failed(BridgeError::Failed(said.into()))) {
+            Started::Failed { problem } => problem,
+            other => panic!("{other:?}"),
+        };
+        let general = "Kitchen couldn't start its agents again.";
+        assert_eq!(told("kitchen open on local: zqxv"), general);
+        assert_eq!(
+            told("kitchen open on local: zqxv\nERR_KITCHEN no such folder; run kitchen list"),
+            general
+        );
+        assert_eq!(
+            told("kitchen open on local: ERR_KITCHEN Claude is signed out\nzqxv"),
+            "Claude is signed out"
+        );
+        assert_eq!(
+            told("kitchen open on box: Starting agents requires a logged-in desktop session on the remote Mac.\n"),
+            "Starting agents requires a logged-in desktop session on the remote Mac."
+        );
+        let slow = BridgeError::Failed("zqxv\nit may still finish".into());
+        assert_eq!(
+            unconfirmed(&open_failed(slow)),
+            Started::Unknown {
+                problem: "Starting its agents again took too long and may still finish.".into()
+            }
+        );
     }
 
     #[test]
