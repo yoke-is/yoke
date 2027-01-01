@@ -19,7 +19,8 @@ const pixel = "data:image/png;base64,iVBORw0KGgo=";
 
 type Loaded = [typeof import("../chat"), typeof import("./chatView"), typeof import("../chatImages")];
 let loaded: Loaded;
-beforeAll(async () => { loaded = await Promise.all([import("../chat"), import("./chatView"), import("../chatImages")]); }, 60_000);
+// One after another: they import each other in a circle, and Vitest can wait forever when such modules load at once.
+beforeAll(async () => { loaded = [await import("../chat"), await import("./chatView"), await import("../chatImages")]; }, 60_000);
 beforeEach(() => {
   observeStop(false);
   app.state.projects = [project];
@@ -271,6 +272,69 @@ it("names a Library item once the list is read", async () => {
   await vi.waitFor(() => expect(pill()).toBe("Harbour lamp notes"));
 });
 
+const ULID = "01ARZ3NDEKTSV4RRFFQ69G5FA";
+const shelf = [
+  { id: `${ULID}1`, kind: "file", title: "Harbour.png", mime: "image/png", size: 9, file: "1.png", host_added: true },
+  { id: `${ULID}2`, kind: "file", title: "Walkthrough.mp4", mime: "video/mp4", size: 9, file: "2.mp4" },
+  { id: `${ULID}3`, kind: "audio", title: "Standup recording", mime: "audio/wav", size: 9, file: "3.wav" },
+  { id: `${ULID}4`, kind: "text", title: "Lamp notes", mime: "text/plain", size: 9, file: "4.txt" },
+  { id: `${ULID}5`, kind: "url", title: "example.com", mime: "", size: 0, url: "https://example.com" },
+].map((i) => ({ excerpt: "", added_at: 1, added_by: "Sam", ...i }));
+/** Has the project's Library read afresh, as `list` answers. */
+async function libraryOf(list: () => unknown) {
+  (await import("./libraryView")).forgetLibrary("p");
+  answers.library_list = list;
+}
+const cardsIn = (el: Element) => [...el.querySelectorAll<HTMLElement>(".bubble .lib-tile")];
+
+it.each(shelf)("shows a sent $title as a card that opens it, and leaves the words as sent", async ({ id, title }) => {
+  await libraryOf(() => shelf);
+  const text = `Look at lib-${id} and lib-${id}, not \`lib-${ULID}9\``;
+  const c = chatOf(null, asked("a", 1, text), asked("b", 2, `lib-${id} `));
+  await vi.waitFor(() => expect(cardsIn(c.msg("a")).map((x) => x.querySelector(".lib-tile-name")!.textContent)).toEqual([title]));
+  expect(c.msg("a").querySelector(".bubble")!.textContent).toContain(`Look at ${title} and ${title}, not lib-${ULID}9`);
+  // A message of the item alone is its card, with no pill saying it again.
+  expect([cardsIn(c.msg("b")).length, c.msg("b").querySelectorAll(".lib-pill").length]).toEqual([1, 0]);
+  const { writeText } = navigator.clipboard;
+  const copied = vi.fn(async () => {});
+  navigator.clipboard.writeText = copied;
+  c.msg("a").querySelector<HTMLElement>('[aria-label="Copy message"]')!.click();
+  await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(text));
+  navigator.clipboard.writeText = writeText;
+  cardsIn(c.msg("b"))[0].click();
+  expect(app.setView).toHaveBeenLastCalledWith("library");
+  const { libraryView, leaveLibrary } = await import("./libraryView");
+  expect(libraryView(project as never).querySelector<HTMLElement>(".lib-focus")?.dataset.item).toBe(id);
+  leaveLibrary();
+});
+
+it.each([["removed", "Not in this Library", "SPAN"], ["refused", "Couldn't read the Library", "BUTTON"]])("says so on the card of an item that was %s, without its name", async (how, says, tag) => {
+  await libraryOf(() => shelf);
+  const c = chatOf(null, asked("a", 1, `lib-${shelf[0].id}`));
+  await vi.waitFor(() => expect(cardsIn(c.msg("a"))[0].textContent).toContain("Harbour.png"));
+  await libraryOf(() => { if (how === "refused") throw { kind: "failed", message: "Not let in" }; return []; });
+  await vi.waitFor(() => expect(cardsIn(c.msg("a"))[0].textContent).toBe(`${says}Library item`));
+  expect(cardsIn(c.msg("a"))[0].tagName).toBe(tag);
+  expect(c.msg("a").outerHTML).not.toContain("Harbour");
+});
+
+it("keeps a card's picture when its message is made again, reading it once", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  await libraryOf(() => shelf);
+  answers.library_preview = vi.fn(() => pixel);
+  const c = chatOf(null, asked("a", 1, `lib-${shelf[0].id}`));
+  const src = () => cardsIn(c.msg("a"))[0].querySelector("img")?.getAttribute("src");
+  await vi.waitFor(() => expect(src()).toBe(pixel));
+  const card = cardsIn(c.msg("a"))[0];
+  app.state.projects = [{ ...project, name: "Renamed" }];
+  // Made again with its picture from the start, it comes out the same, so the card on screen stays.
+  const { el, made } = c.draw();
+  expect(made).toBe(1);
+  expect(cardsIn(el)[0] === card).toBe(true);
+  expect(answers.library_preview).toHaveBeenCalledTimes(1);
+});
+
 it("gives a memory's pill its words once a later read of the list has it", async () => {
   // The check would ask for the memory in the kept message's place.
   loaded[1].keepTurns.check = false;
@@ -301,4 +365,52 @@ it("marks another project's Concierge once that project's agents are read", () =
   app.state.status.set("q", { kitchen_id: "k2", agents: [{ name: "nell", role: "sous", backend: "codex", state: "idle", active: null }] });
   expect(mark()).not.toBe(before);
   app.state.status.delete("q");
+});
+
+it("puts Copy and Download on every picture of a reply, your message, an attachment and an agent's line, and Download all where there are two", async () => {
+  const jpeg = "data:image/jpeg;base64,dGhlcmU=";
+  const two = `Two looks\n\n![Dark](${pixel})\n\n![Light](${jpeg})`;
+  const c = chatOf("t1",
+    asked("t1", 1, two),
+    answer("t1", 2, two),
+    asked("t2", 3, `Compare\n\n![Mine](${pixel})\n\nAttached:\n- /a/shot.png\n- /a/deck.pdf\n\n![shot.png](${jpeg})\n\n![deck.pdf](${pixel})`),
+    // Answered, so the chat keeps it from one draw to the next.
+    answer("t2", 3, "The second."),
+    asked("t3", 4, `One\n\n![Only](${pixel})`),
+    { type: "agent_chat", id: "a1", at: 5, from: { project: "p", name: "atlas" }, to: { project: "p", name: "AD" }, text: `${two}\n\n<!-- yoke:needs-answer -->` });
+  const labels = (el: Element, sel: string) => [...el.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/i.test(l ?? ""));
+  const { el } = c.draw();
+  const seen = (key: string) => {
+    const msg = [...el.querySelectorAll<HTMLElement>(`[data-msg="${key}"]`)].at(-1)!;
+    return [labels(msg, ".who"), labels(msg, ".message-media"), labels(msg, ".attach-sent")];
+  };
+  const each = ["Copy picture", "Download picture"];
+  expect(seen("t1")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+  expect(seen("t1#0")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+  expect(seen("t2")).toEqual([["Download all 2 pictures"], each, each]);
+  expect(seen("t3")).toEqual([[], each, []]);
+  expect(seen("a1")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+
+  // Drawn again while a picture's button says Copied, the kept message still counts as up to date.
+  vi.stubGlobal("ClipboardItem", class {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async () => {} } });
+  const copy = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .message-media [aria-label="Copy picture"]')!;
+  copy.click();
+  await vi.waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copied"));
+  const kept = c.msg("t2", el);
+  expect(c.msg("t2") === kept).toBe(true);
+  expect(copy.getAttribute("aria-label")).toBe("Copied");
+
+  // The attached one saves from its own file, which only the host's Mac holds.
+  let done!: (names: string[]) => void;
+  answers.picture_download = () => new Promise((resolve) => { done = resolve; });
+  document.body.replaceChildren(el);
+  el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("picture_download", { id: "p", pictures: [{ name: "shot.png", data: jpeg, msg: "t2", path: "/a/shot.png" }] }));
+  // Nor does a redraw while it is being saved.
+  const save = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!;
+  expect(save.getAttribute("aria-disabled")).toBe("true");
+  expect(c.msg("t2") === kept).toBe(true);
+  done(["shot.png"]);
+  await vi.waitFor(() => expect(save.hasAttribute("aria-disabled")).toBe(false));
 });

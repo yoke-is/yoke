@@ -1,6 +1,6 @@
 // Which thread is open beside the chat, and which ones were read.
 
-let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
+let open: { project: string; root: string; /** The reply to bring into view. */ show?: string; /** Put the keyboard in it. */ focus?: boolean } | null = null;
 
 export const openThread = (project: string) => (open?.project === project ? open : null);
 export function setThread(project: string, root: string, show?: string) {
@@ -12,15 +12,25 @@ export function dropThread(): boolean {
   return was;
 }
 
-/** The project whose list of threads is shown in place of its channel. */
+/** The project whose list of threads, or New chat page, is shown in place of its channel. */
 let listed: string | null = null;
+let writing: string | null = null;
 export const threadsListed = (project: string) => listed === project;
+export const newChatShown = (project: string) => writing === project;
 export function listThreads(project: string) {
   open = null;
+  writing = null;
   listed = project;
 }
+export function showNewChat(project: string) {
+  open = null;
+  listed = null;
+  writing = project;
+}
+/** Back to the channel, from either page. */
 export function closeThreadList() {
   listed = null;
+  writing = null;
 }
 
 /** How the list of threads is shown, in every project: `all` or only the unread, and those that
@@ -106,10 +116,48 @@ export function markThreadRead(project: string, root: string, last: number) {
   }
   save(project, r);
 }
+
+/** The threads each person chose to follow in a project, by the id of the message each hangs from. Only
+ *  ids are kept: one whose messages are gone, or out of the person's sight, lists nothing. A thread they
+ *  can see again is followed still, so nothing here is dropped for being absent. */
+const followKey = (project: string) => `yoke.threads-followed.${project}`;
+/** What this session keeps when storage refuses it. */
+const unsaved = new Map<string, string>();
+let readFollows: { project: string; raw: string | null; by: Record<string, string[]> } | null = null;
+/** Read again each time, since another window of Yoke can have changed it. */
+function followsOf(project: string): Record<string, string[]> {
+  let raw = unsaved.get(project) ?? null;
+  try {
+    raw ??= localStorage.getItem(followKey(project));
+  } catch { /* No storage. */ }
+  if (readFollows?.project === project && readFollows.raw === raw) return readFollows.by;
+  let by: Record<string, string[]> = {};
+  try {
+    const saved = JSON.parse(raw ?? "{}");
+    if (saved && typeof saved === "object") by = Object.fromEntries(Object.entries(saved).filter((e): e is [string, string[]] => Array.isArray(e[1])));
+  } catch { /* Unreadable: none. */ }
+  readFollows = { project, raw, by };
+  return by;
+}
+export const followedThreads = (project: string, person: string): ReadonlySet<string> => new Set(followsOf(project)[person]);
+export function followThread(project: string, person: string, root: string, on: boolean) {
+  const by = followsOf(project);
+  const rest = (by[person] ?? []).filter((id) => id !== root);
+  const raw = JSON.stringify({ ...by, [person]: on ? [...rest, root] : rest });
+  try {
+    localStorage.setItem(followKey(project), raw);
+    unsaved.delete(project);
+  } catch {
+    unsaved.set(project, raw);
+  }
+}
 export function resetThreads() {
   open = null;
   listed = null;
+  writing = null;
   pick = null;
   places.clear();
   cache.clear();
+  unsaved.clear();
+  readFollows = null;
 }

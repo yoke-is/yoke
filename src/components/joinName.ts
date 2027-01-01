@@ -19,7 +19,7 @@ export interface NameWords {
   unasked?: true;
 }
 
-const SEEN_BY = "Everyone in the project sees it, and so does anyone in a project you share or join later. You can change it in Edit profile.";
+const SEEN_BY = "Everyone in the project sees it, and so does everyone in the projects you are in, now or later. You can change it in Edit profile.";
 const JOINING: NameWords = { title: "Add your name to join", detail: SEEN_BY, save: "Save and join", cancel: "Cancel" };
 /** For someone already in a shared project whose account has no name. */
 export const ALREADY_IN: NameWords = { title: "Add your name", detail: `Until you do, others in this project can't tell who you are. ${SEEN_BY}`, save: "Save", cancel: "Not now", unasked: true };

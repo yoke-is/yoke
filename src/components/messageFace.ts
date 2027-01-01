@@ -1,6 +1,6 @@
 // Who a chat message is from, as its first row shows it: a square picture with rounded corners at
 // the left edge, then the name. The time sits under the name (styles.css, `.msg.spoken`).
-import { h, type Child } from "../dom";
+import { focusKeyed, h, type Child } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar } from "../photos";
 import { ownRing } from "../ownRing";
@@ -23,13 +23,15 @@ export function asFace(el: HTMLElement): HTMLElement {
 const ownName = (author: Author): string => spelled(signedInPerson()?.name.trim() || author.name);
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words.
- *  With `p`, the message's project, both open the viewer's side panel there, as anyone else's do. */
-export function ownSpeaker(author: Author, p?: Project): Child[] {
+ *  With `p`, the message's project, both open the viewer's side panel there, as anyone else's do. `key`
+ *  names the message, the same while it is sending and once sent, so its name keeps the keyboard. */
+export function ownSpeaker(author: Author, p?: Project, key?: string): Child[] {
   const name = ownName(author);
   const shown = name || "You";
   const who = { ...author, name };
   const face = asFace(memberAvatar(initials(shown), shown, ownPhoto(), null, ownRing()));
   const pill = p && personPill(p, who);
+  if (pill && key) focusKeyed(pill, key);
   if (pill && !name) {
     // Without a name the pill would call them by their role.
     pill.querySelector("b")!.textContent = shown;

@@ -78,6 +78,8 @@ export interface ReadingAnswer {
   undone: [string, number] | null;
   /** The first step still to be done: the bead's comment, telling the Concierge, or the label. */
   waits: "comment" | "notice" | "label" | null;
+  /** The project had no agents, so nobody was told of it. */
+  untold?: boolean;
 }
 
 /** The answers a card offers, with the key that gives each. 4 is Ask both's, which isn't built. */
@@ -110,11 +112,12 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
   const choice = READING_CHOICES.find((c) => c.choice === answer.choice)!.label;
   const told = (done: string): string => {
     if (answer.waits === "comment") return "It isn't on the task yet.";
+    if (answer.untold) return answer.waits ? "It isn't finished yet." : "";
     if (answer.waits === "label") return answer.undone ? "Agents aren't held from the task yet." : "The Concierge was told, but agents are still held from the task.";
     if (answer.waits === "notice") return stopped ? "Agents are told after Resume." : "The Concierge hasn't been told yet.";
     return done;
   };
-  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`;
+  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`.trimEnd();
   return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 

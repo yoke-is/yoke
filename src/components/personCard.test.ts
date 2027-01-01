@@ -39,7 +39,10 @@ vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function
 
 const card = () => document.querySelector<HTMLElement>(".person-card");
 const send = (el: Element, type: string, init: PointerEventInit = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", ...init }));
-const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", init);
+let x = 0;
+const over = (el: Element, init?: PointerEventInit) => send(el, "pointerover", { clientX: ++x, ...init });
+/** `el` comes under a pointer that lies still. */
+const under = (el: Element) => send(el, "pointerover", { clientX: x });
 const key = (el: Element, k: string, init: KeyboardEventInit = {}) => {
   const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
   el.dispatchEvent(e);
@@ -132,6 +135,24 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
     over(words);
     over(pill, { buttons: 1 });
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("waits for the pointer to move when the name came under it, unless it was only drawn again", () => {
+    const { pill, words } = line(sam);
+    over(words);
+    under(pill);
+    rest();
+    expect(card()).toBeNull();
+    send(pill, "pointermove", { clientX: ++x });
+    const again = line(sam).pill;
+    under(again);
+    rest();
+    under(again);
+    rest();
+    expect(card()).not.toBeNull();
+    under(line(ana, 300).pill);
     rest();
     expect(card()).toBeNull();
   });
@@ -718,21 +739,32 @@ describe("a person's card across redraws", () => {
     expect(card()).toBeNull();
   });
 
-  it.each(["chat", "thread panel"])("keeps the keyboard on the name in the %s when its message is drawn again in both places", (where) => {
+  it.each(["chat", "thread panel"].flatMap((where) => ["with their card", "after Escape", "after a click"].map((how) => [where, how])))("keeps the keyboard on their second name in the %s when its message is drawn again in both places, %s", (where, how) => {
     const thread = document.createElement("aside");
     thread.className = "thread-panel";
     document.body.append(thread);
     const draw = () => {
       const [inChat, inThread] = [line(sam, 300), line(sam, 500)];
-      for (const l of [inChat, inThread]) l.el.dataset.msg = "m1";
+      for (const [i, l] of [inChat, inThread].entries()) {
+        l.el.dataset.msg = "m1";
+        l.words.append(l.pill = personPill(p, sam));
+        at(l.pill, 300, 330 + 200 * i, 80, 20);
+      }
       thread.append(inThread.el);
       return { chat: inChat, "thread panel": inThread } as Record<string, ReturnType<typeof line>>;
     };
     let now = draw();
     tabTo(now[where].pill);
     rest();
+    if (how === "after Escape") key(now[where].pill, "Escape");
+    if (how === "after a click") {
+      for (const type of ["pointerdown", "pointerup"]) send(now[where].pill, type);
+      over(document.body);
+      over(now[where].pill);
+      rest();
+    }
     const was = card();
-    expect(was).not.toBeNull();
+    expect(was === null).toBe(how === "after Escape");
     const silent = (e: Event) => e.stopImmediatePropagation();
     for (let i = 0; i < 3; i++) {
       keepingFocus(() => {
@@ -747,10 +779,38 @@ describe("a person's card across redraws", () => {
       expect(card()).toBe(was);
     }
     window.removeEventListener("focusin", silent, true);
+    if (!was) return;
     key(now[where].pill, "Tab");
     expect(document.activeElement).toBe(card()!.querySelector("button"));
     key(document.activeElement!, "Tab", { shiftKey: true });
     expect(document.activeElement).toBe(now[where].pill);
+  });
+
+  it.each([["closes the card it left", false], ["opens the next one", true]])("gives the name its focus back while the pointer's wait goes on, which %s", (_, next) => {
+    const [was, other] = [line(sam), line(ana, 200)];
+    tabTo(was.pill);
+    key(was.pill, "Escape");
+    over(document.body);
+    over(was.pill);
+    rest();
+    over(next ? other.pill : document.body);
+    was.el.remove();
+    const now = line(sam).pill;
+    now.matches = () => true;
+    redrawPersonCard();
+    expect(document.activeElement).toBe(now);
+    rest();
+    expect(card()?.querySelector(".person-card-name")!.textContent).toBe(next ? "Ana Diaz" : undefined);
+  });
+
+  it("opens for the keyboard though the message is drawn again first", () => {
+    const { el, pill } = line(sam);
+    tabTo(pill);
+    el.remove();
+    line(sam);
+    redrawPersonCard();
+    rest();
+    expect(card()).not.toBeNull();
   });
 
   it("leaves focus alone that has moved on from the name, though the redraw takes that off the page a moment", () => {

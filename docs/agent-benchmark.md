@@ -36,12 +36,13 @@ Change one thing at a time, and keep the reviewer the same: a stricter reviewer 
 1. The repo as it was before the pull request is copied to a temporary folder, with no history or remote.
 2. The agent gets the task in words, as a person would have asked it. The reviewer reads the change against `REVIEW.md`. After a FAIL a new agent gets the review, for up to three rounds.
 3. The pull request's own tests, which neither was shown, are run on the result.
+4. The copy is removed. If it can't be removed, the run says where it is and goes on.
 
 A replay **landed** when the review passed and those tests pass. It stands in for a merged pull request. Cost, tokens and minutes per landed count the replays that didn't land too. Review rounds don't, so read them beside how many landed: an agent that lands only the easy tasks shows fewer rounds.
 
 Each line of the results file also holds the change, the last review and the tests that failed. Read them when a change passed review and failed the tests: the agent, the reviewer or the task's words may be at fault.
 
-Ctrl-C stops a run and records nothing for the task it was on. A command the agent started in a group of its own, such as a server left in the background, can outlive the replay, so check for leftovers after a run. If the copy can't be removed, the run says where it is and goes on.
+Ctrl-C stops a run and records nothing for the task it was on. A command the agent started in a group of its own, such as a server left in the background, can outlive the replay, so check for leftovers after a run.
 
 ## What the numbers can't tell you
 

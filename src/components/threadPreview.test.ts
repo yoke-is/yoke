@@ -14,7 +14,8 @@ const png = "data:image/png;base64,iVBORw0KGgo=";
 const sent = (id: string, at: number, text: string, over: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...over });
 const answer = (id: string, at: number, text: string, over: object = {}) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: true, text, ...over });
 const under = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
-const later = Date.now() + 60_000;
+// A day ahead, so that a run slowed by a busy computer never catches up with it: a reply from before now counts as read.
+const later = Date.now() + 86_400_000;
 const base = [
   sent("a", 1, "Which logo?"), answer("a", 2, `<!-- yoke:needs-answer -->\n**This** one.\n\n![Logo](${png})`),
   sent("b", 3, "Nice", { ...under("a"), author: { role: "guest", id: "m1", name: "Sam Lee" } }), answer("b", later, "Thanks."),
@@ -47,7 +48,7 @@ const key = (k: string, on: EventTarget = document.body) => {
   return e;
 };
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
+const rest = async (root = "a") => { pointer("pointerover", bar(root), { clientY: 1 }); pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
 const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
 
 /** Lay the replies out, which happy-dom doesn't: each `tall(text)` high, in a list `room` high. */
@@ -117,6 +118,14 @@ describe("the preview of a thread", () => {
     await wait(600);
     expect(card()).toBeNull();
     pointer("pointerenter", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("doesn't open on a line that came under a still pointer", async () => {
+    await start();
+    pointer("pointerover", bar());
+    pointer("pointerenter", bar());
     await wait(600);
     expect(card()).toBeNull();
   });
@@ -298,6 +307,23 @@ describe("the preview of a thread", () => {
     t.draw();
     await wait(50);
     expect(card()).toBeNull();
+  });
+
+  it("has no line for an answer that only marks its message as room conversation, and never shows one", async () => {
+    const room = (id: string, at: number) => answer(id, at, "<!-- yoke:room-conversation -->");
+    const t = await start([sent("r", 1, "See you at three"), room("r", later)]);
+    expect(bar("r")).toBeNull();
+    expect(document.querySelectorAll(".reply-body")).toHaveLength(0);
+    // The same answer beside a person's reply.
+    t.chat.threads.set("p", [...base.slice(0, 3), room("b", later)] as never);
+    t.markThreadRead("p", "a", 3);
+    t.draw();
+    expect(bar().textContent).toContain("2 replies");
+    expect(bar().classList.contains("unread")).toBe(false);
+    await rest();
+    expect(rows().map(([, text]) => text)).toEqual(["This one.\n\n[Image: Logo]", "Nice"]);
+    bar().click();
+    expect([...document.querySelectorAll(".thread-panel .msg.spoken .reply-body")].map((b) => b.textContent!.trim())).toEqual(["This one.Logo"]);
   });
 
   it("shows progress only while there is no answer, and says so", async () => {

@@ -12,7 +12,7 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
-import { callOwner, isGuestIn } from "./role";
+import { callOwner, isGuestIn, pendingJoin } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
@@ -328,6 +328,12 @@ function toastUnseen(msg: string, lines: boolean) {
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
 let swarmNotice: string | null = null;
 let projectLoad = 0;
+/** Keeps the selection on a listed project. A join still finishing isn't listed yet: the window
+ *  waits on that one, unless the person has picked another project meanwhile. */
+function selectListed() {
+  if (state.projects.some((p) => p.id === state.selected)) return;
+  state.selected = pendingJoin()?.room ?? state.projects[0]?.id ?? null;
+}
 export async function loadProjects() {
   const generation = ++projectLoad;
   let stopped = false;
@@ -336,11 +342,12 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loaded = true;
-    if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
+    selectListed();
     // A project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
     const own = projects.filter((p) => !isGuestIn(p.id));
+    void loadThreads(joined, true);
     if (own.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
       state.preparingSwarms = true;
       swarmsChecked = false;
@@ -369,6 +376,8 @@ export async function loadProjects() {
         state.projects = projects;
         render();
         tellReadable();
+        // Not before its Mac's check: until then its channels and replies are refused too (`call`).
+        void loadThreads(here(projects).filter((p) => swarmReady(p.id)), true);
         if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
       };
       const hosts = [...new Set(own.map((p) => p.kitchen.host))];
@@ -383,7 +392,7 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loadError = null;
-    if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
+    selectListed();
   } catch (e) {
     state.loadError = e as UiError;
   }
@@ -426,7 +435,7 @@ export async function refreshProject(id: string, draw = true) {
   if (!state.status.has(id)) state.status.set(id, "loading");
   if (draw) render();
   const [st, beads] = await Promise.allSettled([
-    call<KitchenStatus>("kitchen_status", { id }),
+    call<KitchenStatus | UiError>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
   ]);
   if (refreshSeq.get(id) !== seq) return;
