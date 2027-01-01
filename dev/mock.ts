@@ -89,6 +89,7 @@
 //   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
+//   logUploadLost       Copy logs lists an unconfirmed upload with Delete, without a share link
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
@@ -98,6 +99,7 @@
 //   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
+//   manyowners          with members: four Admins' own agents: two named Sam Ortiz, one with a long name, one with none
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   hostaway            with mode=guest: the host is offline, so what the guest sends waits
@@ -190,6 +192,8 @@
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownerask            the first project has agents of another account with the signed-in person's name, or with `=mac` ones added while nobody was signed in:
 //                       Yoke asks whether they are theirs
+//   assumedowners       with ownerask=mac: nobody else has signed in on this Mac, so Yoke took those agents as
+//                       the person's without asking; Settings lists them with Undo
 //   ownphoto            the signed-in person has a photo
 //   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
 //                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
@@ -512,6 +516,9 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
     ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
   ];
 }
+if (params.has("members") && params.has("manyowners"))
+  (rooms.get("01SEEDLOCAL") as { owner_agents?: unknown[] }).owner_agents = [["user_2bq7Kd", "Sam Ortiz", "finch"], ["user_2bq9Xw", "Sam Ortiz", "wren"], ["user_2bq4Lm", "Maximiliana Featherstonehaugh-Villanueva", "heron"], ["user_2bq5Rt", "", "lark"]]
+    .map(([member, owner, name]) => ({ member, owner, name, runtime: "codex" }));
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
@@ -575,7 +582,10 @@ const cleanLog = () => [
   "2026-12-21 10:05:02 -0800 [hidden]",
 ].join("\n");
 // Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
-let mockLogLinks: { url: string; expires_at: string }[] = [];
+// ?logUploadLost seeds the upload whose response never reached the Mac, with only Delete available.
+let mockLogLinks: { url: string; expires_at: string; pending?: boolean }[] = params.has("logUploadLost")
+  ? [{ url: `https://yoke.is/api/log-uploads?pending=${"a".repeat(64)}`, expires_at: "", pending: true }]
+  : [];
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [
@@ -1259,7 +1269,7 @@ const macsAgents: KitchenStatus["agents"] = [
   { name: "noor-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
 /** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
-let ownerClaim: boolean | null = null;
+let ownerClaim: boolean | null = params.has("assumedowners") ? true : null;
 const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : { not_mine: "user_mock" }) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -1835,6 +1845,10 @@ if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLIN
   record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
+/** A check sets this to keep agents at "Looking into it." until it has seen that: the app polls every
+ *  4 s, so it can otherwise first ask once the answer is due too. */
+const holdAnswers = window as unknown as { __yokeHoldAnswers?: boolean };
+
 function due(id: string): ChatEvent[] {
   const out = thread(id);
   if (silent || params.has("frontline") || heldThreads.has(id)) return out;
@@ -1843,7 +1857,7 @@ function due(id: string): ChatEvent[] {
     const age = Date.now() - e.at;
     const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
     if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
-    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: /^\s*@help\b/i.test(e.text) ? MOCK_HELP : `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
+    if (age > 5000 && !holdAnswers.__yokeHoldAnswers && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: /^\s*@help\b/i.test(e.text) ? MOCK_HELP : `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
   }
   return thread(id);
 }
@@ -2028,6 +2042,9 @@ mockIPC(async (cmd, args) => {
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
   };
+  // ?assumedowners: Yoke took four agents added while nobody was signed in as the person's.
+  if (cmd === "agent_owner_assumed") return params.has("assumedowners") && ownerClaim !== null
+    ? [{ me: "user_mock", was: "this-mac:1-4", yours: ownerClaim, agents: ["hazel", "maple", "otter", "willow"].map((n) => ["01SEEDLOCAL", n]) }] : [];
   if (cmd === "agent_owner_claim") {
     ownerClaim = a.yours as unknown as boolean | null;
     return null;

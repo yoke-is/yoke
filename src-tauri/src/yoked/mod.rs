@@ -13,6 +13,7 @@
 pub mod agents;
 pub mod budget;
 pub mod call;
+pub mod caller;
 pub mod confirm;
 pub mod contract;
 pub mod data;
@@ -63,6 +64,9 @@ pub struct Shared {
     pub grace: Duration,
     /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
     pub confirm: Arc<dyn confirm::Confirm>,
+    /// Whether the caller on a connection to the app socket may start an agent or send one a
+    /// message: [`caller::allowed`].
+    pub may_start: fn(&std::os::unix::net::UnixStream) -> bool,
     /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
     pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.

@@ -17,8 +17,9 @@ pub(super) struct OutboxIndex {
     posts: HashMap<(String, [u8; 32]), String>,
     /// The copies of thread posts, whose answers are part of the thread's history.
     copies: HashSet<String>,
-    /// Where the line of each message to or from a connected session starts, by id.
-    session_lines: HashMap<String, u64>,
+    /// Where the line of each message to or from a connected session, or between two projects,
+    /// starts, by id: the answers Yoke hands to who asked, and their requests.
+    handed_lines: HashMap<String, u64>,
 }
 
 fn post_key(file: &str, text: &str) -> (String, [u8; 32]) {
@@ -34,8 +35,8 @@ impl OutboxIndex {
 
     /// Where the lines of the answers in `ids` start, oldest first, each with where the request it
     /// answers does.
-    pub(super) fn answers(&self, ids: &HashMap<String, String>) -> Vec<(u64, Option<u64>)> {
-        let line = |id: &str| self.session_lines.get(id).copied();
+    pub(super) fn answers(&self, ids: &HashMap<String, AgentPeer>) -> Vec<(u64, Option<u64>)> {
+        let line = |id: &str| self.handed_lines.get(id).copied();
         let answers = self.events.iter().filter_map(|e| match e {
             Event::AgentChat {
                 id,
@@ -71,8 +72,8 @@ impl OutboxIndex {
                 to,
                 ..
             } => {
-                if from.session || to.session {
-                    self.session_lines.insert(id.clone(), at);
+                if from.session || to.session || from.project != to.project {
+                    self.handed_lines.insert(id.clone(), at);
                 }
                 let answers_copy = reply_to.as_ref().is_some_and(|r| self.copies.contains(r));
                 if thread.is_some() {
