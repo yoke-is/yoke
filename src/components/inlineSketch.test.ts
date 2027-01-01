@@ -674,6 +674,15 @@ it("marks the drawing and the note, and a past sketch's picture and name, that c
  root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Plain"]')!.click();await flush();
  expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a2"));expect(marked()).toEqual(["a1","a1"]);
 });
+it("marks the words about a removed sketch from a row only the host sees, and never its Undo",async()=>{
+ const r=rig();const at={kind:"attached" as const,thumb:null};
+ withHistory(r,[{...at,id:"a1",name:"Own",at:2,host_only:true},{...at,id:"a2",name:"Plain",at:1}]);const root=await r.open();
+ for(const [name,only] of [["Own",true],["Plain",false]] as const){
+  bin(root,name).click();await flush();
+  const words=removedLine(root).querySelector("span")!;expect(words.textContent).toContain(`Removed ${name}.`);
+  expect(words.hasAttribute("data-host-only")).toBe(only);expect(removedLine(root).querySelector("button")!.closest("[data-host-only]")).toBe(null);
+ }
+});
 it("leaves a note begun on a drawing from a row only the host sees as the person's own",async()=>{
  const r=rig({scene:JSON.stringify({type:"excalidraw",elements:[{id:"picture",customData:{hostOnly:true}}],files:{}}),note:""});
  const root=await r.open();const note=root.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!;

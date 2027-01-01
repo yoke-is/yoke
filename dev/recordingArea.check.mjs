@@ -297,6 +297,12 @@ try {
     await inYoke(page, "y.draw(p)");
     await page.locator(".sketch-history-name").first().evaluate((el) => el.scrollIntoView());
   };
+  const removedOne = async (page) => {
+    await keptAsSent(page);
+    await page.locator(".sketch-history-remove").first().evaluate((el) => el.click());
+    await page.locator(".sketch-history-undo").waitFor({ state: "attached" });
+    await page.locator(".sketch-history-removed").evaluate((el) => el.scrollIntoView());
+  };
   const sketches = [[false, "01PLAINVIEWS", `${SENT}11`, "Lynx"], [true, "01OWNVIEWS", `${SENT}12`, "Mole"]].flatMap(([own, id, file, caption]) => [
     ["a sketch on a picture", sketch(id), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
     ["its note", sketch(id, note("Typed here")), ".inline-sketch", "Typed here", true],
@@ -307,6 +313,8 @@ try {
     ["a sent sketch opened again", sentSketch(file, file), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
     ["its caption, as the note", sentSketch(file, file), ".inline-sketch > label", caption, !own],
     ["its caption, under past sketches", sentSketch(file, file, keptAsSent), ".sketch-history", caption, !own],
+    ["the line that offers Undo for a removed sketch", sentSketch(file, file, removedOne), ".sketch-history-removed", caption, !own],
+    ["Undo in that line", sentSketch(file, file, removedOne), ".sketch-history-removed", "Undo", true],
     ["Export image over a larger picture", async (page) => {
       await sent(file, "Screenshot", '[aria-label="Sketch"]')(page);
       await named(page, "Drawing", ".viewer-annotation canvas.static");

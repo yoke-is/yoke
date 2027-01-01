@@ -422,7 +422,7 @@ class Sketch {
   private showRemoved() {
     const last = this.gone[0];
     const said = [this.failure, last && `Removed ${shortName(last.name)}. You can undo this for a day.`].filter(Boolean).join(" ");
-    this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
+    this.removed.replaceChildren(markedAs(!!last?.host_only, h("span", {}, said)), ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
   }
 
