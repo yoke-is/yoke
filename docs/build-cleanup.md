@@ -26,8 +26,9 @@ of any project, swarm or agent on that Mac in a repo whose worktrees git can't l
 use a build folder there.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
-says it couldn't check everything. Apart from the two cases above, one folder or checkout that can't be
-checked doesn't hold up the project's others.
+says it couldn't check everything. Apart from the two cases above, and a tracker a swarm
+claims from that can't be read or told (see What goes), one folder or checkout that can't be checked
+doesn't hold up the project's others.
 
 Stop ends it, and so does an Autonomy level that asks. A look under way ends at once on this Mac; on
 another Mac it may finish. A look removes nothing; the only thing it can change is to undo a cut-off
@@ -49,7 +50,8 @@ only when all of this holds:
 - its folder is still that worktree, not one another clone has put in its place since, and no rebase is
   under way in it;
 - its latest commit is exactly the head of a merged GitHub PR, and when it is the head of several, from
-  whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
+  whatever branch, the next point holds for each of them; when the worktree has a branch checked out, at
+  least one of them is of that branch (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
@@ -68,7 +70,8 @@ only when all of this holds:
 
 A tracker that a swarm on that Mac is set to claim its tasks from, on the second line of
 `~/.yoke/claims/SWARM`, counts like one beside the project, wherever it is. If that file or that tracker
-can't be read, nothing goes.
+can't be read, or the path there is relative, starts with `~` or holds `..`, nothing goes on that Mac, for
+any project.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder

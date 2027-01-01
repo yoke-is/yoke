@@ -2418,6 +2418,17 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert_eq!((shown.folders, shown.runs.len()), (2, 2));
     }
 
+    /// Why `scripts/worktree-cleanup.py` writes whole characters only.
+    #[test]
+    fn a_report_with_half_a_character_in_it_is_no_report() {
+        let reads = |failed: &str| {
+            let stdout = format!(r#"{{"mode": "dry-run", "items": [], "failed": ["{failed}"]}}"#);
+            serde_json::from_str::<Report>(&stdout).is_ok()
+        };
+        assert!(!reads(r"/gone/\udcff"));
+        assert!(reads("/gone/?"));
+    }
+
     #[test]
     fn a_mac_with_no_python_holds_up_only_its_own_folder() {
         for (mac, calls) in [("other", &["local look"][..]), ("local", &[])] {

@@ -150,7 +150,7 @@ def activity(cwd):
 
 def merged_prs(snapshot, tree):
     """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
-    one into another branch, say. None, when the checkout has a branch and no such PR is of it."""
+    one into another branch, say. An empty list when the checkout has a branch and no such PR is of it."""
     prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
     return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
@@ -294,6 +294,8 @@ def on_this_mac(folder):
 def claims_from(name):
     """The folder a swarm's agents claim their tasks in when it isn't their own, or None: the second
     line of a file, read as the claim command reads it (CLAIM_AS in src-tauri/src/preamble.rs)."""
+    if "/" in name:
+        raise ValueError(f"the tracker swarm {name} claims from can't be told from its name")
     place = Path.home() / ".yoke" / "claims" / name
     try:
         if not stat.S_ISREG(place.stat().st_mode):
@@ -1124,7 +1126,8 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
                     put_back(repo, manifest)
                     part = clean(ProjectReader(folder, repo, name, swarms, unsure, [*beside, *elsewhere]), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    report["failed"].append(f"{name}: {error}")
+                    # Yoke reads no report that holds half a character, as a name that isn't text gives.
+                    report["failed"].append(f"{name}: {error}".encode("utf-8", "replace").decode())
                     continue
                 mine = report["items"][before:]
                 most -= sum(row["action"] in ("would-remove", "removed") for row in mine)

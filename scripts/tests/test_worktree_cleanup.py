@@ -1756,6 +1756,9 @@ class ProjectTest(unittest.TestCase):
                 self.claims("blue", text)
                 report = self.look()
                 self.assertEqual((report["items"], len(report["failed"])), ([], 1))
+        # The report names the swarm in whole characters: half of one would make Yoke refuse all of it.
+        self.claims("blue", b"\n/gone/\xff\n")
+        self.assertEqual(self.look()["failed"], ["acme/app: the tracker swarm blue claims from can't be read: /gone/?"])
         place = self.claims("blue", "\n")
         for shut in (place, place.parent):
             with self.subTest(shut=shut.name):
@@ -1766,6 +1769,14 @@ class ProjectTest(unittest.TestCase):
                 finally:
                     shut.chmod(mode)
                 self.assertEqual((report["items"], report["failed"]), ([], ["acme/app: what swarm blue claims from can't be read"]))
+
+    def test_a_swarm_name_that_is_a_path_keeps_everything(self):
+        self.worktree("done", "app-a1b")
+        for name in (str(self.home / "blue"), "a/blue"):
+            with self.subTest(name=name):
+                self.others = {name: (self.home / "elsewhere", True, {"agents": [], "tickets": []})}
+                report = self.look()
+                self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: the tracker swarm {name} claims from can't be told from its name"]))
 
     def test_a_claims_file_that_names_no_tracker_or_no_swarm_here_changes_nothing(self):
         self.worktree("done", "app-a1b")
