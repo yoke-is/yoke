@@ -1202,6 +1202,27 @@ impl Threads {
         request: (&str, &str),
     ) -> Result<bool> {
         bridge.kitchen_of(source)?;
+        // The ticket quotes the request. One that repeats what only the host sees goes, as the
+        // host's iMessage does, only to a swarm whose screens Memory never reads: the project may
+        // have changed swarms since it asked. No swarm is marked before the first iMessage.
+        let held;
+        let source = if !bridge.config().imessage_swarms.is_empty()
+            && repeats_private(&self.load(&source.id)?, request.1)
+        {
+            held = match bridge.hold_imessage_session(source) {
+                Ok(held) => held,
+                Err(error) => {
+                    crate::applog::write(&format!(
+                        "An answer waits for the swarm of the agent that asked: {error}"
+                    ));
+                    self.pause_answers(&source.id);
+                    return Ok(false);
+                }
+            };
+            &held
+        } else {
+            source
+        };
         let receipt = self.dispatch_path(&answer.id);
         // Before the ticket, so that no later poll repeats one that may have arrived.
         crate::store::write_json(&receipt, &false)?;
@@ -4363,6 +4384,87 @@ mod tests {
                 "{words}"
             );
         }
+    }
+
+    /// Makes the swarm named `ad` the one the runtime knows by `id`.
+    fn in_swarm(rig: &crate::bridge::tests::Rig, id: &str) {
+        rig.kitchen_cases(&format!(
+            r#"  ls) echo '{{"kitchens":[{{"id":"{id}","name":"ad","running":true}}]}}' ;;"#
+        ));
+    }
+
+    /// Puts an iMessage in the project's log, which its earlier swarm `i8` was handed. The project
+    /// is in the swarm `i9` now.
+    fn told_by_imessage(rig: &crate::bridge::tests::Rig, source: &Project, t: &Threads) {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        let told = Event::Sent {
+            id: "01TOLD".into(),
+            at: now_ms(),
+            text: imessage_text(&from, "Move the zqxv launch to Friday"),
+            to: source.id.clone(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        };
+        t.append(&source.id, &[told]).unwrap();
+        in_swarm(rig, "i8");
+        rig.bridge.hold_imessage_session(source).unwrap();
+        in_swarm(rig, "i9");
+    }
+
+    #[test]
+    fn an_answer_whose_request_repeats_an_imessage_goes_only_to_a_swarm_kept_out_of_memory() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        told_by_imessage(&rig, &source, &t);
+        let held = || rig.bridge.config().imessage_swarms.clone();
+
+        // Any other request is quoted as ever, and marks no swarm.
+        asked_and_answered(&rig, &source, &t, ("AD", "@AP is it green?", "Green."));
+        let sent = tickets_to(&rig, "ad");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("> @AP is it green?"), "{}", sent[0].1);
+        assert_eq!(held(), ["i8"]);
+
+        // To the swarm by the id that was marked, never by its name.
+        let ask = "@AP can you move the ZQXV launch?";
+        asked_and_answered(&rig, &source, &t, ("AD", ask, "Moved."));
+        assert_eq!(held(), ["i8", "i9"]);
+        assert_eq!(tickets_to(&rig, "ad").len(), 1);
+        let sent = tickets_to(&rig, "i9");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("> Moved."), "{}", sent[0].1);
+    }
+
+    #[test]
+    fn an_answer_whose_request_repeats_an_imessage_waits_for_a_swarm_that_can_be_marked() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        told_by_imessage(&rig, &source, &t);
+        rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        let ask = "@AP can you move the zqxv launch?";
+        asked_and_answered(&rig, &source, &t, ("AD", ask, "Moved."));
+        let sent = || tickets_to(&rig, "ad").len() + tickets_to(&rig, "i9").len();
+        assert_eq!(sent(), 0);
+
+        in_swarm(&rig, "i9");
+        t.answers_paused.lock().unwrap().clear();
+        // One that may have arrived went to the marked swarm too.
+        fs::write(rig.dir.path().join("ticket-disconnect"), "").unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets_to(&rig, "ad").len(), 0);
+        assert_eq!(tickets_to(&rig, "i9").len(), 1);
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i8", "i9"]);
     }
 
     #[test]
