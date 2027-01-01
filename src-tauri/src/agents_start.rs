@@ -294,7 +294,12 @@ pub fn bring_back(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: Option<&st
     let unstopped = stop.unstopped_while_borrowed();
     match bring_back_within(b, stop, k, id, START_TIMEOUT, &|| false) {
         // Nothing was asked to start yet.
-        Started::Unsupported => open_again(b, stop, k, id, &unstopped),
+        Started::Unsupported => {
+            let began = Instant::now();
+            let started = open_again(b, stop, k, id, &unstopped);
+            tried(&key(b, k), &started, began.elapsed());
+            started
+        }
         started => started,
     }
 }
@@ -1873,6 +1878,14 @@ echo "Connection to box closed by remote host." >&2; exit 255
         assert!(why.contains("Claude is not logged in"), "{why}");
         assert!(!why.contains("Yoke") && !why.contains("zqxv"), "{why}");
         assert!(!f.has("up"));
+        // A report of the failed start says how the open ended.
+        let step = || format!("{:?}", facts(&f.b, &f.id, "0").steps[0].code);
+        assert_eq!(step(), r#"Text("failed")"#);
+        f.unset("open-fails");
+        f.stop.retry_reopen().unwrap();
+        until("Retry brings them back", || f.has("up"));
+        f.stop.wait_for_reopens();
+        assert_eq!(step(), r#"Text("ok")"#);
     }
 
     #[test]

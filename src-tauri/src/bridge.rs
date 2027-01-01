@@ -4012,6 +4012,8 @@ pub(crate) fn unasked_sentence(places: &[String]) -> String {
     format!("Couldn't ask {names} which swarms {verb} running.")
 }
 
+const CANNOT_BRING_BACK: &str = "Kitchen on that Mac can't bring its agents back";
+
 impl crate::stop::Kitchens for KitchenBridge {
     fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
         self.project_kitchens()
@@ -4031,8 +4033,9 @@ impl crate::stop::Kitchens for KitchenBridge {
         self.suspend_kitchen(host, id)
     }
 
-    fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
-        self.reopen_kitchen(k, id)
+    /// Never: `brings_back` doesn't say no here.
+    fn reopen(&self, _: &KitchenRef, _: Option<&str>) -> Result<()> {
+        Err(BridgeError::Refused(CANNOT_BRING_BACK.into()))
     }
 
     /// Always, once that Mac answers: `bring_back` opens it the older way where it must.
@@ -4068,7 +4071,7 @@ impl crate::stop::Kitchens for KitchenBridge {
             | Started::Unreachable { problem }
             | Started::Unknown { problem }
             | Started::Failed { problem } => Err(problem),
-            Started::Unsupported => Err("Kitchen on that Mac can't bring its agents back".into()),
+            Started::Unsupported => Err(CANNOT_BRING_BACK.into()),
         })
     }
 }
