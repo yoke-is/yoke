@@ -1,5 +1,5 @@
 // Headless check: a task's and an epic's panel both show the four ARCI rows above Details, each
-// with its letter; a chosen person is a pill whose x shows on hover, and a row's name box shows
+// with its letter alone (its word is left to screen readers); a chosen person is a pill whose x shows on hover, and a row's name box shows
 // only once it is empty, also after its last name is removed.
 //   python3 scripts/check-ui.py -- node dev/arciRows.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
@@ -49,6 +49,14 @@ try {
   const task = await rows(page);
   console.log('task', task);
   assert.deepEqual(task.map((r) => [r.letter, r.label]), [['A', 'Accountable'], ['R', 'Responsible'], ['C', 'Consult'], ['I', 'Inform']]);
+  // The words take no room, and a screen reader still hears them.
+  const room = await page.locator('.drawer .arci-row').evaluateAll((els) => els.map((r) => {
+    const word = r.querySelector('.arci-row-label').getBoundingClientRect();
+    return [word.width <= 1, Math.round(r.querySelector('.arci-row-value').getBoundingClientRect().left - r.querySelector('.arci').getBoundingClientRect().right)];
+  }));
+  assert.deepEqual(room, [[true, 8], [true, 8], [true, 8], [true, 8]]);
+  const heard = await page.locator('.drawer .arci-rows').ariaSnapshot();
+  for (const word of ['Accountable', 'Responsible', 'Consult', 'Inform']) assert.match(heard, new RegExp(`group "${word}"`));
   // The rows sit above the card's chat, under a heading of their own.
   assert.equal(await page.locator('.drawer .arci-rows > h3').textContent(), 'ARCI');
   assert.equal(await page.locator('.drawer .task-meta:has(.arci-rows) + .task-chat').count(), 1);

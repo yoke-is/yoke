@@ -1791,6 +1791,16 @@ describe("the thread panel", () => {
     }
   });
 
+  it("puts the keyboard in a thread asked for as a new reply takes its list to the end", async () => {
+    const { list, scrollTo, arrive } = await laidOut();
+    scrollTo(list.scrollHeight - 100);
+    expect(document.activeElement).not.toBe(list);
+    (await import("../threadOpen")).openThread("p")!.focus = true;
+    await arrive(post("f", 6));
+    expect(document.activeElement).toBe(list);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+  });
+
   it("follows a reader who went on to the new end before the next reply came", async () => {
     const { list, scrollTo, arrive, offer, hold } = await laidOut();
     const end = list.scrollHeight - 100;

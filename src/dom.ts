@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 // Tiny DOM helpers: the UI is plain functions that return elements.
 
 export type Child = Node | string | null | false | undefined;
@@ -106,7 +107,7 @@ function focusAwaited() {
 
 /** Whether a modal is open that `el` isn't in. */
 const behindModal = (el: HTMLElement) =>
-  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
+  appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */

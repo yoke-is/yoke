@@ -1440,8 +1440,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_close", "close a product's link"),
     ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
+    ("product_link_person_remove", "take someone off a link"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
@@ -1597,6 +1599,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_remove",
     "channels_latest",
     "channels_list",
+    "thread_move",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
@@ -4236,6 +4239,8 @@ esac"#).unwrap();
         }
         for cmd in [
             "product_links",
+            "product_link_close",
+            "product_link_person_remove",
             "product_link_email",
             "product_link_make",
             "product_link_remove",

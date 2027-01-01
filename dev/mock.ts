@@ -122,7 +122,8 @@
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
 //   limitpause          every agent but the Concierge is paused on a spend limit
-//   links=two|fail      a room's reusable links: two used ones, or the read fails
+//   links=two|fail      a room's reusable links: two used ones, or the read fails. In Use, a private page's links
+//                       too; there also shared (one for several people) and old (the relay has none of those yet)
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
 //                       move it to the live server
@@ -197,7 +198,8 @@
 //                       the person's without asking; Settings lists them with Undo
 //   ownphoto            the signed-in person has a photo
 //   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
-//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
+//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares.
+//                       With joined&access=owner, Sam's room answers so too, with two more paused links
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   taskrefs            a reply that names tasks in backticks, alone and inside commands
@@ -218,7 +220,8 @@
 //   project=NAME        the name of the room a guest sees
 //   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
 //                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
-//                       which stays); __promptLeaves() clears the Concierge's
+//                       which stays); __promptLeaves() clears the Concierge's, __promptChanges() puts
+//                       another in its place
 //   prompt=lead|escalated  a blocked agent's prompt the lead has (never shown), or passed to the person
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
@@ -313,6 +316,7 @@
 //   worker-codex-waits  Worker setup: the Codex sign-in is never finished, so Yoke keeps checking
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
+//   worker-app-failed   Worker setup: every tool installs but the Yoke app
 //   worker-newer-kitchen  Worker setup: Yoke's own swarm engine there is newer than this Yoke's
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
@@ -353,7 +357,9 @@ import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
+import { decodeReply } from "../src/replyLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
+import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 import { pictureFiles } from "../src/web/pictureFiles";
 
@@ -404,10 +410,13 @@ function namedProducts(project: string) {
   const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
   return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
 }
-/** Each private product's links. `?links=two`: one used, one not; `?links=fail`: they can't be read. */
-const productLinks = new Map<string, { id: string; used: number | null; name: string }[]>();
+/** Each private product's links. `?links=two`: one used, one not; `?links=shared`: one for several people; `?links=fail`: they can't be read. */
+const productLinks = new Map<string, ProductLink[]>();
 function linksOf(product: string) {
-  const some = params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
+  const ago = (days: number) => Date.now() - days * 86_400_000;
+  const person = (n: number, name: string | null): LinkPerson => ({ id: String(n).repeat(32), at: ago(3 - n), name });
+  const some: ProductLink[] = params.get("links") === "shared" ? [{ id: "c".repeat(32), used: ago(3), name: "Press list", expires: ago(-4), limit: 25, taken: 4, people: [person(0, "Ada Park"), person(1, "<b>Sam</b> ".repeat(12)), person(2, null)] }]
+    : params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
   if (!productLinks.has(product)) productLinks.set(product, some);
   return productLinks.get(product)!;
 }
@@ -1991,7 +2000,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
-  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.get("projectlinks"), load());
+  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.has("projectlinks") && guestIn((args as { project: string }).project) ? "admin" : params.get("projectlinks"), load());
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd === "item_share_private") return privateLines(args as { id: string; root: string });
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
@@ -2600,8 +2609,8 @@ mockIPC(async (cmd, args) => {
       const tree: Record<string,string[]> = {"/Users/marlow":["Desktop","Documents","Downloads","Projects"],"/Users/marlow/Projects":["shop-app","yoke","notes-site"],"/Users":["marlow","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/marlow"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false}], demo: true };
-    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true,...(params.has("worker-newer-kitchen") ? {kept:"newer than this Yoke's, so left as it is"} : {})},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke can install the missing tools on this Mac. The latest Yoke app goes in that Mac's Applications folder, unopened.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false},{id:"Yoke app",ready:false}], demo: true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true,...(params.has("worker-newer-kitchen") ? {kept:"newer than this Yoke's, so left as it is"} : {})},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true},{id:"Yoke app",ready:!params.has("worker-app-failed")}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
@@ -2736,6 +2745,16 @@ mockIPC(async (cmd, args) => {
       const before = names[message] ?? null;
       if (name) names[message] = name;
       else delete names[message];
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's move_messages: the message and what answers it, directly or not.
+    case "thread_move": {
+      const { message, channel } = args as { message: string; channel: string };
+      const { placed } = mockChannels(a.id);
+      const before = placed[message] ?? "general";
+      const ids = new Set([message]);
+      for (const e of thread(a.id)) if (ids.has((e.type === "sent" ? decodeReply(e.context)?.id : e.type === "posted" ? e.answers : undefined) ?? "")) ids.add(e.id);
+      for (const id of ids) if (channel === "general") delete placed[id]; else placed[id] = channel;
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {
@@ -3271,7 +3290,7 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       keepHelpTicket((args as { help?: string }).help);
       await new Promise((r) => setTimeout(r, 600));
-      return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+      return { url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef", diagnostics_dropped: false };
     // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
     // Each answer of yours gets support's reply on the next read.
     case "support_ticket_create": {
@@ -4609,12 +4628,21 @@ mockIPC(async (cmd, args) => {
       return [...linksOf(String(a.id))];
     case "product_link_make": {
       const random = () => crypto.randomUUID().replace(/-/g, "");
-      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
+      // A relay from before links for several people makes one for one person, which the app removes.
+      if (a.shared && params.get("links") === "old") throw { kind: "failed", message: "Links for several people aren't available yet." };
+      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name), ...(a.shared ? { expires: Date.now() + 7 * 86_400_000, limit: 25, taken: 0, people: [] } : {}) });
       return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
     }
     case "product_link_email":
       linksOf(String(a.id)).push({ id: crypto.randomUUID().replace(/-/g, ""), used: null, name: String(a.email) });
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`mail to ${a.email} about ${a.name}`);
+      return null;
+    case "product_link_close":
+      // Closed with nobody in by it, a link leaves the list.
+      productLinks.set(String(a.id), linksOf(String(a.id)).map((l) => (l.id === a.link ? { ...l, expires: Date.now() } : l)).filter((l) => !l.people || l.people.length || l.expires! > Date.now()));
+      return null;
+    case "product_link_person_remove":
+      productLinks.set(String(a.id), linksOf(String(a.id)).map((l) => (l.id === a.link ? { ...l, people: l.people!.filter((p) => p.id !== a.person) } : l)));
       return null;
     case "product_link_remove":
       productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));

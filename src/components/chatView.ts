@@ -30,7 +30,7 @@ import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { newChatPage, openNewChat } from "./newChat";
-import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
+import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, movableTo, moveThread, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
@@ -109,7 +109,9 @@ import { needsYouTasks } from "./needsYouTasks";
 import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
 import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith, speaksToPerson } from "../attention";
-import { promptCards } from "./promptCard";
+import { promptCards as everyPromptCard } from "./promptCard";
+import { realPrompts } from "../agentPrompts";
+import { GENERAL } from "../channelsLogic";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
 import { roomMembers, waitingCards } from "../room";
@@ -692,18 +694,24 @@ export function chatView(p: Project): HTMLElement {
   return main;
 }
 
+/** The cards of agents stopped at a prompt, at the end of General alone: what an agent's terminal asks was
+ *  written in no channel. In any other, General's count and the Inbox say one waits. */
+const promptCards = (p: Project): HTMLElement[] => (currentChannel(p.id) === GENERAL ? everyPromptCard(p) : []);
+
 /** The channels beside the chat, or beside the list of threads. */
 function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly { id: string }[]): HTMLElement | null {
   if (!hasChannels(p.id)) return missingChannels(p.id);
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : [];
+  // Placed in no channel, so counted in General, where its card is.
+  const atPrompt = realPrompts(p.id);
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id), ...atPrompt.map((x) => x.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = channelPeople(p);
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+  return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
 }
 
 /** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */
@@ -1927,6 +1935,12 @@ const hostOnlyRow = (project: string, key: string): boolean => read(() => hostOn
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
+/** Move to channel: offered on a thread's first message, which its replies go with. */
+const moveOf = (p: Project, id: string) => ({
+  to: () => (channelThreads(p).threads.top(id) === id ? movableTo(p.id, id) : []),
+  run: (channel: string) => void moveThread(p.id, id, channel, () => showInChat(p.id, id)),
+});
+
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
@@ -2066,6 +2080,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
+      move: moveOf(p, t.id),
       remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
@@ -2152,6 +2167,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           ...replyActions(replyKey, copyReply, replies, {
             share: messageSecretLink(p, replyKey, who, () => display),
             addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
+            move: t.posted && n === 0 ? moveOf(p, t.id) : null,
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
