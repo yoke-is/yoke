@@ -2417,6 +2417,78 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_to_an_answer_whose_messages_time_isnt_known_has_no_more_readers_than_the_answer()
+    {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "p1", "m1", &c.id).unwrap();
+        let of = |from, to, people: &[&str]| Ended {
+            from,
+            to,
+            people: Some(people.iter().map(|p| p.to_string()).collect()),
+            ..Ended::default()
+        };
+        // Found with no one knowing which time it is of; the time after it doesn't go on from line 0.
+        let unsure = Ended {
+            coming: ["m1".to_string()].into(),
+            unsure: Some(1),
+            ..of(0, 0, &["sam", "bo"])
+        };
+        let private = Private {
+            ended: vec![
+                unsure,
+                of(1, 2, &["sam", "bo"]),
+                of(3, 4, &["sam"]),
+                of(5, 6, &["bo"]),
+            ],
+            ..Private::default()
+        };
+        let v = view(d.path(), "p1").unwrap();
+        let w = Written([(c.id.clone(), private)].into(), Names::default());
+        let answer = Event::Reply {
+            id: "m1".into(),
+            at: 0,
+            file: "m1.md".into(),
+            seq: None,
+            is_final: true,
+            text: String::new(),
+            from: None,
+        };
+        let reaction = Event::Reaction {
+            id: "r1".into(),
+            at: 0,
+            target: "reply|m1|m1.md".into(),
+            emoji: "\u{2705}".into(),
+            on: true,
+            author: crate::chat::Author::default(),
+        };
+        let other = Event::Cancelled {
+            id: "x".into(),
+            at: 0,
+            deleted: false,
+        };
+        // The answer comes in the time that was for Sam alone, and the reaction at `at`.
+        let readers = |at: usize| -> [Vec<String>; 2] {
+            let mut events = vec![other.clone(); at];
+            events[3] = answer.clone();
+            events.push(reaction.clone());
+            assert_eq!(crate::chat::reacted_to(&events, at), Some(3));
+            [3, at].map(|at| {
+                let spell = private_at(&v, &w, &events, at).unwrap();
+                spell.readers().into_iter().map(String::from).collect()
+            })
+        };
+        let sam = vec!["sam".to_string()];
+        assert_eq!(
+            readers(7),
+            [sam.clone(), sam.clone()],
+            "made once it is open"
+        );
+        assert_eq!(readers(5), [sam, vec![]], "made while it is for Bo alone");
+    }
+
+    #[test]
     fn a_message_only_yokes_note_is_there_for_when_its_channel_opens_stays_private() {
         use crate::chat::Event;
         let d = tempfile::tempdir().unwrap();
