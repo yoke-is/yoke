@@ -325,6 +325,42 @@ describe("how long the relay keeps a wish", () => {
     expect(await said(await send(await browser(guest), 3))).toEqual([404, "wishes_off"]);
   });
 
+  it.each(["down", "none"] as const)("forgets them, and is closed again, when the upload of a product that was %s fails", async (was) => {
+    await put({ meter: { user: owner, project: "site", name, period: 1, paid_until: Date.now() + 60 * DAY, state: was } });
+    expect(await meter().beforeDeploy(owner, "site", name)).toEqual({ ok: true, was });
+    await put({ access_links: [{ id: guest, hash: "none", made: 1, expires: 2, used: { by: guest, at: 1 } }] });
+    expect((await app("PUT", "/open", { open: true })).status).toBe(200);
+    expect((await send(await browser(guest), 1)).status).toBe(201);
+    await meter().uploadFailed(was);
+    expect(await runInDurableObject(meter(), (_, state) => state.storage.sql.exec("SELECT id FROM wishes").toArray())).toEqual([]);
+    expect(await waiting()).toEqual({ open: false, blocked: [], wishes: [], deleted: [] });
+    expect(await alarm()).toBeNull();
+  });
+
+  it("still drops them in time when the upload of a paused product fails", async () => {
+    const before = Date.now();
+    await send(await browser(guest), 1);
+    await put({ meter: { user: owner, project: "site", name, period: 1, paid_until: before + DAY, state: "paused" } });
+    expect(await meter().beforeDeploy(owner, "site", name)).toEqual({ ok: true, was: "paused" });
+    expect(await alarm()).toBe(before + DAY);
+    await meter().uploadFailed("paused");
+    const due = (await alarm())!;
+    expect(due).toBeGreaterThanOrEqual(before + 30 * DAY);
+    expect(due).toBeLessThan(Date.now() + 30 * DAY + 1000);
+    expect((await waiting()).wishes).toMatchObject([{ id: id(1), wish: "wish 1" }]);
+  });
+
+  it("moves the alarm only to an earlier time when one is sent", async () => {
+    const a = await browser(guest), now = Date.now();
+    const set = (at: number) => runInDurableObject(meter(), (_, state) => state.storage.setAlarm(at));
+    await set(now + DAY);
+    await send(a, 1);
+    expect(await alarm()).toBe(now + DAY);
+    await set(now + 60 * DAY);
+    await send(a, 2);
+    expect(await alarm()).toBeLessThan(Date.now() + 30 * DAY + 1000);
+  });
+
   it("drops a person's with their account, and tells the owner's app", async () => {
     const a = await browser(guest), b = await browser(other);
     await send(a, 1); await send(b, 2);

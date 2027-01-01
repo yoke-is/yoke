@@ -451,7 +451,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (!meter || was === "live") return;
       await this.ctx.storage.put("meter", { ...meter, state: was });
-      if (was !== "paused") await this.clearAccess();
+      if (was !== "paused") { await this.clearAccess(); await this.wishes.clear(); }
       await this.ctx.storage.delete("visitor_day");
       if (was === "down") await this.wakeForData(); else await this.wakeForWishes();
     });
