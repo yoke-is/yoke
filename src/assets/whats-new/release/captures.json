@@ -1,72 +1,55 @@
 {
-  "version": "0.1.48",
-  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "sketch-send",
-      "file": "sketch-send.png",
-      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Send the sketch and its note to the chat.",
-          "x": 79.8,
-          "y": 77.3
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Or pick one or more people to send it to as a DM.",
-          "x": 21.1,
-          "y": 85.4
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "agent-queue",
-      "file": "agent-queue.png",
-      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Approved once, this agent starts by itself when it’s its turn.",
-          "x": 46.1,
-          "y": 41.6
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Changed your mind? Deny it before it starts.",
-          "x": 92.3,
-          "y": 36.4
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "reply-model",
-      "file": "reply-model.png",
-      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 58.6,
-          "y": 41.9
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
-          "x": 61.7,
-          "y": 38.4
-        }
-      ]
-    },
-    {
-      "id": "selection-help",
-      "file": "selection-help.png",
-      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
-      "steps": [
-        {
-          "text": "Drag over any part of Yoke to select it.",
-          "x": 50,
-          "y": 48.6
-        },
-        {
-          "text": "Press Help to ask about it.",
-          "x": 63.2,
-          "y": 77.6
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

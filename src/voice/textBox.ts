@@ -423,9 +423,10 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   };
   box.addEventListener("copy", copy(false));
   box.addEventListener("cut", copy(true));
-  // A textarea keeps its selection while it isn't focused; so does the box.
+  // A textarea keeps its selection while it isn't focused; so does the box. An input method still
+  // composing when the window comes back has its caret on the page, and `sel` is from before it.
   box.addEventListener("focus", () => {
-    showSelection();
+    if (!composing) showSelection();
     follow();
   });
   box.addEventListener("blur", () => {

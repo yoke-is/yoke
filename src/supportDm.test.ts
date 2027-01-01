@@ -253,6 +253,14 @@ describe("messages with the Yoke team", () => {
       expect(toast.mock.calls).toEqual([["You're no longer on the Yoke team, so your conversation with Bob closed.", { plain: true }]]);
     });
 
+    it("spells the name of whose conversation closed as they do", async () => {
+      const s = await reading({ ...page([from(3, 4, "drodio")], 3), member: ME });
+      s.openSupportConversation(4);
+      app.call.mockResolvedValueOnce(page([], 3));
+      await s.refreshSupport();
+      expect(toast.mock.calls).toEqual([["You're no longer on the Yoke team, so your conversation with DROdio closed.", { plain: true }]]);
+    });
+
     it("leaves their own conversation with the team open, and says nothing", async () => {
       const s = await reading(onTeam);
       s.openSupportConversation(7);
