@@ -252,6 +252,22 @@ describe("host setup", () => {
     expect(await said({ kind: "failed", message: `command failed: ${swarm}` })).toEqual([`Yoke couldn't open the sign-in to Claude: ${swarm}`, undefined]);
   });
 
+  it("drops a step's failure once that step is done some other way", async () => {
+    app.call.mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "setup_install") throw { kind: "refused", message: "Install it with Homebrew." };
+      return steps({});
+    });
+    await startSetup();
+    press("Use Yoke's");
+    await vi.waitFor(() => expect(plain()).toContain("Install it with Homebrew."));
+    app.call.mockResolvedValue(steps({ bd: true }));
+    await refreshSetup();
+    expect(plain()).toContain("Install it with Homebrew.");
+    app.call.mockResolvedValue(steps({ tmux: true }));
+    await refreshSetup();
+    expect(plain()).not.toContain("Install it with Homebrew.");
+  });
+
   it("folds the storage choices away, and opens them when one still needs something", async () => {
     app.call.mockReset().mockResolvedValue(ready());
     await startSetup();

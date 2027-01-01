@@ -30,8 +30,9 @@ export const needsAgentTools = (steps: Step[]) => steps.some((s) => !s.done && [
 
 let steps: Step[] = [];
 let working: string | null = null;
-/** What went wrong and what to do about it, and a tool's own words, which only Details shows. */
-type Problem = { say: string; why?: string };
+/** What went wrong and what to do about it, a tool's own words, which only Details shows, and the
+ *  step it is about. */
+type Problem = { say: string; why?: string; step?: string };
 /** `what` didn't happen, as `e` says: in Yoke's own words where it has them. */
 function trouble(what: string, e: unknown): Problem {
   const words = plainSentence(call, e, { from: "this Mac", failed: `${what}.` });
@@ -78,6 +79,8 @@ export async function refreshSetup(): Promise<boolean> {
   try {
     steps = await call<Step[]>("setup_status");
     checkError = null;
+    // Done since, perhaps outside Yoke.
+    if (steps.some((s) => s.done && s.id === error?.step)) error = null;
     // The screen says it in plain words; the reason goes in the log, once for each new one.
     const why = steps.filter((s) => s.unchecked).map((s) => `${s.id}: ${s.detail}`).join("; ");
     if (why && why !== logged) void call("log_ui", { line: `setup ${why}` }).catch(() => {});
@@ -144,6 +147,7 @@ async function run(id: string) {
     if (id === "sign_in") signingIn = true;
   } catch (e) {
     error = trouble(id === "sign_in" ? "Yoke couldn't open the sign-in to Claude" : `Yoke couldn't add ${PARTS[id]?.tool ?? id}`, e);
+    error.step = id;
   } finally {
     // Still busy until the row shows the result, so it can't be started twice.
     await refreshSetup();

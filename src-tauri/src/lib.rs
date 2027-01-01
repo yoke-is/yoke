@@ -5964,7 +5964,10 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
         knightwatch_setup::install_tools(b.store().dir(), &|| {
-            setup::install(b, "tmux").map_err(|e| e.to_string())
+            setup::install(b, "tmux").map_err(|e| match e {
+                BridgeError::Failed(said) | BridgeError::Refused(said) => said,
+                e => e.to_string(),
+            })
         })
         .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
