@@ -1,6 +1,7 @@
 //! A message link the phone was opened with: `https://yoke.is/m/<project>/<message>`, which iOS
 //! hands to the app instead of the browser. It names a message by two ids and nothing else, so
-//! opening one shows a chat this phone already holds, or says it doesn't.
+//! opening one shows a chat this phone already holds, asks its own Mac for the message when it is
+//! older than that, or says it isn't there.
 
 use serde::Serialize;
 use std::sync::Mutex;

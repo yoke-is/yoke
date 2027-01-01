@@ -77,6 +77,12 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static REMOVING: std::sync::Mutex<Vec<(PathBuf, String, String)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Who had joined each channel in `REMOVING` that the pass took out before its removal was recorded
+/// here: only this Mac knows, and an Undo puts them back.
+static JOINED_LAST: std::sync::Mutex<Vec<(Removed, Option<Vec<String>>)>> =
+    std::sync::Mutex::new(Vec::new());
+type Removed = (PathBuf, String, String);
+
 /// Channel `id` of `project` is being removed on its server, until this is dropped. `take` leaves
 /// it as it is meanwhile: the server's answer to the removal has who was in it last, for when it
 /// has to go back. When that answer is lost nothing has them any more: on the Mac of the project's
@@ -96,6 +102,22 @@ impl Removing {
         all.iter()
             .any(|(d, p, i)| d == dir && p == project && i == id)
     }
+
+    /// The pass takes `channel` out while it is being removed.
+    fn taken(dir: &Path, project: &str, channel: &Channel) {
+        if Removing::has(dir, project, &channel.id) {
+            let one = (dir.to_path_buf(), project.to_string(), channel.id.clone());
+            let mut all = JOINED_LAST.lock().unwrap_or_else(|e| e.into_inner());
+            all.push((one, channel.joined.clone()));
+        }
+    }
+
+    /// Who had joined channel `id` when the pass took it out, if it did.
+    fn joined_last(dir: &Path, project: &str, id: &str) -> Option<Option<Vec<String>>> {
+        let all = JOINED_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let of = |(d, p, i): &Removed| d == dir && p == project && i == id;
+        all.iter().find(|(one, _)| of(one)).map(|(_, j)| j.clone())
+    }
 }
 
 impl Drop for Removing {
@@ -105,6 +127,11 @@ impl Drop for Removing {
         let this = (all.iter()).position(|(d, p, i)| (d, p, i) == (&self.0, &self.1, &self.2));
         if let Some(at) = this {
             all.swap_remove(at);
+        }
+        let one = (self.0.clone(), self.1.clone(), self.2.clone());
+        if !all.contains(&one) {
+            let mut last = JOINED_LAST.lock().unwrap_or_else(|e| e.into_inner());
+            last.retain(|(of, _)| *of != one);
         }
     }
 }
@@ -517,7 +544,7 @@ struct Logged<'a> {
     /// an add or a remove of a channel of chosen agents.
     #[serde(skip_serializing_if = "Option::is_none")]
     agents: Option<Option<&'a [String]>>,
-    /// Who it is for after the change (`null` for everyone), on an add and a change of people.
+    /// Who it is for after the change (`null` for everyone), on an add, a remove and a change of people.
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<Option<&'a [String]>>,
     /// Who joined or left it, on a join or a leave.
@@ -529,6 +556,9 @@ struct Logged<'a> {
     /// The agents or people it had before a change of them, which its Undo sets back.
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<Option<&'a [String]>>,
+    /// Set when the project's server was asked for the change and never said whether it made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsure: Option<&'a str>,
     undo: &'a str,
 }
 
@@ -1096,6 +1126,7 @@ pub(crate) fn rejoin(
             member: None,
             joined: Some(channel.joined.as_deref()),
             before: None,
+            unsure: None,
             undo: "remove the channel while nothing was sent in it",
         },
     );
@@ -1167,6 +1198,7 @@ fn log_add(dir: &Path, project: &str, channel: &Channel, by: &str) {
             member: None,
             joined: None,
             before: None,
+            unsure: None,
             undo: "remove the channel while nothing was sent in it",
         },
     );
@@ -1368,6 +1400,9 @@ pub(crate) fn take(
     if lost.iter().any(|id| Removing::has(dir, project, id)) {
         return Ok(Took::Stale);
     }
+    for c in saved.channels.iter().filter(|c| gone.contains(&c.id)) {
+        Removing::taken(dir, project, c);
+    }
     saved.channels.retain(|c| !gone.contains(&c.id));
     (saved.on_server).retain(|here, _| !gone.contains(here) && !lost.contains(here));
     if !gone.is_empty() {
@@ -1410,7 +1445,10 @@ pub fn remove_from(
         let Some(was) = was else {
             return Err(BridgeError::Invalid("That channel is already gone.".into()));
         };
-        let channel = was.there.unwrap_or(was.here);
+        let mut channel = was.there.unwrap_or(was.here);
+        if let Some(joined) = Removing::joined_last(dir, project, id) {
+            channel.joined = joined;
+        }
         log_removed(dir, project, &channel, by);
         return Ok((view_of(dir, project, saved), channel));
     };
@@ -1495,6 +1533,7 @@ fn log_add_again(dir: &Path, project: &str, channel: &Channel) {
             member: None,
             joined: None,
             before: None,
+            unsure: None,
             undo:
                 "none: messages were sent in the channel, so Yoke asks the server to add it again",
         },
@@ -1512,11 +1551,82 @@ fn log_removed(dir: &Path, project: &str, channel: &Channel, by: &str) {
             name: &channel.name,
             by,
             agents: channel.agents.as_deref().map(Some),
-            people: None,
+            people: Some(channel.people.as_deref()),
             member: None,
             joined: None,
             before: None,
-            undo: "add a channel of the same name again",
+            unsure: None,
+            undo: UNDO_REMOVE,
+        },
+    );
+}
+
+const UNDO_REMOVE: &str = "add a channel of the same name for the same people and agents again";
+
+/// A change asked of the project's server that may have been made: what `log_unsure` logs.
+pub(crate) enum Asked<'a> {
+    Add,
+    /// The people it had before.
+    People(Option<&'a [String]>),
+    /// The agents it had before.
+    Agents(Option<&'a [String]>),
+    Remove,
+}
+
+/// Log that `by` asked the project's server for a change which would leave `channel` as it is here
+/// (or remove it), and that nobody knows whether it was made.
+pub(crate) fn log_unsure(dir: &Path, project: &str, channel: &Channel, asked: Asked, by: &str) {
+    let chosen = channel.agents.as_deref().map(Some);
+    let (action, agents, people, before, undo) = match asked {
+        Asked::Add => (
+            "channel_add",
+            chosen,
+            Some(channel.people.as_deref()),
+            None,
+            "if it was made: remove the channel while nothing was sent in it",
+        ),
+        Asked::People(before) => (
+            "channel_people",
+            None,
+            Some(channel.people.as_deref()),
+            Some(before),
+            if before.is_none() && channel.people.is_some() {
+                "none: a private channel on the project server stays private"
+            } else {
+                "if it was made: set who the channel is for back to before"
+            },
+        ),
+        Asked::Agents(before) => (
+            "channel_agents",
+            Some(channel.agents.as_deref()),
+            None,
+            Some(before),
+            "if it was made: set the agents the channel holds back to before",
+        ),
+        Asked::Remove => (
+            "channel_remove",
+            chosen,
+            Some(channel.people.as_deref()),
+            None,
+            "if it was made: add a channel of the same name for the same people and agents again",
+        ),
+    };
+    logged(
+        dir,
+        &Logged {
+            at: crate::chat::now_ms(),
+            project,
+            action,
+            channel: &channel.id,
+            name: &channel.name,
+            by,
+            agents,
+            people,
+            member: None,
+            joined: None,
+            before,
+            unsure: Some("the project server's answer was lost, so this may not have been made"),
+            undo,
         },
     );
 }
@@ -1583,6 +1693,7 @@ pub fn set_people_from(
             member: None,
             joined: None,
             before: Some(before.as_deref()),
+            unsure: None,
             undo: if stays {
                 "none: a private channel on the project server stays private"
             } else {
@@ -1688,6 +1799,7 @@ pub fn set_agents_from(
             member: None,
             joined: None,
             before: Some(before.as_deref()),
+            unsure: None,
             undo: "set the agents the channel holds back to before",
         },
     );
@@ -1776,6 +1888,7 @@ fn membership(
             member: Some(member),
             joined: None,
             before: None,
+            unsure: None,
             undo: if join {
                 "leave the channel"
             } else {
@@ -2395,6 +2508,12 @@ pub fn forget(dir: &Path, project: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Holds up every change to a channel until it is dropped.
+#[cfg(test)]
+pub(crate) fn hold_changes() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

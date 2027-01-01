@@ -2,7 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
-import { MESSAGE_ID } from "./messageIdLogic";
+import { MESSAGE_CITATION, MESSAGE_ID } from "./messageIdLogic";
 import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
@@ -676,7 +676,7 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
 }
 
 const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
-const FIRST_CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`);
+const FIRST_CITED = new RegExp(MESSAGE_CITATION);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.

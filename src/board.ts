@@ -8,7 +8,7 @@ import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
-import { button, focusAgain, focusKeyed } from "./dom";
+import { button, focusAgain, focusKeyed, onLeave } from "./dom";
 import { browserGuest } from "./platform";
 import { holdWhileSelecting, selectingDone } from "./pressHold";
 import { ARCI, ARCI_HELP } from "./arciLogic";
@@ -1782,7 +1782,8 @@ class Board {
     const gone = keep && again?.dataset.focusKey !== field?.dataset.focusKey;
     if (gone) field?.dispatchEvent(new Event("blur"));
     if (again && keep && !gone) {
-      again.value = keep.value;
+      // A title nobody changed takes the one drawn now: someone else may have renamed the task.
+      if (keep.name !== "title" || keep.value !== field?.defaultValue) again.value = keep.value;
       again.focus({ preventScroll: true });
       if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
       if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
@@ -3593,7 +3594,7 @@ class Board {
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
   private titleField(b: Bead, title: string): HTMLElement {
     const t = focusKeyed(h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title }), `title:${b.id}`);
-    t.value = title;
+    t.defaultValue = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -3614,13 +3615,7 @@ class Board {
       selectingDone();
       window.setTimeout(() => this.pressedRedraw && this.render(), 0);
     });
-    // Chromium also blurs a field that a redraw takes off the page. By the end of the redraw the title being
-    // typed has the focus again, in this field or the one drawn in its place: only a real leave saves.
-    t.addEventListener("blur", () => queueMicrotask(() => {
-      const at = document.activeElement;
-      if (document.hasFocus() && at instanceof HTMLElement && at.dataset.focusKey === t.dataset.focusKey) return;
-      if (t.value !== title) void this.rename(b, t.value);
-    }));
+    onLeave(t, () => t.value !== title && void this.rename(b, t.value));
     return t;
   }
 

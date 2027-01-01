@@ -119,12 +119,16 @@ it.each([["not_running", "Chef's agents aren't running"], ["agents_newer", "Yoke
   expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
 });
 
-it.each([["supervisor_older", "Yoke can't work with Chef's agents yet"], ["version_unsupported", "Yoke can't work with Chef's agents yet"], ["survivor_unknown", "Chef's agents aren't running"]])("start refused as %s: File a ticket is described as reporting that %s", async (code, wrong) => {
+it.each([["supervisor_older", "Yoke can't work with Chef's agents yet"], ["version_unsupported", "Yoke can't work with Chef's agents yet"], ["survivor_unknown", "Chef's agents aren't running"]])("start refused as %s: File a ticket is described as reporting that %s, and reports how the start went", async (code, wrong) => {
+  answers.report_preview = () => ({ version: "1", os: "", diagnostics: "" });
   press("Start agents");
   settle(refused(code));
   await vi.waitFor(() => expect(draw()!.querySelector(".restart-problem")).not.toBeNull());
   const ticket = [...draw()!.querySelectorAll("button")].find((b) => b.textContent === "File a ticket")!;
   expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
+  ticket.click();
+  await vi.waitFor(() => expect(calls("report_preview")).toEqual([["report_preview", { repair: "p" }]]));
+  (await import("./reportProblem")).escapeReport();
 });
 
 it("a press that errors says so and can be tried again", async () => {
@@ -210,4 +214,23 @@ it("a failed check says so, without blaming the version, and is asked again", as
     expect(calls("agents_can_start")).toHaveLength(before + 1);
     expect(buttons()[0]).toBe("Start agents");
   } finally { vi.useRealTimers(); }
+});
+
+it("File a ticket reports how the start went once one failed, and not before", async () => {
+  answers.report_preview = () => ({ version: "1", os: "", diagnostics: "" });
+  const asks = async () => {
+    press("File a ticket");
+    await vi.waitFor(() => expect(calls("report_preview").length).toBeGreaterThan(0));
+    const [[, args]] = calls("report_preview");
+    app.call.mockClear();
+    (await import("./reportProblem")).escapeReport();
+    return args;
+  };
+  expect(await asks()).toEqual({});
+  press("Start agents");
+  settle(refused("survivor_unknown"));
+  await vi.waitFor(() => expect(buttons()).toContain("Try again"));
+  expect(await asks()).toEqual({ repair: "p" });
+  app.state.status.set("p", { kind: "restart_failed", message: "ERR_KITCHEN" });
+  expect(await asks()).toEqual({ repair: "p" });
 });

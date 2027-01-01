@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
@@ -3391,7 +3392,8 @@ impl HostRoom {
             return Err(Shut::Viewer);
         }
         // Nothing an invited person sends starts the host's agents until the host approves it,
-        // unless the agent asked lets it through.
+        // unless the agent asked lets it through. Nor are they told that its channel is gone or closed
+        // to them: that is for those let in, and is checked once they are.
         if !m.admitted {
             return Err(Shut::Waiting);
         }
@@ -7885,8 +7887,9 @@ impl HostRoom {
             going.readers.insert(self.readers(&s));
         }
         let mut out = self.channel_keys(&view, &written, spells, events);
+        let mut names = answer_names::AnswerNames::new(events, &view, &written, since);
         for at in again {
-            let Some(e) = fit_event(events[at].clone()) else {
+            let Some(e) = fit_event(names.named(at)) else {
                 continue;
             };
             let Some(spell) = crate::channels::private_at(&view, &written, at, &e) else {
@@ -7916,7 +7919,7 @@ impl HostRoom {
             if stays(e) {
                 continue;
             }
-            let Some(e) = fit_event(e.clone()) else {
+            let Some(e) = fit_event(names.named(from + i)) else {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
