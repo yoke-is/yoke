@@ -1,2 +1,7 @@
 /* No fade: a row must be blank in the first frame that has it. No pointer: its hover text would show. */
-[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) { opacity: 0 !important; transition: none !important; pointer-events: none !important; }
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]),
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) * { opacity: 0 !important; transition: none !important; pointer-events: none !important; }
+/* Opacity does nothing for an element that is `display: contents`, whose own words would show. A field
+   isn't hidden: it would lose the keyboard. */
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]):not(input, textarea) { visibility: hidden !important; }
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is(input, textarea) { visibility: visible !important; }

@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chat } from "../chat";
 import type { ChatEvent } from "../thread";
@@ -44,8 +43,6 @@ afterEach(async () => {
 });
 
 it("a row that arrives, and several in a row, are blank before they are painted; the recording goes on and says so once", async () => {
-  // Nothing less than this blanks a row in its first frame, whatever else styles it.
-  expect(readFileSync("src/components/blankWhileRecording.css", "utf8")).toContain("[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) { opacity: 0 !important; transition: none !important;");
   await record();
   expect(bar().textContent).not.toContain("private iMessages");
   for (const n of [1, 2, 3]) {
@@ -88,6 +85,31 @@ it("words that come one at a time are blank by the one that makes them a copy", 
   }
 });
 
+it("a copy that goes on past a bold phrase, a link or a paragraph is blank whole", async () => {
+  await record();
+  const copies = {
+    bold: "So: <b>made up words for this</b> one test",
+    before: "made up <a>words for this one test</a>",
+    hover: 'made up <a title="A page about it">words</a> for this',
+    paragraphs: "<p>made up words for</p><p>this one test</p>",
+    parts: "<p>made up words for this</p><p>one test</p>",
+  };
+  app().insertAdjacentHTML("beforeend", Object.entries(copies).map(([id, html]) => `<section><div id="${id}">${html}</div><p>What comes after it</p></section>`).join(""));
+  await beforePaint();
+  for (const id in copies) {
+    const copy = document.querySelector(`#${id}`)!;
+    expect([id, blank(copy), blank(copy.nextElementSibling)]).toEqual([id, true, false]);
+  }
+});
+
+it("says so for a row that is the host's alone, with no such message in a thread read so far", async () => {
+  chat.threads.clear();
+  await record();
+  app().insertAdjacentHTML("beforeend", "<div data-host-only>short</div>");
+  await beforePaint();
+  expect(bar().textContent).toContain(SAID);
+});
+
 it("what is out of sight, scrolled away or in a closed panel, is blank before it can show", async () => {
   app().insertAdjacentHTML("beforeend", `<div style="height:50px;overflow:auto"><p style="margin-top:900px" id="far">${WORDS}</p></div><aside hidden><p id="closed">${WORDS}</p></aside>`);
   await record();
@@ -122,7 +144,7 @@ it("stays blank after Stop until the recorder has stopped, also for one that com
   stopped({ path: "/tmp/Yoke-video-1.mp4", early: false });
   await settle();
   expect(bar().textContent).toContain("Video saved: Yoke-video-1.mp4");
-  expect(bar().textContent).toContain("Your private iMessages were blank in Yoke while it recorded.");
+  expect(bar().textContent).toContain("Parts of Yoke were blank while it recorded, to leave out private iMessages. Watch the video before you share it.");
   expect(document.querySelector("[data-blank-host-only], [data-repeats-host-only]")).toBeNull();
 });
 

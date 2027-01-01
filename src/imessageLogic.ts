@@ -69,17 +69,25 @@ export function hostOnlyRuns(events: readonly ChatEvent[]): Set<string> {
 }
 const copied = new WeakMap<readonly ChatEvent[], Set<string>>();
 
-/** Whether `said` has one of `runs` in it. */
-export function hasRun(runs: ReadonlySet<string>, said: string): boolean {
+/** Some words in the order they are read, and whether they are `blank` already. */
+export interface Said { text: string; blank?: boolean }
+
+/** Whether `said` has one of `runs` in it that isn't all blank. */
+export function hasRun(runs: ReadonlySet<string>, said: readonly Said[]): boolean {
   if (!runs.size) return false;
-  const words = wordsOf(said);
-  for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS; length++) if (runsOf(words, length).some((r) => runs.has(r))) return true;
-  return false;
+  const words = said.flatMap(({ text, blank }) => wordsOf(text).map((word) => ({ word, blank })));
+  return words.some((_, i) => {
+    for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS && i + length <= words.length; length++) {
+      const run = words.slice(i, i + length);
+      if (run.some((w) => !w.blank) && runs.has(run.map((w) => w.word).join(" "))) return true;
+    }
+    return false;
+  });
 }
 
 /** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
  *  one, wherever in the window it was read. */
-export const repeatsHostOnly = (events: readonly ChatEvent[], said: string): boolean => hasRun(hostOnlyRuns(events), said);
+export const repeatsHostOnly = (events: readonly ChatEvent[], said: string): boolean => hasRun(hostOnlyRuns(events), [{ text: said }]);
 
 /** On a row or card that only the host sees: words selected there make no new message,
  *  since they would go without what says they're private. */

@@ -2,7 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { mapGraph } from "../memoryMapLogic";
 import { savedItems } from "../memoryLogic";
-import { memoryMap, disposeMemoryMap } from "./memoryMap";
+import { turns, type ChatEvent } from "../thread";
+import { memoryMap, disposeMemoryMap, thoughtPanel } from "./memoryMap";
 import { closeSidePanel } from "./sidePanel";
 
 const items = savedItems([{ key: "limit", text: "A complete saved thought", priority: null, said: null }], new Set());
@@ -175,4 +176,14 @@ it("routes an upper group connector and its tag outside the child-title column",
     const tag = [...pane.querySelectorAll<HTMLElement>('.mem-project-tag')].find((el) => el.textContent === "remembers")!;
     expect(parseFloat(tag.style.left)).toBeLessThan(80);
   } finally { disposeMemoryMap(); bounds.mockRestore(); }
+});
+
+it("marks a thought's message that only the host sees, on the map and in its panel", () => {
+  const events = [{ type: "sent", id: "m1", at: 1, to: "p", label: "AD", author: { name: "You", role: "host" }, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nTwo words' }] as ChatEvent[];
+  const graph = mapGraph([{ ...items[0], message: "m1" }], [], turns(events), events);
+  const pane = memoryMap(graph, { focus: "chat:m1" }, idle);
+  expect(pane.querySelector('[data-node="chat:m1"]')!.hasAttribute("data-host-only")).toBe(true);
+  expect(pane.querySelector('[data-node="item:mem:limit"]')!.hasAttribute("data-host-only")).toBe(false);
+  const panel = thoughtPanel(graph, graph.nodes.get("chat:m1")!, idle)!;
+  for (const words of ["h3", ".mem-detail-text"]) expect(panel.querySelector(words)!.hasAttribute("data-host-only")).toBe(true);
 });

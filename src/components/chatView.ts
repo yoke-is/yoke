@@ -590,9 +590,9 @@ export function chatView(p: Project): HTMLElement {
     const ticks = answers.flatMap((item): RailAnswer[] => {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       const el = near(key);
-      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, hostOnly: hostOnlyRow(p.id, item.key), open: () => showInChat(p.id, key) }] : [];
     });
-    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
+    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, hostOnly: hostOnlyRow(p.id, t.id), label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
       markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
@@ -605,7 +605,7 @@ export function chatView(p: Project): HTMLElement {
         if (at >= 0) (at < start ? above : below).push({ at, t });
       }
     }
-    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
+    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, hostOnly: hostOnlyRow(p.id, t.id), label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
     const redAbove: { at: number; u: Unanswered }[] = [], redBelow: typeof redAbove = [];
     for (const u of unanswered) {
       const el = near(u.t.id);
@@ -2042,7 +2042,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       mine && group.some((x) => isReceived(x, Date.now(), !!onServer(p.id))) ? receivedLine(p) : null,
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), hostOnly: HOST_ONLY in only }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }

@@ -6,6 +6,7 @@ import { firstLine } from "../attention";
 import { commentTicket, type Bead, type BeadDetail } from "../boardLogic";
 import { loadBeadIds, notedBeads, savedThread, tellConcierge } from "../chat";
 import { button, focusKeyed, h } from "../dom";
+import { hostOnlyMark } from "../imessageLogic";
 import { isRemoteAgent, isUnconfirmed, isUnreachable, plainSentence, toUiError } from "../logic";
 import { SOON } from "../renderSoon";
 import { ownProjects } from "../role";
@@ -266,6 +267,7 @@ export function shippedRow({ ask, where }: { ask: FinishedAsk; where: string }, 
   };
   const words = at === "closed" ? "The task is closed again." : at === "worked" ? "Marked as working." : at === "reopened" ? (r?.reason === null ? "Your note is added." : "Reopened with your note.") : "Your ask is out. Did it work?";
   const quote = button(`“${firstLine(stripMarkers(ask.text), 120)}”`, open, "link shipped-ask");
+  for (const mark in hostOnlyMark(savedThread(ask.project), ask.message)) quote.setAttribute(mark, "");
   focusKeyed(quote, focusOf(ask, "quote"));
   quote.title = where ? `${where}. Open your message in the chat` : "Open your message in the chat";
   const actions = at === "asking"

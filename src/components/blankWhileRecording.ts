@@ -3,7 +3,7 @@
 // Rows marked as the host's alone are blank from the style sheet, as they are drawn. Words that repeat one
 // are found and marked in the same step as the change that brought them, before the browser paints it.
 import { chat } from "../chat";
-import { HOST_ONLY, hasRun, hostOnlyIds, hostOnlyRuns } from "../imessageLogic";
+import { HOST_ONLY, type Said, hasRun, hostOnlyIds, hostOnlyRuns } from "../imessageLogic";
 import "./blankWhileRecording.css";
 
 const REPEATS = "data-repeats-host-only";
@@ -17,20 +17,30 @@ type Field = HTMLInputElement | HTMLTextAreaElement;
 const FIELDS = "input:not([type='password']), textarea";
 const shown = (field: Field): string => field.value || field.placeholder;
 
-/** The words in `el`, those of its fields and hover texts too, without what is blank already. */
-function wordsIn(el: Element): string {
-  const words: string[] = [];
-  const read = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) words.push(node.textContent!);
-    if (!(node instanceof Element) || node.matches(BLANK)) return;
-    if (node.matches(FIELDS)) words.push(shown(node as Field));
+/** The words in `el` and, after them, those of its fields and hover texts, which would part a sentence. */
+function wordsIn(el: Element): Said[] {
+  const words: Said[] = [];
+  const beside: Said[] = [];
+  const read = (node: Node, blank: boolean) => {
+    if (node.nodeType === Node.TEXT_NODE) words.push({ text: node.textContent!, blank });
+    if (!(node instanceof Element) || node.hasAttribute(HOST_ONLY)) return;
+    blank ||= node.hasAttribute(REPEATS);
+    if (node.matches(FIELDS)) beside.push({ text: shown(node as Field), blank });
     const title = node.getAttribute("title");
-    if (title) words.push(title);
-    node.childNodes.forEach(read);
+    if (title) beside.push({ text: title, blank });
+    node.childNodes.forEach((child) => read(child, blank));
   };
-  read(el);
-  return words.join(" ");
+  read(el, false);
+  return [...words, ...beside];
 }
+
+/** Whether `el` takes up room in the page. One that is `display: contents` has none, but what it holds does. */
+const drawn = (el: Element): boolean => el.getClientRects().length > 0 || [...el.childNodes].some((node) => {
+  if (node instanceof Element) return drawn(node);
+  const text = document.createRange();
+  text.selectNode(node);
+  return text.getClientRects().length > 0;
+});
 
 /** Keep the window blank where only the host sees it. `said` is called once, when something is. Returns
  *  what ends it: call that only when nothing records any more. */
@@ -42,11 +52,17 @@ export function blankWhileRecording(said: () => void): () => void {
   let told = false;
   const values = new WeakMap<Field, string>();
 
-  /** Mark the smallest parts of `el` that hold the words. */
+  /** Mark the smallest parts of `el` that hold the words, whole: a copy that goes on past a marked
+   *  part (a bold phrase, a link, one of two paragraphs) marks what holds all of it. */
   function mark(el: Element) {
     if (el.matches(BLANK) || !hasRun(runs, wordsIn(el))) return;
     for (const child of el.children) mark(child);
     if (hasRun(runs, wordsIn(el))) el.setAttribute(REPEATS, "");
+  }
+  function tell() {
+    if (told || ![...document.querySelectorAll(BLANK)].some(drawn)) return;
+    told = true;
+    said();
   }
   function check(changed: Iterable<Node>) {
     const now = [...chat.threads.values()].filter((events) => hostOnlyIds(events).size);
@@ -56,7 +72,8 @@ export function blankWhileRecording(said: () => void): () => void {
       runs = new Set(now.flatMap((events) => [...hostOnlyRuns(events)]));
       ids = new Set(now.flatMap((events) => [...hostOnlyIds(events)]));
     }
-    if (!ids.size) return;
+    // A row can be the host's alone with no such message in a thread read so far.
+    if (!ids.size) return tell();
     const parts = new Set<Element>(all ? document.body.children : []);
     const add = (node: Node | null) => {
       let el = node instanceof Element ? node : node?.parentElement;
@@ -77,10 +94,7 @@ export function blankWhileRecording(said: () => void): () => void {
       // A pill that cites one of the host's own messages, as a box over it is refused.
       for (const pill of part.querySelectorAll<HTMLElement>("[data-cites]")) if (ids.has(pill.dataset.cites!)) pill.setAttribute(REPEATS, "");
     }
-    if (!told && [...document.querySelectorAll(BLANK)].some((el) => el.getClientRects().length)) {
-      told = true;
-      said();
-    }
+    tell();
   }
 
   const seen = new MutationObserver((changes) => check(changes.flatMap((c) => c.type === "childList" ? (c.addedNodes.length ? [...c.addedNodes] : [c.target]) : [c.target])));

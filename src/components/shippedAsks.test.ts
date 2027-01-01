@@ -523,3 +523,12 @@ it("a read cut off by Stop is made again right after Resume", async () => {
   await out();
   expect(text()).toContain("Did it work?");
 });
+
+it("marks the quote of an ask that only the host sees", async () => {
+  chat.events = [sent({ author: { name: "You", role: "host" } })];
+  await out();
+  expect(row()!.querySelector(".shipped-ask")!.hasAttribute("data-host-only")).toBe(false);
+  chat.events = [sent({ author: { name: "You", role: "host" }, text: "<!-- yoke:imessage {\"chat\":\"c\",\"message\":\"m\"} Private. -->\nMake it blue" })];
+  await out();
+  expect(row()!.querySelector(".shipped-ask")!.hasAttribute("data-host-only")).toBe(true);
+});

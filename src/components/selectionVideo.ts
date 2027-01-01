@@ -131,7 +131,7 @@ export async function startSelectionVideo(call: Call, dragged: PageRect, say: (t
         const show = button("Show in Finder", () => {
           call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
         }, "btn screen-video-show");
-        if (blank.textContent) blank.textContent = "Your private iMessages were blank in Yoke while it recorded.";
+        if (blank.textContent) blank.textContent = "Parts of Yoke were blank while it recorded, to leave out private iMessages. Watch the video before you share it.";
         bar.replaceChildren(said, show, close, blank);
       }
     } catch {

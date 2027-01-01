@@ -37,7 +37,7 @@ export function thoughtPanel(graph: MemoryGraph, focus: Thought, { select, close
     const members = groupMembers(graph, focus.id);
     const list = h("ul", { class: "mem-group-list" });
     for (const member of members) {
-      const open = button([icon(glyph(member), 13), h("span", { class: "mem-thought-title" }, member.title)], () => select(member.id), `mem-group-member mem-tone-${member.group ?? "knowledge"}`);
+      const open = button([icon(glyph(member), 13), h("span", { class: "mem-thought-title", ...member.only }, member.title)], () => select(member.id), `mem-group-member mem-tone-${member.group ?? "knowledge"}`);
       open.dataset.memoryFocus = `${member.id}:member`;
       list.append(h("li", {}, open));
     }
@@ -45,7 +45,7 @@ export function thoughtPanel(graph: MemoryGraph, focus: Thought, { select, close
   } else {
     const form = editor?.(focus) ?? null;
     if (form) detail.append(form);
-    else detail.append(h("p", { class: "mem-detail-text" }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
+    else detail.append(h("p", { class: "mem-detail-text", ...focus.only }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
     if (!form && (focus.item || focus.message)) {
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
       detail.append(h("div", { class: "mem-thought-route" }, route));
@@ -58,6 +58,7 @@ export function thoughtPanel(graph: MemoryGraph, focus: Thought, { select, close
     }
   }
   const panel = sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail);
+  for (const mark in focus.only) panel.querySelector("h3")?.setAttribute(mark, "");
   // A redraw puts keyboard focus back on the panel's X or resize edge, as on any map control.
   panel.querySelector<HTMLElement>(".side-panel-close")?.setAttribute("data-memory-focus", "panel:close");
   panel.querySelector<HTMLElement>(".side-panel-resize")?.setAttribute("data-memory-focus", "panel:resize");
@@ -102,6 +103,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, actions: Th
   for (const placed of layout.nodes) {
     const node = placed.node;
     const control = button([icon(glyph(node), placed.role === "focus" ? 19 : 13), h("span", { class: "mem-thought-title" }, thoughtTitle(node))], () => select(node.id), `mem-thought-select mem-plex-${placed.role} mem-tone-${node.group ?? "knowledge"}`);
+    for (const mark in node.only) control.setAttribute(mark, "");
     control.title = node.title; control.dataset.node = node.id;
     control.dataset.memoryFocus = `${node.id}:select`;
     control.setAttribute("aria-label", `${kind(node)}: ${node.title}`);
