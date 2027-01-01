@@ -202,6 +202,24 @@ it("opens on the role a button asks for, for the link and the email alike, and o
   expect(picked()).toBe("viewer");
 });
 
+it("keeps the role the person picked when a button opens Share on its own and it closes untouched", async () => {
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null));
+  const p = project("sharing-picked-before");
+  const open = (role: "owner" | null) => { shareAs(p.id, role); app.render(); };
+  shareAs(p.id, null);
+  mount(p);
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
+  pickRole("viewer");
+  // Pressed twice, the button's own role isn't taken for the person's.
+  open("owner");
+  open("owner");
+  expect(picked()).toBe("owner");
+  open(null);
+  expect(picked()).toBe("viewer");
+  open(null);
+  expect(picked()).toBe("viewer");
+});
+
 it("leads with who to invite as, each role with what it can do, and one main action", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_link" ? link(a.role) : cmd === "room_links" ? [] : null));
