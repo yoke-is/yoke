@@ -211,6 +211,7 @@ The box uses the same password field as Keys, moved into one shared function. Th
 - An app Yoke didn't deploy isn't covered.
 - Roll back brings back the key that version had, which may be the expired one. The Ship tab says so.
 - Keys of a product that was taken down stay in the Keychain, as today.
+- If a key is replaced during its upload and `key-asks.json` can't be written just then, the deploy of the older key can still make the ask Sent. The log says the ask couldn't be marked.
 - Holding the talk key while the field has focus is no different here from Keys today.
 - The relay must take keys (`worker_secrets`). Until it does, a deploy with keys is refused with the reason, and asks stay Saved.
 

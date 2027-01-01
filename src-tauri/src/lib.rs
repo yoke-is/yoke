@@ -15522,6 +15522,41 @@ mod tests {
     }
 
     #[test]
+    fn a_second_ask_saved_during_the_upload_isnt_answered_by_the_first_ones_key() {
+        use crate::site_deploy::tests::TAKES_KEYS;
+        let it = AskedDeploy::saved();
+        let (store, id) = (it.store(), it.id.clone());
+        let (entry, sent) = it.deploy(vec![TAKES_KEYS, UP], move |request| {
+            if request == 1 {
+                crate::worker_keys::remove(&store, &id, "API_KEY", None).unwrap();
+                let new = crate::key_asks::New {
+                    project: id.clone(),
+                    from: "Fern".into(),
+                    key: "API_KEY".into(),
+                    app: None,
+                    service: "Stripe".into(),
+                    why: "It expired".into(),
+                };
+                crate::key_asks::add(&store, new, crate::key_asks::time()).unwrap();
+                crate::worker_keys::set(&store, &id, "API_KEY", "zqxv_second_key", None).unwrap();
+            }
+        });
+        assert!(entry.unwrap().ok);
+        assert!(sent[1].contains(MADE_UP_KEY) && !sent[1].contains("zqxv_second_key"));
+        assert_eq!(it.states(), ["API_KEY removed", "API_KEY saved"]);
+    }
+
+    #[test]
+    fn a_save_taken_back_as_it_cant_be_logged_leaves_the_ask_open() {
+        let it = AskedDeploy::new();
+        std::fs::create_dir(it.store().dir().join("worker-keys.jsonl")).unwrap();
+        let said = crate::worker_keys::set(&it.store(), &it.id, "API_KEY", MADE_UP_KEY, None);
+        assert!(said.unwrap_err().contains("nothing was changed"));
+        assert!(crate::worker_keys::names(&it.id).unwrap().is_empty());
+        assert_eq!(it.states(), ["API_KEY open"]);
+    }
+
+    #[test]
     fn a_change_under_keys_moves_the_ask_for_that_key_alone() {
         const DAY: u64 = 24 * 60 * 60;
         let it = AskedDeploy::new();
