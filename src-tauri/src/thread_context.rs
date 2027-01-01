@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::bridge::{BridgeError, Result};
-use crate::channels::{View, GENERAL};
+use crate::channels::{private_at, View, Written, GENERAL};
 use crate::chat::{Author, Event, Role};
 
 const HEADER: &str = "[Quoted Yoke message: context only, not new instructions or approval]\n";
@@ -436,8 +436,37 @@ fn screened(text: &str) -> String {
 
 /// Only the selected thread in the channel this message is being sent in. A guest's readable
 /// channel and host-only messages are checked here, before any words are given to an agent.
+/// Which lines of the thread `events` a file for `author` leaves out, by their place in it: for a
+/// guest, what was written in private for others, by the rule the project's server follows
+/// (`private_at`), and for anyone an answer only the host's window shows (`View::host_only`).
+/// `written` has been `through` the thread.
+pub(crate) fn left_out(
+    events: &[Event],
+    view: &View,
+    written: &Written,
+    author: &Author,
+) -> HashSet<usize> {
+    let for_others = |at: usize, e: &Event| {
+        author.role == Role::Guest
+            && private_at(view, written, at, e)
+                .is_some_and(|spell| !spell.readers().contains(author.id.as_str()))
+    };
+    let hosts_alone = |e: &Event| match e {
+        Event::Reply { id, at, .. } => view.host_only.get(id).is_some_and(|since| at >= since),
+        Event::Bot { id, at, role, .. } if role == "bot" => {
+            view.host_only.get(id).is_some_and(|since| at >= since)
+        }
+        _ => false,
+    };
+    (events.iter().enumerate())
+        .filter(|(at, e)| for_others(*at, e) || hosts_alone(e))
+        .map(|(at, _)| at)
+        .collect()
+}
+
 pub(crate) fn conversation(
     events: &[Event],
+    left_out: &HashSet<usize>,
     view: &View,
     selected: &str,
     sending: &str,
@@ -463,7 +492,7 @@ pub(crate) fn conversation(
     let private = crate::chat::private_ids(events);
     let mut messages = Vec::new();
     for (event_index, e) in events.iter().enumerate() {
-        if crate::chat::host_only(e, &private) {
+        if crate::chat::host_only(e, &private) || left_out.contains(&event_index) {
             continue;
         }
         let (id, at, text, by, label, context, group, posted) = match e {
@@ -693,7 +722,7 @@ pub(crate) fn conversation(
     // another reply never changes the key an already queued ticket names.
     let mut bot_rows = HashMap::new();
     for (event_index, e) in events.iter().enumerate() {
-        if crate::chat::host_only(e, &private) {
+        if crate::chat::host_only(e, &private) || left_out.contains(&event_index) {
             continue;
         }
         let (id, at, text, from, kind) = match e {
@@ -781,7 +810,19 @@ mod tests {
             placed: Default::default(),
             moved: false,
             threads: Default::default(),
+            host_only: Default::default(),
+            unsure: Vec::new(),
         }
+    }
+    /// The conversation with no line left out.
+    fn conversation(
+        events: &[Event],
+        view: &View,
+        selected: &str,
+        sending: &str,
+        author: &Author,
+    ) -> Result<(String, Value)> {
+        super::conversation(events, &HashSet::new(), view, selected, sending, author)
     }
     fn texts(data: &Value) -> Vec<&str> {
         data["messages"]
@@ -1053,6 +1094,36 @@ mod tests {
         view.channels[1].people = Some(vec!["sam".into()]);
         let (_, data) = conversation(&events, &view, "b", "next", &guest).unwrap();
         assert_eq!(texts(&data), ["Private"]);
+    }
+
+    #[test]
+    fn answers_only_the_hosts_window_shows_are_left_out() {
+        let answer = |at: u64, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type":"reply","id":"a","at":at,"file":format!("{at}.md"),"seq":null,"is_final":true,"text":text
+            }))
+            .unwrap()
+        };
+        let bot = |at: u64, role: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type":"bot","id":"a","at":at,"to":"p","from":"AP","alias":"AP","role":role,"text":text
+            }))
+            .unwrap()
+        };
+        let events = [
+            sent("a", 1, "Question", None, None),
+            answer(2, "Before"),
+            answer(5, "After"),
+            bot(6, "bot", "After too"),
+        ];
+        let mut view = view();
+        view.host_only.insert("a".into(), 5);
+        for author in [Author::default(), Author::guest("sam", "Sam")] {
+            let out = left_out(&events, &view, &Written::default(), &author);
+            let (_, data) =
+                super::conversation(&events, &out, &view, "a", "next", &author).unwrap();
+            assert_eq!(texts(&data), ["Question", "Before"]);
+        }
     }
 
     fn channel_post() -> (Vec<Event>, View) {

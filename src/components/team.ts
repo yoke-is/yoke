@@ -1,10 +1,11 @@
 // A project Yoke gave its own swarm can be moved back to the swarm it shared, and one moved
 // back can be given its own swarm again. A newly added project shows no line: the add is still
 // logged, and Remove in the project's menu takes it out of Yoke, leaving its folder.
+import { listen } from "@tauri-apps/api/event";
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { withoutAgents, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { sharingNote, undoHint, type ProjectAction } from "../teamLogic";
 
@@ -13,7 +14,9 @@ const done = new Map<string, ProjectAction>();
 /** The undone separation for each project that shares its previous swarm by choice. */
 const shared = new Map<string, ProjectAction>();
 const read = new Set<string>();
-let working: string | null = null;
+/** The projects with an Undo or a separation under way: the action whose Undo was pressed, or `SEPARATING`. */
+const working = new Map<string, string>();
+const SEPARATING = "separate";
 let problem: { id: string; message: string } | null = null;
 const RETRY_MS = 30_000;
 
@@ -45,14 +48,25 @@ export async function noteLatest(id: string) {
   render();
 }
 
+/** Read a project's log again whenever it changes, whatever changed it: the window reads each project
+ *  only once by itself. A read already on its way is dropped, as it may hold what has since closed. */
+export function watchActions() {
+  void listen<string>("project-action", ({ payload }) => {
+    // Its own Undo or move is under way, which reads the log once it ends: until then the line keeps
+    // naming what was pressed.
+    if (working.has(payload)) return;
+    touch(payload);
+    void noteLatest(payload);
+  });
+}
+
 async function dismiss(p: Project, a: ProjectAction) {
   problem = null;
   try {
     await call("dismiss_project_action", { action: a.id });
     done.delete(p.id);
     touch(p.id);
-    // Only a closed CLAUDE.md pointer gives an earlier action's Undo the slot back.
-    if (a.kind === "claude_pointer") void noteLatest(p.id);
+    void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   }
@@ -60,8 +74,8 @@ async function dismiss(p: Project, a: ProjectAction) {
 }
 
 async function undo(p: Project, a: ProjectAction) {
-  if (working === p.id) return;
-  working = p.id;
+  if (working.has(p.id)) return;
+  working.set(p.id, a.id);
   problem = null;
   render();
   try {
@@ -70,18 +84,18 @@ async function undo(p: Project, a: ProjectAction) {
     if (undone?.kind === "own_team") shared.set(p.id, undone);
     touch(p.id);
     await loadProjects();
-    if (a.kind === "claude_pointer") void noteLatest(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
-    working = null;
+    working.delete(p.id);
+    void noteLatest(p.id);
     render();
   }
 }
 
 async function separate(p: Project) {
-  if (working === p.id) return;
-  working = p.id;
+  if (working.has(p.id)) return;
+  working.set(p.id, SEPARATING);
   problem = null;
   render();
   try {
@@ -93,14 +107,15 @@ async function separate(p: Project) {
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   } finally {
-    working = null;
+    working.delete(p.id);
+    void noteLatest(p.id);
     render();
   }
 }
 
 /** Disables `b` while an Undo or a separation on `p` is under way, so a double-click sends one. */
 function busy(b: HTMLButtonElement, p: Project): HTMLButtonElement {
-  b.disabled = working === p.id;
+  b.disabled = working.has(p.id);
   return b;
 }
 
@@ -119,14 +134,14 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
-      withContext(busy(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
-      withContext(button("Done", () => void dismiss(p, a), "link"), controlContext(`Close this Undo: ${a.summary}`, p)),
+      withContext(busy(button(working.get(p.id) === a.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
+      withContext(busy(button("Done", () => void dismiss(p, a), "link"), p), controlContext(`Close this Undo: ${a.summary}`, p)),
       err,
     );
   }
   const chose = shared.get(p.id);
-  if (chose) {
-    const label = working === p.id ? "Preparing…" : "Give it its own swarm";
+  if (chose && !withoutAgents(p)) {
+    const label = working.get(p.id) === SEPARATING ? "Preparing…" : "Give it its own swarm";
     return h(
       "div",
       { class: "team-line" },
