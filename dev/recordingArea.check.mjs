@@ -20,6 +20,8 @@ async function opened(colorScheme, events, height = 800) {
   await page.goto(`${process.env.YOKE_MOCK_URL}?calm`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.locator('.msg[data-msg^="01ORDINARY"]').first().waitFor();
+  // Loaded once: Chromium can lose the answer to a call that waits for an import.
+  await page.evaluate(async () => { window.yoke = { ...await import("/src/components/chatView.ts"), ...await import("/src/app.ts") }; });
   return page;
 }
 const record = (page) => page.evaluate(async () => {
@@ -60,8 +62,16 @@ async function pixels(page, within, words, again = 20) {
         shots.push(await as());
         if (style) await style.evaluate((el) => el.remove());
       }
-      // Drawn anew meanwhile: what was measured isn't there any more.
-      if (!(await page.locator(`[data-measured="${i}"]`).count())) {
+      // Drawn anew, put away or moved meanwhile: what was measured isn't there any more.
+      const there = await page.evaluate(({ i, x, y }) => {
+        const range = document.createRange();
+        return [...document.querySelectorAll(`[data-measured="${i}"]`)].some((el) => {
+          range.selectNodeContents(el);
+          const b = range.getBoundingClientRect();
+          return b.width > 0 && b.left <= x + 1 && b.right >= x && b.top <= y + 1 && b.bottom >= y;
+        });
+      }, { i, x: clip.x, y: clip.y });
+      if (!there) {
         assert(again, `"${words}" is always drawn anew`);
         return pixels(page, within, words, again - 1);
       }
@@ -93,7 +103,8 @@ try {
       if (scene === "panel") {
         const panel = Object.assign(document.createElement("div"), { className: "check-panel" });
         panel.style.cssText = "position:fixed;left:400px;top:150px;width:400px;background:var(--paper);padding:20px;z-index:50";
-        panel.innerHTML = "<p>A panel that repeats it: <span></span></p>";
+        // The words sit right in an element without a box of its own, which opacity does nothing for.
+        panel.innerHTML = '<p>A panel that repeats it: <span style="display: contents"></span></p>';
         panel.querySelector("span").textContent = words(1);
         document.body.append(panel);
       }
@@ -171,7 +182,7 @@ try {
     await page.mouse.move(700, 20);
     // By its words in the open thread: the mock's agents answer too, and change which answer is first.
     const thread = async (id, words) => {
-      await page.evaluate(async (id) => { const { showInChat } = await import("/src/components/chatView.ts"); showInChat("01SEEDLOCAL", `${id}#0`); }, id);
+      await page.evaluate((id) => { window.yoke.showInChat("01SEEDLOCAL", `${id}#0`); }, id);
       await page.locator(".side-panel .msg, .side-panel [data-msg]").filter({ hasText: words }).first().waitFor({ state: "attached" });
       await page.waitForTimeout(600);
       return ".side-panel";
@@ -190,7 +201,7 @@ try {
     await page.waitForTimeout(900);
     await see("search results", ".command-palette", "Zebra");
     await page.keyboard.press("Escape");
-    await page.evaluate(async () => { const { setMode } = await import("/src/app.ts"); setMode({ kind: "inbox" }); });
+    await page.evaluate(() => { window.yoke.setMode({ kind: "inbox" }); });
     await page.locator(".inbox-text", { hasText: "Quokka" }).first().waitFor({ state: "attached" });
     await page.waitForTimeout(600);
     await see("the Inbox", ".inbox-items", "Quokka");
