@@ -33,6 +33,7 @@ import { openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
@@ -1334,6 +1335,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).host_only,
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -2010,7 +2012,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         run: () => void deleteMessage(p, sends()),
         // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
         noAgent: !t.label,
-        ...(t.toPeople && t.label && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        ...(t.toPeople && !t.noAgent && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
           cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
           allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
           run: () => void cancelMessage(p, t),
@@ -2100,6 +2102,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
+    const hostOnly = r.isFinal ? hostOnlyLine(channelsOf(p.id), t.id, r.at) : null;
+    if (hostOnly) out.push(h("div", { class: "working note host-only" }, hostOnly));
     const settledBy = r.isFinal && needsAnswer(r.text) ? read(() => settledAsks(chat.threads.get(p.id) ?? []).get(r.key)) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));

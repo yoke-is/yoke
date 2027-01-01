@@ -150,6 +150,7 @@ fn undelivered_why(to: &str, error: &BridgeError) -> String {
         NEEDS_REVIEW => "it is at a question only a person can answer",
         PROMPT_CHANGED | PROMPT_STAYED => "it is at a permission prompt that Yoke couldn't clear",
         s if s.starts_with("can't reach ") => "Yoke couldn't reach its Mac",
+        s if swarm_closed(s) => "its swarm isn't running on its Mac",
         _ => "Yoke couldn't check on it or hand it the message",
     };
     format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
@@ -629,6 +630,7 @@ impl Threads {
                     source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
+                    None,
                     &mut false,
                 )?;
                 self.mark_untold(source, post);
@@ -990,9 +992,16 @@ impl Threads {
         match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
-                if matches!(error, BridgeError::NotDelivered(_)) {
+                if let BridgeError::NotDelivered(cause) = &error {
                     let mut untold = false;
-                    self.not_delivered_note(bridge, source, &id, deliver(), &mut untold)?;
+                    self.not_delivered_note(
+                        bridge,
+                        source,
+                        &id,
+                        deliver(),
+                        Some(cause),
+                        &mut untold,
+                    )?;
                     // A resend's file is Yoke's own, not one its sender wrote.
                     if untold && resend_of.is_none() {
                         self.mark_untold(source, post);
@@ -1325,6 +1334,7 @@ impl Threads {
         source: &Project,
         request: &str,
         tell: bool,
+        cause: Option<&str>,
         untold: &mut bool,
     ) -> Result<()> {
         let thread = source.id.as_str();
@@ -1356,6 +1366,18 @@ impl Threads {
         let check = if recipient.session {
             format!(
                 "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
+                recipient.name
+            )
+        } else if cause.is_some_and(swarm_closed) {
+            // Opening a swarm restarts its saved agents, which only a person decides: an agent
+            // is told the fact and to wait.
+            let next = if to.person {
+                "open it there"
+            } else {
+                "wait until it's open"
+            };
+            format!(
+                "{}'s swarm isn't running on its Mac: {next}",
                 recipient.name
             )
         } else {
@@ -1507,6 +1529,11 @@ impl Threads {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
         self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// Whether a refusal says the recipient's swarm isn't open at all, so there is no screen to check.
+fn swarm_closed(cause: &str) -> bool {
+    cause.contains("supervisor unavailable") && cause.contains("is not open")
 }
 
 /// Names outbox file `post` by its words too: a corrected request may reuse a file's name.
@@ -1901,6 +1928,45 @@ mod tests {
     }
 
     #[test]
+    fn an_undelivered_request_to_a_closed_swarm_says_so_instead_of_check_the_screen() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                // As this Mac's log recorded it when the iMac's swarm was closed.
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "closed.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        threads
+            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Closed)
+            .unwrap();
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { id, text, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert_eq!(
+            text,
+            "Agent message was not delivered. AP's swarm isn't running on its Mac: wait until it's open before submitting a new request. It was not resent automatically."
+        );
+        let request = id.trim_start_matches("not-delivered-");
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[5].clone()).collect();
+        assert_eq!(
+            told,
+            [format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. AP's swarm isn't running on its Mac: wait until it's open before you send it again.\n\n{}", crate::waiting::ahead(&source.id, "sous"))]
+        );
+    }
+
+    #[test]
     fn an_undelivered_request_from_an_agent_other_than_the_concierge_tickets_that_agent() {
         use crate::agent_transport::{Message, Transport};
         struct Refused;
@@ -2252,6 +2318,41 @@ mod tests {
             "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
         );
         assert!(tickets(&rig).is_empty(), "the person isn't ticketed");
+    }
+
+    #[test]
+    fn a_persons_request_to_a_closed_swarm_tells_them_to_open_it() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let _ = threads.host_thread_post(
+            &rig.bridge,
+            &source,
+            "DROdio",
+            "@AP hello",
+            &|| true,
+            &Closed,
+            None,
+        );
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { text, to, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert!(to.person, "{to:?}");
+        assert_eq!(
+            text,
+            "<!-- yoke:needs-answer -->\nAgent message was not delivered. AP's swarm isn't running on its Mac: open it there before submitting a new request. It was not resent automatically."
+        );
     }
 
     #[test]
@@ -3862,6 +3963,7 @@ mod tests {
             ("The remote prompt changed. Nothing was pressed or delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("The remote prompt did not clear. Message not delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("can't reach den-imac.local: Permission denied for sam", "Yoke couldn't reach its Mac"),
+            ("command failed: kitchen peek on den-imac.local: ERR_KITCHEN supervisor unavailable: kitchen den is not open; run kitchen open --resume in /Users/sam/plans", "its swarm isn't running on its Mac"),
             ("command failed: kitchen peek on den-imac.local: /Users/sam/plans: no such agent", "Yoke couldn't check on it or hand it the message"),
             ("writing to Dragon's inbox: mkdir: /Users/sam/.yoke: No space left", "Yoke couldn't check on it or hand it the message"),
             // One of Yoke's own sentences with something after it isn't its own any more.

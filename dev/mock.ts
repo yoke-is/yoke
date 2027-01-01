@@ -70,6 +70,7 @@
 //                       message to researcher 1 (add researchers), and the line under it follows. No answer
 //                       comes. With silent nothing moves by itself: window.__frontLine does each step
 //   folder              a Claude login in its own folder, not yet asked about your projects
+//   hostonly            with demochannels, an answer in launch that the host alone sees
 //   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
 //                       a chat added on the page, so a browser that ran once with it keeps one
@@ -349,6 +350,8 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+const noScreen = () => params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted");
+const NO_SCREEN = { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
 if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
@@ -995,7 +998,7 @@ const mockChannels = (project: string) => {
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
-  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}), ...(saved.threads ? { threads: { ...saved.threads } } : {}) };
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}), ...(params.has("hostonly") ? { host_only: { "01MSGLAUNCH1": 0 } } : {}), ...(saved.threads ? { threads: { ...saved.threads } } : {}) };
 };
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
@@ -1377,6 +1380,8 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     placeInChannel("01SEEDLOCAL", id, channel);
   };
   said("01MSGLAUNCH1", "Launch is Thursday. Draft the announcement and the checklist.", "c-launch", 24);
+  if (params.has("hostonly") && !thread("01SEEDLOCAL").some((e) => e.type === "reply" && e.id === "01MSGLAUNCH1"))
+    record("01SEEDLOCAL", { type: "reply", id: "01MSGLAUNCH1", at: Date.now() - 20 * 60_000, file: "launch.md", seq: null, is_final: true, text: "Drafted both. The checklist has nine steps." } as ChatEvent);
   said("01MSGLAUNCH2", "Can the checklist include the pricing page?", "c-launch", 18, sam);
   said("01MSGDESIGN1", "Let's settle the icon before anyone else sees it.", "c-design", 12);
   said("01MSGHIRING1", "Bo, two candidates for the support role are in.", "c-hiring", 8);
@@ -4309,11 +4314,11 @@ mockIPC(async (cmd, args) => {
     }
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
-      return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+      return noScreen() ? "not_granted" : "granted";
     // macOS answers "not yet" at once and shows its prompt; the mock's person then says yes,
     // so the next screenshot is taken as if Yoke had been reopened.
     case "screenshot_request_access": {
-      const was = params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+      const was = noScreen() ? "not_granted" : "granted";
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
@@ -4350,6 +4355,7 @@ mockIPC(async (cmd, args) => {
     // A short, as the Mac makes it once its recording ends; Stop refuses it as the app's gate does.
     case "short_clip_record":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a short video." };
+      if (noScreen()) throw NO_SCREEN;
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
@@ -4357,6 +4363,7 @@ mockIPC(async (cmd, args) => {
     // refuses a start as the app's gate does, and a stop after it keeps nothing.
     case "screen_video_prepare":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      if (noScreen()) throw NO_SCREEN;
       return null;
     case "screen_video_start":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };

@@ -631,7 +631,7 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         LazyLock::new(|| re(r#"\b[A-Z][A-Z0-9]*_[A-Z0-9_]*=(?P<v>[^\s"'`]+)"#));
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r#"(?i)(?P<pre>[?&#;])?(?P<k>[\w.-]*(?:key|token|secret|password|passwd|pwd|auth|credential|dsn|private)[\w.-]*)["']?[ \t]*[:=][ \t]*(?:"(?P<q>(?:[^"\\\r\n]|\\.)+)"|'(?P<s>(?:[^'\\\r\n]|\\.)+)'|(?P<v>[^\s:][^\r\n]*))"#,
+            r#"(?i)(?P<pre>[?&#;])?(?P<k>[\w.-]*(?:key|token|secret|password|passwd|pwd|auth|credential|dsn|private)[\w.-]*)["']?[ \t]*[:=][ \t]*(?:"(?P<q>(?:[^"\\\r\n]|\\.)+)"|'(?P<s>(?:[^'\\\r\n]|\\.)+)'|(?P<v>[^\s:]))"#,
         )
     });
     for regex in [&*LINE, &*INLINE] {
@@ -655,9 +655,8 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
     ];
     let mut at = 0;
     while let Some(caps) = NAMED.captures_at(text, at) {
-        // A match can run to the end of the line; the next search starts
-        // where this one's hidden value ends, so a second credential on the
-        // line is still found.
+        // The next search starts where this one's hidden value ends, so a second
+        // credential on the line is still found.
         // The key is never empty, so each search starts further on.
         at = caps.name("k").map_or(text.len(), |k| k.end());
         // `author` names a person, not a credential; `authorization` still counts.
@@ -674,15 +673,16 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         };
         if caps.name("v").is_some() {
             // In a URL's query or fragment the value ends at the next parameter;
-            // anywhere else it is the rest of the line, spaces and all.
-            let value = &text[r.clone()];
-            let len = if caps.name("pre").is_some() {
+            // anywhere else it is the rest of the line, spaces and all. The pattern
+            // takes only its first character, so no part of a line is read again
+            // for the next setting on it.
+            let value = &text[r.start..];
+            let end = if caps.name("pre").is_some() {
                 value.find(|c: char| c.is_whitespace() || "&#\"'<>`".contains(c))
             } else {
-                None
-            }
-            .unwrap_or(value.trim_end().len());
-            r.end = r.start + len;
+                value.find(['\r', '\n'])
+            };
+            r.end = r.start + value[..end.unwrap_or(value.len())].trim_end().len();
         }
         at = at.max(r.end);
         hits.push((r, Kind::Env));
@@ -699,11 +699,17 @@ fn urls(text: &str) -> Vec<(Range<usize>, Kind, bool)> {
     let mut out = Vec::new();
     for m in URL.find_iter(text) {
         let mut url = m.as_str();
+        // Counted once: trimming takes no `(`.
+        let opened = url.matches('(').count();
+        let mut closed = url.matches(')').count();
         loop {
             let trimmed =
                 url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '\'', '"', ']', '}']);
             let trimmed = match trimmed.strip_suffix(')') {
-                Some(t) if t.matches('(').count() < t.matches(')').count() + 1 => t,
+                Some(t) if opened < closed => {
+                    closed -= 1;
+                    t
+                }
                 _ => trimmed,
             };
             if trimmed.len() == url.len() {
@@ -2766,6 +2772,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn long_text_is_read_about_as_fast_as_plainer_text_of_its_length() {
+        let all = |text: &str| spans(text, Level::Full, &People::default()).len();
+        let keys = |text: &str| secrets::spans(text, true).len();
+        type Read = fn(&str) -> usize;
+        let time = |read: Read, text: &str| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(read(text));
+            start.elapsed()
+        };
+        let link = |rest: &str| format!("https://a.bc/{rest}");
+        let blocks = format!("-----BEGIN A----------END A-----{}", ".".repeat(32)).repeat(4_000);
+        let rows: [(Read, String, String); 4] = [
+            (all, link(&")".repeat(20_000)), link(&")\n".repeat(10_000))),
+            (all, "token: x ".repeat(4_000), "token: x\n".repeat(4_000)),
+            (keys, "-sk_".repeat(8_000), "-sk\n".repeat(8_000)),
+            (keys, blocks.clone(), blocks.to_lowercase()),
+        ];
+        for (read, text, plain) in rows {
+            // A busy Mac can slow one try, not all.
+            let fast = (0..5).any(|_| time(read, &text) < time(read, &plain) * 20);
+            assert!(fast, "{}", &text[..40]);
+        }
+    }
+
+    #[test]
+    fn links_prefixed_keys_and_key_blocks_are_hidden_to_their_very_ends() {
+        for (text, hidden) in [
+            ("(https://a.bc/f(x)).)", "https://a.bc/f(x)"),
+            ("https://a.bc/f(x", "https://a.bc/f(x"),
+            ("so sk_1abcdefg", "sk_1abcdefg"),
+            ("1-sk_abcdefgh", ""),
+            (
+                "a-----BEGIN A-----b-----END A-----c",
+                "-----BEGIN A-----b-----END A-----",
+            ),
+        ] {
+            let found = spans(text, Level::Full, &People::default());
+            let found: String = found.into_iter().map(|(r, _)| &text[r]).collect();
+            assert_eq!(found, hidden, "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_thousand_texts_for_a_hundred_people_dont_build_their_names_each_time() {
         let people = People {
             host: Some("Hollis Quent".into()),
@@ -3249,6 +3298,40 @@ pub(crate) mod tests {
         let start = std::time::Instant::now();
         assert!(hides(&["\u{1}x y"], &["\u{1}x", "\u{1}.x.y"], &text).ends_with("-<n4>"));
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_long_line_of_settings_is_read_about_as_fast_as_short_lines() {
+        let read = |text: &str| spans(text, Level::Full, &People::default());
+        let time = |text: &str| {
+            let start = std::time::Instant::now();
+            read(text);
+            start.elapsed()
+        };
+        for setting in [";token=x", "author=x"] {
+            let [line, lines] = [" ", "\n"].map(|end| format!("{setting}{end}").repeat(2_000));
+            assert_eq!(read(&line), read(&lines), "{setting}");
+            // A busy Mac can slow one try, not all.
+            let fast = (0..5).any(|_| time(&line) < time(&lines) * 20);
+            assert!(fast, "{setting}");
+        }
+    }
+
+    #[test]
+    fn a_settings_value_ends_where_its_line_or_parameter_does() {
+        for (text, hidden) in [
+            ("token: a b \u{2003}\rso", "a b"),
+            ("token: a b\u{2028}c \r\nso", "a b\u{2028}c"),
+            ("token: é", "é"),
+            ("?token=é\u{2003}so", "é"),
+            ("?token=a;b\rso", "a;b"),
+            ("?token=a&so", "a"),
+            ("?token=a", "a"),
+        ] {
+            let found = spans(text, Level::Floor, &People::default());
+            let found: Vec<&str> = found.into_iter().map(|(r, _)| &text[r]).collect();
+            assert_eq!(found, [hidden], "{text:?}");
+        }
     }
 
     #[test]

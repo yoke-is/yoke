@@ -71,6 +71,9 @@ pub enum BridgeError {
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
     /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
+    /// macOS hasn't let Yoke record the screen.
+    #[serde(rename = "screen-denied")]
+    ScreenDenied,
 }
 
 impl std::fmt::Display for BridgeError {
@@ -86,6 +89,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) | BridgeError::Changed(d) => write!(f, "{d}"),
             BridgeError::Unconfirmed(d) => write!(f, "not confirmed: {d}"),
+            BridgeError::ScreenDenied => write!(f, "Yoke doesn't have Screen Recording."),
         }
     }
 }
@@ -2340,6 +2344,8 @@ impl KitchenBridge {
         hand_off: bool,
         card_discussion: bool,
     ) -> Result<(String, Option<u64>)> {
+        let context = crate::chat::context_for_agents(threads, thread, context, author);
+        let context = context.as_deref();
         let text = with_library(self.store.dir(), project, thread, author, text);
         let text = self.guest_images_for(project, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
