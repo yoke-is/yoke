@@ -611,8 +611,8 @@ pub struct Conversation {
 /// This Mac's copy of one project's direct messages, for the person signed in to it.
 pub struct Store {
     dir: PathBuf,
-    /// Who is let in to the project now, on the host's Mac. None where this Mac can't tell.
-    let_in: Option<BTreeSet<String>>,
+    /// Who is in the project now, on the host's Mac. None where this Mac can't tell.
+    members: Option<BTreeSet<String>>,
 }
 
 fn file_name_ok(id: &str) -> bool {
@@ -624,18 +624,18 @@ impl Store {
     pub fn new(app_dir: &Path, project: &str) -> Store {
         Store {
             dir: app_dir.join("dm").join(project),
-            let_in: None,
+            members: None,
         }
     }
 
-    /// The same copy, telling those in `let_in` from people the project no longer has.
-    pub fn with_let_in(mut self, let_in: BTreeSet<String>) -> Store {
-        self.let_in = Some(let_in);
+    /// The same copy, telling `members` from people the project no longer has.
+    pub fn with_members(mut self, members: BTreeSet<String>) -> Store {
+        self.members = Some(members);
         self
     }
 
     fn is_gone(&self, person: &str) -> bool {
-        self.let_in.as_ref().is_some_and(|l| !l.contains(person))
+        self.members.as_ref().is_some_and(|m| !m.contains(person))
     }
 
     /// The notes people signed in on this Mac write to themselves, a file each.

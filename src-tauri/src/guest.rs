@@ -6342,6 +6342,18 @@ pub(crate) mod tests {
         assert!(after.delivered && after.waiting.is_empty());
         assert_eq!(after.gone, gone);
 
+        // One who waits for Admit again hasn't left, and gets nothing until then.
+        t.host.dm_group("Dan", &draft(&to, "again")).unwrap();
+        let sam = t.host.room.members.iter_mut().find(|m| m.id == "m1");
+        sam.unwrap().admitted = false;
+        let waits = last(&t);
+        assert_eq!(
+            (&waits.gone[..], &waits.waiting[..]),
+            (&gone[..], &left[..])
+        );
+        let refused = t.host.dm_again(&id, &waits.message.id).unwrap_err();
+        assert_eq!(refused, crate::dm::NOT_MEMBER);
+
         let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
         t.host.room.revoked.push("m2".into());
         let refused = t.host.dm_group("Dan", &draft(&to, "hello")).unwrap_err();
