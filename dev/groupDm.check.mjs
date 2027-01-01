@@ -33,15 +33,15 @@ try {
     await nav.getByRole('button', { name: 'New chat' }).click();
     const chat = page.getByRole('region', { name: 'New chat' });
     const to = chat.getByRole('combobox', { name: 'To' });
-    const people = async () => (await chat.getByRole('option').evaluateAll((all) => all.map((o) => o.lastChild.textContent))).filter((n) => !n.startsWith('#'));
     await to.press('ArrowDown');
     await chat.getByRole('option', { name: 'Marlow' }).waitFor();
-    const two = ['Marlow', (await people()).find((n) => n !== 'Marlow')];
-    assert.ok(two[1], 'a second person to write to');
-    for (const who of two) {
-      await to.fill(who);
-      await to.press('Enter');
-    }
+    await to.fill('Marlow');
+    await to.press('Enter');
+    // With a person chosen, only people are offered.
+    await to.press('ArrowDown');
+    const other = chat.getByRole('option').first();
+    const two = ['Marlow', await other.evaluate((o) => o.lastChild.textContent)];
+    await other.click();
     const message = chat.getByRole('textbox', { name: 'Message' });
     await message.fill('Lunch at noon? OFFLINE');
     await chat.getByText('Starts one conversation with all of them. Only you and they can see it, and no agent does.').waitFor();
