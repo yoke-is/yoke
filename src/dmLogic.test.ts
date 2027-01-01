@@ -76,6 +76,9 @@ describe("direct messages", () => {
     expect(says({ delivered: true, apart: ["bo"], picture_unconfirmed: true })).toEqual({ said: "Delivered. BO needs to update Yoke: it shows there as a message from you alone.", again: true });
     expect(says({ waiting: ["ann"], apart: ["bo", "cy"] })?.said).toBe("Not delivered to ANN yet. BO and CY need to update Yoke: it shows there as a message from you alone.");
     expect(says({ delivered: true, picture_unconfirmed: true })).toEqual({ said: "Delivered, but the picture isn't confirmed", again: true });
+    expect(says({ delivered: true, gone: ["bo"] })).toEqual({ said: "Delivered. BO is no longer in the project.", again: false });
+    expect(says({ gone: ["ann", "bo"] })).toEqual({ said: "Not delivered. ANN and BO are no longer in the project.", again: false });
+    expect(says({ waiting: ["ann"], apart: ["cy"], gone: ["bo"] })).toEqual({ said: "Not delivered to ANN yet. CY needs to update Yoke: it shows there as a message from you alone. BO is no longer in the project.", again: true });
     expect(says({ from: "ann" })).toBeNull();
   });
 

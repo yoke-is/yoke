@@ -18,6 +18,8 @@ export interface DmMessage {
   waiting?: string[];
   /** For one this person sent to several: those whose Yoke is too old for a conversation of several. */
   apart?: string[];
+  /** For one this person sent to several: those who never got it and are no longer in the project. */
+  gone?: string[];
   /** For one this person sent with a picture: the other person's app has the words, and hasn't said it has the picture. */
   picture_unconfirmed?: boolean;
   when: number;
@@ -59,12 +61,14 @@ export function deliveryOf(m: DmMessage, me: string | null): "Delivered" | "Deli
  *  who sees it outside the conversation. Null for someone else's. */
 export function groupDeliveryOf(m: DmMessage, me: string | null, name: (member: string) => string): { said: string; again: boolean } | null {
   if (!me || m.from !== me) return null;
-  const { waiting = [], apart = [] } = m;
+  const { waiting = [], apart = [], gone = [] } = m;
   const names = (ids: readonly string[]) => andList(ids.map(name));
-  const old = apart.length ? ` ${names(apart)} ${apart.length === 1 ? "needs" : "need"} to update Yoke: it shows there as a message from you alone.` : "";
+  const old = apart.length ? `${names(apart)} ${apart.length === 1 ? "needs" : "need"} to update Yoke: it shows there as a message from you alone.` : "";
+  const left = gone.length ? `${names(gone)} ${gone.length === 1 ? "is" : "are"} no longer in the project.` : "";
   const picture = !!m.picture_unconfirmed && !apart.length;
+  const arrived = !m.delivered && gone.length ? "Not delivered" : picture ? "Delivered, but the picture isn't confirmed" : "Delivered";
   return {
-    said: (waiting.length ? `Not delivered to ${names(waiting)} yet` : picture ? "Delivered, but the picture isn't confirmed" : "Delivered") + (old && `.${old}`),
+    said: [waiting.length ? `Not delivered to ${names(waiting)} yet` : arrived, [old, left].filter(Boolean).join(" ")].filter(Boolean).join(". "),
     again: !!waiting.length || !!apart.length || picture,
   };
 }

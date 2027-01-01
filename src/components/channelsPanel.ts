@@ -892,7 +892,7 @@ function dmSection(project: string): HTMLElement | null {
       const name = dmName(project, r.with);
       const said = `${r.unread} unread`;
       const row = button(
-        [r.people ? h("span", { class: "dm-row-people", title: `${r.people + 1} people`, "aria-label": `${r.people + 1} people` }, icon(Users, 13), String(r.people + 1)) : null, h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
+        [r.people ? h("span", { class: "dm-row-people", role: "img", title: `${r.people + 1} people`, "aria-label": `${r.people + 1} people` }, icon(Users, 13), String(r.people + 1)) : null, h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
         () => openDm(project, r.with),
         r.current ? "dm-row current" : "dm-row",
       );

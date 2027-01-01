@@ -5319,7 +5319,9 @@ impl HostRoom {
 
     /// This Mac's copy of the project's direct messages.
     pub fn dms(&self) -> crate::dm::Store {
+        let members = self.room.members.iter().filter(|m| self.let_in(&m.id));
         crate::dm::Store::new(&self.store_dir, &self.room.project)
+            .with_let_in(members.map(|m| m.id.clone()).collect())
     }
 
     /// The host's own member id, once the relay has said it.

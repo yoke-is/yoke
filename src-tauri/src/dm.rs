@@ -13,7 +13,7 @@
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -579,6 +579,10 @@ pub struct Shown {
     /// several, where it shows as a message from this person alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apart: Vec<String>,
+    /// For one this person sent to several: those who never said they have it and are no longer
+    /// in the project, so it isn't going to them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
     /// For one this person sent with a picture: the other person's app has the words, and hasn't
     /// said it has the picture.
     pub picture_unconfirmed: bool,
@@ -607,6 +611,8 @@ pub struct Conversation {
 /// This Mac's copy of one project's direct messages, for the person signed in to it.
 pub struct Store {
     dir: PathBuf,
+    /// Who is let in to the project now, on the host's Mac. None where this Mac can't tell.
+    let_in: Option<BTreeSet<String>>,
 }
 
 fn file_name_ok(id: &str) -> bool {
@@ -618,7 +624,18 @@ impl Store {
     pub fn new(app_dir: &Path, project: &str) -> Store {
         Store {
             dir: app_dir.join("dm").join(project),
+            let_in: None,
         }
+    }
+
+    /// The same copy, telling those in `let_in` from people the project no longer has.
+    pub fn with_let_in(mut self, let_in: BTreeSet<String>) -> Store {
+        self.let_in = Some(let_in);
+        self
+    }
+
+    fn is_gone(&self, person: &str) -> bool {
+        self.let_in.as_ref().is_some_and(|l| !l.contains(person))
     }
 
     /// The notes people signed in on this Mac write to themselves, a file each.
@@ -901,12 +918,14 @@ impl Store {
                 Line::Message(m) => {
                     let said = delivered.get(m.id.as_str()).filter(|_| m.from == me);
                     let from_one = |by: Option<&str>| said.and_then(|s| s.get(&by)).copied();
-                    let (mut waiting, mut apart) = (Vec::new(), Vec::new());
+                    let (mut waiting, mut apart, mut gone) = (Vec::new(), Vec::new(), Vec::new());
                     let mut has_picture = true;
                     match m.group.as_ref().filter(|_| m.from == me) {
                         Some(g) => {
                             for p in g.others(me) {
                                 match from_one(Some(p)) {
+                                    None if self.is_gone(p) => gone.push(p.clone()),
+                                    Some(_) if self.is_gone(p) => {}
                                     None => waiting.push(p.clone()),
                                     Some((picture, group)) => {
                                         has_picture &= picture;
@@ -929,6 +948,7 @@ impl Store {
                         picture_unconfirmed: m.picture.is_some() && delivered && !has_picture,
                         waiting,
                         apart,
+                        gone,
                         when: m.when(),
                         message,
                     })

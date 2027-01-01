@@ -51,6 +51,7 @@ try {
     await panel.getByRole('heading', { name: two.join(' and ') }).waitFor();
     await panel.getByText(`Not delivered to ${two[1]} yet`).waitFor();
     await panel.getByRole('button', { name: 'Send again' }).waitFor();
+    await nav.getByRole('button', { name: `3 people ${two.join(' and ')}` }).waitFor();
     await panel.getByRole('textbox').fill('Or one? OLDYOKE');
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
     await panel.getByText(`${two[1]} needs to update Yoke: it shows there as a message from you alone.`).waitFor();

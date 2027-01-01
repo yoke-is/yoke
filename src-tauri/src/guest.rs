@@ -6321,6 +6321,26 @@ pub(crate) mod tests {
         let sent = t.host.dm_group("Dan", &draft(&to, "to Sam")).unwrap();
         let ends: Vec<_> = sent.iter().map(|f| f.to.as_deref()).collect();
         assert_eq!(ends, [Some("m1")]);
+        // What the host sees: it isn't on its way to them, and goes again only to who is left.
+        let id = crate::dm::Group::new("host-1", &to, None).unwrap().id();
+        let last = |t: &Three| {
+            t.host.dms().conversations("host-1").unwrap()[0]
+                .last
+                .clone()
+        };
+        let (gone, left) = (["m2".to_string()], ["m1".to_string()]);
+        let before = last(&t);
+        assert_eq!(
+            (&before.gone[..], &before.waiting[..]),
+            (&gone[..], &left[..])
+        );
+        let again = t.host.dm_again(&id, &before.message.id).unwrap();
+        let ends: Vec<_> = again.iter().map(|f| f.to.as_deref()).collect();
+        assert_eq!(ends, [Some("m1")]);
+        t.carry(sent, "host-1");
+        let after = last(&t);
+        assert!(after.delivered && after.waiting.is_empty());
+        assert_eq!(after.gone, gone);
 
         let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
         t.host.room.revoked.push("m2".into());
