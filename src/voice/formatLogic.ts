@@ -775,9 +775,38 @@ function fenceTail(line: string): { quote: string; after: string } {
 /** What an opening fence can name that goes with it. Anything else there may be code joined onto its line. */
 const LANGUAGES = new Set("bash c cpp cs csharp css diff go graphql html ini java javascript js json jsonc jsx kotlin kt lua markdown md objc php plaintext powershell py python r rb rs ruby rust scss sh shell sql swift text toml ts tsx txt typescript xml yaml yml zsh".split(" "));
 
+/** Where the line joined onto the opening fence of `block` starts, when it starts with the fence's own
+ *  character and so makes the fence read as longer than the one that closes it. `end`: where the block
+ *  ends with that line on its own; until then it reads as running on over all that follows. */
+function joinedAt(text: string, block: FormatSpan): { at: number; quote: string; end: number } | null {
+  if (block.close) return null;
+  const [, lead, fence, after] = /^(.*?)(`{4,}|~{4,})(.*)/.exec(text.slice(block.start, block.start + block.open)) ?? [];
+  // A language never holds one.
+  if (!fence || !after.includes(fence[0])) return null;
+  const { quote } = fenceTail(text.slice(text.lastIndexOf("\n", block.start - 1) + 1, block.start) + lead);
+  for (let n = fence.length - 1; n >= 3; n--) {
+    const at = block.start + lead.length + n;
+    const apart = `${text.slice(0, at)}\n${quote}${text.slice(at)}`;
+    const whole = formatSpans(apart).find((s) => s.kind === "fence" && s.start === block.start && s.close);
+    if (whole) return { at, quote, end: whole.end };
+  }
+  return null;
+}
+
 function toggleFence(text: string, start: number, end: number): DraftEdit | null {
   const spans = formatSpans(text);
   const on = spans.find((s) => s.kind === "fence" && covers(s, { start, end }));
+  const joined = on && joinedAt(text, on);
+  if (joined) {
+    // Taken off as it was before the join, with the joined line on a line of its own.
+    const line = `\n${joined.quote}`;
+    const moved = (n: number) => (n < joined.at ? n : n + line.length);
+    const apart = text.slice(0, joined.at) + line + text.slice(joined.at);
+    // A caret below the block stays there.
+    const past = (n: number) => Math.max(0, moved(n) - joined.end);
+    const off = toggleFence(apart, moved(start) - past(start), moved(end) - past(end));
+    return off && { ...off, end: off.end - line.length, from: off.from + past(start), to: off.to + past(end) };
+  }
   if (on) {
     const last = on.close ? text.lastIndexOf("\n", on.end - 1) : on.end;
     const line = text.slice(on.start, Math.min(on.start + on.open, last));

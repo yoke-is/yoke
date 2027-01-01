@@ -656,6 +656,16 @@ describe("a code block", () => {
     expect(press("a\n```npm c|i\nnpm test", "fence")).toBe("a\nnpm c|i\nnpm test");
     expect(press("> ```npm ci\n> npm test|\n> ```", "fence")).toBe("> npm ci\n> npm test|");
     expect(press("~~~ JSON\n{}|\n~~~", "fence")).toBe("{}|");
+    // A line that starts with backticks, joined on, keeps them: the closing fence says which are the fence's.
+    expect(press("```|`a` b\nx\n```", "fence")).toBe("|`a` b\nx");
+    expect(press("```|``a`` b\nx\n```\nc", "fence")).toBe("|``a`` b\nx\nc");
+    expect(press("````|`a` b\n```\n````", "fence")).toBe("|`a` b\n```");
+    expect(press("```[`a` b\nx]\n```", "fence")).toBe("[`a` b\nx]");
+    expect(press("```|`a` b\nx\n```\n```\ny\n```", "fence")).toBe("|`a` b\nx\n```\ny\n```");
+    expect(press("> ```|`a` b\n> x\n> ```", "fence")).toBe("> |`a` b\n> x");
+    expect(press("~~~|~~a~~ b\nx\n~~~", "fence")).toBe("|~~a~~ b\nx");
+    expect(press("```[`a` b\nx\n```\nby]e", "fence")).toBe("[`a` b\nx\nby]e");
+    expect(press("````a` b\nx\n```\nby|e", "fence")).toBe("`a` b\nx\nby|e");
     // Words typed right after the closing fence stay.
     expect(press("```\nb\n```docs|", "fence")).toBe("b\ndocs|");
     expect(press("> ```\n> b|\n> ``` docs", "fence")).toBe("> b|\n> docs");
