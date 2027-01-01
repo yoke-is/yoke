@@ -191,6 +191,8 @@
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownerask            the first project has agents of another account with the signed-in person's name, or with `=mac` ones added while nobody was signed in:
 //                       Yoke asks whether they are theirs
+//   assumedowners       with ownerask=mac: nobody else has signed in on this Mac, so Yoke took those agents as
+//                       the person's without asking; Settings lists them with Undo
 //   ownphoto            the signed-in person has a photo
 //   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
 //                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
@@ -1263,7 +1265,7 @@ const macsAgents: KitchenStatus["agents"] = [
   { name: "noor-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
 /** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
-let ownerClaim: boolean | null = null;
+let ownerClaim: boolean | null = params.has("assumedowners") ? true : null;
 const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : { not_mine: "user_mock" }) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -2032,6 +2034,9 @@ mockIPC(async (cmd, args) => {
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
   };
+  // ?assumedowners: Yoke took four agents added while nobody was signed in as the person's.
+  if (cmd === "agent_owner_assumed") return params.has("assumedowners") && ownerClaim !== null
+    ? [{ me: "user_mock", was: "this-mac:1-4", yours: ownerClaim, agents: ["hazel", "maple", "otter", "willow"].map((n) => ["01SEEDLOCAL", n]) }] : [];
   if (cmd === "agent_owner_claim") {
     ownerClaim = a.yours as unknown as boolean | null;
     return null;
