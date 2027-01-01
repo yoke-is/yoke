@@ -1,7 +1,92 @@
 {
-  "version": "0.1.56",
-  "source": "ed839d5c0dd9c104dc57a8a82a0a48dd6a188ecc",
+  "version": "0.1.57",
+  "source": "6bbd3b8686f36f2cb1cc958830f9181d99f3b01c",
   "images": [
+    {
+      "id": "format-message",
+      "file": "format-message.png",
+      "alt": "A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons",
+      "steps": [
+        {
+          "text": "Words show formatted while you write, as they will in the chat.",
+          "x": 30.1,
+          "y": 39.2
+        },
+        {
+          "text": "Press a button, or its key, to format the words you selected.",
+          "x": 18,
+          "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "task-mention",
+      "file": "task-mention.png",
+      "alt": "A task’s discussion: one message answered by the agent it names, and one picked up by the agent on the task",
+      "steps": [
+        {
+          "text": "Name an agent with @ and the message goes to it, whoever has the task.",
+          "x": 72.5,
+          "y": 34.1
+        },
+        {
+          "text": "Who has your message, and whether they have answered.",
+          "x": 92.7,
+          "y": 27.2
+        }
+      ]
+    },
+    {
+      "id": "admin-agent-started",
+      "file": "admin-agent-started.png",
+      "alt": "The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss",
+      "steps": [
+        {
+          "text": "Who asked for the agent, and when it started.",
+          "x": 62,
+          "y": 49.9
+        },
+        {
+          "text": "Dismiss takes the row away. The agent keeps running.",
+          "x": 91.6,
+          "y": 48.3
+        }
+      ]
+    },
+    {
+      "id": "own-agent-codex",
+      "file": "own-agent-codex.png",
+      "alt": "Add agents in a shared project, with Codex picked for an agent that runs on your own Mac",
+      "steps": [
+        {
+          "text": "Pick Claude or Codex for your own agent.",
+          "x": 50,
+          "y": 57.2
+        },
+        {
+          "text": "It starts on your Mac, with the login you use there.",
+          "x": 63.2,
+          "y": 86.8
+        }
+      ]
+    },
+    {
+      "id": "first-screen",
+      "file": "first-screen.png",
+      "alt": "The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs",
+      "steps": [
+        {
+          "text": "Start a project, or paste an invite link to join one.",
+          "x": 16.1,
+          "y": 62.5
+        },
+        {
+          "text": "Something to read, whenever you like.",
+          "x": 63.4,
+          "y": 74.4
+        }
+      ]
+    },
     {
       "id": "share-social",
       "file": "share-social.png",
@@ -10,148 +95,29 @@
         {
           "text": "Write a caption to go with the picture.",
           "x": 50,
-          "y": 31.6
+          "y": 68.3
         },
         {
           "text": "Pick a site; Yoke copies the picture and opens a new post.",
-          "x": 34,
-          "y": 55.4
+          "x": 29.3,
+          "y": 39.1
         }
       ]
     },
     {
-      "id": "search-filters",
-      "file": "search-filters.png",
-      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
+      "id": "usage-note",
+      "file": "usage-note.png",
+      "alt": "The note that says what anonymous usage Yoke shares, with Turn off and OK",
       "steps": [
         {
-          "text": "Combine these filters to narrow the loaded chat history.",
-          "x": 37.2,
-          "y": 10.6
+          "text": "What is sent, and what never is.",
+          "x": 63.5,
+          "y": 16.1
         },
         {
-          "text": "Search with words or use a modifier such as is:thread.",
-          "x": 40.2,
-          "y": 4.5
-        }
-      ]
-    },
-    {
-      "id": "project-without-agents",
-      "file": "project-without-agents.png",
-      "alt": "A new project without agents, ready for messages and inviting someone with agents",
-      "steps": [
-        {
-          "text": "Write to the people in the project without setting up agents.",
-          "x": 54.2,
-          "y": 77.5
-        },
-        {
-          "text": "Invite someone who can bring their own agents.",
-          "x": 90.3,
-          "y": 43.2
-        }
-      ]
-    },
-    {
-      "id": "support-inbox",
-      "file": "support-inbox.png",
-      "alt": "The Inbox lists support tickets, including an answer ready to open",
-      "steps": [
-        {
-          "text": "New support updates appear here.",
-          "x": 9.9,
-          "y": 40.4
-        },
-        {
-          "text": "Press a ticket to read it in your browser.",
-          "x": 52.1,
-          "y": 46.9
-        }
-      ]
-    },
-    {
-      "id": "ask-worked",
-      "file": "ask-worked.png",
-      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
-      "steps": [
-        {
-          "text": "Yoke asks once the work from your message is out.",
-          "x": 51.4,
-          "y": 49.9
-        },
-        {
-          "text": "Answer Works, or explain what is still wrong with Not yet.",
-          "x": 90.2,
-          "y": 49.9
-        }
-      ]
-    },
-    {
-      "id": "urgent-tasks",
-      "file": "urgent-tasks.png",
-      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
-      "steps": [
-        {
-          "text": "Each row says why this task was offered.",
-          "x": 50,
-          "y": 51.7
-        },
-        {
-          "text": "Nothing is lowered until you press this.",
-          "x": 11.8,
-          "y": 71
-        }
-      ]
-    },
-    {
-      "id": "sketch-group",
-      "file": "sketch-group.png",
-      "alt": "A sketch with a group selected and the individual recipients checked below it",
-      "steps": [
-        {
-          "text": "Pick a group to select its people.",
-          "x": 27,
-          "y": 79.7
-        },
-        {
-          "text": "Check who will get a DM, and untick anyone you like.",
-          "x": 50,
-          "y": 82.7
-        }
-      ]
-    },
-    {
-      "id": "viewer-channels",
-      "file": "viewer-channels.png",
-      "alt": "A Viewer reading a public channel, with Join available beside its name",
-      "steps": [
-        {
-          "text": "Choose a public channel to read its messages.",
-          "x": 24.5,
-          "y": 47.6
-        },
-        {
-          "text": "Viewers can join or leave a public channel.",
-          "x": 30.9,
-          "y": 47.5
-        }
-      ]
-    },
-    {
-      "id": "build-disk-space",
-      "file": "build-disk-space.png",
-      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
-      "steps": [
-        {
-          "text": "Cleanup runs only at the autonomy levels described here.",
-          "x": 47.2,
-          "y": 39.3
-        },
-        {
-          "text": "Check when build output was cleared and what was kept.",
-          "x": 50,
-          "y": 67
+          "text": "Turn off stops it. Settings has the same switch.",
+          "x": 81.9,
+          "y": 82.3
         }
       ]
     }

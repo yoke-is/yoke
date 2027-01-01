@@ -37,6 +37,7 @@ import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
+import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -136,8 +137,8 @@ function swarmAgents(p: Project): HTMLElement {
       const counts = agentCounts(p, g.agents);
       const here = countsBadge(counts);
       if (mac && here) mac.append(here);
-      // With one person listed, the header's total is theirs, so their row doesn't repeat it.
-      const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
+      // With only one person's agents in the header's total, their row doesn't repeat it.
+      const all = groups.length > 1 || (!only && listedOwnerAgents(p).some((a) => !a.waiting)) ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
       if (person && all) person.append(all);
     }
     return ul;
@@ -198,14 +199,16 @@ function panelHead(named: string): { heading: HTMLElement; head: HTMLElement } {
   return { heading, head: h("div", { class: "panel-head" }, h("div", { class: "panel-title" }, collapse, heading)) };
 }
 
-/** The swarm's agents the agents panel lists for `p`, this Mac's and the person's other Macs',
- *  counted by its mark: its header's total, and what the button that opens it again shows while it
- *  is folded away. Owners' agents, node agents and sessions have groups of their own. */
+/** The agents the agents panel lists for `p`, counted by their marks: the swarm's on this Mac and the
+ *  person's other Macs, and those each Owner added from their own. It is its header's total, and what
+ *  the button that opens it again shows while it is folded away. Node agents and sessions have
+ *  groups of their own. */
 export function agentsTotal(p: Project): MarkCounts | null {
   if (onServer(p.id)) return null;
   const only = limitedChannel(p.id);
-  // Another Mac's agents are the project's, never a channel's.
-  const macs = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id));
+  // Another Mac's agents, and the Owners', are the project's, never a channel's.
+  const theirs = only ? [] : listedOwnerAgents(p);
+  const macs = [...(only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id)), ...(theirs.length ? [ownerAgentCounts(theirs)] : [])];
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   if (!(problem && !problem.connected) && st && st !== "loading" && !restartOf(st) && !("kind" in st)) {
