@@ -3484,10 +3484,7 @@ async fn setup_status(b: State<'_, Bridge>) -> R<Vec<setup::Step>> {
 /// Install one host setup step (or start Claude's sign-in).
 #[tauri::command]
 async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
-    blocking(&b, move |b| {
-        Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
-    })
-    .await
+    blocking(&b, move |b| Ok(setup::install(b, &step)?)).await
 }
 
 /// The folders inside `path` on a worker Mac, for picking its project folder.
@@ -5966,8 +5963,10 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
 #[tauri::command]
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
-        knightwatch_setup::install_tools(b.store().dir(), &|| setup::install(b, "tmux"))
-            .map_err(BridgeError::Failed)?;
+        knightwatch_setup::install_tools(b.store().dir(), &|| {
+            setup::install(b, "tmux").map_err(|e| e.to_string())
+        })
+        .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await

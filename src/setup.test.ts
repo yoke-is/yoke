@@ -236,6 +236,22 @@ describe("host setup", () => {
     expect(fold().open).toBe(true);
   });
 
+  it("shows Yoke's own words as they are, with no Details that only repeat them", async () => {
+    const said = async (e: object) => {
+      app.call.mockReset().mockImplementation(async (cmd: string) => {
+        if (cmd === "setup_install") throw e;
+        return steps({});
+      });
+      await startSetup();
+      press("Sign in…");
+      await vi.waitFor(() => expect(plain()).toContain("Yoke couldn't open the sign-in to Claude: "));
+      return [setupView().querySelector(".first-run-card > .error")!.textContent!.trim(), reason()];
+    };
+    expect(await said({ kind: "refused", message: "Install Claude Code first." })).toEqual(["Yoke couldn't open the sign-in to Claude: Install Claude Code first.", undefined]);
+    const swarm = "Could not prepare this project's swarm. Try again.";
+    expect(await said({ kind: "failed", message: `command failed: ${swarm}` })).toEqual([`Yoke couldn't open the sign-in to Claude: ${swarm}`, undefined]);
+  });
+
   it("folds the storage choices away, and opens them when one still needs something", async () => {
     app.call.mockReset().mockResolvedValue(ready());
     await startSetup();

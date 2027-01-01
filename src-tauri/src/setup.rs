@@ -3,7 +3,7 @@
 //! their own releases; kitchen goes into Yoke's own folder ([`install_kitchen`]);
 //! tmux comes from the app bundle.
 
-use crate::bridge::{KitchenBridge, KitchenInfo, Result as BResult};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, Result as BResult};
 use crate::kitchen_builds;
 use crate::store::{self, KitchenRef, Project, LOCAL};
 use serde::Serialize;
@@ -200,7 +200,25 @@ fn sign_in_step(signed_in: Result<bool, String>) -> Step {
 }
 
 /// Install or start one step. The tools land in `~/.local/bin`, kitchen in Yoke's own folder.
-pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
+pub fn install(b: &KitchenBridge, id: &str) -> BResult<()> {
+    if let Some(first) = needs_first(id, claude().is_some(), bundled_tmux().is_some()) {
+        return Err(BridgeError::Refused(first.into()));
+    }
+    install_step(b, id).map_err(BridgeError::Failed)
+}
+
+/// What the person has to do before step `id` can work, if anything: trying again won't help.
+fn needs_first(id: &str, claude: bool, tmux: bool) -> Option<&'static str> {
+    match id {
+        "sign_in" if !claude => Some("Install Claude Code first."),
+        "tmux" if !tmux => Some(
+            "This Yoke has no tmux to use. Install it with Homebrew (brew install tmux), then come back.",
+        ),
+        _ => None,
+    }
+}
+
+fn install_step(b: &KitchenBridge, id: &str) -> Result<(), String> {
     std::fs::create_dir_all(bin_dir()).map_err(|e| e.to_string())?;
     match id {
         "kitchen" => {
@@ -297,7 +315,7 @@ pub(crate) fn folder_for_new(
         return Ok((folder.to_string(), None));
     }
     if host != LOCAL {
-        return Err(crate::bridge::BridgeError::Invalid(
+        return Err(BridgeError::Invalid(
             "Name the project's folder on that Mac.".into(),
         ));
     }
@@ -1628,6 +1646,22 @@ mod tests {
                 format!("{asset} 0.1.0-39 isn't the build this Yoke was tested with")
             );
         }
+    }
+
+    #[test]
+    fn a_step_that_cant_work_yet_says_what_to_do_first() {
+        let first = |id, claude, tmux| needs_first(id, claude, tmux);
+        assert_eq!(
+            first("sign_in", false, true),
+            Some("Install Claude Code first.")
+        );
+        assert!(first("tmux", true, false)
+            .unwrap()
+            .contains("brew install tmux"));
+        for id in ["kitchen", "bd", "claude", "tmux", "sign_in"] {
+            assert_eq!(first(id, true, true), None, "{id}");
+        }
+        assert_eq!(first("claude", false, false), None);
     }
 
     #[test]

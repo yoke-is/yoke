@@ -4257,6 +4257,7 @@ mockIPC(async (cmd, args) => {
         setupFails = false;
         throw { kind: "failed", message: "Claude Code's installer failed: curl: (6) Could not resolve host: claude.ai" };
       }
+      if (a.step === "sign_in" && !setupDone.has("claude")) throw { kind: "refused", message: "Install Claude Code first." };
       setupDone.add(a.step);
       return null;
     case "choose_host":

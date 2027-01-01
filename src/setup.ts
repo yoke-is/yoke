@@ -36,7 +36,10 @@ type Problem = { say: string; why?: string };
 function trouble(what: string, e: unknown): Problem {
   const words = plainSentence(call, e, { from: "this Mac", failed: `${what}.` });
   const { message } = toUiError(e);
-  return { say: words.startsWith(what) ? words : `${what}: ${words}`, ...(words.includes(message) ? {} : { why: message }) };
+  const [shown, raw] = [words.toLowerCase(), message.toLowerCase()];
+  // Yoke's words can come with "command failed: " before them, which says no more.
+  const all = shown.includes(raw) || raw.endsWith(shown);
+  return { say: words.startsWith(what) ? words : `${what}: ${words}`, ...(all ? {} : { why: message }) };
 }
 let error: Problem | null = null;
 /** Why a folder didn't open. */
