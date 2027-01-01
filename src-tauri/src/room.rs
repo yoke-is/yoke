@@ -9107,6 +9107,16 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn hire_then(&self, name: &str, backend: &str, permit: HirePermit, done: HireDone) {
+        let Some(bridge) = self.shared.clone() else {
+            return done(hire_on(self.bridge, &self.project, name, backend, permit));
+        };
+        let (project, name, backend) =
+            (self.project.clone(), name.to_string(), backend.to_string());
+        crate::stop::spawn("owner-hire", move || {
+            done(hire_on(&bridge, &project, &name, &backend, permit))
+        });
+    }
     fn agent_task_then(&self, job: crate::agent_tasks::Job, permit: TaskPermit, done: TaskDone) {
         let project = self.project.clone();
         let run = move |bridge: &crate::bridge::KitchenBridge| {
@@ -9121,16 +9131,6 @@ impl Sous for AppSous<'_> {
             return done(run(self.bridge));
         };
         crate::stop::spawn("owner-agent-task", move || done(run(&bridge)));
-    }
-    fn hire_then(&self, name: &str, backend: &str, permit: HirePermit, done: HireDone) {
-        let Some(bridge) = self.shared.clone() else {
-            return done(hire_on(self.bridge, &self.project, name, backend, permit));
-        };
-        let (project, name, backend) =
-            (self.project.clone(), name.to_string(), backend.to_string());
-        crate::stop::spawn("owner-hire", move || {
-            done(hire_on(&bridge, &project, &name, &backend, permit))
-        });
     }
     fn room_then(&self, done: RoomDone) {
         let (shared, project) = (self.shared.clone(), self.project.clone());
