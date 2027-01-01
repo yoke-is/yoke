@@ -21,6 +21,13 @@ async function bring(it) {
   }
 }
 
+/** Show Share's invite history once its link is copied. A refused copy opens it by itself. */
+async function openHistory(page) {
+  await page.locator('.share-next, .share-note').first().waitFor();
+  const fold = page.locator('.share-history');
+  if (!(await fold.evaluate((d) => d.open))) await fold.locator('summary').click();
+}
+
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
 /**
@@ -412,7 +419,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
       const dialog = '[role="dialog"][aria-label^="Share the "]';
-      await page.locator(`${dialog} select.room-role`).selectOption('viewer');
+      await page.locator(`${dialog} .share-role input[value="viewer"]`).check();
       return { selector: dialog };
     },
   },
@@ -648,16 +655,17 @@ export const SCENES = {
     },
   },
   'share-project': {
-    alt: 'Share this Project: a secret link for the role you pick, and the links made so far',
+    alt: 'Share this Project: who to invite and as what, and the links made so far',
     query: 'relay=up',
     steps: [
-      { text: 'Pick a role and create a secret link. It’s copied for you.', at: '.share-create' },
+      { text: 'Pick what they can do, then press Copy secret link.', at: '.share-create' },
       { text: 'Anyone who opens the link joins with that role.', at: '.share-invite.active .share-invite-title' },
       { text: 'Press the trash button to stop a link working.', at: '.share-invite.active .share-revoke' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share').getByRole('button', { name: 'Copy secret link' }).click();
+      await openHistory(page);
       await page.locator('.share-invite.active').waitFor();
       return { selector: '.share', pad: 20 };
     },
@@ -963,7 +971,8 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share').getByRole('button', { name: 'Copy secret link' }).click();
+      await openHistory(page);
       await page.locator('.share-invite.active').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-invite.active').locator('.share-copied, .share-copy').first().waitFor();

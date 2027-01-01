@@ -33,6 +33,7 @@ import { openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
@@ -1332,6 +1333,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).host_only,
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -2100,6 +2102,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
+    const hostOnly = r.isFinal ? hostOnlyLine(channelsOf(p.id), t.id, r.at) : null;
+    if (hostOnly) out.push(h("div", { class: "working note host-only" }, hostOnly));
     const settledBy = r.isFinal && needsAnswer(r.text) ? read(() => settledAsks(chat.threads.get(p.id) ?? []).get(r.key)) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
