@@ -287,7 +287,7 @@ describe("sidebar", () => {
     expect(await offer()).toBeNull();
     app.state.mode = { kind: "view" };
     // A joined project's name is its host's.
-    app.state.joined = [{ room: "p" }] as never;
+    app.state.joined = [{ room: "p", name: "Sam" }] as never;
     try {
       expect(await offer()).toBeNull();
     } finally {
@@ -1601,6 +1601,47 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
   });
 
+  it("keeps a half-typed name, its caret and focus through a redraw, and saves it once they leave", async () => {
+    bots = { a: "cht_a" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const field = () => byLabel(d, "New name for @a") as HTMLInputElement;
+    withText(d, "@a")!.click();
+    await flush();
+    const typed = field();
+    typed.value = "half";
+    typed.setSelectionRange(2, 2);
+    const row = typed.closest("li")!;
+    // As Chromium does when a redraw takes the field off the page.
+    const append = Element.prototype.append;
+    const taken = vi.spyOn(Element.prototype, "append").mockImplementation(function (this: Element, ...nodes) {
+      if (nodes.includes(typed) && typed === document.activeElement) typed.blur();
+      append.apply(this, nodes);
+    });
+    withText(d, "Enter a chat ID manually")!.click();
+    taken.mockRestore();
+    await flush();
+    expect(row.isConnected).toBe(false);
+    expect(document.activeElement).toBe(field());
+    expect([field().value, field().selectionStart]).toEqual(["half", 2]);
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", expect.anything());
+    field().blur();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half" }));
+    d.remove();
+  });
+
+  it("gives the next agent a name field of its own after a rename is cancelled", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    esc(byLabel(d, "New name for @a")!);
+    withText(d, "@b")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename");
+    expect([field?.getAttribute("aria-label"), field?.value]).toEqual(["New name for @b", "b"]);
+    d.remove();
+  });
+
   it("a blur that comes once the dialog is gone saves nothing", async () => {
     bots = { a: "cht_a" };
     const { d, dialogOverlay } = await openAddAgent();
@@ -1823,7 +1864,7 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(form.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
     // Approved on a full Mac, it waits for room, and whoever asked can cancel it.
     app.state.joined[0].hires = [{ id: "a0", name: "scout", state: "room" }];
-    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("It waits for room on their Mac and starts by itself."), { timeout: 3000 });
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("waits for room on the owner's Mac and starts by itself."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-cancel")!.click();
     expect(call).toHaveBeenCalledWith("chat_cancel", { id: p.id, message: "a0" });
     await vi.waitFor(() => expect(app.state.joined[0].hires).toEqual([]));

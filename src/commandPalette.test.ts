@@ -79,6 +79,9 @@ it("routes project, agent, setting and action results through existing navigatio
   openCommandPalette(); search("autonomy"); key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" }); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Autonomy");
   openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
 });
+it.each(["Drag to capture", "Sending messages"])("finds the Settings section %s", (section) => {
+  openCommandPalette(); search(section.toLowerCase()); key("Enter"); expect(routes.focusSettingsSection).toHaveBeenCalledWith(section);
+});
 it("notifies the caller before opening a result, and leaves it alone on Escape", () => {
   const beforeActivate = vi.fn();
   openCommandPalette(beforeActivate);
@@ -475,7 +478,7 @@ const pill = (name: string) => [...document.querySelectorAll<HTMLElement>(".comm
 const shownKeys = () => [...document.querySelectorAll('[aria-label="Messages"] .command-snippet')].map((x) => x.textContent);
 const pressed = () => [...document.querySelectorAll('.command-filters [aria-pressed="true"]')].map((b) => b.textContent);
 it("narrows to messages with the toggles and modifiers together, and Clear removes them all but keeps the words", () => {
-  chat.threads = talkOf(); inbox.answer = [{ project: "local", key: "kims", at: 2 }, { project: "remote", key: "plan", at: 1 }];
+  chat.threads = talkOf(); inbox.answer = [{ project: "local", key: "kims", at: 2, text: "Launch looks good" }, { project: "remote", key: "plan", at: 1, text: "" }];
   openCommandPalette(); search("launch");
   expect(pill("Clear").hidden).toBe(true);
   expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
@@ -506,6 +509,15 @@ it("turns off Threads only however it was turned on, and lists every message a f
   expect(shownKeys()).toEqual(["Launch plan https://plow.co/plan"]);
   search("with:@dan"); pill("Has a link").click();
   expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
+});
+it("finds what an agent the host renamed wrote by its own name", async () => {
+  (await import("./agents")).agents.aliases = { local: { "researcher-1": "Scout" } };
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "ask", at: 1, text: "Why is it slow?", to: "local", label: "AD" },
+    { type: "reply", id: "ask", at: 2, file: "r.md", seq: null, is_final: false, text: "No index", from: "Scout" },
+  ]]]);
+  openCommandPalette(); search("with:@researcher-1");
+  expect(shownKeys()).toEqual(["No index", "Why is it slow?"]);
 });
 it("takes a whole name in one project as that person alone in every project", () => {
   const thread = (project: string, name: string) => [
@@ -556,4 +568,14 @@ it("opens at the top of the window when the magnifier isn't on screen", () => {
   openCommandPalette(); expect(placed()[0]).toBe(false); closeCommandPalette();
   glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
   openCommandPalette(); expect(placed()[0]).toBe(false);
+});
+
+it("opens beside inline Sketch pickers while still refusing app dialogs", () => {
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
+  document.body.append(host);
+  openCommandPalette(); expect(input()).not.toBeNull();
+  closeCommandPalette();
+  const dialog = document.createElement("div"); dialog.setAttribute("aria-modal", "true"); document.body.append(dialog);
+  openCommandPalette(); expect(input()).toBeNull();
 });

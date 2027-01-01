@@ -50,7 +50,7 @@ it("a yes is sent for that account and the question goes, with Undo asking again
 it("asks about agents added while nobody was signed in, apart from another account's", async () => {
   const before = (name: string, ask_as = "this-mac:5-6") => ({ ...agent(name, ""), owner: { name: "DROdio", this_mac: true, ask: "me", ask_as } });
   show(before("sous"), before("eng1"));
-  expect(text()).toContain("added here while nobody was signed in to Yoke. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all agents added that way so far, in every project.");
+  expect(text()).toContain("added here while nobody was signed in to Yoke. Yoke can't tell who added them, because more than one person may use this Mac. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all agents added that way so far, in every project.");
   press("Yes, they're mine");
   await settle();
   expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "this-mac:5-6", yours: true }]]);

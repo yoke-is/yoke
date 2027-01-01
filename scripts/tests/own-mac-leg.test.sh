@@ -71,7 +71,7 @@ else
   echo "FAIL self-hosted is used as: $runs"; fail=1
 fi
 mine="github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name"
-if grep -qF "timeout-minutes: \${{ $mine && 30 || 65 }}" "$ci"; then echo "ok   a job on our Mac has 30 minutes"; else echo "FAIL the limit on our Mac changed"; fail=1; fi
+if grep -qF "timeout-minutes: \${{ $mine && 30 || 80 }}" "$ci"; then echo "ok   a job on our Mac has 30 minutes"; else echo "FAIL the limit on our Mac changed"; fail=1; fi
 # The leg sent there has no script tests, so it never mounts a disk image.
 if grep -qF '{"name":"voice","rust":true,' "$ci"; then echo "ok   the voice leg runs Rust only"; else echo "FAIL the voice leg changed"; fail=1; fi
 
@@ -79,7 +79,7 @@ if grep -qF '{"name":"voice","rust":true,' "$ci"; then echo "ok   the voice leg 
 while read -r t; do
   if ! grep -rqF "fn ${t##*::}(" src-tauri/src && ! [ -f "src-tauri/tests/$t.rs" ]; then echo "FAIL no such test: $t"; fail=1; fi
 done < scripts/ci/own-mac-skip.txt
-if grep -qF '{"name":"default features","ui":true,"rust":true,' "$ci" && ! grep -q 'own-mac-skip.txt' "$ci"; then
+if grep -qF '{"name":"default features","rust":true,"rest":true,' "$ci" && ! grep -q 'own-mac-skip.txt' "$ci"; then
   echo "ok   the leg that stays on GitHub runs what ours skips"
 else
   echo "FAIL the default features leg changed, or skips tests"; fail=1
