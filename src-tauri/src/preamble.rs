@@ -55,6 +55,9 @@ pub struct Scope {
     /// The agents' Mac has the file `keep_busy::PULL_LINE` runs, so the preamble names it instead
     /// of spelling out the 7 KB command in it.
     pub next_task_script: bool,
+    /// The project is on the owner's Mac and its config names a Worker, so its agents can ask for
+    /// a key.
+    pub asks_keys: bool,
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -355,6 +358,19 @@ const SECRET_LINK: &str =
   commit or a log. With no such chat, say it is ready under that item's Secret link
   button. Make one only when the owner asks, and never make or pass on an invite link
   or room key.
+";
+
+/// How an agent asks for a key its app needs. Whoever wrote the message: the owner answers it.
+const ASK_FOR_KEY: &str =
+    "- If an app of this project that Yoke deploys needs a key, or its key expired, ask the
+  owner for it by name: an outbox file (single-use name, tmp-then-rename) in
+  ~/.yoke/outbox/{{project}}/ whose first line is <!-- yoke:key --> and whose next line is
+  {\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"STRIPE_KEY\",\"service\":\"Stripe\",\"why\":\"Checkout needs it\"}
+  \"key\" is the key's name as the code reads it, never the key. For a product with a
+  name of its own, add \"app\" with that name. The owner pastes the key in Yoke, and Yoke
+  tells you when it is saved and when a deploy sent it, never what it is. A refused
+  request has the reason in sent/<name>.md.why there.
+  Never ask anyone to paste a key into the chat.
 ";
 
 const AGENT_CHAT: &str =
@@ -846,6 +862,7 @@ fn scope(id: &str) -> Scope {
         card_discussion: false,
         owner: false,
         next_task_script: true,
+        asks_keys: false,
     }
 }
 
@@ -988,6 +1005,9 @@ pub fn render_with_risks(
     };
     if author.role == Role::Host && !agents.is_empty() {
         agents.push_str(&fill(SECRET_LINK, &[("project", &project.id)]));
+    }
+    if project.asks_keys && author.role != Role::Automatic {
+        agents.push_str(&fill(ASK_FOR_KEY, &[("project", &project.id)]));
     }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
@@ -1521,6 +1541,32 @@ mod tests {
         };
         for other in [Author::guest("g1", "Sam"), agent] {
             assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        }
+    }
+
+    #[test]
+    fn only_a_worker_project_on_this_mac_says_how_to_ask_for_a_key() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = |name: &str, config: &str| {
+            let at = rig.dir.path().join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("wrangler.toml"), config).unwrap();
+            at.to_str().unwrap().to_string()
+        };
+        let worker = folder("worker", "main = \"a.js\"");
+        let site = folder("site", "name = \"a\"");
+        for (host, at, says) in [
+            (crate::store::LOCAL, &worker, true),
+            (crate::store::LOCAL, &site, false),
+            ("box", &worker, false),
+        ] {
+            let scope = rig.bridge.scope(&rig.project(host, "chef", at));
+            for author in [super::Author::default(), Author::guest("g1", "Sam")] {
+                let t = render_with("01JTEST", &scope, &author, "", "x", 0);
+                let asks = t.contains("whose first line is <!-- yoke:key --> and");
+                let never = t.contains("Never ask anyone to paste a key into the chat.\n");
+                assert_eq!((asks, never), (says, says), "{host} {at}");
+            }
         }
     }
 

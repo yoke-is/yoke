@@ -309,7 +309,7 @@ pub fn forget_project(project: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const VALUE: &str = "sk_test_only-the-worker-reads-this";
@@ -329,7 +329,7 @@ mod tests {
     }
 
     /// Every file under `dir`, as one text.
-    fn written(dir: &std::path::Path) -> String {
+    pub(crate) fn written(dir: &std::path::Path) -> String {
         std::fs::read_dir(dir)
             .unwrap()
             .flatten()

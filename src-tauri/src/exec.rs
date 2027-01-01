@@ -108,6 +108,11 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// `run`, but `cancelled` is asked while the child runs, and once it says yes the child is
 /// killed and the answer is `Ok(None)`.
 pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Output>, ExecError> {
+    // For the test that looks for a key in all that other programs are given.
+    #[cfg(test)]
+    if std::env::var_os("YOKE_SHOW_GIVEN").is_some() {
+        println!("{} {:?} {:?}", spec.program, spec.args, spec.stdin);
+    }
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
         .current_dir(spec.cwd)

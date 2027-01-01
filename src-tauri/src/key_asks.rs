@@ -12,6 +12,7 @@ use crate::worker_keys::{self, Changed};
 use crate::{limit_move, worker_deploy};
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 const FILE: &str = "key-asks.json";
@@ -127,12 +128,8 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
             .map(|l| (l.id, Some(l.product)))
             .ok_or(Refused::NoSuchApp)?,
     };
-    // A config that can't be read may name a Worker, and a deploy says what is wrong with it.
-    let names_worker = site_deploy::source(&project, &preview, product.as_ref())
-        .ok()
-        .and_then(|folder| worker_deploy::config_of(&folder))
-        .is_some_and(|c| worker_deploy::read_settings(&c).map_or(true, |s| s.main.is_some()));
-    if !names_worker {
+    let source = site_deploy::source(&project, &preview, product.as_ref());
+    if !source.is_ok_and(|folder| names_worker(&folder)) {
         return Err(Refused::NoWorker);
     }
 
@@ -177,6 +174,13 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
     all.push(ask.clone());
     save(store, all, now)?;
     Ok(ask)
+}
+
+/// Whether the app in `folder` can use a key: its config names a Worker. One that can't be read may
+/// name one, and a deploy says what is wrong with it.
+pub fn names_worker(folder: &Path) -> bool {
+    worker_deploy::config_of(folder)
+        .is_some_and(|c| worker_deploy::read_settings(&c).map_or(true, |s| s.main.is_some()))
 }
 
 /// `project`'s asks that haven't ended, Open and Saved, oldest first.

@@ -47,6 +47,18 @@ When you ask an agent for a secret link to a message, answer, task or epic, it a
 
 `"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it. For an answer, such as an agent's report, `"answer":"<message id>.md"` takes the place of `"message"`: the name of its reply file, or `<message id>.<n>.md` for a progress note. Yoke makes the same link the answer's own Secret link button shows. It makes none to an answer that was deleted, that only you see or that is in a private channel, nor to one under a message with an answer a reviewer edited. It also makes none when the answer's place in the chat has a link from when another answer stood there. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
 
+### Asking for a key
+
+An agent of a project on this Mac whose wrangler config names a Worker can ask you for a key by name, with an outbox file that starts with the line `<!-- yoke:key -->`:
+
+```json
+{"from":"Fern","key":"STRIPE_KEY","app":"Shop","service":"Stripe","why":"Checkout needs it"}
+```
+
+`"app"` is a product's exact name; without it, the key is for the project's own preview. Your Inbox then shows **An agent asks for a key**. Open it, paste the key and press **Save**, or choose **Not now**. The key stays in this Mac's Keychain, and the app gets it at its next deploy, which you start in the Ship tab ([Keys](deploy.md)). Yoke tells the agent when you saved or removed the key, when you chose Not now and when a deploy sent it, and never the key itself. A request that isn't answered in 7 days ends.
+
+A project can have three requests waiting for you and make ten in 24 hours. After **Not now**, agents can't ask for that key for that app again for 24 hours; you can still add it under **Keys**. Yoke refuses a request it can't read, or a file that looks like one, and leaves the reason in `~/.yoke/outbox/PROJECT_ID/sent/<file>.why`. Nobody sees that file in the chat, and Yoke clears it in case it holds a key. An agent should never put a key in a file or a chat, or ask anyone to paste one into the chat.
+
 ### Finding the project ID
 
 A message sent to an agent from the project's chat carries the ID: the instructions Yoke puts in front of it say `Yoke project ID` and give the outbox path with the ID filled in. A steer, Yoke's own one-line notices and a ticket sent straight to the swarm engine don't carry it.

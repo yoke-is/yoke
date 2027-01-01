@@ -3085,7 +3085,7 @@ impl crate::stop::Halt for ShareNotices {
 
 impl KitchenBridge {
     /// What the preamble tells the sous about the project it answers for.
-    fn scope(&self, project: &Project) -> preamble::Scope {
+    pub(crate) fn scope(&self, project: &Project) -> preamble::Scope {
         let projects = match self.store.load_projects() {
             Ok(p) => p.unwrap_or_default(),
             Err(e) => {
@@ -3104,6 +3104,7 @@ impl KitchenBridge {
             scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
                 .ok()
                 .and_then(|l| l.agents_brief());
+            scope.asks_keys = crate::key_asks::names_worker(Path::new(&project.folder));
         }
         scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
@@ -3960,6 +3961,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         card_discussion: false,
         owner: false,
         next_task_script: false,
+        asks_keys: false,
     }
 }
 

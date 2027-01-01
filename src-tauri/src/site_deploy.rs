@@ -2096,6 +2096,7 @@ pub(crate) mod tests {
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
                 assert!(text.contains("Bearer test-token"), "{text}");
+                println!("{}", text.split("\r\n\r\n").next().unwrap_or(""));
                 let line = text.lines().next().unwrap_or("").to_string();
                 let body_text = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
                 log.lock().unwrap().push((line, body_text));

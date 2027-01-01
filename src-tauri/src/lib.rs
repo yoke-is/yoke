@@ -15643,6 +15643,109 @@ mod tests {
         }
     }
 
+    /// Two made-up keys, which are nowhere else.
+    const PLANTED: [&str; 2] = ["zqxvJ7Kd2LmR9wTb", "zqxvP4Hs8NcG3yFe"];
+
+    /// What `text` holds of the planted keys: any 8 characters in a row, also in base64.
+    fn planted_in(text: &str) -> Vec<String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut pieces = Vec::new();
+        for key in PLANTED {
+            let plain = key.as_bytes().windows(8);
+            pieces.extend(plain.map(|p| String::from_utf8_lossy(p).into_owned()));
+            pieces.extend(key.as_bytes().windows(9).map(|p| STANDARD.encode(p)));
+        }
+        pieces.retain(|p| text.contains(p));
+        pieces
+    }
+
+    /// Runs in a process of its own, which prints all it logs and gives to other programs.
+    #[test]
+    fn a_key_an_agent_asked_for_goes_to_its_app_and_nowhere_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["tests::a_planted_key", "--ignored", "--nocapture"])
+            .env("TMPDIR", tmp.path())
+            .env("YOKE_SHOW_GIVEN", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        // Both what it logs and what it gives others are in there.
+        assert!(said.contains("the owner saved API_KEY") && said.contains("Bearer test-token"));
+        assert_eq!(planted_in(&said), [""; 0], "{said}");
+    }
+
+    #[test]
+    #[ignore = "run in a process of its own by the test above"]
+    fn a_planted_key_from_ask_to_deploy() {
+        use crate::site_deploy::tests::{BUILDS, TAKES_KEYS};
+        const QUOTES: (&str, &str) = (
+            "400 Bad Request",
+            r#"{"error":"invalid_path","path":"/zqxvJ7Kd2LmR9wTb/zqxvP4Hs8NcG3yFe.js"}"#,
+        );
+        let it = AskedDeploy::new();
+        std::fs::remove_file(it.store().dir().join("key-asks.json")).unwrap();
+        // Everything the build is given goes in a file of the project's.
+        let wrangler = it.folder.path().join("node_modules/.bin/wrangler");
+        let script = format!("#!/bin/sh\n(echo \"$@\"; env) >> given\n{BUILDS}\n");
+        std::fs::write(wrangler, script).unwrap();
+        let threads = crate::chat::Threads::new(it.store().dir());
+        let read = || {
+            let read = threads.outbox_with_delivery(&it.rig.bridge, &it.id, true);
+            serde_json::to_string(&read.unwrap().events).unwrap()
+        };
+        let outbox = it.rig.dir.path().join(".yoke/outbox").join(&it.id);
+        std::fs::create_dir_all(&outbox).unwrap();
+        let ask = r#"{"from":"Concierge","key":"API_KEY","service":"Stripe","why":"It expired"}"#;
+        std::fs::write(outbox.join("a.md"), format!("<!-- yoke:key -->\n{ask}")).unwrap();
+        let mut answers = vec![read(), format!("{:?}", it.views())];
+        let saved = it.answer(("API_KEY", &it.id, false), PLANTED[0]).unwrap();
+        answers.extend([serde_json::to_string(&saved).unwrap(), read()]);
+        let mut deploy = |answer, meanwhile: Box<dyn Fn(usize) + Send>| {
+            let (entry, sent) = it.deploy(vec![TAKES_KEYS, answer], meanwhile);
+            let mut body: serde_json::Value = serde_json::from_str(&sent[1]).unwrap();
+            // It belongs here, so this also shows that the search finds it.
+            let secrets = body["worker"]["secrets"].take();
+            assert_eq!(secrets, serde_json::json!({ "API_KEY": PLANTED[0] }));
+            assert!(!planted_in(&sent[1]).is_empty());
+            let entry = entry.unwrap();
+            answers.extend([
+                body.to_string(),
+                sent[0].clone(),
+                format!("{entry:?}"),
+                read(),
+            ]);
+            entry.ok
+        };
+        assert!(deploy(UP, Box::new(|_| {})));
+        // Replaced during an upload that the relay refuses, quoting both.
+        let (store, id) = (it.store(), it.id.clone());
+        let replaces = move |request| {
+            if request == 1 {
+                crate::worker_keys::set(&store, &id, "API_KEY", PLANTED[1], None).unwrap();
+            }
+        };
+        assert!(!deploy(QUOTES, Box::new(replaces)));
+        let calls = it.rig.calls().into_iter().filter(|c| c[0] == "ticket");
+        let tickets: Vec<_> = calls.map(|c| c[c.len() - 1].clone()).collect();
+        assert_eq!(tickets.len(), 2, "{tickets:?}");
+        assert!(tickets[0]
+            .starts_with("Yoke, not a person, asks: note that the owner saved API_KEY for P."));
+        assert!(tickets[1].starts_with(
+            "Yoke, not a person, asks: check P now. A deploy just sent it the API_KEY"
+        ));
+        for answer in &answers {
+            assert_eq!(planted_in(answer), [""; 0], "{answer}");
+        }
+        // Every file: Yoke's, the project's, the stand-in home's and what a build left behind.
+        let files = || crate::worker_keys::tests::written(&std::env::temp_dir());
+        assert!(files().contains("--dry-run") && files().contains("API_KEY"));
+        assert_eq!(planted_in(&files()), [""; 0]);
+        std::fs::write(outbox.join("control"), PLANTED[0]).unwrap();
+        assert!(!planted_in(&files()).is_empty(), "the search works");
+    }
+
     #[test]
     fn the_window_gets_each_waiting_ask_with_what_yoke_knows_of_its_app() {
         let it = AskedDeploy::new();

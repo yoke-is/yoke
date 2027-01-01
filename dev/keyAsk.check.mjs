@@ -6,8 +6,10 @@
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
-const KEY = 'zqxv_made_up_key_for_this_check_1';
-const PEM = '-----BEGIN MADE UP-----\nzqxvAAAA\nzqxvBBBB\n-----END MADE UP-----';
+// Made up. Each text is nowhere else, so any 8 characters of it in a row are the key.
+const KEY = 'zqxvJ7Kd2LmR9wTb4HnP6sY';
+const LINE = 'zqxvC5Gf8QtW3xVk';
+const PEM = `-----BEGIN MADE UP-----\n${LINE}\n-----END MADE UP-----`;
 const PROJECT = '01SEEDLOCAL';
 
 async function open(browser, query, { width = 1440, height = 900 } = {}) {
@@ -47,11 +49,13 @@ const give = (field, type, text) => field.evaluate((el, [t, words]) => {
   data.setData('text/plain', words);
   el.dispatchEvent(t === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }) : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
 }, [type, text]);
+/** Whether `text` holds 8 characters of `key` in a row, or 9 of them in base64. */
+const holds = (text, key) => [...key].some((_, i) => text.includes(key.slice(i, i + 8).padEnd(8, '\0')) || text.includes(btoa(key.slice(i, i + 9).padEnd(9, '\0'))));
 /** The key is in the save's arguments, and nowhere else the page keeps or says anything. */
 async function keyNowhere(page, key) {
-  assert(JSON.stringify(await saves(page)).includes(key), 'the search finds the key where it belongs');
+  assert(holds(JSON.stringify(await saves(page)), key), 'the search finds the key where it belongs');
   const rest = await page.evaluate(() => [document.documentElement.outerHTML, ...[...document.querySelectorAll('input, textarea')].map((f) => f.value), JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), ...window.__calls.filter(([c]) => c !== 'key_ask_save').flat()].join('\n'));
-  for (const text of [rest, page.heard.join('\n')]) assert(!text.includes(key.slice(0, 12)), 'the key is somewhere else');
+  for (const [where, text] of [['the page or a command', rest], ['the console', page.heard.join('\n')]]) assert(!holds(text, key), `the key is in ${where}`);
 }
 
 const scenes = {
@@ -107,6 +111,7 @@ const scenes = {
     await page.keyboard.type(KEY);
     await page.keyboard.press('Escape');
     await box.waitFor({ state: 'detached' });
+    await keyNowhere(page, LINE);
     assert(await row.nth(1).evaluate((el) => el === document.activeElement), 'focus is back on the row');
     await row.nth(1).click();
     assert.equal(await field.inputValue(), '');
