@@ -55,7 +55,7 @@ class MutateList(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if k not in dropped}
         self.env.update(
             TMPDIR=str(self.scratch), YOKE_CARGO=str(cargo), YOKE_CARGO_SLOT_DIR=str(self.temp / "cargo-slots"),
-            YOKE_SLOT_DIR=str(self.temp / "slots"), YOKE_SLOT_MAX_LOAD="0", YOKE_SLOT_RETRY="1", YOKE_CARGO_WARM_DIR="",
+            YOKE_SLOT_DIR=str(self.temp / "slots"), YOKE_SLOT_MIN_IDLE="0", YOKE_SLOT_RETRY="1", YOKE_CARGO_WARM_DIR="",
             YOKE_CARGO_MAX_GIB="0", YOKE_CARGO_MIN_FREE_GIB="0", YOKE_BUILD_HOLD="", SEEN=str(self.seen),
             CALLER=str(self.root), WORDS="alpha beta gamma")
 

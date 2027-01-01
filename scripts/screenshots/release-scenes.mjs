@@ -127,6 +127,8 @@ const selectPart = async (page) => {
     const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
     ipc.invoke = async (cmd, ...rest) => (cmd === 'selection_capture' ? shot : mock(cmd, ...rest));
   }, picture);
+  // The note that comes with the first pictures would cover the chat.
+  await page.evaluate(() => localStorage.setItem('yoke.drag-capture', '{"known":true}'));
   await page.mouse.move(clip.x, clip.y);
   await page.mouse.down();
   await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
@@ -2955,6 +2957,7 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await selectPart(page);
       await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Ask Help', exact: true }).waitFor();
+      if (await page.locator('.capture-note').count()) throw Error('The first-pictures note is in the picture');
       return { selector: '.window', pad: 0 };
     },
   },
@@ -3117,20 +3120,25 @@ export const SCENES = {
     },
   },
   'new-chat': {
-    alt: 'New chat, with two people chosen and a message written to them',
+    alt: 'New chat, with two people in its To field, a name for the conversation and a message written to them',
     query: 'signedin=1&silent=1&update=none&relay=up&members=3&dms',
     steps: [
-      { text: 'Pick a channel, a group, or one or more people.', at: '.new-chat-dialog .new-chat-pick:has-text("Priya Nair")' },
-      { text: 'It says who gets it, and how, before you send.', at: '.new-chat-dialog .new-chat-goes' },
+      { text: 'Type a name and press Return. Add as many people as you like.', at: '.new-chat-page .new-chat-to' },
+      { text: 'Name the conversation, or let Yoke name it after them.', at: '.new-chat-page .new-chat-name' },
+      { text: 'It says where it goes and who can read it, before you send.', at: '.new-chat-page .new-chat-goes' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      await page.locator('nav.channels').getByRole('button', { name: 'New chat' }).click();
-      const dialog = page.getByRole('dialog', { name: 'New chat' });
-      for (const who of ['Sam Ortiz', 'Priya Nair']) await dialog.getByLabel(who, { exact: true }).check();
-      await dialog.getByRole('textbox', { name: 'Message' }).fill('The new pricing page is live. What do you think?');
-      await dialog.getByText('Each person gets their own direct message.').waitFor();
+      await page.getByRole('button', { name: 'New chat' }).click();
+      const chat = page.getByRole('region', { name: 'New chat' });
+      const to = chat.getByRole('combobox', { name: 'To' });
+      for (const who of ['Sam Ortiz', 'Priya Nair']) {
+        await to.fill(who);
+        await to.press('Enter');
+      }
+      await chat.getByRole('textbox', { name: 'Name the conversation' }).fill('Pricing launch');
+      await chat.getByRole('textbox', { name: 'Message' }).fill('The new pricing page is live. What do you think?');
       return { selector: '.window', pad: 0 };
     },
   },

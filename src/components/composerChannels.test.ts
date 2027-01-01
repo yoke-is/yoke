@@ -1298,6 +1298,32 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(asks()).toBe("");
   });
 
+  it("files dropped in one channel, and why one can't be attached, stay with it when the chat moves on", async () => {
+    app.state.role = "host";
+    app.state.joined = [];
+    hostChannels = [general, secret];
+    await panel.mentionChannels.refresh("p");
+    const usual = call.getMockImplementation()!;
+    let found!: (paths: (string | null)[]) => void;
+    call.mockImplementation((cmd, a) => (cmd === "dropped_paths" ? new Promise((yes) => (found = yes)) : usual(cmd, a)));
+    const shown = () => [document.querySelector(".attach-strip") !== null, document.querySelector(".attach-note")?.textContent ?? ""];
+    try {
+      await go("c1");
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.assign(drop, { dataTransfer: { files: [new File(["a"], "plan.pdf"), new File(["b"], "lost.txt")] } });
+      box().dispatchEvent(drop);
+      await go("general");
+      found(["/Users/dan/plan.pdf", null]);
+      await flush();
+      draw();
+      expect(shown()).toEqual([false, ""]);
+      await go("c1");
+      expect(shown()).toEqual([true, "Couldn't attach lost.txt: Yoke can't tell where it is on this Mac. Save it, then use Attach a file."]);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("an invited person's sketch is for the channel they started it in", async () => {
     const { useCanvasAdapter } = await import("./attachments");
     const { observeStop } = await import("../stopSignal");

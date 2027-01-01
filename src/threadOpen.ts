@@ -13,15 +13,25 @@ export function dropThread(): boolean {
   return was;
 }
 
-/** The project whose list of threads is shown in place of its channel. */
+/** The project whose list of threads, or New chat page, is shown in place of its channel. */
 let listed: string | null = null;
+let writing: string | null = null;
 export const threadsListed = (project: string) => listed === project;
+export const newChatShown = (project: string) => writing === project;
 export function listThreads(project: string) {
   open = null;
+  writing = null;
   listed = project;
 }
+export function showNewChat(project: string) {
+  open = null;
+  listed = null;
+  writing = project;
+}
+/** Back to the channel, from either page. */
 export function closeThreadList() {
   listed = null;
+  writing = null;
 }
 
 /** How the list of threads is shown, in every project: `all` or only the unread, and those that
@@ -152,6 +162,7 @@ export function followThread(project: string, person: string, root: string, on: 
 export function resetThreads() {
   open = null;
   listed = null;
+  writing = null;
   pick = null;
   places.clear();
   cache.clear();

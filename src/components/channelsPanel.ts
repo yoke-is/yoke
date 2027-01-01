@@ -8,11 +8,12 @@ import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
-import { heldIn } from "../room";
+import { admittedMembers, heldIn, needsYokeUpdate } from "../room";
+import { spelled } from "../spelledName";
 import type { ChatEvent } from "../thread";
 import { HOST_ONLY } from "../imessageLogic";
 import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
-import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, listThreads, newChatShown, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -112,6 +113,7 @@ type Cooks = readonly { name: string; label: string }[];
 /** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
  *  a private channel. */
 type People = readonly { id: string; label: string; old?: boolean }[];
+export const channelPeople = (p: Project): People => admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
 
 const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
@@ -543,6 +545,18 @@ async function add(project: string) {
   render();
 }
 
+/** The group already here with just `people` in it, and called `name` when one is given. */
+export const groupWith = (project: string, people: readonly string[], name = ""): Channel | undefined =>
+  groupsOf(project).find((c) => c.people!.length === people.length && people.every((id) => c.people!.includes(id)) && (!name || c.name.toLowerCase() === name.toLowerCase()));
+
+/** Make a group called `name` of `people`, with every agent; its settings offer Undo while it is empty. */
+export async function makeGroup(project: string, name: string, people: readonly string[]): Promise<Channel> {
+  const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, people });
+  settle(project, readChannels(r.view));
+  added.set(project, r.channel.id);
+  return r.channel;
+}
+
 /** Say why an Undo on `channel` was refused: in its settings, where it was pressed, while they're
  *  open, else under the Channels list. */
 function refused(project: string, channel: string, why: string) {
@@ -759,8 +773,9 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
   const listed = threadsListed(p.id);
-  // Behind the list of threads, no channel is on screen.
-  const current = listed ? null : currentChannel(p.id);
+  const writing = newChatShown(p.id);
+  // Behind the list of threads or New chat, no channel is on screen.
+  const current = listed || writing ? null : currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const mentions = waitingByChannel(turns, view, mentioned);
   // Until the project's agents are read, none of a channel's can be said to have left.
@@ -821,6 +836,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     ];
   };
   const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
+  if (writing) compose?.setAttribute("aria-current", "true");
   const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),

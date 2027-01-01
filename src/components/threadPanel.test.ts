@@ -83,6 +83,17 @@ describe("the thread panel", () => {
     expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
   });
 
+  it("keeps the open thread a task links to in front of the panel that comes back as the task closes", async () => {
+    const { to, setBeside } = await start();
+    await to("a");
+    const { showInChat } = await import("./chatView");
+    setBeside("settings|Channel Settings");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
@@ -695,8 +706,24 @@ describe("the thread panel", () => {
       await flush();
       expect(call).toHaveBeenLastCalledWith("thread_rename", { id: "p", message: "a", name: "", undo: true });
       expect(mac.threads).toEqual({});
-      expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
+      expect([heading(), note().textContent]).toEqual(["Something else", ""]);
       mac.done();
+    });
+
+    it("follows the newest answer for an invited person only where the host's Mac checked its name", async () => {
+      const { chat, draw, to } = await start();
+      Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+      try {
+        const later = { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" };
+        chat.threads.set("p", [...events, named, later] as never);
+        await to("a");
+        expect(heading()).toBe("Logo choice");
+        chat.threads.set("p", [...events, named, { ...later, text: `${later.text}\n<!-- yoke:thread-name-checked -->` }] as never);
+        draw();
+        expect(heading()).toBe("Something else");
+      } finally {
+        Object.assign(app.state, { role: "host", joined: [] });
+      }
     });
 
     it("stays as it was on Escape, which leaves the thread open, and a refused one stays to be changed", async () => {
@@ -1914,6 +1941,19 @@ describe("the thread panel", () => {
     expect(each()).toEqual([false, false, false, false, false, false]);
     await to("z");
     expect(each()).toEqual([true, true, true, false, false, false]);
+  });
+
+  it("counts no message as on screen while New chat covers the channel", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    await start();
+    const { showNewChat, closeThreadList } = await import("../threadOpen");
+    const { listed } = from.mock.calls.at(-1)![0];
+    expect(listed!("p")).toBeNull();
+    showNewChat("p");
+    expect(listed!("p")?.("a")).toBe(false);
+    closeThreadList();
+    expect(listed!("p")).toBeNull();
   });
 
   it("shows the front line's own answer in the channel, wherever it is looked for", async () => {
