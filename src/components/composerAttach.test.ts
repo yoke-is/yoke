@@ -69,9 +69,12 @@ describe("the composer's attachments", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
     await flush();
     expect(send().disabled).toBe(false);
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     send().click();
     await flush();
     expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "Attached:\n- /Users/me/shot.png" }));
+    expect(counted).toEqual(["message_sent"]);
     // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);
@@ -278,6 +281,50 @@ describe("a screenshot from the clipboard or Finder", () => {
   });
 });
 
+it("attaches what is dropped on the box by its path, as Attach a file does, and says why for each it can't",async()=>{
+  vi.resetModules();store.clear();
+  const {composer}=await import("./composer");const at=await import("./attachments");(await import("../stopSignal")).observeStop(false);
+  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+  call.mockReset();call.mockImplementation(async(cmd,a)=>{
+    if(cmd==="dropped_paths")return(a?.names as string[]).map(n=>n==="gone.mov"?null:`/Users/me/${n}`);
+    if(cmd!=="chat_attach")return null;
+    if(String(a?.path).endsWith("Plans"))throw{kind:"invalid",message:"Only a file can be attached, not a folder."};
+    return{path:a?.path,name:String(a?.path).split("/").pop()};
+  });
+  const box=document.querySelector<HTMLElement>(".composer-wrap .vc")!;const words=document.querySelector<TextBox>(".vc-text")!;words.value="Look at these";words.dispatchEvent(new Event("input"));
+  const drag=(type:string,names:string[])=>{const e=Object.assign(new Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{files:names.map(n=>new File(["x"],n)),types:["Files"],dropEffect:""}});words.dispatchEvent(e);return e;};
+  drag("dragover",[]);expect(box.classList.contains("drop")).toBe(true);
+  drag("dragleave",[]);expect(box.classList.contains("drop")).toBe(false);
+  drag("dragover",[]);expect(drag("drop",["a.md","Plans","gone.mov","talk.m4a"]).defaultPrevented).toBe(true);expect(box.classList.contains("drop")).toBe(false);
+  await vi.waitFor(()=>expect(at.messageFor("p","").sent.map(f=>f.path)).toEqual(["/Users/me/a.md","/Users/me/talk.m4a"]));
+  await flush();
+  expect(document.querySelector(".attach-note.error")?.textContent).toBe("Couldn't attach Plans: Only a file can be attached, not a folder. Couldn't attach gone.mov: Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
+  expect(document.querySelector<TextBox>(".vc-text")!.value).toBe("Look at these");
+  expect(call.mock.calls.filter(([cmd])=>cmd==="dropped_paths").map(([,a])=>a)).toEqual([{id:"p",names:["a.md","Plans","gone.mov","talk.m4a"]}]);
+});
+
+it("takes an invited person's dropped pictures into the message, never asking where a file is",async()=>{
+  vi.resetModules();store.clear();call.mockReset();Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"owner"}]});
+  try{
+    const at=await import("./attachments");
+    await at.attachDropped(p as never,[new File(["x"],"photo.jpg",{type:"image/jpeg"}),new File(["x"],"notes.md",{type:"text/markdown"}),new File(["x"],"two.webp",{type:"image/webp"})]);
+    expect(at.messageFor("p","").message).toBe("![photo.jpg](data:image/jpeg;base64,eA==)\n\n![two.webp](data:image/webp;base64,eA==)");
+    expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach notes.md: Only pictures can be attached in a project you joined.");
+    expect(call.mock.calls.filter(([cmd])=>cmd==="dropped_paths"||cmd==="chat_attach")).toEqual([]);
+  }finally{Object.assign(app.state,{role:"host",joined:[]});}
+});
+
+it.each([
+  ["host",["bad.png","good.png","broken.png","b.txt"],["good.png","b.txt"],"Couldn't attach bad.png: That screenshot isn't a readable PNG. Couldn't attach broken.png: That screenshot isn't a readable PNG."],
+  ["guest",["1.png","2.png","3.png","4.png","5.png","six.png"],["1.png","2.png","3.png","4.png","5.png"],"Couldn't attach six.png: A message can carry 5 pictures. Send the rest in another message."],
+])("names each PNG a %s's drop refuses, and attaches the rest",async(role,names,kept,note)=>{
+  vi.resetModules();app.state.role=role;call.mockReset();call.mockImplementation(async(cmd,a)=>cmd==="dropped_paths"?["/Users/me/b.txt"]:cmd==="drawing_save"?"/tmp/x.png":cmd==="chat_attach"?{path:a?.path,name:"b.txt"}:null);
+  try{
+    const at=await import("./attachments");await at.attachDropped(p as never,names.map(n=>new File([/^b/.test(n)?"words":new Uint8Array([137,80,78,71,13,10,26,10])],n)));
+    expect([at.messageFor("p","").sent.map(f=>f.name),at.attachmentNote(p as never)?.textContent]).toEqual([kept,note]);
+  }finally{app.state.role="host";}
+});
+
 afterEach(()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text");if(box){box.value="";box.dispatchEvent(new Event("input"));}});
 /** A message half written in the box, which a sketch sent to the chat waits beside. */
 const writing=()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text")!;box.value="Look at this";box.dispatchEvent(new Event("input"));};
@@ -357,6 +404,11 @@ it("puts an attached sketch in the Library before its message is sent, and keeps
   await attachOne("Move the logo");
   expect(kept()).toEqual([{id:"p",sketch:"01",title:"Move the logo"}]);
   expect(call.mock.calls.some(([cmd])=>cmd==="chat_send")).toBe(false);
+  // The Library's copy, by the sketch's name: its message may list a copy on another Mac.
+  const boxed=()=>[at.inMessageBox("p","/data/sketches/Sketch-01.png"),at.inMessageBox("p","/data/sketches/Sketch-02.png"),at.inMessageBox("q","/data/sketches/Sketch-01.png")];
+  expect(boxed()).toEqual([true,false,false]);
+  document.querySelector<HTMLButtonElement>('[aria-label="Remove Move the logo"]')!.click();
+  expect(boxed()).toEqual([false,false,false]);
   fail=true;draw();await attachOne("Second look");
   expect(kept()).toHaveLength(2);
   expect(at.messageFor(p.id,"").message).toContain("![Second look]");
@@ -424,6 +476,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop(),image:"data:image/png;base64,CCCC"};}
   return null;
  });
+ const counted:string[]=[];(await import("../called")).onUsed((f)=>counted.push(f));
  Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"collaborator"}]});
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  try{
@@ -431,6 +484,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
   expect(attached).toEqual(["/tmp/Sketch-1.png"]);
   expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual([undefined]);
+  expect(counted).toEqual(["sketch_attached"]);
   expect(at.messageFor(p.id,"").message).toBe("![Sketch feedback](data:image/png;base64,CCCC)");
   expect(call.mock.calls.some(([cmd])=>String(cmd).startsWith("library_"))).toBe(false);
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}

@@ -1,7 +1,7 @@
 //! Runs the front line's instructions over a set of messages with known right decisions, on one
 //! model, to choose the model and to check a change to the instructions. The set is real chat, so
 //! it is never in this repository: name its file. Each message goes to the model on this Mac's own
-//! Claude Code sign-in and spends its usage.
+//! Claude Code sign-in and spends its usage, even from a shell set up for another account.
 //! Run: yoke-front-quality CASES.jsonl MODEL OUT.jsonl [AT_ONCE]
 //!
 //! It prints how many decisions were right, every approval or work request marked ANSWER, and how
@@ -23,9 +23,10 @@ use yoke_lib::channels::Channel;
 use yoke_lib::front_facts::Snapshot;
 use yoke_lib::instant::record::Target;
 use yoke_lib::instant::said::{
-    can_show, hear, turn, Heard, Roster, Said, Who, EFFORT, INSTRUCTIONS, VERSION,
+    hear, shown, turn, Heard, Roster, Said, Who, EFFORT, INSTRUCTIONS, VERSION,
 };
 use yoke_lib::instant::scope::Writer;
+use yoke_lib::instant::session::this_macs_own;
 use yoke_lib::instant::settle::{settle, Addressed, Incoming, Settled};
 use yoke_lib::instant::steps::Line;
 
@@ -246,25 +247,31 @@ fn judge(adapter: &dyn Adapter, case: &Case, model: &str, at: usize) -> Judged {
         Heard::Said(Said::Agent(a), _) => format!("agent:{a}"),
         Heard::Nothing | Heard::Unusable => "nothing".to_string(),
     };
-    let shown = |name: &str| match name {
+    let called = |name: &str| match name {
         "sous" => "lead".to_string(),
         n if n.starts_with("researcher") => "researcher".into(),
         n => n.into(),
     };
-    let shows = matches!(&heard, Heard::Said(_, reply) if can_show(reply));
+    let shows = shows(&heard);
     let went_to = match line {
         Some(Line::Answer) if !settled && shows => "ANSWER".into(),
-        _ if settled => shown(&to.name),
-        Some(Line::Handoff(t) | Line::Instead(t)) if case.guest.is_none() => shown(&t.name),
+        _ if settled => called(&to.name),
+        Some(Line::Handoff(t) | Line::Instead(t)) if case.guest.is_none() => called(&t.name),
         _ => "lead".into(),
     };
     Ok((went_to, model_said, ran))
+}
+
+/// Whether the app would show the reply.
+fn shows(heard: &Heard) -> bool {
+    matches!(heard, Heard::Said(_, reply) if shown(reply).is_some())
 }
 
 /// One message to a new session, as a spare gets its first.
 fn run(adapter: &dyn Adapter, model: &str, id: &str, message: &str) -> Result<Ran, String> {
     let dir = tempfile::tempdir().map_err(text)?;
     let folder = dir.path().canonicalize().map_err(text)?;
+    let login = this_macs_own();
     let want = Want {
         id,
         name: id,
@@ -277,6 +284,8 @@ fn run(adapter: &dyn Adapter, model: &str, id: &str, message: &str) -> Result<Ra
         bare: true,
         system: Some(INSTRUCTIONS),
         partial: true,
+        unsaved: true,
+        login: Some(&login),
     };
     let launch = adapter.launch(&folder, &want)?;
     let session = Session::new(adapter.protocol(&want));
@@ -366,4 +375,17 @@ fn median(mut all: Vec<Duration>) -> u128 {
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_is_scored_by_what_the_app_would_show() {
+        let shows = |reply: &str| shows(&hear(&format!("ANSWER\n\n{reply}"), true));
+        assert!(shows("<!-- yoke:urgent -->\nFour are open."));
+        assert!(!shows("<!-- yoke:urgent -->"));
+        assert!(!shows("<!--yoke:needs-answer-->"));
+    }
 }

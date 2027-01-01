@@ -23,14 +23,17 @@
 //! A project's log stays when the project is removed: it is the record of what
 //! happened in it.
 
+use crate::accountable;
 use crate::auth;
 use crate::chat::{Author, Delivered, Event, Role, Threads};
 use crate::owners;
+use crate::room::{self, Member};
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -110,11 +113,21 @@ impl Actor {
             id: None,
         }
     }
+
+    /// The person whose Mac this is, as their own projects name them.
+    pub(crate) fn host(app_dir: &Path) -> Actor {
+        Actor {
+            name: host_name(app_dir).unwrap_or_else(|| "The owner".into()),
+            kind: "person".into(),
+            id: None,
+        }
+    }
 }
 
 /// What a caller knows about one thing that happened; `record` adds the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fact {
+    /// When it happened, in milliseconds since 1970.
     pub at: u64,
     /// A short word for what happened: message, reply, request, approval, denial, ...
     pub kind: String,
@@ -150,6 +163,11 @@ impl Fact {
             output: None,
         }
     }
+
+    /// Something `by` did just now on this Mac.
+    pub(crate) fn now(kind: &str, action: String, by: Actor) -> Fact {
+        Fact::new(crate::chat::now_ms(), kind, action, by)
+    }
 }
 
 /// One line of the log.
@@ -168,7 +186,7 @@ pub struct Entry {
     /// The person the agent belongs to, as Yoke recorded its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_owner: Option<owners::Who>,
-    /// The person Accountable for the project: its host.
+    /// The person Accountable for the project when this was entered. None when that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accountable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,11 +259,34 @@ fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The host's name, from `config.json`: Accountable for every project they host.
+/// The host's name, from `config.json`: Accountable for a project they picked no one else for.
 pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     let c: Config = read_json(&app_dir.join("config.json")).ok().flatten()?;
     let name = c.user_name.trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Who is Accountable for `project` now, as its details show: whom the host picked, while that
+/// person may be, or else the host. `members` are its room's, read from the saved room when None.
+/// A pick or a room that can't be read names no one, rather than someone it may not be.
+fn accountable_for(app_dir: &Path, project: &str, members: Option<&[Member]>) -> Option<String> {
+    let host = host_name(app_dir);
+    let picks = accountable::saved(app_dir, project).ok()?;
+    if !picks.contains_key(accountable::PROJECT) {
+        return host;
+    }
+    let saved;
+    let members = match members {
+        Some(m) => m,
+        None => {
+            saved = room::saved_members(app_dir, project).ok()?;
+            &saved
+        }
+    };
+    let host = host.unwrap_or_default();
+    let choices = accountable::choices(&host, members);
+    let name = accountable::project_accountable(&picks, &host, &choices).name;
+    (!name.is_empty()).then_some(name)
 }
 
 fn load_owners(app_dir: &Path) -> Option<owners::Owners> {
@@ -256,8 +297,8 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
     o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
-/// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
-/// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
+/// Whether the host's agent `owner` is the host's own. Only the host's own messages, and ones no
+/// agent was given (so with no owner), are marked `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
 /// Mac's account (no user id: Yoke records an owner only as `owners::current`, the person on
 /// this Mac), or the user id signed in here, `me`. A sign-in Yoke can't name counts as someone
 /// else, so the entry claims nothing.
@@ -270,21 +311,33 @@ fn hosts_own(owner: Option<&owners::Who>, me: Option<&auth::LocalUser>) -> bool 
 
 /// Enter `facts` in `project`'s log, in order.
 pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
-    record_as(app_dir, project, facts, &auth::local_user)
+    record_as(app_dir, project, facts, None, &auth::local_user)
 }
 
-/// `record`, with `me` saying who is signed in on this Mac.
+/// `record` for the project's open room, whose `members` can be newer than the saved room's.
+pub(crate) fn record_in_room(
+    app_dir: &Path,
+    project: &str,
+    facts: &[Fact],
+    members: &[Member],
+) -> io::Result<()> {
+    record_as(app_dir, project, facts, Some(members), &auth::local_user)
+}
+
+/// `record`, with the open room's `members`, if it is one's, and `me` saying who is signed in on
+/// this Mac.
 fn record_as(
     app_dir: &Path,
     project: &str,
     facts: &[Fact],
+    members: Option<&[Member]>,
     me: &dyn Fn() -> auth::LocalUser,
 ) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
     let file = path(app_dir, project)?;
-    let accountable = host_name(app_dir);
+    let accountable = accountable_for(app_dir, project, members);
     let owners = load_owners(app_dir);
     let agent_owners: Vec<_> = facts
         .iter()
@@ -364,56 +417,133 @@ fn record_as(
 /// Enter that the host changed `task` on the Board. The change is already made, so a failed write
 /// is noted and doesn't fail it.
 pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
+    host_did_to_task(app_dir, project, task, "changed a task", at);
+}
+
+/// [`host_changed_task`], saying `what` the host did.
+pub(crate) fn host_did_to_task(app_dir: &Path, project: &str, task: &str, what: &str, at: u64) {
     let host = Actor {
         name: host_name(app_dir).unwrap_or_else(|| "The Owner".into()),
         kind: "person".into(),
         id: None,
     };
-    let mut f = Fact::new(at, TASK, format!("{} changed a task", host.name), host);
+    let mut f = Fact::new(at, TASK, format!("{} {what}", host.name), host);
     f.link = Some(format!("task:{task}"));
     if let Err(e) = record(app_dir, project, &[f]) {
         crate::applog::write(&format!("audit log for {project} not written: {e}"));
     }
 }
 
-/// `project`'s log, oldest first, and where its chain first breaks.
-pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+/// Entries in a page of the log.
+const PAGE: usize = 100;
+
+/// Part of a project's log, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Page {
+    pub entries: Vec<Entry>,
+    /// The position (from 0) of the first of `entries`: how many older ones there are, and what
+    /// `page` takes as `before` for the next page back.
+    pub from: usize,
+    /// How many entries the whole log has.
+    pub total: usize,
+    /// As in `Log`, over the whole log.
+    pub broken_at: Option<usize>,
+    /// The entries before the page that are about the same things as those in it: a reply's
+    /// says which project's agent answered.
+    pub context: Vec<Entry>,
+}
+
+/// Hand each entry of `project`'s log to `each` with its position, oldest first, holding one line
+/// at a time. Returns how many entries there are and where the chain first breaks.
+fn scan(
+    app_dir: &Path,
+    project: &str,
+    mut each: impl FnMut(usize, Entry),
+) -> io::Result<(usize, Option<usize>)> {
     let file = path(app_dir, project)?;
-    // Not while an append is half written: its last line would read as torn.
-    let bytes = {
+    // Only the length is taken under the lock: what is there by then never changes, and an append
+    // half written after it isn't read.
+    let opened = {
         let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        match fs::read(file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        }
+        fs::File::open(file).and_then(|f| f.metadata().map(|m| (f, m.len())))
     };
-    let mut entries = Vec::new();
-    let mut broken_at = None;
+    let (f, len) = match opened {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, None)),
+        Err(e) => return Err(e),
+    };
+    let mut lines = BufReader::new(f.take(len));
+    let (mut total, mut broken_at) = (0, None);
     let mut prev = String::new();
-    let lines = bytes
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
-    for line in lines {
+    let mut line = Vec::new();
+    while {
+        line.clear();
+        lines.read_until(b'\n', &mut line)? > 0
+    } {
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
         // A line that isn't UTF-8 (a crash cut a character in two) is no entry: a break.
-        match std::str::from_utf8(line)
+        match std::str::from_utf8(&line)
             .ok()
             .and_then(|l| serde_json::from_str::<Entry>(l).ok())
         {
             Some(e) => {
                 if broken_at.is_none() && e.prev != prev {
-                    broken_at = Some(entries.len());
+                    broken_at = Some(total);
                 }
-                entries.push(e);
+                each(total, e);
+                total += 1;
             }
             // A line that isn't an entry was changed or cut short: the chain breaks here.
             None => {
-                broken_at.get_or_insert(entries.len());
+                broken_at.get_or_insert(total);
             }
         }
-        prev = hash_line(line);
+        prev = hash_line(&line);
     }
+    Ok((total, broken_at))
+}
+
+/// `project`'s log, oldest first, and where its chain first breaks.
+pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+    let mut entries = Vec::new();
+    let (_, broken_at) = scan(app_dir, project, |_, e| entries.push(e))?;
     Ok(Log { entries, broken_at })
+}
+
+/// The last `PAGE` entries of `project`'s log, or the last before the position `before`.
+pub fn page(app_dir: &Path, project: &str, before: Option<usize>) -> io::Result<Page> {
+    let mut entries = VecDeque::new();
+    let mut from = 0;
+    let (total, broken_at) = scan(app_dir, project, |at, e| {
+        if before.is_none_or(|b| at < b) {
+            if entries.len() == PAGE {
+                entries.pop_front();
+                from += 1;
+            }
+            entries.push_back(e);
+        }
+    })?;
+    let mut context = Vec::new();
+    if from > 0 {
+        let about: HashSet<_> = entries.iter().filter_map(|e| e.link.as_deref()).collect();
+        scan(app_dir, project, |at, e| {
+            if at < from && e.link.as_deref().is_some_and(|l| about.contains(l)) {
+                context.push(e);
+            }
+        })?;
+    }
+    Ok(Page {
+        entries: entries.into(),
+        from,
+        total,
+        broken_at,
+        context,
+    })
 }
 
 /// The message an entry is about, as `words` found it.
@@ -436,8 +566,13 @@ pub enum Words {
 /// entry about what an agent wrote gets the text with the hash it kept, so one of several replies
 /// to a message is never taken for another. Any other entry gets the person's message by its id.
 pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> io::Result<Words> {
-    let log = read(app_dir, project)?;
-    let Some(entry) = log.entries.into_iter().find(|e| e.id == entry) else {
+    let mut found = None;
+    scan(app_dir, project, |_, e| {
+        if found.is_none() && e.id == entry {
+            found = Some(e);
+        }
+    })?;
+    let Some(entry) = found else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "That entry isn't in the log any more.",
@@ -498,6 +633,13 @@ fn agent_of(cook: &Option<String>) -> String {
     cook.clone().unwrap_or_else(|| "Concierge".into())
 }
 
+/// The hash of a message's words. The context's length first, so no other split of the same
+/// characters hashes alike.
+fn input_of(context: Option<&str>, text: &str) -> String {
+    let context = context.unwrap_or("");
+    hash(&format!("{}:{context}{text}", context.len()))
+}
+
 /// What a thread event adds to its project's log.
 pub fn from_event(e: &Event) -> Fact {
     match e {
@@ -511,6 +653,14 @@ pub fn from_event(e: &Event) -> Fact {
             context,
             ..
         } => {
+            if crate::chat::asked_no_agent(e) {
+                let action = format!("{} wrote to people in {to}", author.name);
+                let mut f = Fact::new(*at, "message", action, Actor::person(author));
+                f.approval = Some(Approval::NotRequired);
+                f.link = Some(format!("message:{id}"));
+                f.input = Some(input_of(context.as_deref(), text));
+                return f;
+            }
             let agent = agent_of(cook);
             let notice = author.role == Role::Notice;
             let (kind, did) = if notice {
@@ -531,9 +681,7 @@ pub fn from_event(e: &Event) -> Fact {
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
             f.link = Some(format!("message:{id}"));
-            // The context's length first, so no other split of the same characters hashes alike.
-            let context = context.as_deref().unwrap_or("");
-            f.input = Some(hash(&format!("{}:{context}{text}", context.len())));
+            f.input = Some(input_of(context.as_deref(), text));
             f
         }
         Event::Reply {
@@ -709,10 +857,13 @@ pub fn from_event(e: &Event) -> Fact {
             id,
             at,
             resent,
+            ticket,
+            retry,
             author,
-            ..
         } => {
-            let how = if *resent {
+            let how = if *retry == Some(crate::chat::FROM_LIST) && ticket.is_none() {
+                "may have sent a message again"
+            } else if *resent {
                 "sent a message again"
             } else {
                 "reminded an agent of a message"
@@ -972,7 +1123,7 @@ mod tests {
             group_id: None,
             unwatched: false,
         };
-        record_as(d.path(), "p", &[from_event(&message)], &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &[from_event(&message)], None, &dro_signed_in).unwrap();
         let dro = Actor::person(&Author {
             name: "DROdio".into(),
             ..Author::default()
@@ -1076,6 +1227,91 @@ mod tests {
         assert!(!raw.contains("Ship it") && !raw.contains("Draft the launch post"));
     }
 
+    /// The project's saved room, with Megan in it as `role`.
+    fn save_room(app_dir: &Path, role: &str) {
+        let megan = serde_json::json!({
+            "id": "m-megan", "name": "Megan", "admitted": true, "role": role,
+        });
+        write_json(
+            &crate::room::path(app_dir, "p"),
+            &serde_json::json!({ "members": [megan] }),
+        )
+        .unwrap();
+    }
+
+    /// The host makes `member` Accountable for the project, as Project details does.
+    fn pick(app_dir: &Path, member: &str) {
+        let megan = crate::arci_lists::Entry::Person {
+            id: "m-megan".into(),
+            name: "Megan".into(),
+        };
+        let choices = [crate::arci_lists::Entry::Name("DROdio".into()), megan];
+        let version = accountable::project_version(app_dir, "p").unwrap();
+        accountable::set_project(
+            app_dir,
+            "p",
+            "",
+            Some(member),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            version,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_entry_names_the_projects_accountable_person_and_the_earlier_ones_stay() {
+        let d = dir();
+        let threads = Threads::new(d.path());
+        let mut at = 0;
+        let mut enter = || {
+            at += 1;
+            let sent = serde_json::json!({
+                "type": "sent", "id": format!("m{at}"), "at": at, "text": "Ship it", "to": "p", "label": "Yoke",
+            });
+            threads.append("p", &events(&[sent])).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            assert_eq!(log.broken_at, None);
+            log.entries.last().unwrap().accountable.clone()
+        };
+        let raw = || fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
+        save_room(d.path(), "collaborator");
+        assert_eq!(enter().as_deref(), Some("DROdio"), "nobody picked");
+        let before = raw();
+
+        pick(d.path(), "m-megan");
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        assert!(raw().starts_with(&before), "entries already written stay");
+
+        // A Viewer can't be Accountable, so the host is again, as Project details shows.
+        save_room(d.path(), "viewer");
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+        // Nor can someone in a room that is gone.
+        fs::remove_file(crate::room::path(d.path(), "p")).unwrap();
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+    }
+
+    #[test]
+    fn an_entry_names_no_one_accountable_when_who_was_picked_cant_be_read() {
+        let d = dir();
+        save_room(d.path(), "owner");
+        pick(d.path(), "m-megan");
+        let fact = Fact::new(1, "post", "Posted".into(), Actor::agent("dragon"));
+        let enter = || {
+            record(d.path(), "p", std::slice::from_ref(&fact)).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            log.entries.last().unwrap().accountable.clone()
+        };
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        fs::write(crate::room::path(d.path(), "p"), "{").unwrap();
+        assert_eq!(enter(), None);
+        save_room(d.path(), "owner");
+        fs::write(d.path().join("accountable.json"), "{").unwrap();
+        assert_eq!(enter(), None);
+    }
+
     #[test]
     fn says_where_a_line_was_changed_or_taken_out() {
         let d = dir();
@@ -1106,6 +1342,66 @@ mod tests {
             .collect();
         fs::write(&file, without.join("\n") + "\n").unwrap();
         assert_eq!(read(d.path(), "p").unwrap().broken_at, Some(1));
+    }
+
+    #[test]
+    fn a_page_holds_the_newest_entries_and_the_next_one_back_those_before_it() {
+        let d = dir();
+        let none = page(d.path(), "p", None).unwrap();
+        assert_eq!((none.entries.len(), none.from, none.total), (0, 0, 0));
+        let facts: Vec<_> = (0..250)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let held = |p: &Page| {
+            let at: Vec<_> = p.entries.iter().map(|e| e.at).collect();
+            (at[0], at[at.len() - 1], at.len(), p.from, p.total)
+        };
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!(held(&newest), (150, 249, 100, 150, 250));
+        // An entry written meanwhile moves nothing.
+        let later = Fact::new(250, "message", "m250".into(), Actor::agent("a"));
+        record(d.path(), "p", &[later]).unwrap();
+        let middle = page(d.path(), "p", Some(newest.from)).unwrap();
+        assert_eq!(held(&middle), (50, 149, 100, 50, 251));
+        let oldest = page(d.path(), "p", Some(middle.from)).unwrap();
+        assert_eq!(held(&oldest), (0, 49, 50, 0, 251));
+        assert_eq!(oldest.broken_at, None);
+    }
+
+    #[test]
+    fn a_page_says_where_the_log_breaks_outside_it() {
+        let d = dir();
+        let facts: Vec<_> = (0..150)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let file = path(d.path(), "p").unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        fs::write(&file, raw.replace("\"m7\"", "\"edited\"")).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.from, newest.broken_at), (50, Some(8)));
+    }
+
+    #[test]
+    fn a_page_brings_the_older_entries_its_own_are_about() {
+        let d = dir();
+        let about = |at: u64, kind: &str, link: &str| {
+            let mut f = Fact::new(at, kind, format!("{kind} {at}"), Actor::agent("a"));
+            f.link = Some(link.into());
+            f
+        };
+        let mut facts = vec![
+            about(0, "message", "message:asked"),
+            about(1, "message", "message:other"),
+        ];
+        facts.extend((2..101).map(|i| about(i, "agent_message", &format!("agent:{i}"))));
+        facts.push(about(101, "reply", "message:asked"));
+        record(d.path(), "p", &facts).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.entries.len(), newest.from), (100, 2));
+        let context: Vec<_> = newest.context.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(context, ["message 0"]);
     }
 
     #[test]
@@ -1169,6 +1465,24 @@ mod tests {
             ("bot", "DROdio", Some("bot:b1"))
         );
         assert_eq!(e.output.as_deref(), Some(hash("hello").as_str()));
+    }
+
+    #[test]
+    fn a_message_the_waiting_list_sent_again_is_entered_as_sure_only_when_it_was() {
+        let entered = |more: serde_json::Value| {
+            let mut line = serde_json::json!({"type": "asked_again", "id": "m1", "at": 1, "resent": true,
+                "author": {"name": "Yoke", "role": "notice"}});
+            (line.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            from_event(&events(&[line])[0]).action
+        };
+        let sure = "Yoke sent a message again";
+        assert_eq!(
+            entered(serde_json::json!({"retry": 0, "ticket": "t2"})),
+            sure
+        );
+        assert_eq!(entered(serde_json::json!({"retry": 1})), sure);
+        let unsure = "Yoke may have sent a message again";
+        assert_eq!(entered(serde_json::json!({"retry": 0})), unsure);
     }
 
     #[test]
@@ -1252,6 +1566,17 @@ mod tests {
     }
 
     #[test]
+    fn what_the_host_does_is_entered_under_their_name_and_todays_date() {
+        let d = dir();
+        let f = Fact::now("stop", "Stopped an agent".into(), Actor::host(d.path()));
+        record(d.path(), "p", &[f]).unwrap();
+        let e = read(d.path(), "p").unwrap().entries.remove(0);
+        assert_eq!((e.actor.name.as_str(), e.kind.as_str()), ("DROdio", "stop"));
+        // In milliseconds: in seconds, the window dates it January 1970.
+        assert!(e.at > 1_700_000_000_000, "{}", e.at);
+    }
+
+    #[test]
     fn a_project_id_that_could_name_another_file_is_refused() {
         let d = dir();
         for bad in ["../config", "a/b", "", ".."] {
@@ -1318,7 +1643,7 @@ mod tests {
             })
         };
         let facts: Vec<_> = ["dragon", "otter", "namesake", "local"].map(sent).to_vec();
-        record_as(d.path(), "p", &facts, &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &facts, None, &dro_signed_in).unwrap();
         let mine = Some(Approval::NotRequired);
         let got = |log: Log| {
             log.entries
@@ -1332,7 +1657,7 @@ mod tests {
         );
         // A sign-in Yoke can't name yet counts as someone else: the entry claims nothing.
         fs::remove_file(path(d.path(), "p").unwrap()).unwrap();
-        record_as(d.path(), "p", &facts, &|| auth::LocalUser::Unresolved).unwrap();
+        record_as(d.path(), "p", &facts, None, &|| auth::LocalUser::Unresolved).unwrap();
         assert_eq!(got(read(d.path(), "p").unwrap()), [None, None, None, mine]);
     }
 
