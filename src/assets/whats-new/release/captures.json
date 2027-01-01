@@ -1,55 +1,106 @@
 {
-  "version": "0.1.55",
-  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
+  "version": "0.1.57",
+  "source": "3cff9b1b20c9222693665b2495f4afd65e625ec1",
   "images": [
     {
-      "id": "thread-names",
-      "file": "thread-names.png",
-      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
+      "id": "format-message",
+      "file": "format-message.png",
+      "alt": "A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons",
       "steps": [
         {
-          "text": "What this thread is about, named by the agent that answered.",
-          "x": 58.7,
-          "y": 14
+          "text": "Words show formatted while you write, as they will in the chat.",
+          "x": 30.1,
+          "y": 39.2
         },
         {
-          "text": "In your own project, press the pencil to change it.",
-          "x": 65,
-          "y": 14.1
+          "text": "Press a button, or its key, to format the words you selected.",
+          "x": 18,
+          "y": 29.3
         }
       ]
     },
     {
-      "id": "one-key-shortcuts",
-      "file": "one-key-shortcuts.png",
-      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
+      "id": "admin-agent-started",
+      "file": "admin-agent-started.png",
+      "alt": "The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss",
       "steps": [
         {
-          "text": "Press F to find, from anywhere you aren’t typing.",
-          "x": 32.9,
-          "y": 49.4
+          "text": "Who asked for the agent, and when it started.",
+          "x": 62,
+          "y": 49.9
         },
         {
-          "text": "Turn the single keys off here.",
-          "x": 43.9,
-          "y": 16.8
+          "text": "Dismiss takes the row away. The agent keeps running.",
+          "x": 91.6,
+          "y": 48.3
         }
       ]
     },
     {
-      "id": "first-examples",
-      "file": "first-examples.png",
-      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
+      "id": "own-agent-codex",
+      "file": "own-agent-codex.png",
+      "alt": "Add agents in a shared project, with Codex picked for an agent that runs on your own Mac",
       "steps": [
         {
-          "text": "Press an example to put it in the message box.",
-          "x": 50.6,
-          "y": 38.3
+          "text": "Pick Claude or Codex for your own agent.",
+          "x": 50,
+          "y": 57.2
         },
         {
-          "text": "Change it if you like, then send it.",
-          "x": 53.8,
-          "y": 77.5
+          "text": "It starts on your Mac, with the login you use there.",
+          "x": 63.2,
+          "y": 86.8
+        }
+      ]
+    },
+    {
+      "id": "first-screen",
+      "file": "first-screen.png",
+      "alt": "The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs",
+      "steps": [
+        {
+          "text": "Start a project, or paste an invite link to join one.",
+          "x": 16.1,
+          "y": 62.5
+        },
+        {
+          "text": "Something to read, whenever you like.",
+          "x": 63.4,
+          "y": 74.4
+        }
+      ]
+    },
+    {
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
+      "steps": [
+        {
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 68.3
+        },
+        {
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 29.3,
+          "y": 39.1
+        }
+      ]
+    },
+    {
+      "id": "usage-note",
+      "file": "usage-note.png",
+      "alt": "The note that says what anonymous usage Yoke shares, with Turn off and OK",
+      "steps": [
+        {
+          "text": "What is sent, and what never is.",
+          "x": 63.5,
+          "y": 16.1
+        },
+        {
+          "text": "Turn off stops it. Settings has the same switch.",
+          "x": 81.9,
+          "y": 82.3
         }
       ]
     }

@@ -1,5 +1,5 @@
 /** The Inbox's Merge approvals: each task that waits on the person's yes to merge a pull request,
- *  as its Unblock note asks for it. Review opens the task's approval card, which checks the pull
+ *  as its Unblock note asks for it. Its title opens the task beside the Inbox. Review opens the task's approval card, which checks the pull
  *  request and holds Approve; nothing is approved from the list. */
 import { TriangleAlert } from "lucide";
 import { call, inboxShown, render, state } from "../app";
@@ -13,6 +13,7 @@ import { kitchenLabel } from "../logic";
 import { keepAsks, orphanAsks, setAskHandled, type KeptAsk } from "../mergeAskStore";
 import { SOON } from "../renderSoon";
 import type { TaskNews } from "../taskNews";
+import { opensInboxTask, openInboxTask } from "./chatTaskPanel";
 import { priorityIcon } from "./chiclet";
 import { icon } from "./icons";
 import { prPill } from "./prPill";
@@ -164,6 +165,7 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
   const more = prs.length - SHOWN_PRS;
   const open = button("Review", review, "merge-review");
   open.setAttribute("aria-label", `Review ${ask.title}`);
+  const title = opensInboxTask(button(firstLine(ask.title, 200), () => openInboxTask(ask.project, ask.id, title), "task-open"), ask.project, ask.id);
   return h("li", { class: "merge-ask" },
     h("div", { class: "merge-ask-about" },
       h("div", { class: "merge-ask-where" },
@@ -172,7 +174,7 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
         project ? h("span", { class: "muted" }, project.subtitle?.trim() || kitchenLabel(project)) : null,
         ...prs.slice(0, SHOWN_PRS).map((pr) => prPill({ kind: "pr", text: `${pr.repo ?? "PR"} #${pr.number}`, ...pr }, ask.project)),
         more > 0 ? h("span", { class: "muted" }, `and ${more} more`) : null),
-      h("strong", { class: "merge-ask-title" }, firstLine(ask.title, 200)),
+      h("strong", { class: "merge-ask-title" }, title),
       ask.why ? h("p", { class: "merge-ask-why muted" }, firstLine(ask.why, 240)) : null),
     h("div", { class: "merge-ask-actions" }, open, handled ? button("Mark handled", handled, "link") : null));
 }

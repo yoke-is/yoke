@@ -63,44 +63,63 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
     let level = Redaction::for_link(&Audience::Anyone, true).level();
     // Only a key, address or the like is hidden in the name, never the name itself.
-    let name = cut(&plain(&marked(author, level, &People::default())), NAME_MAX);
+    let name = plain(author, level, &People::default(), |_| vec![]);
+    let name = cut(&unmarked(&name), NAME_MAX);
     // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
     // Numbers are masked while a hidden name still has its marks: one beside it is hidden too.
-    let text = cut(&plain(&ids.masked(&marked(text, level, &people))), TEXT_MAX);
+    let shown = plain(text, level, &people, |text| ids.spans(text, true));
+    let text = cut(&unmarked(&ids.masked(&shown)), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
 }
 
-/// `marked` words as one line: each `MARK` as `[hidden]`, each run of whitespace one space.
-fn plain(marked: &str) -> String {
-    let shown = marked.replace(&MARK.iter().collect::<String>(), &format!(" {HIDDEN} "));
+/// `plain` words with each `MARK` as `[hidden]`, each run of whitespace one space.
+fn unmarked(plain: &str) -> String {
+    let shown = plain.replace(&MARK.iter().collect::<String>(), &format!(" {HIDDEN} "));
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `text` with a `MARK` for what the redactor finds, each run of whitespace one space, so that
-/// `Ids` finds a number the card shows as `pull request 12` however it was spaced or wrapped, and
+/// `text` as one line: a `MARK` for what the redactor finds, each run of whitespace one space, and
 /// no control, format or private-use character of its own, which a card could use to hide words.
 ///
 /// The redactor reads `text` both as written and without those characters, and what either reading
 /// finds is hidden. Dropping one can join a key to the word before it, so the second alone misses
-/// that key; one inside a phone number can keep the first from seeing it whole.
-fn marked(text: &str, level: Level, people: &People) -> String {
+/// that key; one inside a phone number can keep the first from seeing it whole. What `ids` finds is
+/// hidden with them, by its masks: in the whole, and in each few pieces between such characters.
+fn plain(
+    text: &str,
+    level: Level,
+    people: &People,
+    ids: impl Fn(&str) -> Vec<(Range<usize>, String)>,
+) -> String {
     let (seen, at) = without_unseen(text);
     let spans = |text: &str| {
         redact::spans(text, level, people)
             .into_iter()
-            .map(|(r, _)| r)
+            .map(|(r, _)| (r, MARK.iter().collect()))
     };
-    let mut hits: Vec<Range<usize>> = spans(&seen).collect();
+    let mut hits: Vec<(Range<usize>, String)> = spans(&seen).collect();
     if seen.len() < text.len() {
-        hits.extend(spans(text).map(|r| at[r.start]..at[r.end]));
-        hits.sort_by_key(|r| r.start);
+        hits.extend(spans(text).map(|(r, mask)| (at[r.start]..at[r.end], mask)));
     }
+    hits.extend(ids(&seen));
+    let dropped = at.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]);
+    let mut edges: Vec<usize> = [0].into_iter().chain(dropped).chain([seen.len()]).collect();
+    edges.dedup();
+    for (i, &from) in edges.iter().enumerate() {
+        // Up to 8 pieces, so long text stays quick.
+        for &to in edges[i + 1..].iter().take(8) {
+            let found = ids(&seen[from..to]).into_iter();
+            hits.extend(found.map(|(r, mask)| (from + r.start..from + r.end, mask)));
+        }
+    }
+    // Spans that overlap are hidden as one, under the mask of the first.
+    hits.sort_by_key(|(r, _)| r.start);
     let mut shown = String::with_capacity(seen.len());
     let mut from = 0;
-    for hit in hits.into_iter().filter(|r| !r.is_empty()) {
+    for (hit, mask) in hits.into_iter().filter(|(r, _)| !r.is_empty()) {
         if hit.start >= from {
             shown.push_str(&seen[from..hit.start]);
-            shown.extend(MARK);
+            shown.push_str(&mask);
         }
         from = from.max(hit.end);
     }
@@ -279,6 +298,39 @@ mod tests {
     }
 
     #[test]
+    fn no_part_of_a_key_beside_or_split_by_a_terminal_code_shows() {
+        for code in [
+            "\u{1b}[31m",
+            "\u{1b}[0m",
+            "\u{1b}[1;38;2;255;178;0m",
+            "\u{1b}[2K",
+            "\u{1b}[K",
+            "\u{1b}(B",
+            "\u{9b}32m",
+        ] {
+            for (a, b) in [
+                ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                ("AKIAABCD", "EFGHIJKLMNOP"),
+            ] {
+                for text in [
+                    format!("so{code}{a}{b} done"),
+                    format!("so {a}{code}{b} done"),
+                    format!("so{code}{a}{code}{b} done"),
+                ] {
+                    let Preview { name, text: shown } =
+                        build(&text, &text, people(), &no_ids()).unwrap();
+                    let key = format!("{a}{b}");
+                    for card in [name, shown] {
+                        let part = (4..=key.len()).find(|&end| card.contains(&key[end - 4..end]));
+                        assert_eq!(part, None, "{text:?}: {card:?}");
+                        assert!(card.ends_with("[hidden] done"), "{card:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_secret_just_after_an_unseen_character_is_still_hidden() {
         // Short keys: a pattern that needs no word boundary before it finds a long one anyway.
         let secrets = [
@@ -363,6 +415,44 @@ mod tests {
             let preview = build("AP", &text, people(), &ids).unwrap();
             assert_eq!(preview.text, "Shipped task-••• in PR #•••.", "{unseen:?}");
         }
+    }
+
+    #[test]
+    fn an_id_or_number_beside_an_unseen_character_is_masked() {
+        let ids = Ids::new(["yoke-0cajl.1"], []);
+        let who = super::people("Dragon".into(), &[], vec!["Max Rowe".into()]);
+        // `~` stands for the unseen character.
+        for (text, shown) in [
+            ("it~task-0cajl.1 is", "ittask-••• is"),
+            ("task-0cajl.1~done", "task-•••done"),
+            ("so~PR 1979 is", "soPR ••• is"),
+            ("so~#1979 is", "so#••• is"),
+            ("PR #1979~is", "PR #•••is"),
+            ("é~task-0c~ajl.1~é PR #19~79~ok", "étask-•••é PR #•••ok"),
+            ("PR #1~2~3~4~5~6~7~8~9", "PR #•••"),
+            ("see yoke-max~7k", "see task-•••"),
+            ("👩~💻 می~خواهم re-~use", "👩💻 میخواهم re-use"),
+        ] {
+            for unseen in ["\u{200b}", "\u{F8FF}", "\u{1}"] {
+                let text = text.replace('~', unseen);
+                let preview = build("AP", &text, who.clone(), &ids).unwrap();
+                assert_eq!(preview.text, shown, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_an_unseen_character_is_hidden_with_another_value_after_it() {
+        let text = "so\u{200b}ghp_ABCDEFGHIJKLMNOPQRST or +1 415 555 0134";
+        let preview = build("AP", text, people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "so [hidden] or [hidden]");
+    }
+
+    #[test]
+    fn a_hidden_run_of_only_unseen_characters_leaves_no_mark() {
+        let text = format!("plain{} words", "\u{E0061}".repeat(8));
+        let preview = build("AP", &text, people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "plain words");
     }
 
     #[test]
