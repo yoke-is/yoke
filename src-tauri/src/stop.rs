@@ -317,6 +317,25 @@ pub struct Stop {
     before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// The stop as one press sees it (`Stop::pressed`): a Stop after the press ends it for good, so
+/// Resume doesn't let it go on.
+pub struct Pressed<'a> {
+    stop: &'a Stop,
+    before: u64,
+}
+
+impl Pressed<'_> {
+    /// Whether everything is stopped, or was at any time since the press.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped() || self.stop.stops.load(Ordering::SeqCst) != self.before
+    }
+
+    /// Whether everything is stopped at this moment.
+    pub fn is_stopped_now(&self) -> bool {
+        self.stop.is_stopped()
+    }
+}
+
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
 pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
 
@@ -505,6 +524,14 @@ impl Stop {
     pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
         let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    /// The stop as something pressed now sees it, for as long as that takes.
+    pub fn pressed(&self) -> Pressed<'_> {
+        Pressed {
+            stop: self,
+            before: self.stops.load(Ordering::SeqCst),
+        }
     }
 
     /// The same Stop fence for an operation that borrows this Stop until it finishes.
@@ -1415,6 +1442,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
@@ -1448,6 +1476,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
+    ("check_in", "tell the project you're here"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
@@ -1557,12 +1586,17 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
+    // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
     // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
@@ -1712,6 +1746,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
+    // A session's question is over once everything is stopped, and its change checks Stop itself.
+    "repair_answer",
+    "repair_asks",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "accountable_history",
     "accountable_list",
@@ -1730,10 +1767,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_write",
     "beads_list",
+    "calendar_open",
     "canvas_load",
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "check_ins",
     "epic_deploy_target_set",
     "epic_deploy_targets",
     "jobs_accept",
@@ -1774,6 +1813,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
@@ -1800,6 +1840,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_plow_chats",
     "log_copy_text",
     "progress_pictures",
+    // The Owner's own setting and links, in files on this Mac: they read and start nothing.
+    "project_link_add",
+    "project_link_remove",
+    "project_links",
+    "project_links_set",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",
@@ -4185,7 +4230,12 @@ esac"#).unwrap();
         for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
-        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+        for cmd in [
+            "product_links",
+            "product_link_email",
+            "product_link_make",
+            "product_link_remove",
+        ] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [

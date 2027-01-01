@@ -28,7 +28,8 @@ The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to We
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
 `rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
-says so and stops, without waiting for a Rust build slot.
+says so and stops, without waiting for a Rust build slot. A direct `vitest run` builds nothing: with a file
+from other source it stops before any test and names that command.
 
 Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
 can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
@@ -65,6 +66,14 @@ once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can dep
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
 A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
+
+Both deploy scripts first compare the names of the Worker secrets set on that relay (`wrangler secret list`,
+which never returns a value) with [secrets.json](secrets.json), and stop before deploying when one the
+relay requires there is missing or the names can't be read. **A PR that needs a new Worker secret adds it to
+`secrets.json`**: `required` names the relays that must have it before that code goes live (`staging`,
+`production`, or `[]` for an optional one), and `without` says what is lost otherwise. Staging
+deploys itself on merge, so set the secret there before merging. A secret moved to a plain variable leaves
+`required`, since the check sees only secrets.
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -203,7 +212,7 @@ self-hosted server doesn't take the setting at all. The hosting dispatcher does 
 
 | Event | What it holds |
 |---|---|
-| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx`. `previews` includes the hosting dispatcher's access check for each hosted page and file someone opens; a signed-out visitor to a members-only page is a 4xx there, not a fault |
 | `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
 | `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
 
@@ -214,7 +223,7 @@ deletes it when the hour ends; the hash is never sent.
 
 The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
 first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
-10 minutes for a day, under the same event ids.
+10 minutes, and as each hour ends, for a day, under the same event ids.
 
 Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
 once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
@@ -760,6 +769,9 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
+**Who has left.** `GET /members` also answers `former`, each `{id, name}` of someone not in `members` whose name the log's
+`member` events hold, so that what they wrote can say who wrote it.
+
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
@@ -1126,7 +1138,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1170,15 +1183,18 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
-  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" }, "secrets": { "NAME": "value" } }`,
   its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
   is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
   `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
   they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
   day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
   `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
-  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
-  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  are its assets binding, plain-text `vars` (1,024 characters each) and `secrets` (5 KiB each), at
+  most 50 of the two together: never a KV, service or other binding, which would reach past the
+  outbound policy. `secrets` are uploaded as Cloudflare `secret_text` bindings and are never stored,
+  logged or answered with here; `GET /api/deploys/<project>` says `worker_secrets: true` where they
+  are taken. Its code is uploaded only
   into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
   sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
   namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
@@ -1206,6 +1222,12 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
+- `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
+  for each person, in the preview's `DeployMeter` ([what the app sees](../hosting/README.md#an-apps-own-data)).
+  Only the hosting dispatcher can call them, with the signed check it uses for access; a `PUT` is signed
+  with its body's hash too. The session grant says who the person is, and must be one the same browser signed in for: `state`, 64 hex characters, in the grant request's body and again as `&state=` on the exchange. `?match=<version>`, or `?match=none`,
+  makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
+  previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
   expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
@@ -1397,6 +1419,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+   Then what hosted apps keep for the person goes, in every app that lists them. If an app can't
+   answer, the answer is 502 `app_data_failed` and Clerk is not touched; a retry goes on from there.
 3. <a id="account-deletion-rooms"></a>Next, the person leaves each project others made that they joined. Each room adds itself to
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,
@@ -1404,7 +1428,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
@@ -1413,6 +1437,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
@@ -1420,7 +1446,9 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
    joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
-   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   out; a project they had been taken out of, or left with no device chain of theirs in it,
+   can drop off the list the next time their projects are listed (`GET /api/projects`), and then its log
+   keeps their name, which `GET /members` still gives as `former`; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
@@ -1477,9 +1505,12 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Those tries are limited per person
-(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
-other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

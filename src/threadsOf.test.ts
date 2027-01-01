@@ -56,6 +56,18 @@ it("counts what an agent posts in a thread as the Concierge's, once, and lists a
   expect(rows(sam, ["Sam"], others, post("f", 3, "c", "@Sam it is live."))).toEqual([["c", "general"]]);
 });
 
+it("lists a thread the viewer follows once it has a reply, and nothing for one that isn't there", () => {
+  const others = [sent("c", 1, { author: bo }), said("c", 2), sent("d", 3, { author: bo }), sent("e", 4, { author: bo }), said("e", 5)];
+  const followed = (viewer: typeof sam, me: string[], ids: string[], events: object[]) => threadsOf(turns(events as ChatEvent[]), view, viewer, me, "p", new Set(ids)).map((t) => [t.root.id, t.named]);
+  expect(followed(sam, ["Sam"], ["c", "d", "gone"], others)).toEqual([["c", 0]]);
+  expect(followed(sam, ["Sam"], ["d"], [...others, said("d", 6)])).toEqual([["d", 0]]);
+  // Its first message deleted, what answered it doesn't bring it back.
+  expect(followed(sam, ["Sam"], ["c"], [sent("c2", 6, { author: bo, ...of("c") }), said("c2", 7)])).toEqual([]);
+  // Following adds nothing to a thread that is theirs anyway, and takes nothing from it.
+  const named = [sent("f", 1, { author: bo, text: "@Sam look" }), said("f", 2)];
+  expect(followed(sam, ["Sam"], ["f"], named)).toEqual(followed(sam, ["Sam"], [], named));
+});
+
 it("shows what waits on the person however far down the list it is", () => {
   expect(pageOf([1, 2, 3, 4, 5], 2, (n) => n === 4)).toEqual([1, 2, 4]);
 });

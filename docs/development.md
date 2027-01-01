@@ -13,8 +13,13 @@ npx tauri dev --features voice       # run with hot reload
 npx tauri build --features voice     # ad-hoc signed Yoke.app and DMG under src-tauri/target/release/bundle/
 ```
 
+A released Yoke's node starts agents only for the released app. A build of your own that finds one
+already running on your Mac can't start agents through it: build and run with the released Yoke's
+node removed (`/Applications/Yoke.app/Contents/MacOS/yoked uninstall`, after its agents end).
+
 Leave out `--features voice` for a build without voice input (see below). Add `--bundles app` to
 skip the DMG; building it arranges its window through Finder, which macOS asks you to allow once.
+A release's DMG gets its window, with the picture, from `scripts/dmg_window.py`, which needs no Finder.
 
 ## Signed releases
 
@@ -33,6 +38,20 @@ and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/
 same on a GitHub-hosted Mac when started by hand (from a `v*` tag, it attaches the DMG to that
 release's draft); a tag alone starts no run. Its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
+
+`scripts/release-local.sh` takes the function names out of the app and keeps them in symbol files on
+the Mac that built it, one `~/.yoke-release/symbols/BUILD_ID.zip` per program. They hold that Mac's
+folder paths, so never attach them to a release or a pull request, and back the folder up: another
+build of the same commit may not match. With PostHog's `hog` installed and `HOG_PERSONAL_API_KEY` and
+`HOG_PROJECT_ID` set, the script uploads them to PostHog too. To read an address in a crash log, take
+the program's build id and load address from the log's list of binary images, then:
+
+```sh
+unzip ~/.yoke-release/symbols/BUILD_ID.zip
+atos -arch arm64 -o yoke.dSYM/Contents/Resources/DWARF/yoke -l LOAD_ADDRESS ADDRESS
+```
+
+The Release workflow and your own `npx tauri build` leave the names in the app.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
 the ones that use what you changed and leaves the rest to CI. After a fix, `npm run test:affected -- --rust`
@@ -60,6 +79,25 @@ the mutation survived, or that the command failed without naming a test, as a bu
 does. Before it says CAUGHT it runs the command once more on the restored file: a test that
 is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
 4 when nothing was proven. Apply one mutation per run.
+
+For several mutations, `scripts/mutate-list.py LIST.json -- COMMAND` still builds one at a time, but
+waits for a build slot once and runs the unmutated tests once. It works in a throwaway worktree that
+starts from your files as they are, uncommitted ones included, so you can go on working. From `src-tauri`:
+
+```bash
+list=$(mktemp)
+cat > "$list" <<'EOF'
+[{"file": "src-tauri/src/keywrap.rs", "old": "body.starts_with(ASK) || body.starts_with(WRAP)", "new": "body.starts_with(ASK)"},
+ {"file": "src-tauri/src/keywrap.rs", "old": "const ASK: &str = \"keyask.k1.\";", "new": "const ASK: &str = \"keyask.k2.\";"}]
+EOF
+../scripts/mutate-list.py "$list" -- ../scripts/cargo-slot.sh test --lib --features dev-tools,update-e2e keywrap::
+```
+
+It ends with a line per mutation: `CAUGHT by` the tests it turned red, `SURVIVED`, `HUNG` (still going
+after `--timeout` seconds, 1200 by default) or `NOT PROVEN`. Add `--cargo` when the command runs
+`cargo-slot.sh` without naming it, as `time-rust-tests.sh` does. Its first Rust build starts from the
+third-party crates `cargo-slot.sh` keeps and compiles the app itself, so for one or two mutations in a
+warm checkout `mutate.py` can be quicker.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
@@ -98,10 +136,10 @@ that runs on another Mac, or whose tasks aren't in bd's embedded store in the pr
 
 ## Changelog
 
-[yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.
+[yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. It reads the pull request's description as well as the commit, and code that nothing in the app uses yet gets no entry. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.
 
 - **Secrets:** `CLAUDE_CODE_OAUTH_TOKEN` (run `claude setup-token` while signed in to the Claude subscription, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R yoke-is/yoke` and paste it) and `CHANGELOG_TOKEN` (the same value as yoke.is's Worker secret). Without either, both workflows print a notice and stop, green. The token expires; when it does, sync runs fail and Changelog health goes red, and a fresh `claude setup-token` fixes it.
-- **Backfill:** run `Changelog sync` by hand with `backfill` checked and a higher `limit`; backfilled entries are never emailed. Locally, `CHANGELOG_TOKEN=… node scripts/changelog/build-changelog.mjs --backfill --limit 400` uses the logged-in `claude` CLI.
+- **Backfill:** run `Changelog sync` by hand with `backfill` checked and a higher `limit`; backfilled entries are never emailed. Locally, `GH_TOKEN="$(gh auth token)" CHANGELOG_TOKEN=… node scripts/changelog/build-changelog.mjs --backfill --limit 400` uses the logged-in `claude` CLI; without `GH_TOKEN`, GitHub stops answering after 60 descriptions an hour.
 - **Contributors:** after the entries, `scripts/changelog/credits.mjs` tells yoke.is who shipped each one, and [yoke.is/changelog/contributors.json](https://yoke.is/changelog/contributors.json) lists it. A person is credited with a change they wrote or asked for, when their account is in the script's `PEOPLE` list. They wrote it when GitHub ties one of the PR's own commits (or a commit pushed without a PR) to their own account, as author or co-author. They asked for it when one of those commits has the line `Asked-by: ` and their account's name, or the script's `ASKED` list has its PR (for work from before commits said so); they count beside whoever wrote it, agents included. Their public id is `gh-` and their GitHub account number, never an email address. The `drodio` account's changes are credited to DROdio, including work other people's agents did from it, plus anyone else the commits name. A person and the agents they bring count as one: an agent that commits from its person's account is that person already, and a commit by an agent's own account (`AGENTS` in the script) counts for the people it names as co-authors, or else for whoever opened the PR (a co-author GitHub ties to no account doesn't count as named). A change says `unknown` when every commit is from an account on no list or tied to none, or from an agent that names no person's account, pushed without a PR or in one no person's account opened; one that such an account wrote part of names only the people who are known. Only a PR's first 100 commits are read. Commits a PR only carries from a PR that landed on `main` before it don't count for it, unless one person wrote every commit and nobody else is named: then the PR isn't read that closely. Whoever merged a PR, opened one that others wrote, or updated its branch is never credited for that. To credit someone new, add their account to `PEOPLE`: the next run goes back over every past entry.
 - **Tests:** `npx vitest run scripts/changelog`.
 

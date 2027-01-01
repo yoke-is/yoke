@@ -40,6 +40,23 @@ describe("what only the host sees", () => {
     expect(repeatsHostOnly(events.slice(2, 3), "Book the clinic on Baker Street")).toBe(false);
   });
 
+  it("knows its words in each form they can be written in, and still each it knew", () => {
+    const knows = (theirs: string, said: string) => repeatsHostOnly([sent("i1", MARK + theirs)], said) && repeatsHostOnly([sent("i1", MARK + said)], theirs);
+    for (const [theirs, said] of [
+      ["Zo\u00eb books the caf\u00e9 today", "Zoe\u0308 books the cafe\u0301 today"],
+      ["\u0130zmir gate code is 4821", "izmir gate code is 4821"],
+      ["KAPI KODU 4821", "kap\u0131 kodu 4821"],
+      ["Book the clinic on Baker Street", "Book the cli\u00adnic on\ufeff Ba\u200bk\u200der Street"],
+      ["The cafe\u200b\u0301 is booked", "the caf\u00e9 is booked"],
+      // Here the unseen character parts two words, as a space does.
+      ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0628\u0631\u0648\u0645", "\u0645\u06cc \u062e\u0648\u0627\u0647\u0645 \u0628\u0631\u0648\u0645"],
+      ["\u{1f469}\u200d\u2695\ufe0f gate code 4821", "Gate code 4821 \u{1f469}\u200d\u2695\ufe0f"],
+    ]) expect(knows(theirs!, said!), said).toBe(true);
+    // Another accent is another word, and unseen characters alone are none.
+    expect(knows("The caf\u00e9 is", "The caf\u00e8 is")).toBe(false);
+    expect(knows("\u3164 \u3164 \u200b", "Ship \u3164 it")).toBe(false);
+  });
+
   it("reads a message that quotes one by its own words, everywhere a turn is read", () => {
     const image = { id: "i1", source: "reply|i1|i1.md", from: "AD", text: "[Image 1]", image: 1 };
     const [said, thumb, plain] = turns([sent("q1", `${QUOTED}Thanks`), sent("q2", `${QUOTED}👍`, encodeReply(image)), sent("m1", "Ship it")]);

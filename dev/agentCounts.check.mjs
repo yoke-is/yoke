@@ -17,7 +17,7 @@ try {
   const prompt = page.locator('.update-prompt');
   if (await prompt.count()) await prompt.locator('button').first().click();
   const panel = page.locator('aside.panel');
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   await page.waitForTimeout(800);
   await panel.screenshot({ path: `${out}/agent-counts-${tag}.png` });
   // Main has no counts to check: its shot is the before picture alone.
