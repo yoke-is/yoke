@@ -41,6 +41,9 @@
 // main and the repository's variables as they are now, whatever a ticket says the release covers.
 // The report lists each one; check them against the release's scope, then waive the gap with
 // what was checked.
+// Whatever is user-visible, a release also blocks (key needs:REPO#M) while pull request M, of either
+// repository, has a line `Release needs this with yoke-is/yoke#N`, N is in the release or an earlier one,
+// and M isn't in the release (for yoke-website: live on yoke.is). See releaseNeeds.
 // Changelog gaps only warn while changelog-sync's latest finished run on main is not a success,
 // since entries can't arrive then; once it is green they block like the others. A check that
 // can't run (no network, gh not signed in) blocks: an unknown is not a pass. The report goes to
@@ -241,6 +244,73 @@ export async function missingRelayRoutes(routes, get) {
   return routes.filter((r, i) => answers[i] === (r.startsWith("/api/") ? api : page));
 }
 
+// What a pull request's text says it must ship with: for each line of its own starting `Release needs
+// this with`, the number of the yoke-is/yoke pull request it names, or null for anything else. A line in
+// a quote, a code block or an HTML comment doesn't count.
+export function neededWith(text) {
+  const found = [];
+  let fence = "", comment = "";
+  for (const line of text.split(/\r?\n/)) {
+    const [, marks, info] = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (fence) {
+      if (line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0], "")) fence = "";
+    } else if (comment) {
+      // One that began inside a paragraph ends with it: unclosed, GitHub shows it as plain text.
+      if (line.includes("-->") || (comment === "inline" && !line.trim())) comment = "";
+    } else if (marks && !(marks[0] === "`" && info.includes("`"))) fence = marks;
+    else if (/<!--(?!.*-->)/.test(line.replace(/`[^`]*`/g, ""))) comment = /^\s*<!--/.test(line) ? "block" : "inline";
+    else {
+      const rest = /^ {0,3}(?:[-*+] +)?Release needs this with\b(.*)$/i.exec(line)?.[1].trim();
+      if (rest !== undefined) found.push(Number(/^yoke-is\/yoke#(\d{1,9})$/i.exec(rest)?.[1] ?? 0) || null);
+    }
+  }
+  return found;
+}
+
+// Every pull request of REPO, open or not: with only the open ones, one that closed while the pages were
+// read would move another off the page about to be read. `gh` fails when any page does.
+export function readPulls(gh, repo) {
+  const out = gh(["api", "--paginate", `repos/${repo}/pulls?state=all&per_page=100`,
+    "--jq", ".[] | {number, open: (.state == \"open\"), mergedAt: .merged_at, sha: .merge_commit_sha, author: .user.login, text: (.body // \"\")}"]);
+  const pulls = out.split("\n").filter(Boolean).map((l) => ({ repo, ...JSON.parse(l) }));
+  if (!pulls.length) throw new Error(`${repo}: GitHub listed no pull requests`);
+  return pulls;
+}
+
+// Whether LOGIN can write to REPO. GitHub answers 404 for an account that is gone.
+export function canWrite(gh, repo, login) {
+  if (!login) return false;
+  try { return ["admin", "write"].includes(gh(["api", `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`, "--jq", ".permission"]).trim()); } catch (err) {
+    if (/HTTP 404/.test(String(err.stderr))) return false;
+    throw new Error(`could not check who can write to ${repo}: ${String(err.stderr || err.message).trim()}`);
+  }
+}
+
+// The gaps left by pull requests that must ship with one already in the release. PULLS are both
+// repositories', `head` is when the released commit was made, `released` tells whether a sha is in it, and
+// `live` whether a yoke-website sha is on yoke.is. Anyone can open a pull request, so the line counts only
+// from an author who can write to its repository, and nothing else of its text reaches the report.
+export async function releaseNeeds({ pulls, head, released, live, writes }) {
+  const app = new Map(pulls.filter((p) => p.repo === APP_REPO).map((p) => [p.number, p]));
+  // By its date too: the commits up to #1417 were rewritten, so main no longer has the ones GitHub names.
+  const shipped = (p) => p.mergedAt && (released(p.sha) || Date.parse(p.mergedAt) <= Date.parse(head));
+  const gaps = [];
+  for (const p of pulls) {
+    const id = `${p.repo}#${p.number}`, inApp = p.repo === APP_REPO, named = [...new Set(neededWith(p.text))];
+    const known = named.filter((n) => app.has(n) && !(inApp && n === p.number)), held = known.filter((n) => shipped(app.get(n)));
+    const why = held.map((n) => `${APP_REPO}#${n} is in the release and must ship with ${id}`);
+    if (known.length < named.length) why.push(`${id} has a "Release needs this with" line that names no other pull request of ${APP_REPO}`);
+    if (!why.length || (p.mergedAt && await (inApp ? released : live)(p.sha))) continue;
+    const trusted = writes(p.repo, p.author), closed = !p.open && !p.mergedAt;
+    if (!trusted && !p.open) continue;
+    const now = !trusted ? "that doesn't count, as its author can't write to the repository" : closed ? "it was closed without merging, so check that nothing is missing"
+      : p.open ? "it is still open" : `it is merged, but not ${inApp ? "in the commit being released" : "live on yoke.is"}`;
+    gaps.push({ key: `needs:${id}`, strict: trusted && !closed, what: `${why.join("; ")}; ${now}`,
+      how: `Ship ${id} first or correct its line, or rerun with --waive needs:${id}="why this release can go without it"` });
+  }
+  return gaps;
+}
+
 // Parses --waive KEY=REASON values; a waiver needs a reason.
 export function parseWaivers(values) {
   const waivers = new Map();
@@ -255,18 +325,18 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, siteLive, siteMain, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], changeTypes = new Map(), notes = null, waivers = new Map() }) {
+export function evaluate({ since, release, siteLive, siteMain, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], changeTypes = new Map(), notes = null, needs = [], waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   const switched = switchCommits.length + switchVars.length;
   const switches = [`Production switches changed since ${since} (${switched}):`,
     `  Relay compiled in: ${relay ?? "UNKNOWN: DEFAULT_RELAY not found in src-tauri/src/relay.rs"}`,
     ...switchCommits.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`),
     ...switchVars.map((v) => `  repository variable ${v.name} updated ${v.updatedAt}`), ""];
-  const gaps = [];
+  const gaps = [...needs];
   if (switched) gaps.push({ key: "switches", strict: true, what: "this release changes where the app connects or signs in (listed above)",
     how: "Check each against the release's scope, then rerun with --waive switches=\"in scope: what you checked\"" });
   if (!visible.length) {
-    for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : "blocking";
+    for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
     const blocked = gaps.some((g) => g.state === "blocking");
     const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
       "Nothing for the docs, the Features page or the changelog to catch up with.", "", ...switches,
@@ -358,6 +428,9 @@ export function readSiteCommits(gh, sha, since, paths) {
   return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
 }
 
+// Whether the site's commit SHA is part of LIVE, the one yoke.is serves.
+export const inSite = (gh, sha, live) => ["ahead", "identical"].includes(gh(["api", `repos/${SITE_REPO}/compare/${sha}...${live}`, "--jq", ".status"]).trim());
+
 // A file of the site at SHA, or null when it isn't there.
 function siteFile(sha, path) {
   try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=${sha}`]); } catch (err) {
@@ -399,6 +472,12 @@ async function getYoke(path, redirect = "manual") {
   }
 }
 
+function readNeeds(git) {
+  const inHead = new Set(git(["rev-list", "HEAD"]).split("\n"));
+  return releaseNeeds({ pulls: [APP_REPO, SITE_REPO].flatMap((repo) => readPulls(gh, repo)), head: git(["log", "-1", "--format=%cI", "HEAD"]).trim(),
+    released: (sha) => inHead.has(sha), live: async (sha) => inSite(gh, sha, await readDeployed(getYoke)), writes: (repo, login) => canWrite(gh, repo, login) });
+}
+
 async function main(argv) {
   let since = "", log = "", notesFile = "", notesOnly = false;
   const waiveArgs = [];
@@ -427,6 +506,7 @@ async function main(argv) {
     switchVars: JSON.parse(gh(["variable", "list", "--repo", APP_REPO, "--json", "name,updatedAt"]))
       .filter((v) => v.name.startsWith("YOKE_CLERK_") && Date.parse(v.updatedAt) > Date.parse(sinceDate))
       .sort((a, b) => a.name.localeCompare(b.name)),
+    needs: await readNeeds(git),
   };
   // With nothing user-visible there is nothing to look up on the site, so a release of chores
   // doesn't depend on yoke.is or the site repo answering.

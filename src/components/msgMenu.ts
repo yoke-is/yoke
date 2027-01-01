@@ -1,7 +1,7 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
 import { Ellipsis, Library, Trash2 } from "lucide";
 import { call } from "../app";
-import { button, h } from "../dom";
+import { button, h, pressKeepsFocus } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
@@ -51,6 +51,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
+  pressKeepsFocus(items);
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;

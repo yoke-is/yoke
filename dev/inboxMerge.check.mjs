@@ -1,4 +1,4 @@
-// Headless check of the Inbox's merge approvals: the sidebar's Inbox row opens it, Review opens the approval card, and an approval whose project was removed says so.
+// Headless check of the Inbox's merge approvals: the sidebar's Inbox row opens it, Review opens the approval card, as Review in the task's own drawer does, and an approval whose project was removed says so.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/inboxMerge.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -35,6 +35,24 @@ try {
     const card = page.locator('.inbox-card');
     await card.getByRole('button', { name: 'Approve merge #49' }).waitFor();
     await shot('3-review');
+    await page.keyboard.press('Escape');
+    await card.waitFor({ state: 'detached' });
+
+    // The task's drawer, over the Inbox and on the Board, has no Approve of its own.
+    const drawer = page.locator('.drawer[data-card="yoke-m1"]');
+    const review = async (n) => {
+      assert.equal(await drawer.getByRole('button', { name: /^Approve/ }).count(), 0);
+      await drawer.getByRole('button', { name: 'Review', exact: true }).waitFor();
+      await shot(n);
+      await drawer.getByRole('button', { name: 'Review', exact: true }).click();
+      await card.getByRole('button', { name: 'Approve merge #49' }).click({ trial: true });
+      await shot(`${n}-review`);
+    };
+    await asks.first().getByRole('button', { name: /^Land the voice composer/ }).click();
+    await review('5-inbox-task');
+    await card.getByRole('button', { name: 'Open on the Board' }).click();
+    await page.locator('main.board').waitFor();
+    await review('6-board-task');
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'detached' });
 

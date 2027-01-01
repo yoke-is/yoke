@@ -62,7 +62,8 @@ try {
   await email.fill('friend@example.com');
   await share.getByRole('button', { name: /^(Email invite|Invite|Send invite)/ }).first().click();
   await share.getByText('friend@example.com').first().waitFor();
-  assert.equal(await share.locator('select').first().inputValue(), 'owner', 'Share starts on the role that can bring agents');
+  const role = share.locator('.share-role input:checked');
+  assert.equal(await role.inputValue(), 'owner', 'Share starts on the role that can bring agents');
   await page.waitForTimeout(500);
   await shot('7-invited');
   await page.keyboard.press('Escape');
@@ -71,7 +72,7 @@ try {
   // Invite people from anywhere else starts on the usual role again.
   await page.locator('.side .people-row button.people-invite').click();
   await share.waitFor();
-  assert.equal(await share.locator('select').first().inputValue(), 'collaborator');
+  assert.equal(await role.inputValue(), 'collaborator');
   await page.keyboard.press('Escape');
   await share.waitFor({ state: 'detached' });
 
