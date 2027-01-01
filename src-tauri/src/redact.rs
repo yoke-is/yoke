@@ -454,7 +454,7 @@ fn rarer_codes(text: &str, doubt: Doubt) -> (Option<Coded>, bool) {
                         if found.name("bell").is_some() && !text[start..].starts_with('\u{7}') {
                             last = start;
                             let word = |c: char| c.is_ascii_lowercase() || matches!(c, '\\' | '/');
-                            if !after.starts_with(word) {
+                            if !after.starts_with(word) || STARTS_CODE.is_match(after) {
                                 sure = Some(start);
                             }
                             continue;
@@ -2438,7 +2438,8 @@ pub(crate) mod tests {
         for title in [
             r"\e]0;C:\apps - vim\a",
             r"\e]0;D:\a\repo - vim\a",
-            "\u{1b}]0;D:\\a\\repo - vim\u{7}",
+            r"\e]0;D:\a - vim\a\e[0m",
+            "\u{1b}]0;D:\\a - vim\u{7}",
         ] {
             let said = format!("ghp_abcdef{title}ghijklmnopqrstuvwx done");
             let out = redact(&said, Level::Floor, &People::default());
