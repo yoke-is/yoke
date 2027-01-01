@@ -127,7 +127,10 @@ impl HostRoom {
             by_agent: !self.room.auto_approve,
             people: (self.room.members.iter())
                 .filter(|m| self.let_in(&m.id))
-                .map(|m| self.name_of(&m.id))
+                .flat_map(|m| {
+                    let before = self.names_before(&m.id).iter().cloned();
+                    before.chain([self.name_of(&m.id)])
+                })
                 .chain([sous.host_name()])
                 .collect(),
         };

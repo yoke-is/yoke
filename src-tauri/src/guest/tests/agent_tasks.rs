@@ -277,6 +277,29 @@ fn two_peoples_agents_that_would_read_the_same_are_told_apart_first() {
     assert_eq!(two.sous.task_jobs.borrow()[0].before, [old]);
 }
 
+/// What decides whose tasks a comment may go on is the host's own record.
+#[test]
+fn the_host_says_who_asks_and_who_is_in_the_project() {
+    let mut two = Two::new();
+    *two.sous.does_task.borrow_mut() = Some(Box::new(|_| Ok(Done::default())));
+    let mut waiting = two.h.room.members[0].clone();
+    (waiting.id, waiting.name, waiting.admitted) = ("m9".into(), "Lee".into(), false);
+    two.h.room.members.push(waiting);
+    two.relay.0 = two.h.room.members.clone();
+    let earlier = vec!["Kimberly".to_string()];
+    two.h.room.member_names.insert("m2".into(), earlier);
+    for approves in [true, false] {
+        two.h.room.auto_approve = !approves;
+        calls(&mut two, &sams(), "file_task", json!({"title": "Water"})).unwrap();
+        let job = two.sous.task_jobs.borrow_mut().pop().unwrap();
+        assert_eq!((job.by_agent, job.held), (approves, approves));
+        assert_eq!((job.member.as_str(), job.person.as_str()), ("m1", "Sam"));
+        let mut people = job.people;
+        people.sort();
+        assert_eq!(people, ["Dan", "Kim", "Kimberly", "Sam"]);
+    }
+}
+
 /// The tracker is slow, and Sam's agent is taken out, or Sam gives up, before it is done.
 #[test]
 fn one_under_way_ends_with_its_agent_and_an_answer_that_never_comes_is_told_apart() {
