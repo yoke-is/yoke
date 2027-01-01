@@ -158,15 +158,6 @@ fn undelivered_why(to: &str, error: &BridgeError) -> String {
     format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
 }
 
-/// The name kitchen knows a refused post's sender by.
-fn refused_cook<'a>(source: &Project, from: &'a str) -> &'a str {
-    if from == chief(source) {
-        crate::bridge::CHIEF_OF_STAFF
-    } else {
-        from
-    }
-}
-
 fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
@@ -1334,41 +1325,6 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
     ) -> Result<()> {
         self.agent_note(&source.id, &post.file, why)?;
-        self.tell_refused(bridge, source, from, post, words, why, deliver)
-    }
-
-    /// Whether `from` would be ticketed if `post` were refused now: a few an hour are, and a post
-    /// read again was.
-    pub(super) fn hears_refusal(&self, source: &Project, from: &str, post: &Outgoing) -> bool {
-        let told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
-        let cook = refused_cook(source, from).to_string();
-        let lately = told.get(&(source.id.clone(), cook)).map_or(0, |times| {
-            (times.iter())
-                .filter(|at| now.saturating_sub(**at) < REFUSALS_TOLD_MS)
-                .count()
-        });
-        lately < MAX_REFUSALS_TOLD || self.refused_mark(source, post).exists()
-    }
-
-    /// Kept once the sender of a refused post was told.
-    fn refused_mark(&self, source: &Project, post: &Outgoing) -> PathBuf {
-        let request = Sha256::digest(format!("{}\n{}\n{}", source.id, post.file, post.text));
-        self.dispatch_path(&format!("refused-{request:x}"))
-    }
-
-    /// Tells a refused post's sender `why`, and the chat nothing.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn tell_refused(
-        &self,
-        bridge: &KitchenBridge,
-        source: &Project,
-        from: Option<&str>,
-        post: &Outgoing,
-        words: Option<&str>,
-        why: &str,
-        deliver: &dyn Fn() -> bool,
-    ) -> Result<()> {
         // Without a sender it can read, `tell_session` only leaves the reason beside the file.
         tell_session(
             bridge,
@@ -1378,21 +1334,67 @@ impl Threads {
             why,
             deliver,
         );
-        let Some(from) = from.filter(|_| deliver()) else {
-            return Ok(());
-        };
+        if let Some(from) = from {
+            self.ticket_refused(bridge, source, from, post, why, deliver)?;
+        }
+        Ok(())
+    }
+
+    /// Tells `from` why its ask `post` is shown to no one, in a session's inbox or with a ticket.
+    /// False when it wasn't told.
+    pub(super) fn ask_refused(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        from: &str,
+        post: &Outgoing,
+        why: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        let request = (post.file.as_str(), None);
+        if from != chief(source)
+            && crate::session_members::connected(bridge.store(), &source.id, from)
+        {
+            return Ok(tell_session(bridge, source, from, request, why, deliver));
+        }
+        let told = self.ticket_refused(bridge, source, from, post, why, deliver)?;
+        if told {
+            tell_session(bridge, source, from, request, why, deliver);
+        }
+        Ok(told)
+    }
+
+    /// Tickets agent `from` that `post` went nowhere and `why`, once. False when nothing reached it:
+    /// it isn't on the roster, was told of as many as it may be this hour, or Yoke may not send.
+    fn ticket_refused(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        from: &str,
+        post: &Outgoing,
+        why: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        if !deliver() {
+            return Ok(false);
+        }
         // A file read again, as after an ack that failed, was told about the first time, even
         // before a restart; other words in a file of the same name are another request.
-        let marked = self.refused_mark(source, post);
+        let request = Sha256::digest(format!("{}\n{}\n{}", source.id, post.file, post.text));
+        let marked = self.dispatch_path(&format!("refused-{request:x}"));
         if marked.exists() {
-            return Ok(());
+            return Ok(true);
         }
         // Only a name on the roster is ticketed: `from` is a claim. Reading the roster may have
         // waited on SSH, and a stop that landed meanwhile holds here too.
         if !matches!(member(bridge, source, from), Ok(Member::Agent)) || !deliver() {
-            return Ok(());
+            return Ok(false);
         }
-        let cook = refused_cook(source, from);
+        let cook = if from == chief(source) {
+            crate::bridge::CHIEF_OF_STAFF
+        } else {
+            from
+        };
         let last = {
             let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
             let times = told
@@ -1401,7 +1403,7 @@ impl Threads {
             let now = now_ms();
             times.retain(|at| now.saturating_sub(*at) < REFUSALS_TOLD_MS);
             if times.len() >= MAX_REFUSALS_TOLD {
-                return Ok(());
+                return Ok(false);
             }
             times.push(now);
             times.len() == MAX_REFUSALS_TOLD
@@ -1416,8 +1418,13 @@ impl Threads {
             crate::report::record(&format!(
                 "couldn't tell {cook} its agent request was refused: {error}"
             ));
+            // One that may have arrived is never sent twice.
+            if !matches!(error, BridgeError::Unconfirmed(_)) {
+                fs::remove_file(&marked)?;
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {

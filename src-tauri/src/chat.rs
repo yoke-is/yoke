@@ -3149,25 +3149,25 @@ impl Threads {
                     };
                 }
                 let sender = from.as_deref().unwrap_or(agent::chief(project));
-                // Held back only when its sender hears of it: an ask nobody hears of stalls.
-                if crate::ask_gate::refuses(bridge, &project.id, sender, &text)
-                    && self.hears_refusal(project, sender, &post)
-                {
-                    if !deliver() {
-                        claimed.waits(&post.file, HOLD);
-                        continue;
-                    }
+                if crate::ask_gate::refuses(bridge, &project.id, sender, &text) {
                     let why = crate::ask_gate::REFUSED;
-                    let told =
-                        self.tell_refused(bridge, project, Some(sender), &post, None, why, deliver);
-                    match told {
-                        Ok(()) => files.push(post.file),
+                    match self.ask_refused(bridge, project, sender, &post, why, deliver) {
+                        Ok(true) => {
+                            files.push(post.file);
+                            continue;
+                        }
+                        Ok(false) if !deliver() => {
+                            claimed.waits(&post.file, HOLD);
+                            continue;
+                        }
+                        // Shown: with its sender not told, nobody would know of it.
+                        Ok(false) => {}
                         Err(error) => {
                             claimed.waits(&post.file, unfinished(&error));
                             failed.get_or_insert(error);
+                            continue;
                         }
                     }
-                    continue;
                 }
                 post.text = text;
                 ordinary.push(post.clone());
@@ -6833,6 +6833,43 @@ exit 5
         assert_eq!(tickets(), 3);
         assert_eq!(post("fourth.md", ask, true), 5);
         assert_eq!(tickets(), 3);
+    }
+
+    #[test]
+    fn at_yolo_an_ask_whose_sender_cant_be_told_is_shown() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        let sent = |name: &str| outbox.join("sent").join(name).exists();
+        let post = |name: &str, deliver: &dyn Fn() -> bool| {
+            let ask = "<!-- yoke:needs-answer -->\nBlue or green?";
+            fs::write(outbox.join(name), ask).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, deliver)
+                .unwrap();
+            posted(&rig, &p, &t).len()
+        };
+        // A stop that lands while its sender is looked up keeps it waiting.
+        let asked = std::cell::Cell::new(0);
+        let stops = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 2
+        };
+        assert_eq!(post("stopped.md", &stops), 0);
+        assert!(!sent("stopped.md"));
+        fs::remove_file(outbox.join("stopped.md")).unwrap();
+        // Kitchen took no ticket: the ask is shown, with no word that it wasn't.
+        let fails = rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
+        assert_eq!(post("untold.md", &|| true), 1);
+        assert!(sent("untold.md") && !sent("untold.md.why"));
+        // It may have taken this one, so its sender may have heard.
+        fs::write(&fails, "connection lost").unwrap();
+        assert_eq!(post("unsure.md", &|| true), 1);
+        assert!(sent("unsure.md.why"));
     }
 
     #[test]

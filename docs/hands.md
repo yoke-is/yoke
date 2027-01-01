@@ -59,9 +59,10 @@ line of its own such as "Why only you: spending money." It names one of five: Ve
 covers anything that can't be undone, spending money, acting as the host with people outside the
 project, a sign-in or password, or a device in their hands. An outbox post marked
 `<!-- yoke:needs-answer -->` without one isn't shown. Its sender is ticketed, or told in its inbox if it
-is a connected session, to decide instead (`src-tauri/src/ask_gate.rs`). Past the three such tickets an
-agent gets in an hour, its asks are shown. A question to another agent needs no reason, and nor does an
-agent the host gave a lower level of its own.
+is a connected session, to decide instead (`src-tauri/src/ask_gate.rs`). When it can't be
+told, as past the three such tickets an agent gets in an hour, the ask is shown. A question to another
+agent needs no reason, and nor does an agent the host gave a lower level of its own, if it posts under
+its name: a plain post counts as the Concierge's.
 
 ## Which agent posts notify the host
 
