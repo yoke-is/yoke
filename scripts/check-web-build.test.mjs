@@ -61,7 +61,7 @@ it("allows the three sharing destinations for navigation and rejects them as con
   const destinations = [
     "https://x.com/intent/tweet",
     "https://www.linkedin.com/feed/?shareActive=true",
-    "https://www.facebook.com/",
+    "https://www.facebook.com/post/create",
   ];
   const app = join(dist, "app.js");
   writeFileSync(app, `const destinations = ${JSON.stringify(destinations)};`);

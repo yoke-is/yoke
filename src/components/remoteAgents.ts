@@ -111,10 +111,10 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
   const restart = restartOf(st);
-  const needsPerson = restart?.state === "failed" || restart?.state === "off";
+  const needsPerson = !!restart && restart.state !== "starting";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : needsPerson ? CircleAlert : Monitor));
-  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${restart.state === "off" ? "aren't running" : needsPerson ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
+  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${restart.state === "version" ? "can't be read" : restart.state === "off" ? "aren't running" : needsPerson ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
   const host = state.role !== "guest";
   const lead = conciergeName(r);
   const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };

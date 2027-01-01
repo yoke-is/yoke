@@ -842,11 +842,19 @@ describe("a card's canvases in a room", () => {
     editor.mounts[0].link!.edit([late], {});
     sendButton(el).click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the project owner to send it to agents"));
-    expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
+    expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1", drew: expect.stringMatching(/^\d+:[1-9]\d*$/) });
     const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
     expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
     expect(order.lastIndexOf("update")).toBeLessThan(order.indexOf("guest_canvas_ask"));
     expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
+    // It says how far this window's own edits go: the host has them, and not one more.
+    const { drew } = call.mock.calls.find((c) => c[0] === "guest_canvas_ask")![1] as { drew: string };
+    const [client, clock] = drew.split(":").map(Number);
+    const copy = await host.open("t-1/c1");
+    expect([copy.has(drew), copy.has(`${client}:${clock + 1}`)]).toEqual([true, false]);
+    const whole = host.caughtUp("t-1/c1", "m1", drew);
+    await hostAnswers([]);
+    expect(await Promise.race([whole, new Promise((r) => setTimeout(() => r("no answer"), 1_000))])).toBe(true);
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_send");
   });
