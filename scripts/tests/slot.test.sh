@@ -5,7 +5,7 @@
 set -uo pipefail
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
-unset CI YOKE_SLOTS YOKE_SLOT_TIMEOUT YOKE_SLOT_MAX_LOAD YOKE_SLOT_IDLE
+unset CI YOKE_SLOTS YOKE_SLOT_TIMEOUT YOKE_SLOT_MAX_LOAD YOKE_SLOT_IDLE YOKE_SLOT_URGENT YOKE_SLOT_FIRST
 # No test here may depend on how busy the Mac running it is; the tests of that set an idle share.
 export YOKE_SLOT_MIN_IDLE=0 YOKE_SLOT_RETRY=1
 
@@ -138,6 +138,28 @@ PATH="$tmp/slow:$PATH" YOKE_SLOTS=1 YOKE_SLOT_MIN_IDLE=15 bash "$slot" -- sh -c 
 for _ in $(seq 100); do [ -e "$tmp/measuring" ] && break; sleep 0.1; done
 idle; YOKE_SLOTS=1 bash "$slot" -- sh -c "echo newer >> $tmp/order" 2>/dev/null; wait $older
 expect "nor one that is still measuring when the slot comes free" "older newer" "$(paste -sd' ' - < "$tmp/order")"
+
+# Queues a job that notes its name and holds the slot for a moment; it is waiting when this returns.
+waits() { # name [VAR=value]
+  : > "$tmp/err.$1"
+  env "${2:-X=}" YOKE_SLOTS=1 bash "$slot" -- sh -c "echo $1 >> $tmp/order$n; sleep 2" 2> "$tmp/err.$1" &
+  said "$tmp/err.$1"
+}
+fresh; busy
+for i in 1 2 3 4 5; do waits "p3"; done; waits p1 YOKE_SLOT_URGENT=1
+idle; wait
+expect "an urgent job behind five ordinary ones gets the next free slot, and they all still run" "p1 p3 p3 p3 p3 p3" "$(paste -sd' ' - < "$tmp/order$n")"
+
+fresh; busy
+waits p3; for i in 1 2 3 4; do waits p1 YOKE_SLOT_URGENT=1; done
+idle; wait
+expect "with urgent jobs still waiting, every third slot goes to the oldest waiter" "p1 p1 p3 p1 p1" "$(paste -sd' ' - < "$tmp/order$n")"
+
+fresh
+for i in 1 2; do YOKE_SLOT_URGENT=1 YOKE_SLOTS=1 bash "$slot" -- true; done
+busy; waits p3; waits p1 YOKE_SLOT_URGENT=1
+idle; wait
+expect "urgent jobs that passed nobody don't use up a later one's turn" "p1 p3" "$(paste -sd' ' - < "$tmp/order$n")"
 
 for sig in TERM KILL; do
   fresh; busy; : > "$tmp/err"
