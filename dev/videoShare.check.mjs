@@ -19,7 +19,8 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   if (query === "signedout") url.searchParams.delete("signedin");
   url.searchParams.set("relay", "up");
   if (query) url.searchParams.set(query, "");
-  const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme });
+  // Record from the visible sidebar, then exercise the saved/share panels at the requested width.
+  const page = await browser.newPage({ viewport: { ...viewport, width: Math.max(1024, viewport.width) }, deviceScaleFactor: 2, colorScheme });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
@@ -34,6 +35,7 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   await page.locator(".screen-video-bar").getByRole("button", { name: "Stop", exact: true }).click();
   const bar = page.locator(".saved-video-dialog");
   await bar.getByRole("button", { name: "Share", exact: true }).waitFor();
+  await page.setViewportSize(viewport);
   return { page, bar, dialog: page.getByRole("dialog", { name: "Share this video" }) };
 }
 

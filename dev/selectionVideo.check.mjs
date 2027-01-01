@@ -27,6 +27,7 @@ try {
       get: () => internals,
       set(v) {
         internals = v;
+        v.metadata = { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } };
         let invoke = v.invoke;
         Object.defineProperty(v, "invoke", {
           configurable: true,
@@ -137,17 +138,18 @@ try {
       assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 900, `${name}: all in view`);
       await page.screenshot({ path: `${out}/selection-video-${name}-${colorScheme}${tag}.png` });
       // An image opened while recording shades the app, not the line.
-      const shaded = await page.evaluate(() => {
+      const shaded = await (await page.waitForFunction(() => {
         const line = document.querySelector(".recording-outline");
+        if (!line || line.hidden || !line.getBoundingClientRect().width) return null;
         const scrim = document.body.appendChild(Object.assign(document.createElement("div"), { className: "image-scrim" }));
         line.style.pointerEvents = "auto";
         const { left, top, height } = line.getBoundingClientRect();
         const hit = document.elementFromPoint(left + 1, top + height / 2);
         line.style.pointerEvents = "";
         scrim.remove();
-        return hit !== line;
-      });
-      assert.equal(shaded, false, `${name}: the line stays over an opened image`);
+        return { covered: hit !== line, hit: hit?.tagName, className: hit?.className };
+      })).jsonValue();
+      assert.equal(shaded.covered, false, `${name}: the line stays over an opened image (${JSON.stringify(shaded)})`);
       await bar.getByRole("button", { name: "Stop", exact: true }).click();
       await outline.waitFor({ state: "detached" });
       await saved.waitFor();
