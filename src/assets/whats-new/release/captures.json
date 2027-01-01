@@ -1,6 +1,6 @@
 {
   "version": "0.1.56",
-  "source": "cca1bb93ee2ff98167d66b5e25f9b4654fad9b6a",
+  "source": "5069ac6280834362139cd465f94a273b92cc4021",
   "images": [
     {
       "id": "share-social",
@@ -158,17 +158,17 @@
     {
       "id": "task-session",
       "file": "task-session.png",
-      "alt": "A task’s card ending its details with a link to its agent’s session",
+      "alt": "A task’s card naming the agent on it, with a link to that agent’s session",
       "steps": [
         {
           "text": "The agent doing the task.",
-          "x": 75,
-          "y": 21.8
+          "x": 63.7,
+          "y": 38.5
         },
         {
           "text": "Open its live session from here.",
           "x": 56.8,
-          "y": 37.8
+          "y": 54.5
         }
       ]
     },
