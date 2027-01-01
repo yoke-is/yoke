@@ -174,7 +174,8 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     let mut before = None;
     for doubt in Doubt::ALL {
         let (rarer, doubtful) = rarer_codes(text, doubt);
-        // Text with the same codes either way, as most has, is read once.
+        // Text with the same codes either way, as most has, is read once. The others are worked out
+        // again, not kept: each takes many times the text's memory, which the relay has little of.
         let rarer = rarer.filter(|rarer| {
             terminal_codes(text).as_ref() != Some(rarer)
                 && before.is_none_or(|doubt| rarer_codes(text, doubt).0.as_ref() != Some(rarer))
@@ -326,6 +327,9 @@ fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> 
     hits
 }
 
+/// Text with each code in it as one character, and for each byte the bytes it stands for.
+type Coded = (String, Vec<Range<usize>>);
+
 /// What [`rarer_codes`] takes for words, of what can be a code or one. Each hides what another
 /// misses, so text is read in every one of these ways.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -347,7 +351,7 @@ impl Doubt {
 /// a link. Some of those start a word too, `\auth` or `[Key]`, which loses its first letters here unless
 /// `doubt` takes it for one, so this is read as well as `terminal_codes`, never in its place. Also
 /// whether another `doubt` could read `text` otherwise.
-fn rarer_codes(text: &str, doubt: Doubt) -> (Option<(String, Vec<Range<usize>>)>, bool) {
+fn rarer_codes(text: &str, doubt: Doubt) -> (Option<Coded>, bool) {
     // The escape as JSON, source code, `cat -v`, `less` and a link's address write it. A copy can lose
     // it: then only what tools write most counts, a colour, an erased line and a move to the line's
     // start.
@@ -366,7 +370,7 @@ fn rarer_codes(text: &str, doubt: Doubt) -> (Option<(String, Vec<Range<usize>>)>
         re(&format!(
             r"(?x) (?P<bell> {BELL} )
                  | (?P<end> {ESCAPE} (?: \\ | %5[cC] ) | \x{{9c}} | \\+ (?: u009[cC] | u\{{9[cC]\}} | x9[cC] ) )
-                 | \n | {ESCAPE} (?: [\[\]()*+] | %5[bBdD] ) | {EIGHT_BIT}"
+                 | \n | {ESCAPE} (?: [\[\]()*+] | %5[bBdD] ) | \x{{9b}} | {EIGHT_BIT}"
         ))
     });
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
@@ -439,21 +443,27 @@ fn rarer_codes(text: &str, doubt: Doubt) -> (Option<(String, Vec<Range<usize>>)>
         let title = open.take();
         if found.name("open").is_some() {
             let bells = match doubt {
-                // A bell written out can look like a word in it, so its end is the last that can be one.
+                // A bell written out can look like a word in it, so its end is the last that doesn't, or
+                // else the last. One right before a small letter, with a path after the title on its
+                // line, is taken for a word: a key it splits can show.
                 Doubt::Words => {
-                    let mut last = 0;
+                    let (mut last, mut sure) = (0, None);
                     for found in BELL_OR_STOP.captures_iter(&text[code.end..]) {
-                        let at = code.end + found.get(0).map_or(0, |m| m.start());
+                        let at = found.get(0).map_or(0..0, |m| m.range());
+                        let (start, after) = (code.end + at.start, &text[code.end + at.end..]);
                         if found.name("bell").is_some() {
-                            last = at;
+                            last = start;
+                            if !after.starts_with(|c: char| c.is_ascii_lowercase()) {
+                                sure = Some(start);
+                            }
                             continue;
                         }
                         if found.name("end").is_some() {
-                            last = at;
+                            sure = Some(start);
                         }
                         break;
                     }
-                    last
+                    sure.unwrap_or(last)
                 }
                 _ => 0,
             };
@@ -2412,11 +2422,23 @@ pub(crate) mod tests {
                 }
             }
         }
-        // A path after a bell that no word can be doesn't keep the title open.
+        // A path or a colour after the title doesn't keep it open.
         let (a, b) = ("AKIAABCD", "EFGHIJKLMNOP");
-        let said = format!("{a}\u{1b}]0;arr[K]\u{7}{b} C:\\apps");
-        let out = redact(&said, Level::Floor, &People::default());
-        assert!(!out.contains(a) && !out.contains(b), "{out:?}");
+        for said in [
+            format!("{a}\u{1b}]0;arr[K]\u{7}{b} C:\\apps"),
+            format!(r"{a}\e]0;C:\apps - vim\a{b} C:\apps"),
+            format!("{a}\\e]0;arr[K] - vim\\a{b}\u{9b}31m C:\\7 \\a"),
+        ] {
+            let out = redact(&said, Level::Floor, &People::default());
+            assert!(!out.contains(a) && !out.contains(b), "{said:?}: {out:?}");
+        }
+        // The key itself goes on with a small letter, as a word would.
+        let said = r"ghp_abcdef\e]0;C:\apps - vim\aghijklmnopqrstuvwx done";
+        let out = redact(said, Level::Floor, &People::default());
+        assert!(
+            !out.contains("abcdef") && !out.contains("ghijkl"),
+            "{out:?}"
+        );
         // One line's title doesn't end on the next, and with none open that character ends nothing.
         let said = format!("{a}\u{1b}]0;arr[K]\nand\u{9c}{b}");
         assert_eq!(redact(&said, Level::Floor, &People::default()), said);
