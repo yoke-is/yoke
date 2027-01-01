@@ -184,14 +184,17 @@ let waitingInvites: Invitation[] = [];
 /** Their own addresses that can't use an invite sent to them. */
 let uncounted: string[] = [];
 let listFailed = false;
+/** Whether the web app's first read of the projects ended, well or not: `state.loaded` comes before that is known. */
+let listAnswered = false;
+const listRead = () => (browserGuest ? listAnswered : state.loaded);
 /** What the web app says where projects would be, when none are listed. */
-export const noneListed = () => (listFailed ? "Couldn't load your projects" : state.loaded ? "No projects yet" : "Loading your projects…");
+export const noneListed = () => (listFailed ? "Couldn't load your projects" : listRead() ? "No projects yet" : "Loading your projects…");
 let accepting: string | null = null;
 let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
-  const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
+  const drawn = () => JSON.stringify([waitingInvites, listFailed, listAnswered, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
   const was = drawn();
   let failed = !got || got.failed;
   const onMac = state.projects.some((p) => p.id === state.selected && p.on_mac);
@@ -212,6 +215,7 @@ export async function loadInvitations() {
   if (browserGuest && !adding && shown && !shown.on_mac && !openingRoom && !joinedIn(shown.id)) void openBrowserRoom(shown.id);
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
+  listAnswered = true;
   uncounted = got?.uncounted ?? [];
   if (drawn() !== was) render();
 }
@@ -483,10 +487,10 @@ export function welcome(start: () => void): HTMLElement {
           p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !adding && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, noneListed()),
-        !state.loaded && !listFailed ? null : h("p", { class: "note" }, listFailed
+        !listRead() ? null : h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        !state.loaded || listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
+        !listRead() || listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       webStartView(enter, !!person),
       // Signed in, both are in the sidebar's account menu.
       person ? null : button("Sign up or log in", () => void signInKeepingLink(), "link"),
