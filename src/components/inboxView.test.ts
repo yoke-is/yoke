@@ -248,6 +248,7 @@ it("shares the chat's build of a conversation instead of building it again", asy
   expect(builds).toBe(1);
 });
 
+
 it("a project's chat and its agents' conversation each count what came since their own cursor", async () => {
   localStorage.clear();
   app.state.mode = { kind: "inbox" };
@@ -288,6 +289,7 @@ it("the agents' conversation is seen while its log is open, beside any view; the
   noteInboxSeen();
   expect(unreadCount("p", "chat")).toBe(0);
 });
+
 
 it("a project whose agents were only hired or retired has no agent conversation to show", async () => {
   const { hasAgentTalk } = await import("./inboxView");

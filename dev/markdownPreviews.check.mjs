@@ -11,13 +11,15 @@ const url = process.env.YOKE_MOCK_URL;
 assert.ok(url, "run through scripts/check-ui.py");
 const baseline = process.env.PREVIEW_BASELINE === "1";
 const expected = baseline ? "Springboard" : "# Springboard";
-const events = [{ type: "posted", id: "preview-ask", at: 1793491199000, file: "ask.md", text: "<!-- yoke:needs-answer -->\n**Ship the fix\nbefore Friday?**" }];
+const events = [];
 for (let i = 0; i < 20; i++) {
   events.push({ type: "sent", id: `m${i}`, at: 1793491200000 + i * 60000,
     text: i === 19 ? "~~# Springboard~~" : i === 18 ? "Opened [Garden plan](https://example.com/garden)" : `Planning note ${i}`, to: "01SEEDLOCAL", label: "AD" });
   events.push({ type: "reply", id: `m${i}`, at: 1793491230000 + i * 60000,
     file: `r${i}`, seq: 0, is_final: true, text: `Ready for review ${i}.` });
 }
+// The question follows the host's messages, which would otherwise answer it.
+events.push({ type: "posted", id: "preview-ask", at: 1793492400000, file: "ask.md", text: "<!-- yoke:needs-answer -->\n**Ship the fix\nbefore Friday?**" });
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
@@ -38,6 +40,7 @@ try {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.locator('.thread [data-msg="m19"]').waitFor();
   assert.match(await page.locator('.thread [data-msg="m19"]').innerText(), /# Springboard/);
+  await page.locator('.thread [data-msg="preview-ask"]').waitFor();
   await page.keyboard.press("Meta+k");
   await page.locator('.command-palette [role="combobox"]').fill("Springboard");
   const snippet = page.locator('.command-results [aria-label="Messages"] .command-snippet');
