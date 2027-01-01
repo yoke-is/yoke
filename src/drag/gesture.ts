@@ -30,11 +30,18 @@ import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rect
 /** Why neither a box nor selected words over something only the host sees can be asked about. */
 const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
+/** Why a drag draws no box with no project open: its picture's Chat, Help and support are a project's. */
+const noProject = () => `${state.role === "fresh" ? "Start" : "Open"} a project first. Then drag over any part of Yoke to take a picture of it.`;
+
+/** A paste stays open when the window goes to another project: its words are still the first one's. */
+function othersPaste(el: Element | null, project: string | null): boolean {
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  return !!paste && paste.dataset.askProject !== project;
+}
+
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
-  // A paste stays open when the window goes to another project: its words are still the first one's.
-  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
-  if (paste && paste.dataset.askProject !== project) return false;
+  if (othersPaste(el, project)) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
@@ -73,8 +80,9 @@ export function collect(sel: Rect): YokeContext[] {
 /**
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
+ * `scoped`: only what a joined project may be told. The picture shows the rest too.
  */
-function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer()): string {
+function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer(), scoped = true): string {
   const runs: { text: string; rects: Rect[] }[] = [];
   const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
@@ -89,7 +97,7 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
   };
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const parent = n.parentElement;
-    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
+    if (!parent || (scoped && !inAskScope(parent, state.selected)) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
     const c = clipOf(parent);
     if (!c) continue;
     const range = document.createRange();
@@ -109,11 +117,23 @@ function hostOnlyParts(root: ParentNode): Element[] {
   return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
 }
 
+/** The whole words of each field the box covers, however few of them show. Only for checking a picture: what a person
+ *  types is never described, so `visibleText` leaves it out. A password is drawn as dots, and isn't read. */
+function fieldWords(sel: Rect): string {
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input:not([type='password']), textarea, select")]
+    .filter((field) => {
+      const r = visibleRect(field);
+      return r.right > r.left && r.bottom > r.top && intersects(r, sel) && getComputedStyle(field).visibility !== "hidden";
+    })
+    .map((field) => field instanceof HTMLSelectElement ? field.selectedOptions[0]?.text : field.value || field.placeholder)
+    .join("\n");
+}
+
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
   const rows = hostOnlyParts(document).map(visibleRect);
-  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
+  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body, false));
 }
 
 /** Say why nothing came of the box, where the person drew it, then clear it. */
@@ -165,6 +185,8 @@ export function installDragToChat(): void {
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
+  /** A press that would start a box if a project were open. */
+  let unopened: Point | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
@@ -256,7 +278,7 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
-    if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
+    if (coversHostOnly(sel) || hostOnlyWords(fieldWords(sel))) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
@@ -272,7 +294,7 @@ export function installDragToChat(): void {
       right: Math.min(window.innerWidth, Math.ceil(sel.right)),
       bottom: Math.min(window.innerHeight, Math.ceil(sel.bottom)),
     };
-    if (rect.right <= rect.left || rect.bottom <= rect.top) return;
+    if (rect.right <= rect.left || rect.bottom <= rect.top) return captureFailed(outline, "Drag across an area, not along a line");
     capture = rect;
     try {
       const picture = await call<string>("selection_capture", { rect });
@@ -324,6 +346,7 @@ export function installDragToChat(): void {
       const target = e.target instanceof Element ? e.target : null;
       // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
+      unopened = null;
       capture = null;
       drawing?.remove();
       drawing = null;
@@ -332,7 +355,13 @@ export function installDragToChat(): void {
       const on = dragCaptureOn();
       const alt = e.altKey && on;
       const project = selectedProject();
-      if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
+      if (!mayStartDrag(e) || !target) return;
+      if (!project) {
+        const known = state.role === "fresh" || state.loaded;
+        if (known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (othersPaste(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
       if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, alt)) return;
       if (!startsAsk(target, alt)) return;
@@ -375,6 +404,8 @@ export function installDragToChat(): void {
         swallowClick();
         return;
       }
+      if (unopened && isDrag(unopened, { x: e.clientX, y: e.clientY })) toast(noProject());
+      unopened = null;
       if (!start) return;
       if (start.still) {
         const { pressed, moved } = start.still;

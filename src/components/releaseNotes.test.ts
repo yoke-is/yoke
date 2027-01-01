@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { call } from "../app";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { BUNDLED_CAPTURES, type Captures } from "./releaseCaptures";
@@ -68,6 +69,25 @@ describe("What's new with demos", () => {
     expect(el.querySelector(".demo-zoom")).toBeNull();
     expect(document.activeElement).toBe(open);
     expect(closeDemo()).toBe(false);
+  });
+
+  it("keeps a pull request's number and link as written, never a pill", () => {
+    const url = "https://github.com/yoke-is/yoke/pull/12";
+    const el = shown(`### Inbox\n- **Open PR #12** or yoke#952, PRs like #7, and [PR #12](${url}).\n\nSee ${url}`);
+    expect(el.querySelector(".pr-pill")).toBeNull();
+    expect(el.querySelector("li")?.textContent).toBe("Open PR #12 or yoke#952, PRs like #7, and PR #12.");
+    expect([...el.querySelectorAll<HTMLElement>("a")].map((a) => [a.textContent, a.dataset.href])).toEqual([["PR #12", url], [url, url]]);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("draws a pull request's long address short, still without a pill", () => {
+    const url = "https://github.com/yoke-is/yoke-website/pull/1234";
+    const el = shown(`### Inbox\n- Fixed in ${url}`);
+    expect(el.querySelector(".pr-pill")).toBeNull();
+    const a = el.querySelector<HTMLElement>("a")!;
+    expect([a.textContent, a.dataset.href]).toEqual([url, url]);
+    a.querySelectorAll(".link-unseen").forEach((part) => part.remove());
+    expect(a.textContent).toBe("github.com/yoke-is/yoke-website/pull/");
   });
 
   it("a click outside the enlarged demo closes it", () => {
