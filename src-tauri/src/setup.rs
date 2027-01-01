@@ -67,7 +67,8 @@ fn claude_path(path: &Path) -> Option<PathBuf> {
         .then(|| path.to_path_buf())
 }
 
-fn claude() -> Option<PathBuf> {
+/// This Mac's `claude`, wherever setup puts or finds it.
+pub(crate) fn claude() -> Option<PathBuf> {
     let kept = FOUND_CLAUDE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -95,7 +96,7 @@ pub(crate) fn runtime_here() -> bool {
 }
 
 /// The tmux inside Yoke.app, beside the app's own binary.
-fn bundled_tmux() -> Option<PathBuf> {
+pub(crate) fn bundled_tmux() -> Option<PathBuf> {
     found(std::env::current_exe().ok()?.parent()?.join("tmux"))
 }
 

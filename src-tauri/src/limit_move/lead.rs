@@ -111,6 +111,7 @@ impl<'a> Known<'a> {
                 let account = crate::accounts::find(b.store(), id)?;
                 let launcher = launch::launcher_for(b.store(), &account)?;
                 Ok(launch::set_kitchen_account(
+                    b.store(),
                     &launch::kitchen_root(),
                     &account,
                     &launcher,

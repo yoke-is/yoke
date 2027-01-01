@@ -337,6 +337,11 @@ describe("reading comment times", () => {
     expect(filters().textContent).not.toContain("Reading");
   });
 
+  it("ends the reading when nothing is in progress", async () => {
+    host([task("t-open", { status: "open" })]);
+    await readDone();
+  });
+
   it("once per list version, one read at a time", async () => {
     let version = "v1";
     let answer: (v: Record<string, string>) => void = () => {};
@@ -566,6 +571,19 @@ describe("reading comment times", () => {
       expect(warning(), "nothing has failed").toBeNull();
       answer({});
       await vi.waitFor(() => expect(age(el, "t-new"), "it has no comments").toBe("Last update 3 days ago"));
+    });
+
+    it.each([
+      ["a task that isn't in progress", { status: "open" }],
+      ["an epic in progress", { issue_type: "epic" }],
+    ])("doesn't say so for %s: its card shows no age", async (_, over) => {
+      const { el, store, poll, reads } = await reading([task("t-1", old), task("t-other", over)], { "t-1": ago(HOUR) });
+      store.version = "v2";
+      store.answers = null;
+      await poll();
+      expect(reads()).toBe(2);
+      expect(age(el, "t-1")).toBe("Last update 1 hour ago");
+      expect(warning()).toBeNull();
     });
 
     it("stops saying so once the card it was about has left In progress", async () => {
