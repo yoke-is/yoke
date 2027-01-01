@@ -1824,11 +1824,12 @@ class Board {
       const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
       drawer.toggleAttribute("data-wide", wide);
       if (state.parentElement === (wide ? side : top)) return;
-      const active = document.activeElement;
+      const active = document.activeElement, atEnd = this.chatAtEnd;
       if (wide) side.prepend(state);
       else top.querySelector(".drawer-head")!.after(state);
-      // A move takes focus off what is inside it.
+      // A move takes focus off what is inside it. Giving it back isn't the person going there.
       if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+      this.chatAtEnd = atEnd;
     };
     place();
     this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);

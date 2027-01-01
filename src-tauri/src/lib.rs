@@ -4022,6 +4022,10 @@ async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timi
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
+        // So the list says which messages' answers are the host's alone, on the first read too.
+        if let Err(e) = channels::written(b.store().dir(), &id) {
+            eprintln!("yoke: what was private in a project's channels isn't settled yet: {e}");
+        }
         Ok(channels::view(b.store().dir(), &id)?)
     })
     .await
@@ -10605,10 +10609,7 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     match shot? {
         capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
         capture::Shot::Cancelled => Ok(None),
-        capture::Shot::Blank => Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        }),
+        capture::Shot::Blank => Err(BridgeError::ScreenDenied.into()),
     }
 }
 
@@ -10622,10 +10623,7 @@ async fn short_clip_record(
     seconds: u32,
 ) -> R<Option<String>> {
     if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
+        return Err(BridgeError::ScreenDenied.into());
     }
     let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
     // It records that part of the screen, so Yoke has to be showing there.
@@ -10674,10 +10672,7 @@ async fn screen_video_prepare(s: State<'_, Arc<stop::Stop>>) -> R<()> {
 
 fn screen_video_access() -> R<()> {
     if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
+        return Err(BridgeError::ScreenDenied.into());
     }
     Ok(())
 }
