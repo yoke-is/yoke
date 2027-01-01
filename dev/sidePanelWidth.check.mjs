@@ -4,6 +4,7 @@
 //   python3 scripts/check-ui.py --timeout 240 -- node dev/sidePanelWidth.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
+import { inApp } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
@@ -81,30 +82,37 @@ for (const engine of [chromium, webkit]) {
     await smaller('person', 'aside.person-panel');
     await page.locator('.person-panel .side-panel-close').click();
 
-    await page.evaluate(async () => {
-      const app = await import('/src/app.ts');
-      const id = document.querySelector('main.chat [data-msg]').getAttribute('data-msg');
-      (await import('/src/components/chatView.ts')).openThreadOf(app.selectedProject(), id);
+    const first = await page.locator('main.chat [data-msg]').first().getAttribute('data-msg');
+    const app = await page.evaluateHandle(() => import('/src/app.ts'));
+    await inApp(page, '/src/components/chatView.ts', (chat, { app, first }) => {
+      chat.openThreadOf(app.selectedProject(), first);
       app.render();
-    });
+    }, { app, first });
     await page.locator('.thread-panel').waitFor();
     await wide('thread', '.window > .thread-panel', '.side-panel-resize', 64);
     await smaller('thread', '.window > .thread-panel');
     await page.locator('.thread-panel .side-panel-close').click();
 
     // Use and Memory have a view and a card of their own inside the main view.
-    await page.evaluate(async () => (await import('/src/app.ts')).setView('shipped'));
+    await inApp(page, '/src/app.ts', (app) => app.setView('shipped'));
     await page.locator('.shipped-open').first().click();
     const product = await wide('product', 'main.shipped > .side-panel', '.side-panel-resize', 64, '.shipped-list');
     assert.equal(product.main, 320, 'the list under it keeps a readable width');
     await smaller('product', 'main.shipped > .side-panel', '.shipped-list');
-    await page.evaluate(async () => (await import('/src/app.ts')).setView('memory'));
-    await page.locator('.memory [data-node]').nth(1).click();
-    const memory = await wide('memory', '.memory .side-panel', '.side-panel-resize', 64, '.mem-plex-viewport');
-    assert.equal(memory.main, 320, 'the map under it keeps a readable width');
-    await smaller('memory', '.memory .side-panel', '.mem-plex-viewport');
+    // Memory is a timeline or a graph, each with its card beside it.
+    await inApp(page, '/src/app.ts', (app) => app.setView('memory'));
+    const views = [['Timeline', '.mem-timeline .mem-history-select', '.mem-history'], ['Graph', '.mem-plex-leaf', '.mem-plex-viewport']];
+    for (const [label, item, view] of views) {
+      const name = `memory-${label.toLowerCase()}`;
+      await page.locator('.mem-view-switch').getByRole('button', { name: label }).click();
+      await page.locator(item).first().click();
+      const memory = await wide(name, '.memory .side-panel', '.side-panel-resize', 64, view);
+      assert.equal(memory.main, 320, `${name}: what is under it keeps a readable width`);
+      await smaller(name, '.memory .side-panel', view);
+      await page.locator('.memory .side-panel-close').click();
+    }
 
-    await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+    await inApp(page, '/src/app.ts', (app) => app.setView('board'));
     await page.locator('main .card:not(.epic-card)').first().click();
     await page.locator('.drawer .task-panel-resize').waitFor();
     // The Board's own rule: a tenth of it stays in reach.

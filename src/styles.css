@@ -1881,7 +1881,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 /* Beside a view of their own, these lie over its right side too: the view keeps its width and sticky
    holds the panel at the right edge. */
-:is(main.shipped, .mem-plex) > .side-panel { position: sticky; right: 0; z-index: 7; }
+:is(main.shipped, .mem-plex, .mem-body) > .side-panel { position: sticky; right: 0; z-index: 7; }
 .shipped-note { color: var(--muted); }
 .shipped-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
 .shipped-tile { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); min-width: 0; }
