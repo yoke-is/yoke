@@ -1,4 +1,5 @@
 // A live page loaded in an open thread shows over its card, under menus and dialogs, and goes with the thread.
+// In the channel it is under the New messages button.
 //   python3 scripts/check-ui.py -- node dev/livePageThread.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -26,17 +27,26 @@ async function run(browser, width) {
   const list = page.locator('.thread-panel .thread-list');
   await list.locator('.page-load').press('Enter');
   await page.locator('.page-live-layer iframe').waitFor({ state: 'attached' });
-  /** The points of `sel`'s part of the live page, and how many show `sel`; `stray` ones show the page outside the thread's list. */
-  const over = (sel) => page.evaluate((sel) => {
-    const el = document.querySelector(sel), a = el.getBoundingClientRect(), b = document.querySelector('.page-live-layer').getBoundingClientRect(), view = document.querySelector('.thread-list').getBoundingClientRect(), n = { of: 0, shown: 0, stray: 0 };
+  /** The points of `sel`'s part of the live page, and how many show `sel`, its rounded corners left out; `stray` ones show the page outside the list, `within`. */
+  const over = (sel, within) => page.evaluate(([sel, within]) => {
+    const el = document.querySelector(sel), a = el.getBoundingClientRect(), b = document.querySelector('.page-live-layer').getBoundingClientRect(), view = document.querySelector(within).getBoundingClientRect(), n = { of: 0, shown: 0, stray: 0 };
     for (let x = b.left + 5; x < b.right; x += 10) for (let y = b.top + 5; y < b.bottom; y += 10) {
       const hit = document.elementFromPoint(x, y);
       if (y < view.top || y > view.bottom) n.stray += !!hit?.closest('.page-live-layer');
-      else if (x > a.left && x < a.right && y > a.top && y < a.bottom) { n.of++; n.shown += el.contains(hit); }
+      else if (x > a.left + 4 && x < a.right - 4 && y > a.top + 4 && y < a.bottom - 4) { n.of++; n.shown += el.contains(hit); }
     }
     return n;
-  }, sel);
-  const shows = async (what, sel) => { await page.locator(sel).waitFor(); const n = await over(sel); assert.ok(n.of > 5 && n.shown === n.of && !n.stray, `${at}, ${what}: ${JSON.stringify(n)}`); };
+  }, [sel, within]);
+  const shows = async (what, sel, within = '.thread-list') => {
+    await page.locator(sel).waitFor();
+    // The page follows a scroll in the next frame, which a busy machine draws late.
+    for (let tries = 0; ; tries++) {
+      const n = await over(sel, within);
+      if (n.of > 5 && n.shown === n.of && !n.stray) return;
+      assert.ok(tries < 20, `${at}, ${what}: ${JSON.stringify(n)}`);
+      await page.waitForTimeout(100);
+    }
+  };
   /** Scroll the card to `top` of the list; from the end when negative. */
   const scroll = async (top) => { await list.evaluate((el, top) => el.scrollBy(0, el.querySelector('.page-surface').getBoundingClientRect().top - el.getBoundingClientRect().top - (top < 0 ? el.clientHeight + top : top)), top); await page.waitForTimeout(400); };
   for (const top of [-100, 60]) { await scroll(top); await shows(`the page at ${top}`, '.page-live-layer'); }
@@ -66,6 +76,17 @@ async function run(browser, width) {
   await page.locator('.thread-new-replies').waitFor({ state: 'hidden' });
   await page.locator('.thread-panel .side-panel-close').press('Enter');
   await page.locator('.page-live-layer').waitFor({ state: 'detached' });
+
+  await record(page, { type: 'posted', id: 'c', at: Date.now(), file: 'c.md', text });
+  const card = page.locator('.thread .msg', { has: page.locator('.page-preview') });
+  await card.locator('.page-load').press('Enter');
+  await page.locator('.page-live-layer iframe').waitFor({ state: 'attached' });
+  await card.locator('.page-surface').evaluate((el) => { const t = el.closest('.thread'); t.scrollBy(0, el.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom); });
+  await page.waitForTimeout(1000);
+  await record(page, { type: 'posted', id: 'd', at: Date.now(), file: 'd.md', text: 'One more thing.' });
+  await shows('the New messages button', '.chat-new-messages:not([hidden])', '.thread');
+  await page.locator('.chat-new-messages').click();
+  await page.locator('.chat-new-messages').waitFor({ state: 'hidden' });
 }
 
 const browsers = await Promise.all([chromium, webkit].map((type) => type.launch()));
