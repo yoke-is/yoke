@@ -21,9 +21,11 @@ async function bring(it) {
   }
 }
 
-/** Show Share's invite history once its link is copied. A refused copy opens it by itself. */
+/** Show Share's invite history once its link is copied. Fails when the copy was refused, which the picture would show. */
 async function openHistory(page) {
-  await page.locator('.share-next, .share-note').first().waitFor();
+  const copied = page.locator('.share-next'), note = page.locator('.share-note');
+  await copied.or(note).first().waitFor();
+  if (!(await copied.count())) throw Error(`The link wasn't copied: ${await note.innerText()}`);
   const fold = page.locator('.share-history');
   if (!(await fold.evaluate((d) => d.open))) await fold.locator('summary').click();
 }
