@@ -664,6 +664,10 @@ describe("a code block", () => {
     expect(press("```|`a` b\nx\n```\n```\ny\n```", "fence")).toBe("|`a` b\nx\n```\ny\n```");
     expect(press("> ```|`a` b\n> x\n> ```", "fence")).toBe("> |`a` b\n> x");
     expect(press("~~~|~~a~~ b\nx\n~~~", "fence")).toBe("|~~a~~ b\nx");
+    expect(press("```|`hello\nworld`\n```", "fence")).toBe("|`hello\nworld`");
+    expect(press("~~~|~/bin/x\n~~~", "fence")).toBe("|~/bin/x");
+    // A longer fence not closed yet holds the shorter ones in it.
+    expect(press("````md\n|```\ny\n```", "fence")).toBe("|```\ny\n```");
     expect(press("```[`a` b\nx\n```\nby]e", "fence")).toBe("[`a` b\nx\nby]e");
     expect(press("````a` b\nx\n```\nby|e", "fence")).toBe("`a` b\nx\nby|e");
     // Words typed right after the closing fence stay.

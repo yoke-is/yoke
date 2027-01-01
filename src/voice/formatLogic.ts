@@ -775,14 +775,17 @@ function fenceTail(line: string): { quote: string; after: string } {
 /** What an opening fence can name that goes with it. Anything else there may be code joined onto its line. */
 const LANGUAGES = new Set("bash c cpp cs csharp css diff go graphql html ini java javascript js json jsonc jsx kotlin kt lua markdown md objc php plaintext powershell py python r rb rs ruby rust scss sh shell sql swift text toml ts tsx txt typescript xml yaml yml zsh".split(" "));
 
+/** Whether what comes after an opening fence is code joined onto its line. */
+const isCode = (after: string) => !!after.trim() && !LANGUAGES.has(after.trim().toLowerCase());
+
 /** Where the line joined onto the opening fence of `block` starts, when it starts with the fence's own
  *  character and so makes the fence read as longer than the one that closes it. `end`: where the block
  *  ends with that line on its own; until then it reads as running on over all that follows. */
 function joinedAt(text: string, block: FormatSpan): { at: number; quote: string; end: number } | null {
   if (block.close) return null;
   const [, lead, fence, after] = /^(.*?)(`{4,}|~{4,})(.*)/.exec(text.slice(block.start, block.start + block.open)) ?? [];
-  // A language never holds one.
-  if (!fence || !after.includes(fence[0])) return null;
+  // A language's name there can be a longer fence's own, not closed yet.
+  if (!fence || !isCode(after)) return null;
   const { quote } = fenceTail(text.slice(text.lastIndexOf("\n", block.start - 1) + 1, block.start) + lead);
   for (let n = fence.length - 1; n >= 3; n--) {
     const at = block.start + lead.length + n;
@@ -811,7 +814,7 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
     const last = on.close ? text.lastIndexOf("\n", on.end - 1) : on.end;
     const line = text.slice(on.start, Math.min(on.start + on.open, last));
     const [, lead, fence, joined] = /^(.*?)((?:`{3,}|~{3,})[ \t]*)(.*)/.exec(line) ?? ["", "", "", ""];
-    const code = joined.trim() && !LANGUAGES.has(joined.trim().toLowerCase());
+    const code = isCode(joined);
     const first = on.start + (code ? lead.length + fence.length : line.length);
     const kept = code ? lead : "";
     const { quote, after } = fenceTail(on.close ? text.slice(last + 1, on.end) : "");
