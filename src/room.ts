@@ -1487,6 +1487,12 @@ export function isShared(id: string): boolean {
   return !!rooms.get(id);
 }
 
+/** `isShared`, or not known yet: this Mac hasn't read project `id`'s room, and the relay answers. */
+export function mayBeShared(id: string): boolean {
+  const room = rooms.get(id);
+  return room === undefined ? !!state.relayUp : !!room;
+}
+
 /** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */
 function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
   const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
