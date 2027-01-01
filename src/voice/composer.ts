@@ -49,6 +49,8 @@ export interface VoiceComposerOptions {
   canSendEmpty?: () => boolean;
   /** Whether Send waits for the person to choose where the words go. */
   waits?: () => boolean;
+  /** A send was asked for: it goes now, or once the one before it has. */
+  onSend?: () => void;
   /** A send that was asked for won't run. */
   onSendDropped?: () => void;
   /** Where words are being said, and told when words said there reach the draft. */
@@ -205,12 +207,16 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   let disabled = false;
 
   const autosize = () => {
+    // Held while the text is measured: given the room for a moment, the chat above would move up.
+    root.style.minHeight = `${root.offsetHeight}px`;
     text.style.height = "auto";
     text.style.paddingBottom = ghost.style.paddingBottom = "";
     // Room under the draft for live words that wrap past it, so the box grows and scrolls to them.
     const extra = Math.max(0, ghost.scrollHeight - text.scrollHeight);
     if (extra) text.style.paddingBottom = ghost.style.paddingBottom = `calc(6px + ${extra}px)`;
     text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
+    void root.offsetHeight; // WebKit lets go early unless it is laid out first.
+    root.style.minHeight = "";
     field.dataset.scrollManaged = String(Boolean(liveEl.textContent));
     if (liveEl.textContent) text.scrollTop = text.scrollHeight;
     ghost.scrollTop = text.scrollTop;
@@ -256,6 +262,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     waits: opts.waits,
+    onSend: opts.onSend,
     onSendDropped: opts.onSendDropped,
     place: opts.place,
     onWords: opts.onWords,

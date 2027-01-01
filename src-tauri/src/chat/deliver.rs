@@ -45,8 +45,9 @@ pub(super) fn handoff_of(events: &[Event], id: &str) -> Option<Handoff> {
 
 /// Whether message `id` went to its swarm, or may have.
 pub(super) fn went(events: &[Event], id: &str) -> bool {
-    handoff_of(events, id)
-        .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
+    !sent_with_id(events, id).is_some_and(given_to_no_agent)
+        && handoff_of(events, id)
+            .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
 }
 
 /// A message an agent that had left was meant for went to the lead: its `Sent` line, written
@@ -107,7 +108,7 @@ impl Drop for Turn<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
-    /// counts against its sender's day as any other.
+    /// counts against its sender's day as any other when an agent is given it too.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
@@ -1461,6 +1462,7 @@ mod tests {
             let lost = format!(
                 r#"/bin/sh -c "$1"; rc=$?
 if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
+  echo '/etc/zprofile:3: Permission denied' >&2
   echo 'Connection to box closed by remote host.' >&2; exit 255
 fi
 exit $rc"#,
@@ -1473,6 +1475,7 @@ exit $rc"#,
             let events = t.load(&p.id).unwrap();
             let (id, _) = only_sent(&events);
             assert_eq!(state(&events, &id), Some(Delivered::Unconfirmed));
+            assert_eq!(notes(&events, "send-unconfirmed-"), 1);
             assert_eq!(tickets(&rig), 1);
 
             let down = rig.project("down", "chef", "/work/chef");

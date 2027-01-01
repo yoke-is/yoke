@@ -18,3 +18,4 @@ export function accountParam(hash: string): string | null;
 export function mountVerifyEmail(clerk: any, account: string | null, root?: Document): void;
 export function ensureOrganization(clerk: any): Promise<string | undefined>;
 export function mountExistingSession(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;
+export function invitedTo(hash: string): string | null;

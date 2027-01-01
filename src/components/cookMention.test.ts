@@ -215,20 +215,12 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD in #General — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD in #General — @ to ask several agents");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
     const asCollaborator = await open();
     expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
-    // An Owner isn't offered a steer either: the host's app holds every request from them for Approve.
-    const joined = (app.state as unknown as { joined: object[] }).joined[0];
-    Object.assign(app.state, { joined: [{ ...joined, access: "owner" }] });
-    try {
-      expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
-    } finally {
-      Object.assign(app.state, { joined: [joined] });
-    }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./threadTestHelpers");
@@ -562,6 +554,18 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
     m.chat.stillAsking.set("p", new Set());
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("still says an interrupted message gets no answer when nothing confirms that the waiting list sent it again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: true, retry: 0 };
+    m.chat.stillAsking.set("p", new Set());
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+    m.chat.threads.set("p", [sent, stop, { ...again, ticket: "t2" }] as never);
+    expect(m.draw().querySelector(".interrupted-wait")).toBeNull();
   });
 
   it("still says an agent interrupted while it was being asked again gives no answer", async () => {

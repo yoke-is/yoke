@@ -58,6 +58,9 @@ async function run(engine) {
     };
     const read = async (up) => {
       await page.evaluate((up) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, up);
+      // The channel opened with its newest 30 messages. It draws the rest, all of them here, once the reader
+      // has left the end and is still: over a second later on a busy Mac, and their place is measured after.
+      await page.locator('.thread .chat-earlier').waitFor({ state: 'detached' });
       await settle();
       const at = await page.evaluate(place);
       assert.ok(at.msg && at.left > 500, `the reader is up the thread (${JSON.stringify(at)})`);

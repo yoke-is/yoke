@@ -211,7 +211,7 @@ self-hosted server doesn't take the setting at all. The hosting dispatcher does 
 
 | Event | What it holds |
 |---|---|
-| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx`. `previews` includes the hosting dispatcher's access check for each hosted page and file someone opens; a signed-out visitor to a members-only page is a 4xx there, not a fault |
 | `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
 | `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
 
@@ -222,7 +222,7 @@ deletes it when the hour ends; the hash is never sent.
 
 The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
 first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
-10 minutes for a day, under the same event ids.
+10 minutes, and as each hour ends, for a day, under the same event ids.
 
 Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
 once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
@@ -1182,15 +1182,18 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
-  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" }, "secrets": { "NAME": "value" } }`,
   its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
   is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
   `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
   they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
   day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
   `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
-  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
-  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  are its assets binding, plain-text `vars` (1,024 characters each) and `secrets` (5 KiB each), at
+  most 50 of the two together: never a KV, service or other binding, which would reach past the
+  outbound policy. `secrets` are uploaded as Cloudflare `secret_text` bindings and are never stored,
+  logged or answered with here; `GET /api/deploys/<project>` says `worker_secrets: true` where they
+  are taken. Its code is uploaded only
   into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
   sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
   namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
