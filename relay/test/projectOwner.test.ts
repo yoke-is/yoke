@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Directory } from "../src/mail";
 import type { Room } from "../src/room";
 import { tokenHash } from "../src/streams";
-import { BASE, addresses, clerk, mockClerk, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, clerk, joinTeam, mockClerk, project, requestId, socket, teams, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); });
@@ -15,10 +15,13 @@ type Project = Awaited<ReturnType<typeof project>>;
 const sealed = "A".repeat(40);
 const newId = () => crypto.randomUUID().replaceAll("-", "");
 
-/** `to` becomes the Owner and has no member row; who was the Owner is an Admin. */
+/** `to` becomes the Owner, in an organization of their own, and has no member row; who was the Owner is an Admin. */
 const handOver = ({ storage: { sql } }: DurableObjectState, to: Someone) => {
   const { v: from } = sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").one();
+  const org = `org_${to.user}`;
+  joinTeam(org, to);
   sql.exec("UPDATE meta SET v = ? WHERE k = 'owner'", to.user);
+  sql.exec("UPDATE meta SET v = ? WHERE k = 'org'", org);
   sql.exec("DELETE FROM members WHERE id = ?", to.user);
   sql.exec("INSERT INTO members (id, admitted, created, role, membership) VALUES (?, 1, ?, 'owner', 'm')", from, Date.now());
 };
@@ -271,6 +274,56 @@ describe("someone else became the Owner while a request of the old one's waited"
     expect((await atList("noteRoom", () => f.p.api(f.p.host, "GET", "/tasks"), () => swap(f.p, f.sam))).status).toBe(200);
     expect(await list(f.p.host)).toEqual([]);
     expect(await rows(f.p, "SELECT v FROM meta WHERE k = 'listed'")).toEqual([]);
+  });
+});
+
+describe("who someone is, when the Owner changes while Clerk is asked about them", () => {
+  const open = (p: Project) => runInDurableObject(p.stub, (_, s) => s.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN).length);
+  const alarm = (p: Project) => runInDurableObject(p.stub, (room: Room) => room.alarm());
+
+  it("is asked again in the new Owner's organization: one that doesn't list them lets them do nothing", async () => {
+    for (const way of ["request", "alarm"]) {
+      const p = await project();
+      const sam = await p.member("sam");
+      const c = await socket(p.room, sam);
+      await c.until((m) => m.type === "live");
+      await forget(p);
+      const meanwhile = async () => { await swap(p, sam); teams.clear(); };
+      if (way === "request") expect(await atClerk(() => p.api(sam, "GET", "/tasks"), meanwhile)).toEqual({ status: 403, body: { error: "not_member" } });
+      else {
+        await atClerk(() => alarm(p), meanwhile);
+        expect(await c.closed).toBe(4004);
+      }
+      // No account's answer is kept as the Owner's.
+      expect(await rows(p, "SELECT role FROM people WHERE id = ?", sam.user), way).toEqual([{ role: "" }]);
+    }
+  });
+
+  it("is asked again by the old Owner's account: the organization they left behind no longer counts", async () => {
+    for (const way of ["request", "alarm"]) {
+      const p = await project();
+      const sam = await p.member("sam");
+      const c = await socket(p.room, p.host);
+      await c.until((m) => m.type === "live");
+      await forget(p);
+      teams.clear();
+      if (way === "request") expect((await atClerk(() => p.api(p.host, "GET", "/tasks"), () => swap(p, sam))).status).toBe(200);
+      else await atClerk(() => alarm(p), () => swap(p, sam));
+      expect(await open(p), way).toBe(1);
+      expect((await rows(p, "SELECT role FROM people WHERE id = ?", p.host.user))[0].role, way).not.toBe("");
+    }
+  });
+
+  it("isn't asked again of a project deleted meanwhile", async () => {
+    const p = await project();
+    const sam = await p.member("sam");
+    await forget(p);
+    const read = await atClerk(() => p.api(sam, "GET", "/tasks"), async () => {
+      clerk.gate = null;
+      expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    });
+    expect(read).toEqual({ status: 403, body: { error: "not_member" } });
+    expect(vi.mocked(globalThis.fetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes("undefined"))).toEqual([]);
   });
 });
 

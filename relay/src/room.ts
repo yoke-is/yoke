@@ -768,9 +768,9 @@ export class Room extends DurableObject<RoomEnv> {
    *  Only the creator and members are stored: account deletion visits the rooms a person joined, so
    *  nothing would delete what was stored of anyone else. */
   private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
-    const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
-    // Someone made the Owner while Clerk answers has no member row, and hasn't left.
-    const gone = () => guest && !this.stillOwner(user) && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
+    const isGuest = () => !this.stillOwner(user) && this.meta("guest_scope") === "project";
+    const guest = isGuest();
+    const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
@@ -781,6 +781,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (!fresh && !row && passed && passed.asked === asked && passed.checked > Date.now() - MEMBER_TTL_MS) return passed.person;
     const began = Date.now();
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
+    // Deleted meanwhile: no one is in it, and nothing here can be read.
+    if (!this.exists()) return null;
+    // The Owner is asked about in the room's org and a guest by their account. When which of the two
+    // they are changed while Clerk answered, that answer was to the wrong question: ask the other.
+    if (guest !== isGuest()) return this.person(user, issuer, true);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
     // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they
