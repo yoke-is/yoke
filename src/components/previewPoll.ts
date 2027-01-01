@@ -3,7 +3,7 @@
 // module (vi.resetModules), and one copy's variable can't stop an interval another copy started.
 // This file imports nothing, so the test setup can load it without pulling in the app.
 
-export type Poll = "preview" | "pictures";
+export type Poll = "preview" | "pictures" | "check-ins";
 
 const KEY = Symbol.for("yoke.polls");
 const page = globalThis as { [KEY]?: Map<Poll, () => void> };
