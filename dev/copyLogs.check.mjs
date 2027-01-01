@@ -62,6 +62,23 @@ try {
     await row.locator('button.copy-logs-link-delete').click();
     await row.waitFor({ state: 'detached' });
 
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&logUploadLost`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.keyboard.press('Meta+k');
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+    await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+    await page.keyboard.press('Enter');
+    const uncertain = page.getByRole('dialog', { name: 'Copy logs' });
+    const pendingRow = uncertain.locator('li.copy-logs-link');
+    await pendingRow.waitFor();
+    assert.match(await pendingRow.textContent(), /Upload not confirmed. Delete any stored copy./);
+    assert.equal(await pendingRow.locator('button.copy-logs-link-copy').count(), 0);
+    assert.equal(await pendingRow.locator('code').count(), 0);
+    await uncertain.screenshot({ path: `${out}/copy-logs-${name}-4-unconfirmed.png` });
+    await pendingRow.screenshot({ path: `${out}/copy-logs-${name}-unconfirmed-row.png` });
+    await pendingRow.locator('button.copy-logs-link-delete').click();
+    await pendingRow.waitFor({ state: 'detached' });
+
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
@@ -101,8 +118,8 @@ try {
   assert.equal(await at('button.copy-logs-make-link'), true, 'focus goes back to Make a secret link');
   await page.keyboard.press('Enter');
   await step.getByRole('button', { name: 'Log in' }).click();
-  await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
-  assert.equal(await at('.signin .primary'), true, 'Log in hands focus to the waiting button, not the X');
+  await step.getByRole('button', { name: 'Open it again' }).waitFor();
+  assert.equal(await at('.signin [role="status"]'), true, 'Log in hands focus to what to do in the browser, not the X');
   await page.screenshot({ path: `${out}/copy-logs-waiting.png` });
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });
@@ -136,7 +153,7 @@ try {
     const step = page.locator('.signin');
     await step.getByRole('button', { name: 'Log in' }).focus();
     await page.keyboard.press('Enter');
-    await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
+    await step.getByRole('button', { name: 'Open it again' }).waitFor();
     await step.getByRole('alert').waitFor();
     assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish\. Try again\./, `${where}: the reason is an alert`);
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Log in', `${where}: focus is back on Log in`);

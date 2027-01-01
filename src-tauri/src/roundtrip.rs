@@ -115,7 +115,13 @@ fn run(home: &Path, real: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String
         "Agent answer from the stand-in AP.",
     )
     .map_err(|e| format!("agent request: {e}"))?;
-    say("ok: an agent's request to another project's Concierge, and its answer");
+    threads
+        .outbox(&bridge, &source.id)
+        .map_err(|e| format!("agent request: handing the answer over failed: {e}"))?;
+    if !last_ticket(home, "ad")?.contains("> Agent answer from the stand-in AP.") {
+        return Err("agent request: AD's kitchen wasn't given AP's answer".into());
+    }
+    say("ok: an agent's request to another project's Concierge, and its answer handed to the agent that asked");
 
     // 3. A request to a connected session lands in its inbox; its answer comes back the same way.
     crate::session_members::connect(&bridge, &source, "Dragon", "yoke-roundtrip")

@@ -6,6 +6,8 @@
 //! Each step is saved in `readings.jsonl` as it is done, a line holding the whole answer and the
 //! last line of an answer winning. While everything is stopped the message waits and the label
 //! stays on; `settle` goes on from the saved step on Resume and when Yoke starts.
+//! A project without agents has no Concierge to tell, so there the label comes off right after the
+//! comment, stopped or not. In a moved project every step waits for Resume.
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -70,7 +72,8 @@ pub enum Notice {
     /// Saved just before sending: after a quit or a failure here it may have arrived.
     Sending,
     Sent,
-    /// Nothing to say: an Undo of an answer the Concierge never heard of.
+    /// Nobody was told: the project had no agents, or it's an Undo of an answer the Concierge
+    /// never heard of.
     None,
 }
 
@@ -158,6 +161,8 @@ pub struct View {
     pub undone: Option<(String, u64)>,
     /// The first step still to be done.
     pub waits: Option<Waits>,
+    /// The project had no agents, so nobody was told of the answer.
+    pub untold: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -192,6 +197,7 @@ fn view(a: &Answer) -> View {
         at: a.at,
         undone: a.undo.as_ref().map(|u| (u.by.clone(), u.at)),
         waits: steps.into_iter().find(|(due, _)| *due).map(|(_, w)| w),
+        untold: a.notice == Notice::None,
     }
 }
 
@@ -338,12 +344,12 @@ impl Desk<'_> {
                 "That answer was taken back already.".into(),
             ));
         };
-        let told = answer.notice != Notice::Pending;
+        let told = matches!(answer.notice, Notice::Sending | Notice::Sent);
         answer.undo = Some(Undo {
             by: self.bridge.host_author().name,
             at: crate::chat::now_ms(),
-            // The label comes off only once the Concierge is told.
-            held: !told || answer.held.is_empty(),
+            // The label comes off only once that step is done.
+            held: answer.notice == Notice::Pending || answer.held.is_empty(),
             commented: false,
             notice: if told { Notice::Pending } else { Notice::None },
         });
@@ -417,6 +423,8 @@ impl Desk<'_> {
                     self.comment(project, &bead, &text, &undo.by, again)?;
                 }
                 next.commented = true;
+            } else if project.without_agents() {
+                next.notice = Notice::None;
             } else {
                 let text = format!(
                     "{by} took back the answer on {shown} ({choice}, msg-{a} and msg-{b}).{label} Hold the work: tell any agent on it to stop at the next safe point, open no PR and merge nothing for it until a reading is agreed. Yoke doesn't undo work already done under that answer; say in your reply what was.",
@@ -440,6 +448,8 @@ impl Desk<'_> {
         if !answer.commented {
             self.comment(project, &bead, &answer.comment, &answer.by, again)?;
             answer.commented = true;
+        } else if answer.notice.waits() && project.without_agents() {
+            answer.notice = Notice::None;
         } else if answer.notice.waits() {
             if (self.stopped)() {
                 return Ok(false);
@@ -975,6 +985,54 @@ mod tests {
         assert_eq!(done.iter().filter(|c| c.starts_with("comment")).count(), 1);
     }
 
+    #[test]
+    fn with_no_agents_to_tell_an_answer_and_its_undo_finish_and_nobody_is_told() {
+        for (stopped, agents_come) in [(false, false), (true, false), (false, true)] {
+            let mut t = Table::new();
+            let swarm = t.project.kitchen.clone();
+            t.stopped.store(stopped, Ordering::SeqCst);
+            t.project.kitchen = crate::store::KitchenRef::no_swarm(&t.project.id);
+            let views = t.answer(Choice::Agree).unwrap();
+            assert_eq!((views[0].waits, views[0].untold), (None, true));
+            let done = t.done();
+            assert!(done.len() == 2 && done[0].starts_with("comment p-x: Reading: "));
+            assert_eq!(done[1], OFF);
+            if agents_come {
+                t.project.kitchen = swarm;
+            }
+            let views = t.undo(&views[0].id);
+            assert_eq!((views[0].undone.is_some(), views[0].waits), (true, None));
+            assert!(views[0].untold);
+            let done = t.done();
+            assert_eq!((done.len(), done[2].as_str()), (4, ON), "{done:?}");
+            assert_eq!(t.told(), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn an_answer_left_at_telling_nobody_finishes_or_is_taken_back() {
+        for undone in [false, true] {
+            let mut t = Table::new();
+            t.project.kitchen = crate::store::KitchenRef::no_swarm(&t.project.id);
+            let store = t.rig.bridge.store();
+            store.save_projects(&[t.project.clone()]).unwrap();
+            t.answer(Choice::Agree).unwrap();
+            // As saved just before a send that was then refused.
+            let mut answer = load(store.dir()).unwrap().remove(0);
+            (answer.notice, answer.released) = (Notice::Sending, false);
+            save(store.dir(), &answer).unwrap();
+            if undone {
+                assert_eq!(t.undo(&answer.id)[0].waits, None);
+            } else {
+                t.on(|d| d.settle(None)).unwrap();
+                assert_eq!(t.done()[2..], [OFF]);
+                let views = list(store.dir(), &t.project.id).unwrap();
+                assert_eq!((views[0].waits, views[0].untold), (None, true));
+            }
+            assert_eq!(t.told(), [""; 0]);
+        }
+    }
+
     /// Yoke quit while sending: the Concierge may or may not have the message.
     #[test]
     fn a_quit_while_telling_tells_again_and_an_undo_then_says_to_hold() {
@@ -1034,6 +1092,7 @@ mod tests {
                 file: "c.md".into(),
                 text: format!("<!-- yoke:one-reading bead=task-e.2 a=msg-{A} b=msg-{B} -->\nTwo."),
                 by_concierge: false,
+                answers: None,
             }],
         );
         t.on(|d| d.answer(&t.project, card("p-e"), Choice::PickB, ""))

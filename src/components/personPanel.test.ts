@@ -8,7 +8,12 @@ vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => roo
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const role = vi.hoisted(() => ({ guest: false }));
-vi.mock("../role", () => ({ admittedOwner: () => null, joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
+vi.mock("../role", async () => {
+  const { ownerWords } = await import("../ownerWords");
+  const joinedIn = (id: string) => (app.state.joined as { room: string; host: { name: string } }[]).find((v) => v.room === id);
+  const callOwner = (text: string, id: string) => (role.guest ? ownerWords(text, joinedIn(id)?.host.name) : text);
+  return { admittedOwner: () => null, joinedIn, isGuestIn: () => role.guest, featuresIn: () => ({ library: true }), callOwner };
+});
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -156,11 +161,23 @@ describe("person panel", () => {
     expect(els.some((el) => el.classList.contains("person-message"))).toBe(false);
   });
 
+  it("calls the owner by name to an invited person, once it is known", async () => {
+    const { personDetails } = await import("./personPanel");
+    role.guest = true;
+    app.state.joined = [{ room: "other", member: "me", host: { name: "Kim" } }, { room: "p", member: "me", host: { name: "DROdio" } }];
+    try {
+      expect(personDetails(p as never, mark)[1].textContent).toContain("Nothing only Mark Ku can do. Yoke keeps that list for DROdio.");
+    } finally {
+      role.guest = false;
+      app.state.joined = [];
+    }
+  });
+
   it("says plainly when nothing needs them, they wrote nothing, or added nothing", async () => {
     const { personDetails } = await import("./personPanel");
     const [needs, only, messages, items] = personDetails(p as never, mark);
     expect(needs.textContent).toContain("Nothing needs Mark Ku right now.");
-    expect(only.textContent).toContain("Nothing only Mark Ku can do. Yoke keeps that list for the project's owner.");
+    expect(only.textContent).toContain("Nothing only Mark Ku can do. Yoke keeps that list for the project owner.");
     expect(messages.textContent).toContain("Mark Ku hasn't written in this project's chat.");
     expect(items.textContent).toContain("Mark Ku hasn't added anything to the Library.");
     library.items = "loading";
@@ -185,7 +202,7 @@ describe("person panel", () => {
     togglePersonPanel(p as never, mark);
     const panel = personPanel(p as never)!;
     expect(panel.querySelector(".side-panel-head h3")!.textContent).toBe("Mark Ku");
-    expect(panel.querySelector(".person-head")!.textContent).toContain("Collaborator, invited");
+    expect(panel.querySelector(".person-head")!.textContent).toBe("MKCollaborator");
     // A redraw keeps the same panel, so its scroll stays put; only opening it reads the Library again.
     expect(personPanel(p as never)).toBe(panel);
     expect(library.fresh).toEqual([true, false]);

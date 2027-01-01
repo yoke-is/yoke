@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
-import { inLineOrder, placeInLine, workOrder, type Bead } from "./boardLogic";
+import { CITES_A_MESSAGE, inLineOrder, placeInLine, workOrder, type Bead } from "./boardLogic";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [],
@@ -46,6 +46,26 @@ it("numbers claimable tasks as the claim command orders them: priority, then epi
   expect(order.has("marked")).toBe(false);
 });
 
+it("puts what people asked for first within a priority, the task's own message or one above it", () => {
+  const order = workOrder([
+    bead("e1", { issue_type: "epic", rank: 1 }),
+    bead("e2", { issue_type: "epic", rank: 2, description: "Yoke msg 01MAKC1VPYCZP095D3SJHFAK9N." }),
+    bead("sub", { parent: "e2" }),
+    bead("done", { status: "closed", description: "msg-01MAKC1VPYCZP095D3SJHFAK9N" }),
+    bead("agents-top", { parent: "e1", description: "Seen while testing." }),
+    bead("under-ask", { parent: "sub", created_at: "2026-05-01T00:00:00Z" }),
+    bead("asked", { description: "From msg-01MAKC57A40TRDXKHTHB3QDMQY: a CSV." }),
+    bead("asked-top", { parent: "e1", description: "DM msg_tIEf3yww_3JJ-iN74AVYyg" }),
+    bead("names-none", { created_at: "2026-01-01T00:00:00Z", description: "Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV." }),
+    // bd's list leaves closed beads out, so the claim command can't read this one's parent.
+    bead("under-done", { parent: "done", created_at: "2026-02-01T00:00:00Z" }),
+    bead("asked-later", { labels: ["asked"], created_at: "2026-06-01T00:00:00Z" }),
+    bead("agents-bug", { priority: 1 }),
+    bead("asked-low", { priority: 3, description: "msg-01MAKC57A40TRDXKHTHB3QDMQY" }),
+  ]);
+  expect([...order.keys()]).toEqual(["agents-bug", "asked-top", "under-ask", "asked-later", "asked", "agents-top", "names-none", "under-done", "asked-low"]);
+});
+
 it("leaves out a task whose epic waits on an open epic, as bd's ready list does", () => {
   const gate = bead("gate", { issue_type: "epic" });
   const waiting = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
@@ -63,7 +83,9 @@ it("puts a guest's numbered Backlog cards in their order, leaving the others whe
 it("sorts by the same keys as the claim command's work order", () => {
   const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
   expect(rust).toContain(`sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~")`);
-  expect(rust).toContain(`sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~")`);
+  expect(rust).toContain(`sort_by(.priority // 9, (asked(.; 64) | not), ($at[.parent // ""] // 1e9), .created_at // "~")`);
+  expect(rust).toContain(String.raw`test("\\bmsg[-_: ]+[\\w-]{20}")`);
+  expect(CITES_A_MESSAGE.source).toBe(String.raw`\bmsg[-_: ]+[\w-]{20}`);
 });
 
 it("says a place in line in words", () => {
@@ -100,7 +122,7 @@ it("shows a guest each claimable card's place in line, and how the line is order
   expect(place("marked")).toBeNull();
   const note = el.querySelector('[data-column="backlog"] .lane-order-note')?.textContent ?? "";
   expect(note).toContain("share one line with the owner's");
-  expect(note).toContain("highest priority first, then by epic order, then the oldest");
+  expect(note).toContain("highest priority first, then what people asked for, then by epic order, then the oldest");
   // The Backlog lane reads top to bottom in that order.
   const lane = [...el.querySelectorAll('[data-column="backlog"] .card .work-order')].map((p) => p.textContent);
   expect(lane.slice(0, 3)).toEqual(["Next for an agent", "2nd in line for an agent", "3rd in line for an agent"]);

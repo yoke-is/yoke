@@ -5,7 +5,12 @@ import chatSvg from "../assets/chat-bubble-left.svg?raw";
 import exportSvg from "../assets/export.svg?raw";
 import discussSvg from "../assets/light-bulb.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
+import facebookLogoSvg from "../assets/facebook-logo.svg?raw";
+import linkedinLogoSvg from "../assets/linkedin-logo.svg?raw";
+import xLogoSvg from "../assets/x-logo.svg?raw";
 import shareBoxSvg from "../assets/share-box.svg?raw";
+import screenRecordSvg from "../assets/screen-record.svg?raw";
+import sketchPencilSvg from "../assets/sketch-pencil.svg?raw";
 import sketchSvg from "../assets/sketching.svg?raw";
 import { button } from "../dom";
 import { trustedSvg } from "../trustedMarkup";
@@ -13,8 +18,14 @@ import { trustedSvg } from "../trustedMarkup";
 // Remix Icon glyphs. See NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
 export const MemoryIcon = memorySvg;
 export const ShareBoxIcon = shareBoxSvg;
+export const XLogo = xLogoSvg;
+export const LinkedInLogo = linkedinLogoSvg;
+export const FacebookLogo = facebookLogoSvg;
 // Original Yoke artwork, MIT; see NOTICE-canvas-icon.
 export const CanvasIcon = canvasSvg;
+export const SketchPencilIcon = sketchPencilSvg;
+/** Wider than the others: its red dot sits inside a screen's four corners. */
+export const ScreenRecordIcon = screenRecordSvg;
 // Phosphor Icons regular/export (PiExport), MIT. The asset carries its source and license.
 export const ExportIcon = exportSvg;
 // Heroicons, MIT; see NOTICE-heroicons.
@@ -43,7 +54,8 @@ export function icon(node: Icon, size = 16): SVGElement {
   const svg = typeof node === "string"
     ? trustedSvg(node)
     : createElement(node, { "stroke-width": 1.75 });
-  svg.setAttribute("width", String(size));
+  const [, , w, h] = (svg.getAttribute("viewBox") ?? "0 0 1 1").split(/[\s,]+/).map(Number);
+  svg.setAttribute("width", String(w > h ? (size * w) / h : size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("aria-hidden", "true");
   svg.classList.add("icon");

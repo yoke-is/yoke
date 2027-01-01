@@ -12,6 +12,8 @@ function block(b: Block): HTMLElement {
   switch (b.kind) {
     case "p":
       return h("p", {}, ...inline(b.inline));
+    case "heading":
+      return h("p", {}, h("strong", {}, ...inline(b.inline)));
     case "ul":
       return h("ul", {}, ...b.items.map((i) => h("li", {}, ...inline(i))));
     case "ol":
@@ -43,6 +45,7 @@ function inline(xs: Inline[]): Child[] {
         return [x.text];
       case "strong":
       case "em":
+      case "del":
         return [h(x.kind, {}, ...inline(x.children))];
       case "code":
         return [h("code", {}, x.text)];
