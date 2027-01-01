@@ -936,6 +936,15 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
   return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
 }
 
+/** Open the project's sketches without carrying a search or item focus from a previous visit. */
+export function openSketchLibrary(project: string) {
+  focused = null;
+  const f = fields.get(project);
+  if (f) f.search.value = "";
+  shelf(project).labels.chosen = ["Sketch"];
+  setView("library");
+}
+
 /** Shows the item in its project's Library, scrolled to and highlighted. */
 export function openLibraryItem(project: string, item: string) {
   focused = { project, item, scrolled: false };

@@ -4,7 +4,8 @@
 import { APPROVED, type UnblockPlan } from "./boardLogic";
 import { MESSAGE_CITATION } from "./messageIdLogic";
 import { prReferences } from "./prReferenceLogic";
-import { NEEDS_ANSWER_MARKER } from "./thread";
+import { parseMarkdown, readImageLine } from "./markdown";
+import { stripMarkers } from "./thread";
 
 export interface InboxCard {
   needs: string;
@@ -45,7 +46,12 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
  *  recommends is the recommendation. `below` when the question was asked inside another card, whose
  *  conversation holds it: the chat leaves those out. */
 export function askCard(text: string, below = false): InboxCard {
-  const body = text.replace(NEEDS_ANSWER_MARKER, "").replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  const said = stripMarkers(text);
+  // The pictures the card draws; `unshown` when the message has one it can't.
+  const drawn = parseMarkdown(said).filter((b) => b.kind === "image").length;
+  const words = said.split("\n").filter((l) => !readImageLine(l)).join("\n");
+  const unshown = IMAGE.test(words) || (!drawn && words !== said);
+  const body = words.replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
   let why = "", recommend = "", recommends = 0, list = false;
   const prose: string[] = [];
   for (const raw of body.split(/\n/)) {
@@ -66,12 +72,12 @@ export function askCard(text: string, below = false): InboxCard {
   // Approve answers one ask the card shows in full: never a list of asks, more than one question or
   // recommendation, or options in pictures the card leaves out.
   const several = list || questions > 1;
-  const single = !several && !IMAGE.test(text) && recommends <= 1;
+  const single = !several && !drawn && !unshown && recommends <= 1;
   if (several) {
     // One line of several asks would misstate what's needed: the whole message says it.
     return {
       needs: below
-        ? `More than one answer. The whole message is in the conversation below${IMAGE.test(text) ? ", except its pictures, which this card can't show" : ""}.`
+        ? `More than one answer. The whole message is in the conversation below${unshown ? ", except its pictures, which this card can't show" : ""}.`
         : "More than one answer. The whole message is in the chat.",
       why: why || "The agent can't go on without your answers.",
       recommend: `Answer each one ${below ? "below" : "in the chat"}.`,
@@ -83,7 +89,7 @@ export function askCard(text: string, below = false): InboxCard {
   if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
   const empty = !!recommend && EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
-  const pictured = !IMAGE.test(text) ? "" : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
+  const pictured = !drawn && !unshown ? "" : !unshown ? ` It has ${drawn > 1 ? "pictures" : "a picture"}, shown below.` : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
   return {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",

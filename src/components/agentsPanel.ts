@@ -40,7 +40,7 @@ import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
-import { trashButton } from "./trash";
+import { ask, isAsking, trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
@@ -57,7 +57,7 @@ import { keptPaused, setKeptPaused } from "./limitBanner";
 import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 import { needsRestart, restartSays } from "../agentLogic";
-import { isRestarting, restartAgent } from "../agents";
+import { isRestarting, releasedRuns, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -545,8 +545,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
-  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
+  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : a.state === "idle" && isAsking(anywayKey(p, a.name)) ? retireAnyway(p, a.name, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
+  // A redraw keeps focus on the question's buttons; answered, it goes back to ⋯.
+  if (asking) retire!.querySelectorAll("button").forEach((b, i) => focusKeyed(b, `retire-ask:${p.id}:${a.name}:${i}`, `row-menu:${p.id}:${a.name}`));
   // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
   // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
@@ -653,7 +655,31 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
-  if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+  if (!err) return;
+  // Refused as not idle (`invalid`) for a turn it was released from: the person may cut that off.
+  if (!warned && err.kind === "invalid" && (await releasedRuns(p.id, cook))) return askAnyway(p, cook);
+  showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+const anywayKey = (p: Project, cook: string) => `retire-anyway:${p.id}:${cook}`;
+
+function retireAnyway(p: Project, cook: string, shown: string): HTMLElement {
+  const question = `Retire ${shown} anyway? A turn it was released from is still running, so work it is doing may be cut off.`;
+  return trashButton(anywayKey(p, cook), `Retire ${shown} anyway`, question, "Retire anyway", () => clockOut(p, cook, shown, true));
+}
+
+/** Asks on the row until answered, or until a look every 10 s no longer finds the turn running. */
+async function askAnyway(p: Project, cook: string) {
+  const key = anywayKey(p, cook);
+  const from = `row-menu:${p.id}:${cook}`;
+  // Focus still where Retire was pressed goes to Cancel.
+  const move = (document.activeElement as HTMLElement | null)?.dataset.focusKey === from;
+  ask(key);
+  if (move) document.querySelector<HTMLElement>(`[data-focus-key="retire-ask:${p.id}:${cook}:1"]`)?.focus();
+  while (isAsking(key)) {
+    await new Promise((r) => setTimeout(r, 10_000));
+    if (isAsking(key) && !(await releasedRuns(p.id, cook)) && isAsking(key)) ask(null);
+  }
 }
 
 async function restartHeld(p: Project, cook: string, shown: string) {

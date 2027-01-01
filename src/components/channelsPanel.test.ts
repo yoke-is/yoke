@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { encodeReply } from "../replyLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const general = { id: "general", name: "General", at: 0 };
@@ -109,6 +110,69 @@ describe("the Channels panel", () => {
     saved = was;
     told({ payload: "p" });
     await flush();
+  });
+
+  it("finds an answer the host's own window sent to a message moved meanwhile, and an agent's post there", async () => {
+    const was = saved;
+    const context = encodeReply({ id: "m2", source: "message|m2", from: "AD", text: "hi" });
+    for (const e of [{ type: "sent", id: "late", context }, { type: "posted", id: "post", answers: "m2" }]) {
+      saved = { ...saved, placed: { ...saved.placed, [e.id]: launch.id } };
+      await panel.placeArrivals("p", [e as never]);
+      expect(panel.channelsOf("p").placed[e.id]).toBe(launch.id);
+    }
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
+  it("undoes a move once however often it is pressed, and offers it again when it was refused", async () => {
+    const view = { channels: [general, launch], placed: {} };
+    app.call.mockResolvedValueOnce({ view, before: "general" });
+    await panel.moveThread("p", "m9", launch.id, () => {});
+    for (const refused of [true, false]) {
+      app.call.mockClear();
+      let answer!: () => void;
+      app.call.mockReturnValueOnce(new Promise((ok, no) => (answer = () => (refused ? no({ message: "Not yet." }) : ok({ view, before: launch.id })))));
+      const both = Promise.all([1, 2].map(() => panel.moveThread("p", "m9", "general", () => {}, true)));
+      answer();
+      await both;
+      draw();
+      expect([app.call.mock.calls.filter(([c]) => c === "thread_move").length, document.querySelector(".channel-error")?.textContent, !!document.querySelector(".thread-moved-undo")]).toEqual(refused ? [1, "Not yet.", true] : [1, undefined, false]);
+    }
+    told({ payload: "p" });
+    await flush();
+  });
+
+  it("undoes a move beside New chat without leaving what is being written there", async () => {
+    const { closeThreadList, newChatShown, showNewChat } = await import("../threadOpen");
+    const view = { channels: [general, launch], placed: {} };
+    // New chat is in the bar over the channels, marked while its page shows.
+    const bar = document.createElement("div");
+    const redraw = () => {
+      bar.innerHTML = `<button class="new-chat"${newChatShown("p") ? ' aria-current="true"' : ""}>New chat</button>`;
+      document.body.replaceChildren(bar, panel.channelsPanel(p, turns, new Set()));
+    };
+    const undone = async () => {
+      const show = vi.fn();
+      app.call.mockResolvedValueOnce({ view, before: "general" });
+      await panel.moveThread("p", "m9", launch.id, () => {});
+      app.call.mockResolvedValueOnce({ view, before: launch.id });
+      await panel.moveThread("p", "m9", "general", show, true);
+      await new Promise((r) => requestAnimationFrame(r));
+      return [show.mock.calls.length, document.activeElement?.textContent];
+    };
+    panel.showChannel("p", "general");
+    app.render.mockImplementation(redraw);
+    try {
+      expect(await undone()).toEqual([1, "#General"]);
+      showNewChat("p");
+      expect(await undone()).toEqual([0, "New chat"]);
+    } finally {
+      app.render.mockReset();
+      closeThreadList();
+      told({ payload: "p" });
+      await flush();
+    }
   });
 
   it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
@@ -396,7 +460,7 @@ describe("the Channels panel", () => {
     const note = async (id: string, moved: boolean) => {
       const q = { ...(p as object), id } as never;
       const drawWith = () => document.body.replaceChildren(panel.channelsPanel(q, [], new Set(), [], people));
-      app.call.mockResolvedValueOnce({ channels: [general], placed: {}, ...(moved ? { moved } : {}) });
+      app.call.mockResolvedValueOnce({ channels: [general, launch], placed: {}, ...(moved ? { moved } : {}) });
       drawWith();
       await flush();
       drawWith();
@@ -408,6 +472,16 @@ describe("the Channels panel", () => {
     };
     expect(await note("add-moved", true)).toContain("it can't be opened to everyone again");
     expect(await note("add-here", false)).toBe("From now on, only you and the people chosen can read what's said here.");
+    expect(["add-moved", "add-here"].map((id) => panel.movableTo(id, "m1").length)).toEqual([0, 1]);
+  });
+
+  it("offers no move into or out of a channel Yoke can't tell the people of", async () => {
+    const q = { ...(p as object), id: "untold" } as never;
+    const plans = { id: "c-plans", name: "plans", at: 1 };
+    app.call.mockResolvedValueOnce({ channels: [general, launch, plans], placed: { m2: "c-plans" }, unsure: ["c-plans"] });
+    document.body.replaceChildren(panel.channelsPanel(q, [], new Set()));
+    await flush();
+    expect(["m1", "m2"].map((m) => panel.movableTo("untold", m).map((c) => c.id))).toEqual([[launch.id], []]);
   });
 
   it("drops a read begun before a change made here, and reads again", async () => {
@@ -585,6 +659,7 @@ describe("an invited person's Channels panel", () => {
     document.querySelector<HTMLButtonElement>('[data-channel="c-ours"]')!.click();
     drawGuest();
     expect(document.querySelector(".channel-add, .group-add, .channel-settings, .channel-undo")).toBeNull();
+    expect(panel.movableTo("r", "m1")).toEqual([]);
     expect(app.call).not.toHaveBeenCalled();
   });
 
@@ -1800,7 +1875,7 @@ describe("removing a channel from its settings", () => {
 
   it("isn't offered while a guest's message in the channel waits for the host, and is again once it's denied", async () => {
     await start();
-    expect(document.querySelector(".channel-remove-part .channel-note")?.textContent).toBe("No message has arrived in it yet, so it can be removed.");
+    expect(document.querySelector(".channel-remove-part .channel-note")?.textContent).toBe("No message is in it, so it can be removed.");
     room.waits = ideas.id;
     try {
       drawBoth();
