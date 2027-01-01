@@ -26,7 +26,7 @@
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 3600)
 #   YOKE_SLOT_MIN_IDLE   the percent of processor time that must be idle before more than one build may
-#                        start at a time (slot.sh's, default 15; 0 turns it off)
+#                        start at a time (slot.sh's, default 10; 0 turns it off)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
