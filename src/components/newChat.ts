@@ -90,7 +90,7 @@ const face = (r: Recipient) => (r.kind === "person" ? memberAvatar(initials(r.na
 function make(p: Project): Page {
   let to: Recipient[] = [];
   let sending = false;
-  /** The send a retry repeats: the same words to the same place go under the same id, once. */
+  /** The failed send a retry repeats: the same words to the same place go under the same id, once. */
   let press = { of: "", id: "" };
   let options: Recipient[] = [];
   let active = 0;
@@ -247,6 +247,7 @@ function make(p: Project): Page {
     const of = JSON.stringify([channel, words]);
     if (press.of !== of) press = { of, id: newMessageId() };
     if (await sendMessage(p, words, undefined, false, words, [], channel, press.id, false, true)) {
+      press = { of: "", id: "" };
       used("message_sent");
       return null;
     }
