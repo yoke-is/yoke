@@ -1,6 +1,6 @@
 # Yoke for iOS: design
 
-Date: 2026-12-12 · Epic: yoke-29w · Status: approved 2026-12-12 (relay plus Clerk, Tauri 2 iOS, builds in CI on a macOS runner). Amended the same day for the four-state status and the APNs check (D7).
+Date: 2026-12-12 · Epic: yoke-29w · Status: approved 2026-12-12 (relay plus Clerk, Tauri 2 iOS, builds in CI on a macOS runner). Amended the same day for the four-state status and the APNs check (D7). Its tabs and screens are proposed to change in [the Chat and Inbox tabs](2027-01-01-iphone-chat-inbox-design.md).
 
 Goal: from the iPhone, see every project's state, chat with its agents and people, move board cards, answer an agent's question with one tap, and get pinged only when something waits on you.
 
