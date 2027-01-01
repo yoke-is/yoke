@@ -895,7 +895,8 @@ it("Reply quoting this says which of the thread's messages the words are from", 
 });
 
 it("each button of a selection sends the descriptions that can go, or else the words that show", async () => {
-  const [{ chat }, { provideBugReport }] = await Promise.all([import("../chat"), import("../help")]);
+  const { chat } = await import("../chat");
+  const { provideBugReport } = await import("../help");
   await installed();
   const line = "Bring red shoes";
   chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
