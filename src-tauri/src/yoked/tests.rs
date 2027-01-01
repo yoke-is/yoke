@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 mod caller;
 mod front;
+mod raise;
 mod wake;
 mod work;
 
