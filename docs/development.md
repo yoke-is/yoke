@@ -13,6 +13,10 @@ npx tauri dev --features voice       # run with hot reload
 npx tauri build --features voice     # ad-hoc signed Yoke.app and DMG under src-tauri/target/release/bundle/
 ```
 
+A released Yoke's node starts agents only for the released app. A build of your own that finds one
+already running on your Mac can't start agents through it: build and run with the released Yoke's
+node removed (`/Applications/Yoke.app/Contents/MacOS/yoked uninstall`, after its agents end).
+
 Leave out `--features voice` for a build without voice input (see below). Add `--bundles app` to
 skip the DMG; building it arranges its window through Finder, which macOS asks you to allow once.
 A release's DMG gets its window, with the picture, from `scripts/dmg_window.py`, which needs no Finder.
