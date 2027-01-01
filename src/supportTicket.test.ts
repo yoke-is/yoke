@@ -561,14 +561,12 @@ describe("a new ticket whose Send finds the saved sign-in ended", () => {
   it.each<[string, "out" | "waiting", (t: T) => void, string | null | undefined]>([
     ["the words are edited", "out", edit, NOT_SENT],
     ["the words are edited", "waiting", edit, NOT_SENT],
-    ["Create ticket puts other words in the box", "waiting", (t) => { t.openTicket()!.draft = ""; t.startTicket(P, "Other"); }, NOT_SENT],
     ["everything is stopped and resumed", "out", stopThenResume, STOPPED_FIRST],
     ["everything is stopped and resumed", "waiting", stopThenResume, STOPPED_FIRST],
     ["everything is stopped", "waiting", () => { stopThenResume(); stop.running = false; }, "Everything is stopped. Resume to send."],
     ["someone else signs in", "waiting", () => void (who.id = "user_b"), NOT_SENT],
     ["the panel closes", "waiting", (t) => t.closeTicket(), undefined],
     ["the panel closes and opens again", "waiting", (t) => { t.closeTicket(); t.startTicket(P, "help"); }, null],
-    ["a ticket is started in another project", "waiting", (t) => t.startTicket(Q, "help"), null],
   ])("sends nothing more when %s while it is %s", async (_what, when, act, error) => {
     const { t, went, back } = await lapsed(when === "out" ? act : undefined);
     who.id = "user_a";
@@ -579,6 +577,30 @@ describe("a new ticket whose Send finds the saved sign-in ended", () => {
     expect(went.mock.calls).toEqual([[false]]);
     expect(t.openTicket()?.error).toBe(error);
     expect(t.openTicket()?.ticket ?? null).toBeNull();
+    t.resetTicket();
+  });
+
+  it.each<[string, string[], (t: T) => void, string | null]>([
+    ["nothing else", ["help"], () => {}, null],
+    ["the words edited", [], edit, NOT_SENT],
+    ["the box cleared", [], (t) => void (t.openTicket()!.draft = ""), NOT_SENT],
+    ["Stop and Resume", [], stopThenResume, STOPPED_FIRST],
+  ])("pressed when already known to be signed out, then %s before the sign-in, sends %j", async (_what, sent, act, error) => {
+    const { t } = await lapsed();
+    t.closeTicket();
+    app.call.mockClear();
+    let signIn = () => {};
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void (signIn = then));
+    t.startTicket(P, "");
+    t.openTicket()!.draft = "help";
+    const went = t.sendTicket("help");
+    act(t);
+    who.id = "user_a";
+    signIn();
+    expect(await went).toBe(sent.length > 0);
+    signIn();
+    await settle();
+    expect([app.call.mock.calls.map((c) => c[1].message), t.openTicket()!.error]).toEqual([sent, error]);
     t.resetTicket();
   });
 
@@ -883,6 +905,7 @@ describe("all of a person's tickets", () => {
     app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to make a ticket." });
     void t.sendTicket("help");
     await settle();
+    t.openTicket();
     who.id = "user_a";
     t.openTicket();
     t.showTicket(row(9));

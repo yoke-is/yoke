@@ -13,7 +13,9 @@ import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
+import { nextFrameUnlessScrolled } from "../scrollStill";
 import { sidePanel } from "./sidePanel";
+import { drawFollow } from "./threadFollow";
 import { threadName, type ThreadName } from "./threadName";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
@@ -183,6 +185,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (link) d.panel.querySelector(".side-panel-close")!.before(link);
     d.link = link;
   }
+  drawFollow(d.panel, d.list, p, open.root);
   mount(d.list, [...top, d.line, ...rest]);
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
@@ -209,6 +212,16 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
+}
+
+/** The person pressed Send in `project`'s open thread: it goes to its end, and follows it from there. */
+export function threadToEnd(project: string) {
+  const d = drawn;
+  if (!d?.key.startsWith(`${project}|`)) return;
+  goTo(d);
+  // Words a refused send hands back are in the box again before its change of height is seen,
+  // and Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  nextFrameUnlessScrolled(d.list, () => goTo(d));
 }
 
 /** Scroll to the message `show`, or to the end. */

@@ -10,7 +10,8 @@ import { agentWork } from "./agentsPanel";
 import { openLive } from "./liveView";
 import { otherMacs } from "./remoteAgents";
 
-export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">): HTMLElement {
+/** `leave` is called first when a session opens, for a task open over a page outside its project. */
+export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">, leave?: () => void): HTMLElement {
   const none = (why: string) => h("p", { class: "task-session muted" }, why);
   // Only the host's window opens a session; these say nothing about this task's own.
   if (onServer(p.id)) return none("An agent's session opens only on the Mac it runs on.");
@@ -31,6 +32,7 @@ export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">): HTMLE
   // Who is on it now, else who holds it.
   const found = [all.filter((x) => x.now), all.filter((x) => x.held)].find((l) => l.length);
   if (found) return h("div", { class: "task-session" }, ...found.map(({ r, a, here, shown }) => focusKeyed(button(`Open ${shown}'s session${here ? "" : ` on ${r.name}`}`, () => {
+    leave?.();
     if (state.view !== "chat") setView("chat");
     openLive(r, a.name);
   }, "link"), `task-session:${r.id}:${a.name}`)));

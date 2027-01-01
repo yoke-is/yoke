@@ -93,8 +93,8 @@ it("tells a screen reader how it ended", async () => {
 });
 
 it.each([
-  ["agents_newer", "A newer version of the software that runs these agents saved them last, and Yoke can't use that version on this Mac yet. File a ticket for help bringing them back.", ["File a ticket"]],
-  ["agents_older", "These agents are still running, on an older version of the software than this Mac has now. Once they've finished what they're doing, restart this Mac, then start them again from Yoke.", []],
+  ["agents_newer", "These agents use a newer version of the software that runs them, and Yoke can't work with that version on this Mac yet. File a ticket for help.", ["File a ticket"]],
+  ["agents_older", "These agents are still running, on an older version of the software than this Mac has now. Restarting this Mac ends every agent running on it, in any project, and Yoke can't show whether these have finished what they're doing. When you're ready, restart this Mac, then start them again from Yoke.", []],
 ])("%s: says one thing to do, and offers no start or update", async (kind, says, main) => {
   app.state.status.set("p", { kind, message: "Kitchen's words" });
   const note = draw()!;
@@ -106,9 +106,29 @@ it.each([
   const r = restartOf(app.state.status.get("p") as never)!;
   const there = mod.restartNote(imac, r, macRestartSays(r, "imac")).textContent;
   expect(there).toContain("Yoke can't work with the agents on imac yet.");
+  // The restart it warns of is that Mac's, never this one.
+  expect(there).toContain(says.replaceAll("this Mac", "imac"));
   expect(there).not.toContain("this Mac");
   (await import("../stopSignal")).stopped();
   expect(buttons()).toEqual([]);
+});
+
+it.each([["not_running", "Chef's agents aren't running"], ["agents_newer", "Yoke can't work with Chef's agents yet"], ["agents_older", "Yoke can't work with Chef's agents yet"]])("%s: File a ticket is described as reporting that %s", (kind, wrong) => {
+  app.state.status.set("p", { kind, message: "Kitchen's words" });
+  const ticket = [...draw()!.querySelectorAll("button")].find((b) => b.textContent === "File a ticket")!;
+  expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
+});
+
+it.each([["supervisor_older", "Yoke can't work with Chef's agents yet"], ["version_unsupported", "Yoke can't work with Chef's agents yet"], ["survivor_unknown", "Chef's agents aren't running"]])("start refused as %s: File a ticket is described as reporting that %s, and reports how the start went", async (code, wrong) => {
+  answers.report_preview = () => ({ version: "1", os: "", diagnostics: "" });
+  press("Start agents");
+  settle(refused(code));
+  await vi.waitFor(() => expect(draw()!.querySelector(".restart-problem")).not.toBeNull());
+  const ticket = [...draw()!.querySelectorAll("button")].find((b) => b.textContent === "File a ticket")!;
+  expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
+  ticket.click();
+  await vi.waitFor(() => expect(calls("report_preview")).toEqual([["report_preview", { repair: "p" }]]));
+  (await import("./reportProblem")).escapeReport();
 });
 
 it("a press that errors says so and can be tried again", async () => {

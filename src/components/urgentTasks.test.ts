@@ -3,11 +3,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
 import type { UrgentView } from "../urgentLogic";
 
-const world = vi.hoisted(() => ({ beads: [] as unknown[], call: vi.fn(), render: vi.fn(), reread: vi.fn() }));
-vi.mock("../app", () => ({ call: world.call, render: world.render, state: { projects: [] } }));
+const world = vi.hoisted(() => ({ beads: [] as unknown[], call: vi.fn(), render: vi.fn(), reread: vi.fn(), chip: vi.fn() }));
+vi.mock("../app", () => ({ call: world.call, render: world.render, inboxShown: () => true, state: { projects: [] } }));
 vi.mock("../chat", () => ({ notedBeads: () => world.beads, loadBeadIds: world.reread, beadTitle: (_: string, id: string) => `Title of ${id}` }));
 vi.mock("../role", () => ({ ownProjects: () => [{ id: "p", name: "Orchard", kitchen: { host: "local", name: "p" } }] }));
-vi.mock("./beadChip", () => ({ beadChip: (id: string) => Object.assign(document.createElement("span"), { textContent: id }) }));
+vi.mock("./beadChip", () => ({ beadChip: (id: string, ...rest: unknown[]) => { world.chip(id, ...rest); return Object.assign(document.createElement("span"), { textContent: id }); } }));
 
 const bead = (id: string, more: Partial<Bead> = {}): Bead => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 0, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...more });
 const many = (n: number) => Array.from({ length: n }, (_, i) => bead(`t-${i + 1}`));
@@ -43,6 +43,13 @@ it("lists the quiet tasks with their reasons, and counts the card once", async (
   // Drawing it changes nothing, however often.
   section();
   expect(world.call.mock.calls.map((c) => c[0])).toEqual(["urgent_look"]);
+});
+
+it("opens its tasks beside the Inbox, from a row and from an answer it isn't sure of", async () => {
+  const { section } = await shown(view(["t-1"], [{ id: 4, kind: "lowered", at: 1, rows: [], tasks: { "t-3": "unsure" } }]));
+  world.chip.mockClear();
+  section();
+  expect(world.chip.mock.calls).toEqual([["t-1", "p", { inInbox: true }], ["t-3", "p", { inInbox: true }]]);
 });
 
 it("lowers the tasks the card shows, not one that changed since", async () => {
