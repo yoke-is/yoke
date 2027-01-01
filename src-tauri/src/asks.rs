@@ -449,7 +449,46 @@ pub const UNSEEN: &str =
 /// only move the highlight there. Return is pressed only once the screen shows that option
 /// highlighted, so it never lands on whatever follows an option that acted by itself, and the option
 /// counts as picked once the prompt has left the screen.
-pub fn pick<E>(
+///
+/// Any key that may have gone leaves a line in Yoke's log about `whose` prompt and option it was.
+#[allow(clippy::too_many_arguments)]
+pub fn pick<E: std::fmt::Display>(
+    whose: &str,
+    screen: &[String],
+    option: usize,
+    expect: &str,
+    is_it: &dyn Fn(&Prompt) -> bool,
+    read: &dyn Fn() -> Result<Vec<String>, E>,
+    press: &dyn Fn(&str, &str) -> Result<(), E>,
+    running: &dyn Fn() -> bool,
+) -> Result<Picked, E> {
+    let sent = std::cell::Cell::new(false);
+    let press = |expect: &str, key: &str| {
+        sent.set(true);
+        press(expect, key)
+    };
+    let picked = press_option(screen, option, expect, is_it, read, &press, running);
+    if !sent.get() {
+        return picked;
+    }
+    // A call each, since a copied log shows only words written in the call itself.
+    use crate::report;
+    match &picked {
+        Ok(Picked::Done) => report::record(&format!("yoke: answered {whose}")),
+        Ok(Picked::Stopped) => {
+            report::record(&format!("yoke: was stopped before it answered {whose}"))
+        }
+        Ok(Picked::Still) => report::record(&format!("yoke: a key left the question up, {whose}")),
+        Ok(Picked::Unseen) => report::record(&format!("yoke: may have answered {whose}")),
+        Err(e) => {
+            let why = crate::secrets::redact(&e.to_string());
+            report::record(&format!("yoke: may have answered {whose}: {why}"));
+        }
+    }
+    picked
+}
+
+fn press_option<E>(
     screen: &[String],
     option: usize,
     expect: &str,
@@ -1365,5 +1404,90 @@ Proceed with the deploy?
         );
         assert_eq!(hash(&["P", "yoke-1"]), "65c26d1d983d84f7");
         assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
+    }
+
+    #[test]
+    fn every_key_that_may_have_gone_is_logged_with_what_came_of_it() {
+        let menu = |at: usize| {
+            let row = |n: usize, l: &str| format!("{} {n}. {l}", if n == at { "›" } else { " " });
+            let lines = ["Trust them?".into(), row(1, "Review"), row(2, "Trust")];
+            [&lines[..], &["".into(), "enter confirm".into()]].concat()
+        };
+        // What the screen shows after each key, by its number.
+        let run = |name: &str, after: [Result<Vec<String>, String>; 2], stop: bool, press: bool| {
+            let keys = std::cell::Cell::new(0);
+            let whose = format!("{name}'s prompt in Loggy: 2. Trust");
+            let picked = pick(
+                &whose,
+                &menu(1),
+                2,
+                "Trust them?",
+                &|_| true,
+                &|| after[keys.get() - 1].clone(),
+                &|_, _| {
+                    keys.set(keys.get() + 1);
+                    press.then_some(()).ok_or_else(|| "press broke".to_string())
+                },
+                &|| !stop || (keys.get() == 0 && name != "never"),
+            );
+            let lines = crate::report::recent_lines();
+            let said = lines.iter().filter(|l| l.contains(&whose)).cloned();
+            (picked, said.collect::<Vec<String>>())
+        };
+        let gone = || Ok(vec!["Ask Codex".to_string()]);
+        let cut = || Err("no peek".to_string());
+        for (name, after, stop, press, picked, said) in [
+            (
+                "done",
+                [Ok(menu(2)), gone()],
+                false,
+                true,
+                Ok(Picked::Done),
+                "yoke: answered ",
+            ),
+            (
+                "halted",
+                [Ok(menu(2)), gone()],
+                true,
+                true,
+                Ok(Picked::Stopped),
+                "yoke: was stopped before it answered ",
+            ),
+            (
+                "stuck",
+                [Ok(menu(2)), Ok(menu(2))],
+                false,
+                true,
+                Ok(Picked::Still),
+                "yoke: a key left the question up, ",
+            ),
+            (
+                "blind",
+                [cut(), cut()],
+                false,
+                true,
+                Ok(Picked::Unseen),
+                "yoke: may have answered ",
+            ),
+            (
+                "broken",
+                [cut(), cut()],
+                false,
+                false,
+                Err("press broke".to_string()),
+                "yoke: may have answered ",
+            ),
+        ] {
+            let (got, lines) = run(name, after, stop, press);
+            assert_eq!(got, picked, "{name}");
+            assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+            assert!(lines[0].contains(said), "{name}: {lines:?}");
+            // A copied log hides whose it was, and keeps what came of it.
+            let copied = crate::log_copy::clean(&lines);
+            assert!(copied.contains(said.trim_end()), "{copied}");
+            assert!(!copied.contains("Loggy"), "{copied}");
+        }
+        let (got, lines) = run("never", [cut(), cut()], true, true);
+        assert_eq!((got, lines), (Ok(Picked::Stopped), Vec::new()));
     }
 }

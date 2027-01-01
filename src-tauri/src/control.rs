@@ -920,7 +920,14 @@ impl Control {
                         let press =
                             |expect: &str, key: &str| host.press(&a.project, &agent, expect, key);
                         let running = || !host.stopped();
-                        match asks::pick(&screen, n, &expect, &is_it, &read, &press, &running) {
+                        let whose = format!(
+                            "{agent}'s prompt in {}, from the phone: {n}. {}",
+                            a.project,
+                            p.options[n - 1]
+                        );
+                        match asks::pick(
+                            &whose, &screen, n, &expect, &is_it, &read, &press, &running,
+                        ) {
                             Ok(Picked::Done) => {
                                 self.asks.retain(|x| x.id != a.id);
                                 self.answered.push((
@@ -939,11 +946,11 @@ impl Control {
                                 let error = asks::STILL_UP.into();
                                 (Ack::Failed { error }, Vec::new())
                             }
-                            Ok(Picked::Unseen) => {
+                            // The cause is in Yoke's log.
+                            Ok(Picked::Unseen) | Err(_) => {
                                 let error = asks::UNSEEN.into();
                                 (Ack::Failed { error }, Vec::new())
                             }
-                            Err(error) => (Ack::Failed { error }, Vec::new()),
                         }
                     }
                     Kind::Task => {
@@ -4016,6 +4023,8 @@ mod tests {
         let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
         let out = c.on_frame(cmd(&c, 1, "f1", op.clone()), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "failed");
+        // Its cause goes to Yoke's log, not the phone.
+        assert_eq!(acks(&c, &out)[0]["error"], asks::UNSEEN);
         assert!(!kinds(&out).contains(&"ask"));
         *h.fail_press.borrow_mut() = false;
         let out = c.on_frame(cmd(&c, 2, "f1", op), &h);

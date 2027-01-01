@@ -1248,15 +1248,15 @@ pub fn answer_prompt(
     };
     let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
     let k = b.kitchen_of(project).map_err(unread)?;
-    let sent = std::cell::Cell::new(false);
     let press = |expect: &str, key: &str| {
         let expect = format!("--expect={expect}");
-        sent.set(true);
         b.kitchen_call(&k.host, &k.name, &["press", &expect, "--", cook, key])
             .map(drop)
     };
     let read = || peek(b, project, cook, false).map(|s| s.lines);
-    let picked = asks::pick(
+    let whose = format!("{cook}'s prompt in {}: {option}. {label}", project.name);
+    match asks::pick(
+        &whose,
         &screen.lines,
         option,
         &expect,
@@ -1264,21 +1264,7 @@ pub fn answer_prompt(
         &read,
         &press,
         running,
-    );
-    // Every key that may have gone leaves a line, one that answered nothing included.
-    let how = match &picked {
-        Ok(asks::Picked::Done) => "answered",
-        Ok(asks::Picked::Stopped) => "was stopped while answering",
-        Ok(asks::Picked::Still) => "couldn't answer",
-        Ok(asks::Picked::Unseen) | Err(_) => "may have answered",
-    };
-    if sent.get() {
-        crate::report::record(&format!(
-            "yoke: {how} {cook}'s prompt in {}: {option}. {label}",
-            project.name
-        ));
-    }
-    match picked? {
+    )? {
         asks::Picked::Done => Ok(Answered::Pressed),
         asks::Picked::Stopped => Ok(Answered::Stopped),
         asks::Picked::Still => Err(BridgeError::Invalid(asks::STILL_UP.into())),
