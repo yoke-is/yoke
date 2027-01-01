@@ -102,6 +102,23 @@ describe("an hour's totals", () => {
     expect(await rows(stub)).toEqual({ hours: [], counts: [], rooms: [] });
   });
 
+  it("let a room's hash go as its hour ends, though a send failed just before", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const stub = fresh();
+    await withToken(stub);
+    answer = () => new Response("no", { status: 500 });
+    await stub.add({ "health:requests": 1 });
+    at("11:55:00");
+    await stub.room(nowHour(), hash("a"), 1);
+    await runDurableObjectAlarm(stub);
+    expect(sent).toHaveLength(1);
+    expect((await rows(stub)).rooms).toHaveLength(1);
+    expect(await runInDurableObject(stub, (_, s) => s.storage.getAlarm())).toBe(Date.parse("2037-12-26T12:00:00Z"));
+    at("12:00:00");
+    await runDurableObjectAlarm(stub);
+    expect((await rows(stub)).rooms).toEqual([]);
+  });
+
   it("take no name that isn't on the list, and no room but by its hash in its own hour", async () => {
     const stub = fresh();
     await withToken(stub);

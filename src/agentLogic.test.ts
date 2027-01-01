@@ -266,6 +266,57 @@ describe("a held agent's row, in plain words", () => {
     expect(heldLine(held(MOD))).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
   });
 
+  it.each([undefined, "startup"])("shows one that restarts by itself as waiting, and one that needs a person as blocked (kind %s)", (kind) => {
+    const held = (reason: string) => ({ name: "eng1", state: "blocked", active: null, blocked: { id: "startup", kind, reason } }) as AgentState;
+    const own = held(IN_TURN);
+    expect([stateWord(own), agentTone(own), agentColor(own), colorWhy(own)]).toEqual(["waiting to restart", "problem", "amber", "waiting to restart"]);
+    expect(statusLight([own], null, { inProgress: 1 })).toEqual({ color: "amber", why: "1 task is in progress; no agent is working; 1 agent restarts by itself when its turn ends" });
+    expect(statusLight([own, own], null)?.why).toBe("No agent is working; 2 agents restart by themselves when their turns end");
+    for (const reason of [UNENDED, NO_FOLDER, MOD]) {
+      expect([stateWord(held(reason)), agentColor(held(reason)), statusLight([held(reason)], null)?.color]).toEqual(["blocked", "red", "red"]);
+    }
+    // Still in its turn, it can stop at something only the person can answer.
+    expect([agentColor(own, { asked: true }), colorWhy(own, { asked: true })]).toEqual(["red", "waiting to restart, waiting on your answer"]);
+    expect(agentColor(own, { needsYou: true })).toBe("red");
+    expect(statusLight([own], null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "Bea is waiting on you" });
+    // Its turn can't end before the lead answers, or while it sits at a tip: that is what it waits on.
+    expect([agentColor(own, { lead: true }), colorWhy(own, { lead: true })]).toEqual(["amber", "waiting on the lead's answer"]);
+    expect([agentColor(own, { tip: true }), colorWhy(own, { tip: true })]).toEqual(["amber", "at an optional tip"]);
+    expect(statusLight([own], null, { leadAgents: ["eng1"] })).toEqual({ color: "amber", why: "No agent is working; 1 agent waits on the lead's answer" });
+    expect(statusLight([own], null, { tipAgents: ["eng1"] })).toEqual({ color: "amber", why: "No agent is working; 1 agent is at an optional tip" });
+    // Nothing restarts it while everything is stopped.
+    const stopped = { ...own, state: "stopped" };
+    expect([stateWord(stopped), agentColor(stopped), statusLight([stopped], null)]).toEqual(["stopped", "gray", { color: "gray", why: "No agent is working" }]);
+  });
+
+  // Each state kitchen can report with this hold, by whose its open prompt is: the mark, its words and the project's light.
+  it.each([
+    ["blocked", {}, "amber", "waiting to restart", "amber"],
+    ["blocked", { tip: true }, "amber", "at an optional tip", "amber"],
+    ["blocked", { lead: true }, "amber", "waiting on the lead's answer", "amber"],
+    ["blocked", { asked: true }, "red", "waiting to restart, waiting on your answer", "red"],
+    ["exited", {}, "red", "blocked", "red"],
+    ["stopped", {}, "gray", "stopped", "gray"],
+  ] as const)("one held until its turn ends, %s, prompt %j: %s", (state, task: { tip?: boolean; lead?: boolean; asked?: boolean }, mark, why, light) => {
+    const a = { name: "eng1", state, active: null, blocked: { kind: "startup", reason: IN_TURN } } as AgentState;
+    const at = (on?: boolean) => (on ? ["eng1"] : []);
+    expect([agentColor(a, task), colorWhy(a, task)]).toEqual([mark, why]);
+    expect(statusLight([a], null, { tipAgents: at(task.tip), leadAgents: at(task.lead), waitingAgents: at(task.asked), waiting: at(task.asked) })?.color).toBe(light);
+  });
+
+  it("says one that exited in the turn it was to restart after needs a restart", () => {
+    const a = { state: "exited", blocked: { kind: "startup", reason: IN_TURN } };
+    expect(heldLine(a)).toBe("Needs a restart to take tickets: it stopped running before its turn ended");
+    expect(heldDetails(a)).toBe(IN_TURN);
+  });
+
+  it("goes by what kitchen says it holds the agent for, not by words a permission prompt quotes", () => {
+    const blocked = { kind: "approval", reason: "Claude blocked, needs approval: say so when the turn ends" };
+    expect(agentTone({ state: "blocked", blocked })).toBe("blocked");
+    expect(agentTone({ state: "blocked", blocked: { reason: blocked.reason } })).toBe("blocked");
+    expect(agentTone({ state: "blocked", blocked: { kind: "approval", reason: IN_TURN } })).toBe("blocked");
+  });
+
   it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {
     expect(heldDetails({ blocked: { reason: MOD } })).toBe(MOD);
     expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
@@ -460,7 +511,7 @@ describe("an agent's task bead", () => {
     expect(guestWorkingLine({ state: "idle" }, "Detect speech")).toBe("");
   });
 
-  it("maps each assignee to the in-progress bead they updated last", () => {
+  it("maps each assignee to the in-progress bead they updated last, the newest first", () => {
     const b = (id: string, status: string, assignee: string | null, updated_at: string | null) => ({ id, status, assignee, updated_at });
     const claims = claimsOf([
       b("a-1", "in_progress", "panel", "2026-12-12T10:00:00Z"),
@@ -477,7 +528,7 @@ describe("an agent's task bead", () => {
       b("a-11", "in_progress", "odd", "not a time"),
       b("a-12", "in_progress", "odd", "2026-01-01T00:00:00Z"),
     ]);
-    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
+    expect([...claims]).toEqual([["panel", "a-2"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"], ["ops", "a-6"]]);
   });
 });
 
@@ -590,7 +641,7 @@ describe("another Mac's agent's claim on the panel's board", () => {
   const sure = (bead: string) => ({ bead, unsure: false });
   it("knows an agent by its Mac's name in front of its own: the host, or the last word of the host or the Mac's name", () => {
     expect(claimNames("ph-61", imac)).toEqual(["imac-ph-61"]);
-    expect(claimNames("101", mini)).toEqual(["DROdio-Mac-Mini-101", "mini-101", "upstairs-101"]);
+    expect(claimNames("101", mini)).toEqual(["drodio-mac-mini-101", "mini-101", "upstairs-101"]);
     // A host that says nothing leaves the Mac's name in Yoke.
     expect(claimNames("ph-61", { host: "10.0.0.5", name: "Pool House iMac" })).toContain("imac-ph-61");
     // An agent named after its Mac already says which Mac it is on.
@@ -616,6 +667,25 @@ describe("another Mac's agent's claim on the panel's board", () => {
     expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-61"] }])).toEqual(unsure);
     expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: null }])).toEqual(unsure);
     expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-2"] }, { mac: mini, agents: null }, { mac: null, agents: null }])).toEqual(sure("yoke-1"));
+  });
+  it("takes the one updated last when an agent signed under two forms of its Mac's name", () => {
+    const signed = (long: string, short: string) => claimsOf([
+      { id: "yoke-5", status: "in_progress", assignee: "DROdio-Mac-Mini-101", updated_at: long },
+      { id: "yoke-6", status: "in_progress", assignee: "mini-101", updated_at: short },
+    ]);
+    expect(macClaim("101", mini, signed("2026-12-22T00:00:00Z", "2026-12-23T00:00:00Z"), [])).toEqual(sure("yoke-6"));
+    expect(macClaim("101", mini, signed("2026-12-23T00:00:00Z", "2026-12-22T00:00:00Z"), [])).toEqual(sure("yoke-5"));
+    // The newer one may be another agent's: the older is surely this one's.
+    expect(macClaim("101", mini, signed("2026-12-22T00:00:00Z", "2026-12-23T00:00:00Z"), [{ mac: null, agents: ["mini-101"] }])).toEqual(sure("yoke-5"));
+  });
+  it("finds a claim whatever the case of its letters, and doubts it as readily", () => {
+    const loud = new Map([["iMac-PH-1", "yoke-7"]]);
+    expect(macClaim("ph-1", imac, loud, [])).toEqual(sure("yoke-7"));
+    expect(macClaim("ph-1", { host: "IMAC", name: "Den" }, new Map([["imac-ph-1", "yoke-7"]]), [])).toEqual(sure("yoke-7"));
+    expect(macClaim("iMac-ph-1", imac, loud, [])).toEqual(sure("yoke-7"));
+    expect(macClaim("ph-1", imac, loud, [{ mac: null, agents: ["Imac-ph-1"] }])).toEqual(unsure);
+    expect(macClaim("ph-1", imac, loud, [{ mac: { host: "iMac.office", name: "Office" }, agents: ["Ph-1"] }])).toEqual(unsure);
+    for (const [agent, by] of [["improver", "Improver"], ["Improver", "improver"]]) expect(macClaim(agent, imac, new Map([[by, "yoke-3"]]), [])).toEqual(unsure);
   });
   it("shows it when the ticket opens with no task the panel knows, and the ticket's task first", () => {
     const ids = new Set(["yoke-1", "yoke-2"]);

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { markThreadRead, pickThreads, resetThreads, threadsPick, threadUnread } from "./threadOpen";
+import { followedThreads, followThread, markThreadRead, pickThreads, resetThreads, threadsPick, threadUnread } from "./threadOpen";
 
 beforeEach(() => {
   const saved = new Map<string, string>();
@@ -27,12 +27,39 @@ it("keeps the newest 500 read marks, and shows no thread whose mark it dropped a
   expect(threadUnread("p", "t0", now)).toBe(false);
 });
 
+it("keeps the threads each person follows in each project over a restart, apart from what was read", () => {
+  followThread("p", "ada", "a", true);
+  followThread("p", "ada", "b", true);
+  followThread("p", "bo", "c", true);
+  followThread("q", "ada", "d", true);
+  followThread("p", "ada", "a", false);
+  const now = Date.now() + 1_000;
+  markThreadRead("p", "b", now);
+  resetThreads();
+  expect([...followedThreads("p", "ada")]).toEqual(["b"]);
+  expect([...followedThreads("p", "bo")]).toEqual(["c"]);
+  expect([...followedThreads("q", "ada")]).toEqual(["d"]);
+  expect([...followedThreads("q", "bo")]).toEqual([]);
+  followThread("p", "ada", "b", false);
+  expect(threadUnread("p", "b", now), "unfollowing keeps it read").toBe(false);
+});
+
+it("follows no thread when what was kept can't be read, and sees what another window followed", () => {
+  localStorage.setItem("yoke.threads-followed.p", "not JSON");
+  expect([...followedThreads("p", "ada")]).toEqual([]);
+  localStorage.setItem("yoke.threads-followed.p", '{"ada":["a"],"bo":7}');
+  expect([...followedThreads("p", "ada")]).toEqual(["a"]);
+  expect([...followedThreads("p", "bo")]).toEqual([]);
+});
+
 it("works with no storage", () => {
   vi.stubGlobal("localStorage", { getItem: () => { throw new Error("no storage"); }, setItem: () => { throw new Error("no storage"); } });
   const now = Date.now() + 1_000;
   expect(threadUnread("p", "a", now)).toBe(true);
   markThreadRead("p", "a", now);
   expect(threadUnread("p", "a", now)).toBe(false);
+  followThread("p", "ada", "a", true);
+  expect([...followedThreads("p", "ada")]).toEqual(["a"]);
 });
 
 it("remembers how the list of threads was picked, and starts from the unread, newest first", () => {

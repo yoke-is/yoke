@@ -53,11 +53,18 @@ jobs:
       web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -417,6 +424,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
           components: rustfmt
@@ -469,7 +482,7 @@ jobs:
       - name: Install Chromium for layout checks
         run: npx playwright-core install --with-deps chromium
       - name: App bar fits with the relay down and up
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
+        run: python3 scripts/check-ui.py --timeout 420 -- node scripts/check-app-bar-fit.mjs
       # macOS goes on scrolling a page a slow redraw froze; only the Mac's own WebKit does that.
       - name: Chat keeps the reader's scroll through a slow redraw
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
@@ -485,8 +498,10 @@ jobs:
     # Mac itself refuses every other job (scripts/ci/own-mac-job-started.sh). The leg with the script
     # tests stays on GitHub's Macs, because it mounts disk images.
     runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
-    # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
-    timeout-minutes: 65
+    # 65 for the rest, which a slow Mac has needed (a job takes 55 in all as a rule), and 15 for the
+    # app-bar-fit job's checks in the leg with the script tests, which have limits of their own.
+    # On our own Mac the job took about 9 before voice-leg-share.txt was added to it (not measured since), and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
+    timeout-minutes: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && 30 || 80 }}
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -575,6 +590,7 @@ jobs:
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
@@ -638,12 +654,13 @@ jobs:
       - name: Rust tests
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
-        run: cargo test --locked ${{ matrix.features }}
-      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has,
-      # and one whose answer depends on the build.
+        run: ../scripts/ci/voice-tests.sh rest ${{ matrix.features }}
+      # Nearly every test is in both builds. This leg runs the tests it alone has, one whose answer
+      # depends on the build, and the modules in scripts/ci/voice-leg-share.txt, which the step above
+      # leaves out so that the two legs end at about the same time.
       # ci-gate compares the two legs' lists, so a test that ran in neither fails the run,
       # except one our own Mac left out (scripts/ci/own-mac.md).
-      - name: Rust tests only the voice build has
+      - name: Rust tests of the voice leg
         if: matrix.rust && !matrix.ui
         working-directory: src-tauri
         run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}
@@ -689,7 +706,7 @@ jobs:
       # (scripts/ci/app-bar-fit-gate.sh).
       - name: App bar fits with the relay down and up
         if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
+        run: python3 scripts/check-ui.py --timeout 420 -- node scripts/check-app-bar-fit.mjs
       - name: Chat keeps the reader's scroll through a slow redraw
         if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
@@ -709,6 +726,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}

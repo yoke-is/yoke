@@ -43,6 +43,8 @@ export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 export const MAX_MODULES = 100;
 export const MAX_VARS = 50;
 const MAX_VAR_CHARS = 1024;
+/** The most bytes a Worker secret holds: Cloudflare's own limit. */
+const MAX_SECRET_BYTES = 5 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON
  * around it, each module's name, and each variable escaped at worst six characters to one. */
 export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4
@@ -126,7 +128,7 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+export const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
 const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
 
 type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
@@ -214,6 +216,9 @@ export interface WorkerCode {
   compatibility_flags: string[];
   assets: { binding?: string; html_handling: string; not_found_handling: string; run_worker_first: boolean };
   vars: [string, string][];
+  /** The person's keys, name and value. They go to Cloudflare with the upload and nowhere else: never
+   * stored here, logged, or named in an answer. */
+  secrets: [string, string][];
 }
 
 type Parsed = { files: File[]; worker?: WorkerCode } | { error: string; status: number; path?: string };
@@ -279,7 +284,14 @@ function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes:
   if (vars.length > MAX_VARS) return { error: "too_many_vars", status: 413 };
   // Plain text only: a binding to anything else could reach past the outbound policy.
   if (vars.some(([k, v]) => !IDENTIFIER.test(k) || k === binding || typeof v !== "string" || v.length > MAX_VAR_CHARS)) return bad;
-  return { worker: { main, modules, compatibility_date: date, compatibility_flags: flags as string[], assets: { ...(binding ? { binding } : {}), html_handling: html, not_found_handling: notFound, run_worker_first: first }, vars: vars as [string, string][] }, bytes };
+  // The person's keys. A refusal names neither a key nor its value.
+  const rawSecrets = w.secrets ?? {};
+  if (!rawSecrets || typeof rawSecrets !== "object" || Array.isArray(rawSecrets)) return bad;
+  const secrets = Object.entries(rawSecrets as Record<string, unknown>);
+  if (vars.length + secrets.length > MAX_VARS) return { error: "too_many_vars", status: 413 };
+  const taken = new Set([binding, ...vars.map(([k]) => k)]);
+  if (secrets.some(([k, v]) => !IDENTIFIER.test(k) || taken.has(k) || typeof v !== "string" || !v || new TextEncoder().encode(v).length > MAX_SECRET_BYTES)) return bad;
+  return { worker: { main, modules, compatibility_date: date, compatibility_flags: flags as string[], assets: { ...(binding ? { binding } : {}), html_handling: html, not_found_handling: notFound, run_worker_first: first }, vars: vars as [string, string][], secrets: secrets as [string, string][] }, bytes };
 }
 
 /** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. A Worker project
@@ -399,7 +411,8 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
       compatibility_flags: code.compatibility_flags,
       tags: [`org-${tenant}`, `project-${name.slice(4)}`],
       bindings: [...(code.assets.binding ? [{ type: "assets", name: code.assets.binding }] : []),
-        ...code.vars.map(([key, text]) => ({ type: "plain_text", name: key, text }))],
+        ...code.vars.map(([key, text]) => ({ type: "plain_text", name: key, text })),
+        ...code.secrets.map(([key, text]) => ({ type: "secret_text", name: key, text }))],
       ...(files.length ? { assets: { jwt: completion, config: { html_handling: code.assets.html_handling, not_found_handling: code.assets.not_found_handling, run_worker_first: code.assets.run_worker_first } } } : {}),
     }));
     for (const m of code.modules) form.append(m.name, new Blob([Uint8Array.from(atob(m.base64), c => c.charCodeAt(0))], { type: m.type }), m.name);
@@ -588,8 +601,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     try {
       if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
       // `workers` says whether this relay takes a Worker project's code, so the Mac knows before
-      // building whether to send one or the project's static site.
-      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env) }, 200);
+      // building whether to send one or the project's static site. `worker_secrets` says it also
+      // takes that Worker's keys: a relay from before them would drop them without a word.
+      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env), worker_secrets: hostsWorkers(env) }, 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
       return json({ error: "status_unavailable" }, 502);

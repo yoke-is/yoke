@@ -1,5 +1,6 @@
 // New chat, opened from the top of the sidebar: pick a channel, a group, or one or several people,
 // and write the message. Several people each get it as a direct message of their own.
+import { used } from "../called";
 import { chat, sendMessage } from "../chat";
 import { dmLists, openDm, refreshDms, sendDmTo } from "../dm";
 import { focusAgain, h } from "../dom";
@@ -105,6 +106,7 @@ export async function openNewChat(p: Project): Promise<void> {
       const of = JSON.stringify([first.id, words]);
       if (press.of !== of) press = { of, id: newMessageId() };
       if (await sendMessage(p, words, undefined, false, words, [], first.id, press.id, false, true)) {
+        used("message_sent");
         showChannel(p.id, first.id);
         return null;
       }
