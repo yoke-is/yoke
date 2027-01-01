@@ -567,6 +567,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
@@ -580,6 +581,7 @@ def used_elsewhere(snapshot, artifact):
     """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    own += [one_name(folder) for folder in own]
     return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
@@ -695,7 +697,8 @@ def record(manifest, row):
     if manifest is None:
         return
     with open(manifest, "a", encoding="utf-8") as out:
-        out.write(json.dumps(row) + "\n")
+        # Starts on a line of its own even after one a crash cut off.
+        out.write("\n" + json.dumps(row) + "\n")
         out.flush()
         os.fsync(out.fileno())
 

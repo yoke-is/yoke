@@ -13,6 +13,7 @@
 pub mod agents;
 pub mod budget;
 pub mod call;
+pub mod caller;
 pub mod confirm;
 pub mod contract;
 pub mod data;
@@ -61,9 +62,11 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
-    /// The person's Touch ID or password confirm, asked before pairing, raising an agent, and
-    /// starting or waking one above the level they confirmed.
+    /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
     pub confirm: Arc<dyn confirm::Confirm>,
+    /// Whether the caller on a connection to the app socket may start an agent or send one a
+    /// message: [`caller::allowed`].
+    pub may_start: fn(&std::os::unix::net::UnixStream) -> bool,
     /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
     pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.
@@ -438,10 +441,6 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     s.agents
         .set_autonomy(id, to)
         .map_err(|e| format!("couldn't save the agent: {e}"))?;
-    if Some(to) < now {
-        let scope = confirm::Scope::new(&a.project, &a.folder, a.role);
-        s.confirmed.lower(&scope, to);
-    }
     let from = now.map(Autonomy::name);
     let _ = s.record(
         json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
@@ -495,7 +494,7 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
         let found = s.agents.get(id).cloned();
-        // Its start isn't saved yet: it starts nothing, whatever the person then answers.
+        // Its start isn't saved yet: it starts nothing.
         if found.is_none() && s.cancel_start(id) {
             return (State::Done, "cancelled".into());
         }
@@ -620,9 +619,9 @@ pub(crate) const CANCELLED: &str = "It was stopped while it was starting.";
 pub(crate) const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
-/// Why a Concierge's start fails above the level its person confirmed for it.
+/// Why a Concierge's start fails above its own level.
 const ABOVE_CONCIERGE: &str =
-    "A Concierge can't start an agent above the autonomy level its person confirmed for it.";
+    "A Concierge can't start an agent above the autonomy level its person chose for it.";
 
 /// Whether start `id` may go on: it wasn't stopped since it was asked for, even if everything was
 /// resumed.
@@ -637,11 +636,9 @@ fn not_stopped(s: &Server, id: &str) -> Result<(), String> {
 }
 
 /// Save the agent `start` asks for as starting, as request `id`, once its level is allowed: where
-/// its output goes, and its tag. One a person starts above the level they have confirmed asks
-/// them, with the node unlocked while they answer; no yes saves nothing, nor does a Stop meanwhile,
-/// which takes the prompt away. One the Concierge `by` starts never asks, and may not be above that
-/// Concierge's own level now. With `from`, an agent that ended, it is that agent woken by a message,
-/// which asks as a start does.
+/// its output goes, and its tag. No start asks the person to confirm it, at any level. One the
+/// Concierge `by` starts may not be above that Concierge's own level now. A Stop since it was asked
+/// for saves nothing. With `from`, an agent that ended, it is that agent woken by a message.
 fn begin_start(
     shared: &Shared,
     id: &str,
@@ -651,27 +648,9 @@ fn begin_start(
     from: Option<&Agent>,
 ) -> Result<(std::path::PathBuf, String), String> {
     let level = start.autonomy.ok_or("An agent starts with a level.")?;
-    let scope = confirm::Scope::new(&start.project, &start.folder, start.role);
-    let ask = {
-        let s = shared.lock();
-        // Stopped while the runtime was checked: nobody is asked.
-        not_stopped(&s, id)?;
-        by.is_none() && !s.confirmed.cover(&scope, level)
-    };
-    if ask {
-        let reason = confirm::start_reason(start, level);
-        let wanted = || not_stopped(&shared.lock(), id).is_ok();
-        let answer = shared.confirm.confirm_while(&reason, &wanted);
-        // A Stop takes the prompt away: the start says so, not that they didn't confirm.
-        not_stopped(&shared.lock(), id)?;
-        answer?;
-    }
     agents::folder_stays(place)?;
     let mut s = shared.lock();
     not_stopped(&s, id)?;
-    if ask {
-        s.confirmed.raise(scope, level);
-    }
     if let Some(by) = by {
         // Read here, as the person may have lowered it since the Concierge asked.
         let upto = s.agents.get(by).and_then(|c| c.autonomy);

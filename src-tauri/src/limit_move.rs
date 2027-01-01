@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 mod lead;
 mod remote;
-pub(crate) use remote::folder_account;
+pub(crate) use remote::{folder_account, per_kitchen};
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
@@ -767,6 +767,10 @@ pub trait Mover {
     fn signed_in(&self, _to: &AccountView) -> Option<SignIn> {
         None
     }
+    /// [`Mover::signed_in`] for `own`, the account `c` is on, where `c` runs.
+    fn still_signed_in(&self, _c: &Cook, own: &AccountView) -> Option<SignIn> {
+        self.signed_in(own)
+    }
     /// Record that `m` wasn't made because its account's sign-in has expired or couldn't be checked.
     fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
@@ -906,7 +910,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         let own = accts.iter().find(|a| a.view.account.id == account_of(c));
-        if own.is_some_and(|a| !matches!(m.signed_in(&a.view), None | Some(SignIn::In))) {
+        if own.is_some_and(|a| !matches!(m.still_signed_in(c, &a.view), None | Some(SignIn::In))) {
             continue;
         }
         match m.release(c) {
@@ -1576,6 +1580,17 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
         ) && retry_at(v).is_none_or(|at| now < at)
     });
     Ok(latest)
+}
+
+/// The agents of `project` whose work is going to a replacement at `now` (seconds). A handover that
+/// fails is logged at once, so one that started over 5 minutes ago was cut off by a quit.
+pub(crate) fn handing_over(store: &Store, project: &str, now: u64) -> Result<BTreeSet<String>> {
+    let held = held_lines(store, now as i64)?.into_iter();
+    Ok(held
+        .filter(|((p, _), line)| p == project && line["how"] == HANDOFF_PENDING)
+        .filter(|(_, line)| line["at"].as_u64().is_some_and(|at| now < at + 5 * 60))
+        .map(|((_, cook), _)| cook)
+        .collect())
 }
 
 /// Undo `last`: move its agent from the account it went to back to the one it left. A person
@@ -6099,7 +6114,8 @@ mod tests {
         assert!(!qa_moves());
         answer(Some(true));
         assert!(qa_moves());
-        // The same for one recorded while nobody was signed in.
+        // The same for one recorded while nobody was signed in, on a Mac someone else uses too.
+        crate::owners::tests::someone_else_signed_in(store);
         let nobody = Who {
             name: "DROdio".into(),
             user_id: None,

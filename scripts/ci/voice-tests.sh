@@ -1,14 +1,15 @@
 #!/bin/bash
 # CI's two macOS Rust legs build the app with different features, and all but about a hundred of the
-# voice build's tests are also in the default build. The default leg runs its whole suite; the voice
-# leg runs only what `run` picks, and ci-gate uses `check` to fail when a test in the voice build ran
-# in neither leg.
+# voice build's tests are also in the default build, so each of those runs in one leg: the voice leg
+# takes the modules voice-leg-share.txt names, so that both legs end at about the same time, and the
+# default leg the rest. ci-gate uses `check` to fail when a test of either build ran in neither leg.
 # Usage, from src-tauri:
-#   ../scripts/ci/voice-tests.sh run FEATURE_ARGS...        run the tests only the voice build has, and
-#                                                           `differs`
+#   ../scripts/ci/voice-tests.sh run FEATURE_ARGS...        the voice leg: the tests only its build
+#                                                           has, `differs` and the shared modules
+#   ../scripts/ci/voice-tests.sh rest FEATURE_ARGS...       the default leg: all but the shared modules
 #   ../scripts/ci/voice-tests.sh list DIR FEATURE_ARGS...   write DIR/all.txt (every test this build
-#                                                           has), DIR/picked.txt (those `run` picks)
-#                                                           and DIR/skipped.txt (those it leaves out)
+#                                                           has), DIR/picked.txt (those its leg runs)
+#                                                           and DIR/skipped.txt (those `run` leaves out)
 # and from anywhere:
 #   scripts/ci/voice-tests.sh check DEFAULT_DIR VOICE_DIR   compare the two legs' lists
 # `run` picks the modules under #[cfg(feature = "voice")] in src/lib.rs and the Cargo targets whose
@@ -21,6 +22,12 @@
 set -euo pipefail
 
 skips="$(cd "$(dirname "$0")" && pwd)/own-mac-skip.txt"
+# libtest's filters match anywhere in a name, so a line here also takes another module's `x::NAME::`.
+# Both legs filter by the same words, so no such test is lost or run twice. Don't name a module that
+# own-mac-skip.txt has a test of: the voice leg can run on that Mac.
+share=$(sed 's/$/::/' "$(cd "$(dirname "$0")" && pwd)/voice-leg-share.txt")
+skip_share=()
+for m in $share; do skip_share+=(--skip "$m"); done
 cargo="$(cd "$(dirname "$0")/.." && pwd)/cargo-slot.sh" # plain cargo on CI
 # The one test in both builds that checks each build's own answer: only this leg is built without
 # update-e2e, as a release is.
@@ -78,6 +85,8 @@ run() {
   # shellcheck disable=SC2086
   lib_tests "the voice modules" "$@" --lib -- $modules
   lib_tests "$differs" "$@" --lib -- --exact "$differs"
+  # shellcheck disable=SC2086
+  lib_tests "the shared modules" "$@" --lib -- $share
   while read -r kind name path; do
     if skipped "$name"; then echo "voice-tests: $name can't run on our own Mac"; continue; fi
     case "$kind" in
@@ -87,6 +96,8 @@ run() {
   done <<<"$targets"
   [ ${#args[@]} -eq 0 ] || "$cargo" test --locked "$@" "${args[@]}"
 }
+
+rest() { "$cargo" test --locked "$@" -- "${skip_share[@]}"; }
 
 # "PATH NAME" for each test in a test binary, with " (ignored)" after one that only --ignored runs:
 # a test one build ignores and the other runs is not the same test. Further arguments are filters.
@@ -104,8 +115,9 @@ names() { # source path, binary
 }
 
 list() {
-  local dir=$1 built binaries own path exe docs target to
+  local dir=$1 built binaries own path exe docs target to voice=''
   shift
+  case " $* " in *voice*) voice=1 ;; esac
   pick
   mkdir -p "$dir"
   built=$("$cargo" test --locked "$@" --no-run --message-format=json-render-diagnostics)
@@ -123,9 +135,15 @@ list() {
     else
       names "$path" "$exe" >> "$dir/all.txt"
     fi
-    if [ "$path" = src/lib.rs ]; then
+    if [ -z "$voice" ]; then
+      if grep -qxF "$path" <<<"$own"; then
+        echo "$path (its own main)" >> "$dir/picked.txt"
+      else
+        names "$path" "$exe" "${skip_share[@]}" >> "$dir/picked.txt"
+      fi
+    elif [ "$path" = src/lib.rs ]; then
       # shellcheck disable=SC2086
-      names "$path" "$exe" $modules "$differs" >> "$dir/picked.txt"
+      names "$path" "$exe" $modules "$differs" $share >> "$dir/picked.txt"
     elif target=$(awk -v path="$path" '$3 == path { print $2; found = 1 } END { exit !found }' <<<"$targets"); then
       to=picked
       if skipped "$target"; then to=skipped; fi
@@ -134,36 +152,43 @@ list() {
   done <<<"$binaries"
   docs=$("$cargo" test --locked "$@" --doc -- --list)
   sed -n 's/^\(.*\): test$/doc \1/p' <<<"$docs" >> "$dir/all.txt"
+  if [ -z "$voice" ]; then
+    docs=$("$cargo" test --locked "$@" --doc -- "${skip_share[@]}" --list)
+    sed -n 's/^\(.*\): test$/doc \1/p' <<<"$docs" >> "$dir/picked.txt"
+  fi
   echo "this build has $(count "$dir/all.txt") tests; $(count "$dir/picked.txt") are its leg's to run"
 }
 
 count() { sort -u "$1" | grep -c . || true; }
 
 check() {
-  local default=$1/all.txt voice=$2/all.txt picked=$2/picked.txt left=$2/skipped.txt f missed
-  for f in "$default" "$voice" "$picked"; do
+  local default=$1/all.txt rest=$1/picked.txt voice=$2/all.txt picked=$2/picked.txt left=$2/skipped.txt f missed
+  for f in "$default" "$rest" "$voice" "$picked"; do
     [ -s "$f" ] || die "$f is missing or empty"
   done
   [ -f "$left" ] || die "$left is missing"
-  missed=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$voice") <(LC_ALL=C sort -u "$default" "$picked" "$left"))
-  echo "default leg: ran all $(count "$default") tests of its build"
+  missed=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$default" "$voice") <(LC_ALL=C sort -u "$rest" "$picked" "$left"))
+  echo "default leg: ran $(count "$rest") of the $(count "$default") tests of its build"
   echo "voice leg: ran $(count "$picked") of the $(count "$voice") tests of its build"
   sed 's/^/  ran in neither leg, because our own Mac took this one (scripts\/ci\/own-mac.md): /' "$left"
   if [ -n "$missed" ]; then
     printf '%s\n' "$missed" | sed 's/^/  ran in neither leg: /'
-    echo "Only the voice build has these tests, and its leg didn't pick them. Move them into a module"
+    echo "If voice-leg-share.txt names their module, the voice build doesn't have them or they aren't in"
+    echo "the library: take that module off the list. If not, only the voice build has these tests, and"
+    echo "its leg didn't pick them. Move them into a module"
     echo 'under #[cfg(feature = "voice")] in src-tauri/src/lib.rs, or into a target that requires the'
     echo "voice feature, or have scripts/ci/voice-tests.sh pick them."
     return 1
   fi
-  echo "every other test of the voice build ran in the default leg"
+  echo "every other test of either build ran in a leg"
 }
 
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
   run) run "$@" ;;
+  rest) rest "$@" ;;
   list) [ $# -ge 1 ] || die "list needs a folder"; list "$@" ;;
   check) [ $# -eq 2 ] || die "check needs the default leg's folder and the voice leg's"; check "$@" ;;
-  *) die "usage: voice-tests.sh run|list|check (see the top of the script)" ;;
+  *) die "usage: voice-tests.sh run|rest|list|check (see the top of the script)" ;;
 esac
