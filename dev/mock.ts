@@ -1829,8 +1829,8 @@ if (params.has("meet") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH
     record(seed[0].id, { type: "sent", id, at: at + minutes * 60_000, text, to: seed[0].id, label: "AD", ...(author ? { author } : {}) });
   say("01MA2R7PVQZH4EQDN36ZJBBQ99", 0, "This was great. Let's talk tomorrow at three?", { id: "m0", name: "Priya Nair", role: "guest" });
   say("01MA2R7PVQZH4EQDN36ZJBBQ9A", 1, "Yes, three works.");
-  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
-  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
