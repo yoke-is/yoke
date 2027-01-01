@@ -88,7 +88,9 @@ On main today, these screens have less to draw from than they look:
 |---|---|---|
 | A message from the phone carries only a project and its words (`Op::Send`, `src-tauri/src/control.rs`) | The channel, and the message it replies to | Channels, threads |
 | The phone shows all of a project's channels as one list, private ones included, and isn't told which one a message is in | The channels, who each is for, and each message's channel, so an answer to a private message can only go back to that channel | Channels |
-| It can't send a reaction | A command for it, undone by sending it again | Reactions |
+| It can't send a reaction, and the Mac keeps everyone's to itself (`stays_on_this_mac`, `src-tauri/src/chat.rs`) | A command for it, undone by sending it again. Reactions and who made them sent to the phone, by the rules of the message they are on. | Reactions |
+| It is told a project's agents, not its people | The people's names | @ and pictures of people |
+| It can't send a picture | A way to send one | + in the text box |
 | It starts with a project's latest 30 events (`HISTORY`, same file), and can ask for one older message | Older messages as you scroll, and search on the Mac or server | Scrolling back, search |
 | It can't cancel or delete a message | A command for each, for your own messages only | Touch and hold |
 | Direct messages don't reach the phone; AGENTS.md says they don't | The path #2971 builds through the Mac, with AGENTS.md's text changed in the same PR, since it is new data on the phone | Inbox |
@@ -96,18 +98,23 @@ On main today, these screens have less to draw from than they look:
 | It connects only to the Mac's private room (`src-tauri-ios/src/link.rs`) | Reading and writing hosted projects on yoke.is with the phone's own sign-in, as the web app does | Working with the Mac off |
 | A request to an agent left on the server isn't taken by any Mac (`src-tauri/src/project_chat.rs` only shows it) | The Mac takes its agents' waiting requests when it comes back, runs each once and reports how it ended | An agent's answer after the Mac was off |
 
+Reactions, people's names, pictures sent from the phone and direct messages are new data there: each PR that adds one also changes AGENTS.md's list of what leaves the Mac.
+
 Every new command follows the existing rule: the Mac, or the server for a hosted project, decides whether it is allowed.
 
-**A Mac that hasn't updated** refuses a command with a field it doesn't know. So the Mac says what it can take, and until it does, the phone leaves out channels, threads and reactions and asks for Yoke to be updated on that Mac. A reply or a message to a private channel is never sent without its channel instead.
+**A Mac that hasn't updated** refuses a command with a field it doesn't know. So the Mac says what it can take, and until it does, the phone leaves out channels, threads, reactions, Cancel and Delete and asks for Yoke to be updated on that Mac. A reply or a message to a private channel is never sent without its channel instead.
 
 ## Order of work
 
-1. **Chat tab:** the two tabs, channels, threads, mentions, reactions, and Cancel and Delete (yoke-fav4y.2).
+1. **Chat tab** (yoke-fav4y.2), in parts that can land one at a time:
+   1. The two tabs, channels and threads, with older messages loading as you scroll. The first 30 events can all be from one busy channel, so a channel with none yet says it is loading, never that it is empty.
+   2. What is read, shared with the Mac: bold names, counts and the "New" line. Until then none of these show.
+   3. Mentions with people's names, reactions, Cancel and Delete.
 2. **Inbox tab:** #2971 in the new design (yoke-fav4y.3).
 3. **Changing project** (yoke-fav4y.4). "Works with your Mac off" shows only once step 4 is done.
 4. **Hosted projects with the Mac off:** yoke-fav4y.7 confirms what works. Then the phone's own connection to yoke.is, and the Mac taking requests that waited for it, each a task of its own.
 5. **Talking** in threads and Inbox answers, with edit and cancel (yoke-fav4y.5).
-6. **Later:** Catch up, search, direct messages in Chat (they are in the Inbox first) and replies read aloud in the Google voice (yoke-fav4y.6).
+6. **Later:** Catch up, search, sending pictures, direct messages in Chat (they are in the Inbox first) and replies read aloud in the Google voice (yoke-fav4y.6).
 
 Until a later step is built, its control is left out, not shown greyed out.
 
