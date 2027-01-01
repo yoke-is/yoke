@@ -2987,7 +2987,7 @@ impl KitchenBridge {
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
     /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
     /// Yoke sends say to answer first.
-    fn wait_first(
+    pub(crate) fn wait_first(
         &self,
         project: &Project,
         agent: &str,
