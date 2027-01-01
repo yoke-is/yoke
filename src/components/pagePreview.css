@@ -9,6 +9,8 @@
 .page-status, .page-preview > small { display: block; padding: 8px 12px; margin: 0; font-size: 12px; color: var(--muted); }
 .page-live-layer { position: fixed; margin: 0; padding: 0; border: 0; max-width: none; max-height: none; background: var(--white); color: var(--ink); z-index: 5; overflow: hidden; }
 .page-live-layer > header, .page-live-layer > .page-status { display: none; }
+/* In a thread: over the messages, under the message box, the new-reply button and the panel's edge. */
+.thread-panel .page-live-layer { z-index: 0; }
 .page-live-tools { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; background:var(--wash); }
 .page-live-tools .btn {font-size:12px;padding:5px 8px;}
 .page-live-layer:not(:modal) .page-live-tools > button:last-child {display:none;}

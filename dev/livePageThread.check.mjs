@@ -2,7 +2,7 @@
 //   python3 scripts/check-ui.py -- node dev/livePageThread.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
-import { ID } from './threadFixture.mjs';
+import { ID, record } from './threadFixture.mjs';
 
 const out = process.argv[2];
 const url = `${new URL(process.env.YOKE_MOCK_URL).origin}/dev/live-page-fixture`;
@@ -29,7 +29,7 @@ async function run(browser, width) {
   /** The points of `sel`'s part of the live page, and how many show `sel`; `stray` ones show the page outside the thread's list. */
   const over = (sel) => page.evaluate((sel) => {
     const el = document.querySelector(sel), a = el.getBoundingClientRect(), b = document.querySelector('.page-live-layer').getBoundingClientRect(), view = document.querySelector('.thread-list').getBoundingClientRect(), n = { of: 0, shown: 0, stray: 0 };
-    for (let x = b.left + 5; x < b.right; x += 20) for (let y = b.top + 5; y < b.bottom; y += 20) {
+    for (let x = b.left + 5; x < b.right; x += 10) for (let y = b.top + 5; y < b.bottom; y += 10) {
       const hit = document.elementFromPoint(x, y);
       if (y < view.top || y > view.bottom) n.stray += !!hit?.closest('.page-live-layer');
       else if (x > a.left && x < a.right && y > a.top && y < a.bottom) { n.of++; n.shown += el.contains(hit); }
@@ -54,6 +54,16 @@ async function run(browser, width) {
   await page.keyboard.press('ControlOrMeta+k');
   await shows('a dialog', '.command-scrim');
   await page.keyboard.press('Escape');
+  const edge = await page.evaluate(() => {
+    const { left } = document.querySelector('.thread-panel').getBoundingClientRect(), box = document.querySelector('.thread-box-slot').getBoundingClientRect();
+    return [-3, 1, 3].filter((x) => !document.elementFromPoint(left + x, (box.top + box.bottom) / 2)?.closest('.side-panel-resize'));
+  });
+  assert.equal(edge.join(), '', `${at}: the panel's edge can't be dragged this far inside it, beside the message box`);
+  await scroll(-300);
+  await record(page, { type: 'posted', id: 'n', at: Date.now(), file: 'n.md', text: 'One more thing.', answers: 'r' });
+  await shows('the new-reply button', '.thread-new-replies:not([hidden])');
+  await page.locator('.thread-new-replies').click();
+  await page.locator('.thread-new-replies').waitFor({ state: 'hidden' });
   await page.locator('.thread-panel .side-panel-close').press('Enter');
   await page.locator('.page-live-layer').waitFor({ state: 'detached' });
 }
