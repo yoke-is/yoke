@@ -146,10 +146,9 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// A provider without safe recovery refuses here; test providers may model an immediate start.
+    /// Start `k` at once, in the kitchen turn, for a provider whose `brings_back` says no.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
-    /// Whether the Kitchen on `host` can bring the same agents back or change nothing. Where it
-    /// can, that is `bring_back`'s, and `reopen` is only for a Kitchen that can't.
+    /// Whether `bring_back` is to start the agents on `host`, and not `reopen`.
     fn brings_back(&self, _host: &str) -> Result<bool, BridgeError> {
         Ok(false)
     }
@@ -317,6 +316,25 @@ pub struct Stop {
     before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// The stop as one press sees it (`Stop::pressed`): a Stop after the press ends it for good, so
+/// Resume doesn't let it go on.
+pub struct Pressed<'a> {
+    stop: &'a Stop,
+    before: u64,
+}
+
+impl Pressed<'_> {
+    /// Whether everything is stopped, or was at any time since the press.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped() || self.stop.stops.load(Ordering::SeqCst) != self.before
+    }
+
+    /// Whether everything is stopped at this moment.
+    pub fn is_stopped_now(&self) -> bool {
+        self.stop.is_stopped()
+    }
+}
+
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
 pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
 
@@ -448,8 +466,7 @@ impl Stop {
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
-                    // Synchronous providers can confirm their completed start this way. The
-                    // app's provider rejects an unsupported engine rather than returning false.
+                    // Synchronous providers can confirm their completed start this way.
                     Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
@@ -505,6 +522,14 @@ impl Stop {
     pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
         let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    /// The stop as something pressed now sees it, for as long as that takes.
+    pub fn pressed(&self) -> Pressed<'_> {
+        Pressed {
+            stop: self,
+            before: self.stops.load(Ordering::SeqCst),
+        }
     }
 
     /// The same Stop fence for an operation that borrows this Stop until it finishes.
@@ -1415,8 +1440,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_close", "close a product's link"),
     ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
+    ("product_link_person_remove", "take someone off a link"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
@@ -1476,6 +1503,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("node_agent_start", "start an agent"),
     ("node_macs", "list your Macs"),
     ("node_pair", "pair this Mac"),
+    ("node_revoke", "remove one of your Macs"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("owner_agent_ask", "message someone's agent"),
@@ -1571,6 +1599,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_remove",
     "channels_latest",
     "channels_list",
+    "thread_move",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
@@ -1716,6 +1745,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_record",
     "dismiss_project_action",
     "last_project_action",
+    // Saves pictures the window already shows to the person's own Downloads.
+    "picture_download",
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
@@ -1731,6 +1762,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
@@ -1786,6 +1818,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
@@ -1894,6 +1927,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",
@@ -4205,6 +4239,8 @@ esac"#).unwrap();
         }
         for cmd in [
             "product_links",
+            "product_link_close",
+            "product_link_person_remove",
             "product_link_email",
             "product_link_make",
             "product_link_remove",

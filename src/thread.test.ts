@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import answerPlaces from "../test-fixtures/answer-places.json";
 import { beadIdsIn } from "./boardLogic";
@@ -1144,6 +1145,13 @@ describe("takePolled", () => {
     // A guest's room has no cursor to give.
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
   });
+});
+
+it("lists the scripts a name keeps together as the app's Rust does", () => {
+  const ui = /const SCRIPTS = \[([^\]]+)\]/.exec(readFileSync("src/thread.ts", "utf8"))![1].match(/\w+/g)!;
+  const rust = /let scripts = "([^"]+)"/.exec(readFileSync("src-tauri/src/chat/agent.rs", "utf8"))![1].match(/\w+/g)!;
+  expect(ui).toContain("Latin");
+  expect([...rust].sort()).toEqual([...ui].sort());
 });
 
 describe("oldestWaiting", () => {

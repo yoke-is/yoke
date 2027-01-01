@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
@@ -115,7 +116,7 @@ export function openCommandPalette(beforeActivate = beforeAny) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
-  if (document.querySelector('[aria-modal="true"]')) return;
+  if (appModals().length) return;
   const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and messages…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
@@ -299,7 +300,7 @@ function messageFilter(filters: Filters): MessageFilter {
     const people = filters.with.length ? knownMentions(p).filter(isPersonMention) : [];
     const own = filters.with.length ? selfHandles(p) : [];
     const names = (a: Author) => isMine({ author: a } as Turn, viewer) ? own : people.filter((m) => !m.person.self && !!a.id && m.person.id === a.id).map((m) => m.handle);
-    return { ...searched, v: { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) } };
+    return { ...searched, v: { viewer, handles: filters.on.has("me") ? ownHandles(p) : [], names, agents: agents.aliases[project] ?? {}, view: channelsOf(project), inbox: listed.filter((i) => i.project === project) } };
   }));
 }
 function highlight(current: Palette) {

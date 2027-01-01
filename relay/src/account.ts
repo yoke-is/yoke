@@ -34,7 +34,7 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
 
 /** Delete the signed-in person's account: their Memory first (nothing to purge when it was never
  * funded and there is no partner key), then their live previews and what
- * the relay kept for their deploys, then their place in projects others made, then the item links
+ * the relay kept for their deploys, then what hosted apps keep for them, then their place in projects others made, then the item links
  * shared from their rooms, then their Macs'
  * node keys, then, when their ledger had a sign-up grant, a claim on each of their verified
  * mailboxes, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
@@ -70,11 +70,27 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   const read = request.body ? await jsonWithin<{ erases?: unknown }>(request) : null;
   if (read instanceof Response) return read;
   const shown = Array.isArray(read?.body?.erases) ? read.body.erases : [];
+  const list = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+  let attempt: string | undefined;
+  const refuse = async (error: string, status: number) => {
+    // Nothing was deleted. A mark that can't be taken off now runs out by itself.
+    if (attempt) await list.cancelDelete(attempt).catch(() => {});
+    return answer(error, status);
+  };
   try {
-    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return answer("projects_not_confirmed", 409);
+    // First, so no project can become theirs between the comparison and the erasing.
+    const begun = await list.beginDelete();
+    attempt = begun.attempt;
+    await Promise.all(begun.pending.map(async ({ room, offer }) => {
+      if (await env.ROOMS.get(env.ROOMS.idFromName(room)).endOfferTo(person.user) !== "owner") await list.dropClaim(room, offer);
+    }));
+    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return await refuse("projects_not_confirmed", 409);
   } catch {
-    return answer("projects_unavailable", 503);
+    return await refuse("projects_unavailable", 503);
   }
+  // Close before any destructive sweep or upstream wait: a late paid event cannot reopen it.
+  try { await env.CREDITS.get(env.CREDITS.idFromName(person.user)).closeCreditAccount(); }
+  catch { return answer("account_deletion_failed", 502); }
   if (env.SPARKLE_PARTNER_KEY) {
     try {
       const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
@@ -99,6 +115,16 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch (e) {
     console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
     return answer("previews_takedown_failed", 502);
+  }
+  try {
+    // What hosted apps keep for them, in anyone's app. The block above stops an app starting to keep more.
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    for (const name of await account.appDataNames()) {
+      await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).eraseAppData(person.user);
+      await account.forgetAppData(name);
+    }
+  } catch {
+    return answer("app_data_failed", 502);
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import type { CanvasAdapter } from "./adapter";
+import { CanvasRoom } from "./canvasSync";
 import { CanvasPanel } from "./panel";
 
 /** Numbers from 0 up to `n`, the same ones for the same seed. */
@@ -46,6 +47,26 @@ async function open() {
   };
 }
 
+// The canvas hears only that the owner can't be reached, not whose connection is down.
+it.each([["the owner is away", true], ["the guest is offline", false]])("a guest's Send while %s says the owner doesn't have the latest drawing, and blames no one", async (_, connected) => {
+  let up = true;
+  const room = new CanvasRoom({ send: async () => { if (!up) throw new Error("not connected"); } }, "guest");
+  const canvas = await room.open("t-1/c");
+  const live = { saves: false, initial: async () => null, link: {}, problems: () => () => {}, flush: () => room.flushNow("t-1/c"), close: () => {} };
+  let asked = false;
+  const options = { canvas: "c", attached: true, kind: "task", live, askHost: async () => void (asked = true) };
+  const panel = new CanvasPanel("t-1", "p", (async () => null) as never, document.createElement("div"), options as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
+  await panel.start();
+  up = connected;
+  room.setHostOnline(false);
+  canvas.edit([{ id: "a", version: 1, versionNonce: 1 }], {});
+  panel.el.querySelector<HTMLButtonElement>(".send-canvas")!.click();
+  await settle();
+  expect(panel.el.querySelector(".canvas-status")!.textContent).toBe("Couldn't send it: Yoke can't reach the owner right now, so they don't have your latest drawing yet");
+  expect(asked).toBe(false);
+  await panel.close();
+});
+
 it("never says a drawing is kept when closing would drop it, whatever is drawn, added and answered in between", async () => {
   const seen = new Set<string>();
   for (let seed = 1; seed <= 400; seed++) {
@@ -82,4 +103,75 @@ it("never says a drawing is kept when closing would drop it, whatever is drawn, 
     }
   }
   expect([...seen].sort()).toEqual(["Close", "Close without adding", "Close without saving"]);
+});
+
+async function keyboardPanel() {
+  let closes = 0;
+  const head = document.createElement("div");
+  const toggle = document.createElement("button");
+  toggle.className = "task-canvas-toggle";
+  head.append(toggle);
+  const text = document.createElement("textarea");
+  const adapter = { mount: (host: HTMLElement) => { host.append(text); return { destroy() {} }; } } as unknown as CanvasAdapter;
+  const options = { canvas: "keys", attached: false, kind: "task", onClose: () => { closes++; } };
+  const panel = new CanvasPanel("t-keys", "p", async () => null as never, head, options, async () => adapter);
+  document.body.append(panel.el);
+  await panel.start();
+  return { panel, toggle, text, closes: () => closes };
+}
+const key = (at: HTMLElement, name: string) => {
+  const e = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+  at.dispatchEvent(e);
+  return e;
+};
+
+it("Escape on Sketch controls requests close, but the drawing and Export keep their own Escape", async () => {
+  const r = await keyboardPanel();
+  try {
+    r.toggle.focus();
+    key(r.toggle, "Escape");
+    expect(r.closes()).toBe(1);
+    r.text.focus();
+    key(r.text, "Escape");
+    expect(r.closes()).toBe(1);
+    r.panel.el.querySelector<HTMLButtonElement>('.export-canvas')!.click();
+    const menu = r.panel.el.querySelector<HTMLElement>('.export-menu')!;
+    expect(menu.hidden).toBe(false);
+    key(menu.querySelector('button')!, 'Escape');
+    expect(menu.hidden).toBe(true);
+    expect(r.closes()).toBe(1);
+  } finally { await r.panel.close(true); }
+});
+
+it("leaves text indentation to the drawing while trapping Tab from Sketch controls", async () => {
+  const r = await keyboardPanel();
+  try {
+    r.text.addEventListener('keydown', e => {
+      if (e.key === 'Tab' && !e.defaultPrevented) { r.text.value = '    Line'; e.preventDefault(); }
+    });
+    r.text.value = 'Line';
+    r.text.focus();
+    key(r.text, 'Tab');
+    expect(r.text.value).toBe('    Line');
+    expect(document.activeElement).toBe(r.text);
+    r.toggle.focus();
+    expect(key(r.toggle, 'Tab').defaultPrevented).toBe(true);
+    expect(r.panel.el.contains(document.activeElement)).toBe(true);
+  } finally { await r.panel.close(true); }
+});
+
+it("leaves Tab inside editor dialogs to the editor while trapping ordinary drawing controls", async () => {
+  const r = await keyboardPanel();
+  try {
+    const host = r.text.parentElement!;
+    const picker = document.createElement("div"); picker.setAttribute("role", "dialog"); picker.setAttribute("aria-modal", "true"); picker.setAttribute("data-state", "open");
+    const color = document.createElement("button"); color.textContent = "Blue"; picker.append(color); host.append(picker);
+    color.focus();
+    expect(key(color, "Tab").defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(color);
+    const row = document.createElement("div"); row.setAttribute("role", "dialog"); row.setAttribute("aria-modal", "true"); host.append(row);
+    const tool = document.createElement("button"); row.append(tool); tool.focus();
+    expect(key(tool, "Tab").defaultPrevented).toBe(true);
+    expect(r.panel.el.contains(document.activeElement)).toBe(true);
+  } finally { await r.panel.close(true); }
 });

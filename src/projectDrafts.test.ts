@@ -48,7 +48,7 @@ it("words typed in the Library's forms and the deployment note are there after a
   const back = await open("p", true);
   expect([back.value(".lib-paste"), back.value(".lib-title")], "the form opens by itself").toEqual(["Notes from Monday", "Monday"]);
   expect([back.value(".deploy-note-text"), back.box(".deploy-note-write")!.hasAttribute("open")]).toEqual(["Ships by hand", true]);
-  await back.press("Add a URL");
+  await back.press("Add a URL · not added yet");
   expect(back.value(".lib-url")).toBe("https://example.com/plan");
   const other = await open("another-p");
   expect(other.box(".lib-paste")).toBeNull();
@@ -175,13 +175,92 @@ it("words typed while an add is being saved are the ones kept", async () => {
   expect((await open("p", true)).value(".lib-paste")).toBe("second");
 });
 
+it("an added link is gone after a restart", async () => {
+  answers.library_add = () => ADDED;
+  const s = await open();
+  await s.press("Add a URL");
+  s.type(".lib-url", "https://example.com");
+  await s.press("Add link");
+  expect((await open("p", true)).box(".lib-url")).toBeNull();
+});
+
+it("a closed form with words waiting in it says so on its button, until they are added, cleared or cancelled", async () => {
+  const buttons = () => [...document.querySelectorAll(".lib-add")].map((b) => b.textContent).filter((t) => /Paste|URL/.test(t!));
+  const s = await open();
+  await s.press("Add a URL");
+  s.type(".lib-url", "https://example.com");
+  await s.press("Paste content");
+  s.type(".lib-title", "Monday");
+  const back = await open("p", true);
+  expect(back.value(".lib-title")).toBe("Monday");
+  expect(buttons(), "the open form shows its own words").toEqual(["Paste content", "Add a URL · not added yet"]);
+  await back.press("Add a URL · not added yet");
+  expect(back.value(".lib-url")).toBe("https://example.com");
+  expect(buttons()).toEqual(["Paste content · not added yet", "Add a URL"]);
+  await back.press("Cancel");
+  expect(buttons()).toEqual(["Paste content · not added yet", "Add a URL"]);
+  await back.press("Paste content · not added yet");
+  back.type(".lib-title", "");
+  await back.press("Paste content");
+  expect(buttons()).toEqual(["Paste content", "Add a URL"]);
+});
+
+it("the deployment note stays as saved, and can't be changed, until its form goes", async () => {
+  const s = await open();
+  s.type(".deploy-note-text", "By hand");
+  let inspected!: (found: unknown) => void;
+  answers.deploy_note_save = () => null;
+  answers.deploy_inspect = () => new Promise((r) => (inspected = r));
+  await s.press("Save note");
+  const box = s.box(".deploy-note-text")!;
+  expect([box.readOnly, box.value, s.box(".deploy-note-save")!.textContent]).toEqual([true, "By hand", "Saved"]);
+  expect(store.size, "saved, so no longer kept").toBe(0);
+  inspected({ ...NO_NOTE, instructions: "By hand", needs_instructions: false });
+  await tick();
+  await tick();
+  expect(s.box(".deploy-note-text")).toBeNull();
+  expect(store.size).toBe(0);
+});
+
+it("a saved deployment note's form is empty and can be typed in when the project can't be inspected again", async () => {
+  const s = await open();
+  s.type(".deploy-note-text", "By hand");
+  answers.deploy_note_save = () => null;
+  answers.deploy_inspect = () => { throw { kind: "failed", message: "Offline." }; };
+  await s.press("Save note");
+  const box = s.box(".deploy-note-text")!;
+  expect([box.readOnly, box.value]).toEqual([false, ""]);
+});
+
+it("a saved deployment note's form closes when the project can't be inspected again, though it was drawn open meanwhile", async () => {
+  const s = await open();
+  s.type(".deploy-note-text", "By hand");
+  let failed!: (e: unknown) => void;
+  answers.deploy_note_save = () => null;
+  answers.deploy_inspect = () => new Promise((_, no) => (failed = no));
+  await s.press("Save note");
+  const form = s.box(".deploy-note-write") as unknown as HTMLDetailsElement;
+  expect(form.open, "as saved, until it is read back").toBe(true);
+  form.dispatchEvent(new Event("toggle")); // As a browser does for one drawn open.
+  failed({ kind: "failed", message: "Offline." });
+  await tick();
+  await tick();
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open).toBe(false);
+  form.dispatchEvent(new Event("toggle")); // The replaced form's own can come after that.
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open).toBe(false);
+  const shown = s.box(".deploy-note-write") as unknown as HTMLDetailsElement;
+  shown.open = true;
+  shown.dispatchEvent(new Event("toggle"));
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open, "opened by hand").toBe(true);
+});
+
 it("the deployment note can't be changed while it is being saved, and can when that fails", async () => {
   let fail!: (e: unknown) => void;
   answers.deploy_note_save = () => new Promise((_, no) => (fail = no));
   const s = await open();
   s.type(".deploy-note-text", "By hand");
   await s.press("Save note");
-  expect(s.box(".deploy-note-text")!.readOnly).toBe(true);
+  expect([s.box(".deploy-note-text")!.readOnly, s.box(".deploy-note-save")!.textContent]).toEqual([true, "Saving…"]);
   fail({ kind: "invalid", message: "No room." });
   await tick();
   await tick();

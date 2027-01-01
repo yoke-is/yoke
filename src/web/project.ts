@@ -87,11 +87,12 @@ export class ProjectApi {
   }
   /** A new project on the server, made by this person, named `name`: a room in their own org whose
    *  tasks are the log's from the start (an import with nothing in it, as a moved project's ends).
+   *  `guest_scope`: whoever they invite can join, not only people on their own team.
    *  `room` carries on one a failed try already made, so trying again doesn't make a second. */
   async create(name: string, room?: string, made?: (room: string) => void): Promise<string> {
     if (!room) {
       const { org } = await this.post<{ org: string }>('/api/orgs/own', {});
-      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project' })).room;
+      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project', guest_scope: 'project' })).room;
       made?.(room);
     }
     try {

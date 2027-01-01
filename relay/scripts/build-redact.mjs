@@ -1,6 +1,7 @@
 // Builds ../redact-wasm into ../src/redact.wasm, unless that file is already what this source builds.
 // Cargo would find nothing to do then too, but only after waiting its turn for one of this
 // computer's build slots (scripts/cargo-slot.sh), which can take many minutes.
+// With --check it builds nothing, and fails when that file isn't what this source builds.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -43,7 +44,12 @@ function compiled() {
   return line.slice(line.indexOf(": ") + 2).split(/(?<!\\) /).map((file) => relative(repo, file.replaceAll("\\ ", " ")));
 }
 
-if (upToDate()) {
+const current = upToDate();
+if (process.argv.includes("--check")) {
+  if (!current) console.error("relay/src/redact.wasm is not built from this source: run npm run build:redact in relay/");
+  process.exit(current ? 0 : 1);
+}
+if (current) {
   console.log("src/redact.wasm is already built from this source.");
   process.exit(0);
 }
