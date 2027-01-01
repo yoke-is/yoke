@@ -128,8 +128,6 @@ pub struct Server {
     pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
-    /// The levels the person confirmed starting agents at.
-    pub confirmed: super::confirm::Levels,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The starts under way, each with the Stop that came since it was asked for, if any: Resume
@@ -140,6 +138,8 @@ pub struct Server {
     /// The agents stopped while they started that the node is still ending: a message doesn't take
     /// the place of one, since ending it needs its record.
     pub(super) ending: HashSet<String>,
+    /// By agent's tag, how often the node went on with its failed Stop, and when it next may.
+    pub(super) retries: HashMap<String, (u32, Instant)>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -238,11 +238,11 @@ impl Server {
             refollow: false,
             follow,
             pending_pair: None,
-            confirmed: Default::default(),
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
             ending: HashSet::new(),
+            retries: HashMap::new(),
             replacing: None,
             agents,
             work,
@@ -568,8 +568,6 @@ impl Server {
                 b["node"] = VERSION.into();
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
-                // A node before this asked nobody, so the app sends that one no start that must ask.
-                b["confirms_starts"] = true.into();
                 b["development"] = super::confirm::DEVELOPMENT.into();
                 reply(Message::ok(id, b))
             }

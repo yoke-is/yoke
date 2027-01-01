@@ -21,7 +21,7 @@ beforeEach(() => {
   view.mockClear();
   app.call.mockReset().mockResolvedValue(picture);
 });
-afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 // Its listeners stay on the window for the whole file: install them once.
 let install: Promise<void> | null = null;
 const installed = () => (install ??= import("./gesture").then((m) => m.installDragToChat()));
@@ -309,7 +309,7 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   copy.className = "msg";
   copy.dataset.msg = "m1";
   expect(await drag(300)).toEqual([true, null]);
-  // A help icon beside a row only the host sees asks about its own control alone.
+  // A help icon beside a row only the host sees asks about its control by its fixed name alone.
   const { askAbout } = await import("./askAbout");
   const help = document.createElement("button");
   help.textContent = "Help with this";
@@ -317,9 +317,9 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   document.body.append(help);
   at(help, 200);
   ask.mockClear();
-  expect(askAbout(help)).toBe(true);
+  expect(askAbout(help, "the Help button")).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
-  expect(ask.mock.calls[0]?.[2]).toContain('"text":"Help with this"');
+  expect(ask.mock.calls[0]?.[2]).toContain('"text":"the Help button"');
   expect(ask.mock.calls[0]?.[2]).not.toContain("clinic");
   // Nor does one that says those words itself.
   help.textContent = "Book the clinic on Baker Street";
@@ -385,6 +385,36 @@ it("asks about the whole address of a link that draws it in short", async () => 
   expect(askAbout(help)).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
   expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
+});
+
+it("a help icon asks about the text that shows, or else about its control by name", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  const { HELP_BOX_MS } = await import("./gesture");
+  const { askAbout } = await import("./askAbout");
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  const card = (epic: string) => `<p data-yoke-context='${JSON.stringify({ kind: "bead", id: "b1", title: "Pack", epic })}'>Pack</p>`;
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return this.startContainer.parentElement?.closest("select, [hidden]") ? [] : [rect]; } });
+  const named = '{"kind":"region","text":"the Blocked lane"}';
+  vi.useFakeTimers();
+  for (const [html, sent] of [
+    ["<p>Choose one</p><p hidden>Unseen</p><select><option>Other</select>", '{"kind":"region","text":"Choose one"}'],
+    [card("Trip"), '{"kind":"bead","id":"b1","title":"Pack","epic":"Trip"}'],
+    [card(line), named],
+    [`<i>Note</i><i>${line}</i><i>Zed</i>`, named],
+    ['Ask about <button data-cites="i1">a message</button> before noon', named],
+    ["<select><option>Other</select><p hidden>Unseen</p>", named],
+  ]) {
+    ask.mockClear();
+    document.body.innerHTML = `<section>${html}</section>`;
+    expect(askAbout(document.querySelector("section")!, "the Blocked lane")).toBe(true);
+    vi.advanceTimersByTime(HELP_BOX_MS);
+    expect(String(ask.mock.lastCall?.[2]).split("\n").filter((l) => l.startsWith("{")), html).toEqual([sent]);
+  }
+  chat.threads.delete("p");
 });
 
 it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
@@ -862,4 +892,38 @@ it("Reply quoting this says which of the thread's messages the words are from", 
   for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
   document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
   await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
+});
+
+it("each button of a selection sends the descriptions that can go, or else the words that show", async () => {
+  const [{ chat }, { provideBugReport }] = await Promise.all([import("../chat"), import("../help")]);
+  await installed();
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  app.state.status.set("p", { agents: [{ role: "sous" }] });
+  const report = vi.fn();
+  provideBugReport(report);
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  const card = (epic: string) => ({ kind: "bead", id: "b1", title: "Pack", epic });
+  const row = { kind: "chat-message", id: "m1", text: line };
+  for (const [under, sent] of [
+    [[card("Trip"), row], [card("Trip"), row]],
+    [[card(line), card("Trip")], [card("Trip")]],
+    [[card(line)], [{ kind: "region", text: "Pack" }]],
+  ]) {
+    view.mockClear();
+    document.body.innerHTML = under.map((c) => `<p data-yoke-context='${JSON.stringify(c)}'>Pack</p>`).join("");
+    for (const [type, at] of [["pointerdown", 205], ["pointermove", 250], ["pointerup", 250]] as const) document.querySelector("p")!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: at, clientY: at }));
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    const press = view.mock.calls[0]![2] as Record<"chat" | "help" | "bug", (shown: string) => void>;
+    for (const name of ["chat", "help", "bug"] as const) {
+      press[name](picture);
+      const block: string = name === "bug" ? report.mock.lastCall![1].context : ask.mock.lastCall![2];
+      expect(block.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)), name).toEqual(sent);
+    }
+  }
+  provideBugReport(null);
+  app.state.status.clear();
+  chat.threads.delete("p");
 });
