@@ -27,6 +27,7 @@ Yoke can't do it in-app.
   refused-request notices, which ticket the agent whose request or thread post Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` in `src-tauri/src/chat/agent.rs`),
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
   Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
+  answers from another project, which ticket the agent that asked with the final answer, once (`send_answers` in `src-tauri/src/chat/agent.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   retries of the host's unanswered messages, which ask the message's agent again after gaps that double, at most 13 times within a day, and send the words again only when their delivery failed or a pause cut them off (`src-tauri/src/chat/ask_again.rs`),

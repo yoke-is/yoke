@@ -20,8 +20,15 @@
 //!
 //! Resume after a Stop, and the reopen after a Mac restart (`kitchen_revive`), come through
 //! `bring_back`: the same start and release, for the kitchen that was suspended or ended.
+//!
+//! A start is also the only time a kitchen changes to a newer build of Kitchen (`moved`), and only
+//! from a build of Yoke's own: one the person's own Kitchen runs stays on that. `resume-only` checks
+//! everything before it saves anything, so the newer build is asked to do it. If it refuses, the
+//! saved agents are as they were and the build they had goes on serving them. Once it has saved
+//! them, the older one can't read them, and there is no way back.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
+use crate::kitchen_builds::{self, Saved, Served};
 use crate::stop::{Outcome, Stop};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
@@ -61,6 +68,12 @@ const DISK_FULL: &str = "disk_full";
 
 /// Kitchen's `version_unsupported` where its running supervisor is the older one.
 const SUPERVISOR_OLDER: &str = "supervisor_older";
+
+/// Kitchen's code for saved agents, or a running supervisor, of a build it can't work with.
+const VERSION_UNSUPPORTED: &str = "version_unsupported";
+
+/// How long a build that refused a start has to be gone from the kitchen before another is asked.
+const REFUSED_GONE: Duration = Duration::from_secs(5);
 
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
@@ -248,19 +261,26 @@ fn start_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>)
 /// Whether the Kitchen on `host` can bring agents back without replacing any, and then hand them
 /// their work. Starts nothing.
 pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
-    Ok(has(&list(b, host)?.operations, RESUME_ONLY))
+    Ok(list(b, host)?.can(RESUME_ONLY))
 }
 
-/// Whether the Kitchen on `host` can start a lead over and then hand it its work. Starts nothing.
-pub fn can_start_over(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
-    Ok(has(&list(b, host)?.operations, START_OVER))
-}
-
-/// Whether a Kitchen with these `operations` has `command`, and can release the work after it.
-fn has(operations: &[String], command: &str) -> bool {
-    [command, START_DELIVERY]
-        .iter()
-        .all(|needed| operations.iter().any(|o| o == needed))
+/// Whether the build of Kitchen that serves kitchen `id`, or else `k`, can start its lead over and
+/// then hand it its work. Starts nothing.
+pub fn can_start_over(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    id: Option<&str>,
+) -> crate::bridge::Result<bool> {
+    let id = id.map_or_else(|| recorded(b, k), str::to_string);
+    match named(b, k, &id).and_then(|target| build_for(b, k, &target, START_OVER)) {
+        Ok(_) => Ok(true),
+        Err(Started::Unsupported | Started::Refused { .. }) => Ok(false),
+        Err(Started::Unreachable { problem }) => Err(BridgeError::Unreachable(problem)),
+        Err(Started::Mismatch { problem } | Started::Failed { problem }) => {
+            Err(BridgeError::Failed(problem))
+        }
+        Err(other) => Err(BridgeError::Failed(format!("{other:?}"))),
+    }
 }
 
 /// Start the lead of the suspended kitchen `id` on a new conversation, for a person who asked, and
@@ -651,9 +671,10 @@ fn run(
         Ok(target) => target,
         Err(why) => return unknown(why),
     };
-    if !has(&target.operations, command) {
-        return Started::Unsupported;
-    }
+    let build = match build_for(b, k, &target, command) {
+        Ok(build) => build,
+        Err(why) => return unknown(why),
+    };
     if let Some(since) = lost {
         match ask(b, &k.host, &target.kitchen) {
             Err(e) => return unknown(unanswered(e)),
@@ -691,7 +712,13 @@ fn run(
     if cancelled() {
         return setup_cancelled();
     }
-    let started = match recover(b, command, &k.host, &target.kitchen.id) {
+    let go = || unstopped() && !cancelled();
+    let asked = match &build {
+        Build::Runs => recover(b, command, &k.host, "kitchen", &target.kitchen.id),
+        Build::Other(path) => recover(b, command, &k.host, path, &target.kitchen.id),
+        Build::Newer { from, to, back } => moved(b, k, &target, from, to, *back, &go),
+    };
+    let started = match asked {
         // Kitchen refuses a start that a Stop suspended while it was under way.
         Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
         started => started,
@@ -786,8 +813,154 @@ fn unanswered(e: BridgeError) -> Started {
     }
 }
 
+/// Which build of Kitchen a start uses.
+enum Build {
+    /// The one Yoke runs on that Mac, or, while the kitchen runs, the one that serves it.
+    Runs,
+    /// The one at this path, which serves the kitchen.
+    Other(String),
+    /// The one at `to`, newer than `from`, which serves it, and which can take it `back`.
+    Newer {
+        from: String,
+        to: String,
+        back: bool,
+    },
+}
+
+/// The build to start `target` with by `command`. An answer when none can. Only `resume-only` moves
+/// it to a newer one: that saves nothing until the lead is back, so the one before can still go on.
+fn build_for(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    target: &Target,
+    command: &str,
+) -> Result<Build, Started> {
+    let runs_can = has(&target.operations, command);
+    let id = &target.kitchen.id;
+    let served = kitchen_builds::served(b, &k.host, id, &target.saved).map_err(unanswered)?;
+    let too_new = |reads: Option<u64>| {
+        match (target.saved.format, reads) {
+        (Some(saved), Some(reads)) if saved > reads => Err(Started::Refused {
+            code: VERSION_UNSUPPORTED.into(),
+            text: format!("A newer kitchen saved these agents, in format {saved}, and this one reads up to {reads}."),
+        }),
+        _ => Ok(()),
+    }
+    };
+    let Some(Served { by, newer }) = served else {
+        too_new(target.reads)?;
+        return if runs_can {
+            Ok(Build::Runs)
+        } else {
+            Err(Started::Unsupported)
+        };
+    };
+    // One that can't even list has nothing to offer here.
+    let (can, reads) = match list_by(b, &k.host, &by) {
+        Ok(listed) => (listed.can(command), listed.reads),
+        Err(e @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => {
+            return Err(unanswered(e))
+        }
+        Err(_) => (false, None),
+    };
+    too_new(target.reads.max(reads))?;
+    // Both formats are known, or it stays: "don't know" isn't "can read it".
+    let readable = target.saved.format.is_some() && target.reads.is_some();
+    match newer {
+        Some(to) if command == RESUME_ONLY && !target.kitchen.running && runs_can && readable => {
+            Ok(Build::Newer {
+                from: by,
+                to,
+                back: can,
+            })
+        }
+        _ if !can => Err(Started::Unsupported),
+        _ if target.kitchen.running => Ok(Build::Runs),
+        _ => Ok(Build::Other(by)),
+    }
+}
+
+/// Start `target` with the newer build `to`. When that won't have it, and nothing of its attempt is
+/// left, `from` starts it as before if it can.
+fn moved(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    target: &Target,
+    from: &str,
+    to: &str,
+    back: bool,
+    go: &dyn Fn() -> bool,
+) -> Started {
+    let id = &target.kitchen.id;
+    let with_from = || {
+        if back {
+            resume_only(b, &k.host, from, id)
+        } else {
+            Started::Unsupported
+        }
+    };
+    if let Err(e) = kitchen_builds::keep(b.store().dir(), &k.host, id, from, &target.saved) {
+        eprintln!("yoke: couldn't note which build serves kitchen {id}, so it keeps it: {e}");
+        return with_from();
+    }
+    let started = resume_only(b, &k.host, to, id);
+    let refused = match &started {
+        Started::Failed { .. } => true,
+        Started::Refused { code, .. } => builds_own(code),
+        _ => false,
+    };
+    if !refused {
+        return started;
+    }
+    eprintln!("yoke: kitchen {id} stays on {from}: {to} wouldn't start it");
+    if back && untouched(b, &k.host, target) && go() {
+        with_from()
+    } else {
+        started
+    }
+}
+
+/// Whether refusal `code` can be the asked build's own, so that the one before it may still start
+/// the kitchen. The rest say what holds for every build: that something of the kitchen still runs,
+/// that it is to stay down, or that the person has to settle which account it is on.
+fn builds_own(code: &str) -> bool {
+    matches!(
+        code,
+        VERSION_UNSUPPORTED
+            | "conversation_missing"
+            | "conversation_unreadable"
+            | "runtime_missing"
+            | "folder_missing"
+            | "start_timed_out"
+    )
+}
+
+/// Whether nothing runs `target` and exactly what was saved of it still is.
+fn untouched(b: &KitchenBridge, host: &str, target: &Target) -> bool {
+    let until = Instant::now() + REFUSED_GONE;
+    loop {
+        let Ok(mut listed) = list(b, host) else {
+            return false;
+        };
+        let id = &target.kitchen.id;
+        let Some(now) = listed.kitchens.iter().find(|k| k.id == *id) else {
+            return false;
+        };
+        if !now.running {
+            return listed.saved.remove(id).unwrap_or_default() == target.saved;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 struct Target {
     kitchen: KitchenInfo,
+    /// What is saved of it, and the newest format the Kitchen Yoke runs there reads.
+    saved: Saved,
+    reads: Option<u64>,
     /// What that Mac's Kitchen can do.
     operations: Vec<String>,
 }
@@ -798,11 +971,55 @@ struct Ls {
     kitchens: Vec<KitchenInfo>,
     #[serde(default)]
     operations: Vec<String>,
+    /// What is saved of each, by id, and the newest format that build reads.
+    #[serde(skip)]
+    saved: HashMap<String, Saved>,
+    #[serde(skip)]
+    reads: Option<u64>,
+}
+
+/// Whether a Kitchen with these `operations` has `command`, and can release the work after it.
+fn has(operations: &[String], command: &str) -> bool {
+    [command, START_DELIVERY]
+        .iter()
+        .all(|needed| operations.iter().any(|o| o == needed))
+}
+
+impl Ls {
+    fn can(&self, command: &str) -> bool {
+        has(&self.operations, command)
+    }
+
+    fn target(mut self, kitchen: KitchenInfo) -> Target {
+        Target {
+            operations: self.operations,
+            saved: self.saved.remove(&kitchen.id).unwrap_or_default(),
+            reads: self.reads,
+            kitchen,
+        }
+    }
 }
 
 fn list(b: &KitchenBridge, host: &str) -> crate::bridge::Result<Ls> {
-    let printed = b.kitchen_call(host, "", &["ls"])?;
-    serde_json::from_str(&printed).map_err(|e| BridgeError::Failed(format!("kitchen ls: {e}")))
+    list_by(b, host, "kitchen")
+}
+
+/// `kitchen ls` by the build at `program`.
+fn list_by(b: &KitchenBridge, host: &str, program: &str) -> crate::bridge::Result<Ls> {
+    let printed = b.kitchen_call_by(host, program, "", &["ls"], CALL_TIMEOUT)?;
+    let failed = |e| BridgeError::Failed(format!("kitchen ls: {e}"));
+    let mut ls: Ls = serde_json::from_str(&printed).map_err(failed)?;
+    let all: serde_json::Value = serde_json::from_str(&printed).map_err(failed)?;
+    ls.reads = all["formats"]["state"].as_u64();
+    for k in all["kitchens"].as_array().into_iter().flatten() {
+        let saved = Saved {
+            format: k["state_format"].as_u64(),
+            supervisor: text(&k["supervisor"]["id"]),
+            build: text(&k["supervisor"]["build"]),
+        };
+        ls.saved.insert(text(&k["id"]).unwrap_or_default(), saved);
+    }
+    Ok(ls)
 }
 
 /// The kitchen Yoke recorded for `project`, as its Mac lists it now.
@@ -813,14 +1030,11 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
             problem: "Yoke has no agents recorded for this project.".into(),
         });
     }
-    let listed = list(b, &k.host).map_err(unanswered)?;
+    let mut listed = list(b, &k.host).map_err(unanswered)?;
     let id = crate::kitchen_revive::last_id(b.store().dir(), k);
-    let kitchen = choose(listed.kitchens, project, id.as_deref())
+    let kitchen = choose(std::mem::take(&mut listed.kitchens), project, id.as_deref())
         .map_err(|problem| Started::Mismatch { problem })?;
-    Ok(Target {
-        kitchen,
-        operations: listed.operations,
-    })
+    Ok(listed.target(kitchen))
 }
 
 /// `find`, which refuses any kitchen but `only` when one is named.
@@ -848,9 +1062,8 @@ fn recorded(b: &KitchenBridge, k: &KitchenRef) -> String {
 /// Kitchen `id` as `k`'s Mac lists it now, or the one of that name when `id` is only a name. A name
 /// that two share is neither.
 fn named(b: &KitchenBridge, k: &KitchenRef, id: &str) -> Result<Target, Started> {
-    let listed = list(b, &k.host).map_err(unanswered)?;
-    let mut these = listed
-        .kitchens
+    let mut listed = list(b, &k.host).map_err(unanswered)?;
+    let mut these = std::mem::take(&mut listed.kitchens)
         .into_iter()
         .filter(|i| i.id == id || (id == k.name && i.name == id));
     let (Some(kitchen), None) = (these.next(), these.next()) else {
@@ -858,10 +1071,7 @@ fn named(b: &KitchenBridge, k: &KitchenRef, id: &str) -> Result<Target, Started>
             problem: "Yoke couldn't tell which agents on that Mac are this project's.".into(),
         });
     };
-    Ok(Target {
-        kitchen,
-        operations: listed.operations,
-    })
+    Ok(listed.target(kitchen))
 }
 
 /// The one listed kitchen with the project's recorded id and its folder. With no id saved, only a
@@ -975,10 +1185,14 @@ fn text(v: &serde_json::Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
 
-/// `kitchen resume-only` or `kitchen start-over`, as `command` says.
-fn recover(b: &KitchenBridge, command: &str, host: &str, id: &str) -> Started {
+fn resume_only(b: &KitchenBridge, host: &str, program: &str, id: &str) -> Started {
+    recover(b, RESUME_ONLY, host, program, id)
+}
+
+/// `resume-only` or `start-over`, as `command` says, by the build at `program`.
+fn recover(b: &KitchenBridge, command: &str, host: &str, program: &str, id: &str) -> Started {
     let args = [command, "--kitchen-id", id];
-    match b.kitchen_call_within(host, "", &args, START_TIMEOUT) {
+    match b.kitchen_call_by(host, program, "", &args, START_TIMEOUT) {
         Ok(answer) => read_answer(&answer),
         Err(e) => {
             let problem = e.to_string();
@@ -1015,6 +1229,9 @@ fn read_answer(answer: &str) -> Started {
         },
     }
 }
+
+#[cfg(test)]
+mod builds_tests;
 
 #[cfg(test)]
 mod tests {

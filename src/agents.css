@@ -144,9 +144,10 @@
 .reply-times thead th { color: var(--muted); }
 .reply-times :is(td, thead th) { text-align: end; padding-inline-start: 8px; }
 .reply-times .note { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
-.owner-agents-group h2 { margin-top: 22px; }
 .owner-agents { list-style: none; margin: 0; padding: 0; }
-.owner-agents-head { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; color: var(--muted); }
+.owner-agents-head { display: flex; align-items: center; gap: 6px; margin: 22px 0 2px; }
+/* A long name wraps, so the counts after it stay inside the panel. */
+.owner-agents-head h2 { min-width: 0; margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .owner-agent { display: flex; flex-direction: column; padding: 4px 0 4px 22px; }
 .owner-agent-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .owner-agent-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -229,6 +230,8 @@
 .agent-count.count-green::before { background: var(--ok); }
 .agent-count.count-amber::before { background: var(--warn-mark); }
 .agent-count.count-red::before { background: var(--bad); }
+/* Hollow: the agent is there, and what it is doing isn't known. */
+.agent-count.count-unknown::before { background: none; box-shadow: inset 0 0 0 1.5px var(--idle); }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
 /* A person's and a Mac's row fold their agents from a caret like an agent's. */
 .fold-caret { flex: none; display: inline-flex; align-items: center; padding: 0; border-radius: 5px; background: transparent; color: var(--muted); }

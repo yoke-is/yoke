@@ -109,7 +109,7 @@ fn spoke(t: &Threads, thread: &str) -> Result<bool, BridgeError> {
 
 /// Whether Start it again can be offered for `project`. Starts nothing.
 pub fn offered(b: &KitchenBridge, project: &Project) -> Result<bool, BridgeError> {
-    agents_start::can_start_over(b, &project.kitchen.host)
+    agents_start::can_start_over(b, &project.kitchen, None)
 }
 
 /// Starts `project`'s Concierge again. `Ok` too when it turns out to be up already, or is still
@@ -224,7 +224,7 @@ fn suspend(
     turn: &MutexGuard<()>,
 ) -> Result<Option<String>, Failed> {
     let k = &project.kitchen;
-    let can = || match offered(b, project) {
+    let can = |id: &str| match agents_start::can_start_over(b, k, Some(id)) {
         Ok(true) => Ok(()),
         Ok(false) => Err(refused(CANT)),
         Err(e) => Err(e),
@@ -233,7 +233,7 @@ fn suspend(
         Ok(st) => st,
         Err(e) => match suspended(b).into_iter().find(|s| s.kitchen == *k) {
             Some(s) if crate::kitchen_revive::not_open(&e) == Some(true) => {
-                can()?;
+                can(&s.id)?;
                 return Ok(Some(s.id));
             }
             _ => return Err(e.into()),
@@ -264,7 +264,7 @@ fn suspend(
             .into());
         }
     }
-    can()?;
+    can(&st.kitchen_id)?;
     // Saved first: a suspend that times out may still have taken effect.
     save(b, k, Some(&st.kitchen_id), turn)?;
     b.suspend_kitchen(&k.host, &st.kitchen_id)
