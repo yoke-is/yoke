@@ -483,7 +483,7 @@ const pill = (name: string) => [...document.querySelectorAll<HTMLElement>(".comm
 const shownKeys = () => [...document.querySelectorAll('[aria-label="Messages"] .command-snippet')].map((x) => x.textContent);
 const pressed = () => [...document.querySelectorAll('.command-filters [aria-pressed="true"]')].map((b) => b.textContent);
 it("narrows to messages with the toggles and modifiers together, and Clear removes them all but keeps the words", () => {
-  chat.threads = talkOf(); inbox.answer = [{ project: "local", key: "kims", at: 2 }, { project: "remote", key: "plan", at: 1 }];
+  chat.threads = talkOf(); inbox.answer = [{ project: "local", key: "kims", at: 2, text: "Launch looks good" }, { project: "remote", key: "plan", at: 1, text: "" }];
   openCommandPalette(); search("launch");
   expect(pill("Clear").hidden).toBe(true);
   expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
@@ -514,6 +514,15 @@ it("turns off Threads only however it was turned on, and lists every message a f
   expect(shownKeys()).toEqual(["Launch plan https://plow.co/plan"]);
   search("with:@dan"); pill("Has a link").click();
   expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
+});
+it("finds what an agent the host renamed wrote by its own name", async () => {
+  (await import("./agents")).agents.aliases = { local: { "researcher-1": "Scout" } };
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "ask", at: 1, text: "Why is it slow?", to: "local", label: "AD" },
+    { type: "reply", id: "ask", at: 2, file: "r.md", seq: null, is_final: false, text: "No index", from: "Scout" },
+  ]]]);
+  openCommandPalette(); search("with:@researcher-1");
+  expect(shownKeys()).toEqual(["No index", "Why is it slow?"]);
 });
 it("takes a whole name in one project as that person alone in every project", () => {
   const thread = (project: string, name: string) => [

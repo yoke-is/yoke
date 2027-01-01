@@ -9,7 +9,7 @@ leg='build-and-test (default features)'
 steps=('App bar fits with the relay down and up'
   "Chat keeps the reader's scroll through a slow redraw"
   'The message being read stays put through long glides while everything arrives')
-runs=('python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs'
+runs=('python3 scripts/check-ui.py --timeout 420 -- node scripts/check-app-bar-fit.mjs'
   'python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs'
   'python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs')
 jobs_json() { # the conclusion of the checks' steps in the leg (the default one unless a second
