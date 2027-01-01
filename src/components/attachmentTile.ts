@@ -29,7 +29,7 @@ export interface Tile {
   /** A remove button, for the composer. */
   remove?: HTMLElement;
   /** The attachment's own actions, at its bottom right. */
-  actions?: HTMLElement | null;
+  actions?: HTMLElement[];
   /** The viewer for a sent screenshot. */
   view?: OpenImage;
   /** For a sketch: opens its drawing in the sketch editor. */
@@ -49,7 +49,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     open,
     t.pdf ? h("span", { class: "attach-kind", "aria-hidden": "true" }, "PDF") : null,
     // Kept for the attachment's own actions (bottom right).
-    h("span", { class: "attach-actions-slot" }, t.actions ?? null),
+    h("span", { class: "attach-actions-slot" }, ...(t.actions ?? [])),
     t.remove ?? null,
   );
   const load = () => imageData(t.picture, t.project ?? null).then(
@@ -115,15 +115,16 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0, open?: () => v
 /** What a sent message carries: a thumbnail for each picture kept of a file, with its file name
  *  under it, and a named chip for any other file. `project`: whose thread the message is in. `host`: this window is the host's, whose Mac
  *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
- *  file's path: only its name shows. `keep`: the button that keeps a file in the Library.
+ *  file's path: only its name shows. `actions`: the buttons for a file, such as
+ *  the one that keeps it in the Library.
  *  `viewScreenshot` receives the kept image, independent of the source file. `edit`: what opens a
  *  file's drawing in the sketch editor, when it is a sketch. */
-export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage, edit?: (f: SentFile) => Edit | undefined): HTMLElement {
+export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, actions?: (f: SentFile) => HTMLElement[], viewScreenshot?: OpenImage, edit?: (f: SentFile) => Edit | undefined): HTMLElement {
   const sent = (f: SentFile, i: number) => {
     const { path } = f;
     const draw = edit?.(f);
     const tile = attachmentTile({
-      project, name: f.name, picture: f.picture!, pdf: f.pdf, path, actions: keep?.(f),
+      project, name: f.name, picture: f.picture!, pdf: f.pdf, path, actions: actions?.(f),
       view: isCapturedScreenshot(f) ? viewScreenshot : undefined,
       edit: draw && (() => draw()), reveal: draw && path ? () => showInFinder(path) : undefined,
     });
@@ -137,7 +138,7 @@ export function sentAttachmentStrip(files: SentFile[], project: string, host = f
     ...files.map((f, i) =>
       f.picture
         ? sent(f, i)
-        : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
+        : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), ...(actions?.(f) ?? [])),
     ),
   );
 }

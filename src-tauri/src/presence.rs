@@ -9,7 +9,7 @@ use crate::store;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,9 @@ enum Attempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Job {
     id: String,
+    /// Queued before the host's account name was known: it may be an agent's alone.
+    #[serde(default)]
+    host_unknown: bool,
     project: String,
     name: String,
     index: usize,
@@ -95,6 +98,10 @@ impl Job {
         self.error = Some(format!(
             "Yoke couldn't confirm an iMessage copy{rest}. Check iMessage; your next reply in Yoke clears this."
         ));
+    }
+    /// Whether no part of this has gone or may have gone.
+    fn nothing_sent(&self) -> bool {
+        (self.parts.iter()).all(|p| matches!(p, Attempt::Pending | Attempt::Failed))
     }
     fn finished(&self) -> bool {
         self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
@@ -418,7 +425,10 @@ impl Presence {
                         continue;
                     }
                 };
-                if s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
+                let again = crate::auth::standing() != crate::auth::Standing::NotYet
+                    && (s.jobs.iter())
+                        .any(|j| j.project == p.id && j.host_unknown && !j.finished());
+                if !again && s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
                     continue;
                 }
                 let events = match threads.load(&p.id) {
@@ -489,6 +499,7 @@ impl Presence {
                             {
                                 s.jobs.push(Job {
                                     id: store::new_id(),
+                                    host_unknown: names.host_unknown(),
                                     project: p.id.clone(),
                                     name: p.name.clone(),
                                     index,
@@ -504,12 +515,16 @@ impl Presence {
                             }
                         }
                     }
-                    // What has been said since can settle a note: it's then no reason to text the
-                    // person, or to go Away.
+                    // What has been said since can settle a note, and the host's name can show a
+                    // message was an agent's alone: it's then no reason to text the person, or to
+                    // go Away.
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
-                        job.dismissed |= job.key.starts_with(NOTE_KEY)
+                        let known_now =
+                            job.host_unknown && !names.host_unknown() && job.nothing_sent();
+                        job.dismissed |= (known_now || job.key.starts_with(NOTE_KEY))
                             && job.feedback(&events, &names).is_none();
+                        job.host_unknown &= names.host_unknown();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -1151,7 +1166,7 @@ pub(crate) fn asks_a_question(text: &str) -> bool {
     has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text)
 }
 /// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
-fn asks(text: &str) -> bool {
+pub(crate) fn asks(text: &str) -> bool {
     let (quiet, urgent, _) = feedback_markers(text);
     !quiet
         && (urgent
@@ -1320,8 +1335,58 @@ fn feedback<'a>(
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
 /// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
-pub fn for_agents(s: &Snapshot) -> String {
-    serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
+/// `merges` are the [`merge_key`]s of the invited Owners whose PRs follow the host's merge
+/// threshold now, left out when there are none; [`merge_script`] says yes only once [`dated`].
+pub fn for_agents(s: &Snapshot, merges: &BTreeSet<String>) -> String {
+    let mut json = serde_json::json!({"mode": s.mode, "automatic": s.automatic});
+    if !merges.is_empty() {
+        json["owner_merges"] = serde_json::json!(merges);
+    }
+    json.to_string()
+}
+
+/// Whether [`for_agents`] put anyone in `json`.
+pub fn names_owners(json: &str) -> bool {
+    json.contains(r#""owner_merges":"#)
+}
+
+/// [`for_agents`]'s `json` with `at`, the time on the agents' Mac just before the Owners in it were
+/// read; unchanged when it names none.
+pub fn dated(json: &str, at: u64) -> String {
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(mut v) if v.get("owner_merges").is_some() => {
+            v["owner_merges_at"] = at.into();
+            v.to_string()
+        }
+        _ => json.to_string(),
+    }
+}
+
+/// Names `member` of `project` in the presence file without giving either id to the agents' Macs.
+pub fn merge_key(project: &str, member: &str) -> String {
+    crate::asks::hash(&["owner merges", project, member])
+}
+
+/// How old the answer in the presence file may be for [`merge_read`], counted from its
+/// `owner_merges_at`. Shorter than `AGENT_STALE_SECS`: a late write only makes a merge wait, while
+/// an old answer could name someone who is no longer an Owner.
+pub const MERGE_STALE_SECS: u64 = 60;
+
+/// What an agent runs right before it merges a PR an invited Owner asked for. Short, since a typed
+/// line carries it too; the script is [`merge_script`]'s, and with none there it never says yes.
+pub fn merge_read(key: &str) -> String {
+    format!("sh ~/.yoke/may-merge {key}")
+}
+
+/// The script behind [`merge_read`]: `yes` only for a presence file that names the key it is given
+/// in an answer dated within `MERGE_STALE_SECS`, and `no` for anything else. The date is this Mac's
+/// own, taken before the answer was read, so the file's own time, which a late write renews, says
+/// nothing here.
+pub fn merge_script() -> String {
+    format!(
+        r#"f=~/.yoke/presence.json; at=$(sed -n 's/.*"owner_merges_at":\([0-9]*\).*/\1/p' "$f" 2>/dev/null) && case $at in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - at )) && [ "$a" -ge -5 ] && [ "$a" -le {MERGE_STALE_SECS} ] && grep -qF "\"${{1:?key}}\"" "$f" && echo yes || echo no
+"#
+    )
 }
 
 /// How old `~/.yoke/presence.json` may be before agents stop trusting it: Yoke rewrites it every
@@ -1357,7 +1422,8 @@ pub struct AgentCopies {
 
 impl AgentCopies {
     /// Writes `json` to each host whose file doesn't already hold it, or last got it
-    /// `AGENT_REFRESH` ago, and answers how each write went. A host that failed is left alone for
+    /// `AGENT_REFRESH` ago, and answers how each write went. `write` returns what it left there,
+    /// which can be newer than `json`. A host that failed is left alone for
     /// `AGENT_RETRY` from when its write gave up, then tried after the others, so it never holds
     /// them up. Nothing more is tried once `go` says no (global Stop).
     pub fn publish<'a>(
@@ -1366,7 +1432,7 @@ impl AgentCopies {
         hosts: impl IntoIterator<Item = &'a str>,
         clock: impl Fn() -> std::time::Instant,
         go: impl Fn() -> bool,
-        write: impl Fn(&str, &str) -> Result<()>,
+        write: impl Fn(&str, &str) -> Result<String>,
     ) -> Vec<(String, Result<()>)> {
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
@@ -1395,15 +1461,15 @@ impl AgentCopies {
             }
             let outcome = write(host, json);
             match &outcome {
-                Ok(()) => {
+                Ok(left) => {
                     failed.remove(host);
-                    written.insert(host.to_string(), (json.to_string(), now));
+                    written.insert(host.to_string(), (left.clone(), now));
                 }
                 Err(_) => {
                     failed.insert(host.to_string(), clock());
                 }
             }
-            outcomes.push((host.to_string(), outcome));
+            outcomes.push((host.to_string(), outcome.map(drop)));
         }
         outcomes
     }
@@ -1605,6 +1671,11 @@ mod tests {
     }
 
     fn agent_reads_with(file: Option<&str>, age: i64, path: &str) -> String {
+        printed(&agent_read(), file, age, path)
+    }
+
+    /// What `command` prints, as an agent runs it, with `file` as in `agent_reads`.
+    fn printed(command: &str, file: Option<&str>, age: i64, path: &str) -> String {
         let home = tempfile::tempdir().unwrap();
         if let Some(text) = file {
             let path = home.path().join(".yoke/presence.json");
@@ -1625,7 +1696,7 @@ mod tests {
         }
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(agent_read())
+            .arg(command)
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", path)
@@ -1658,7 +1729,10 @@ mod tests {
         // Exactly what Yoke writes reads as Away.
         let mut snap = snapshot(&Saved::new(0), false);
         snap.mode = Mode::Away;
-        assert_eq!(agent_reads(Some(&for_agents(&snap)), 0), "away");
+        assert_eq!(
+            agent_reads(Some(&for_agents(&snap, &BTreeSet::new())), 0),
+            "away"
+        );
     }
 
     #[test]
@@ -1690,18 +1764,57 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     #[test]
+    fn a_merge_is_a_yes_only_from_a_fresh_file_that_names_that_owner_of_that_project() {
+        let snap = snapshot(&Saved::new(0), false);
+        let key = merge_key("P", "kim");
+        let owners = BTreeSet::from([key.clone(), merge_key("P", "lee")]);
+        // The answer's age; the file itself was only just written.
+        let aged = |age: i64| {
+            let at = crate::chat::now_ms() as i64 / 1000 - age;
+            dated(&for_agents(&snap, &owners), at as u64)
+        };
+        let file = aged(0);
+        assert!(!file.contains("kim"), "{file}");
+        let read = |key: &str, file: Option<&str>| {
+            let script = format!("set -- {key}\n{}", merge_script());
+            printed(&script, file, 0, "/usr/bin:/bin")
+        };
+        assert_eq!(read(&key, Some(&file)), "yes");
+        assert_eq!(read(&key, Some(&aged(40))), "yes");
+        assert_eq!(read(&key, Some(&aged(MERGE_STALE_SECS as i64 + 5))), "no");
+        assert_eq!(read(&key, Some(&aged(-600))), "no");
+        for other in [merge_key("P", "sam"), merge_key("Q", "kim")] {
+            assert_eq!(read(&other, Some(&file)), "no");
+        }
+        let undated = for_agents(&snap, &owners);
+        let none = for_agents(&snap, &BTreeSet::new());
+        assert!(names_owners(&file) && names_owners(&undated) && !names_owners(&none));
+        for file in [Some(undated.as_str()), Some(none.as_str()), Some(""), None] {
+            assert_eq!(read(&key, file), "no", "{file:?}");
+        }
+        // Here/Away still reads the same beside it.
+        assert_eq!(agent_reads(Some(&file), 0), "here");
+        // A live Yoke's answer is never too old: read again each `AGENT_REFRESH`.
+        let late = TICK_EVERY + AGENT_REFRESH + crate::bridge::PRESENCE_TIMEOUT;
+        assert!(late.as_secs() < MERGE_STALE_SECS);
+    }
+
+    #[test]
     fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
         let mut snap = snapshot(&Saved::new(0), false);
-        assert_eq!(for_agents(&snap), r#"{"automatic":false,"mode":"here"}"#);
+        assert_eq!(
+            for_agents(&snap, &BTreeSet::new()),
+            r#"{"automatic":false,"mode":"here"}"#
+        );
         let copies = AgentCopies::default();
         let writes = Mutex::new(Vec::new());
         let write = |h: &str, j: &str| {
             writes.lock().unwrap().push((h.to_string(), j.to_string()));
-            Ok(())
+            Ok(j.to_string())
         };
         let go = || true;
         let t0 = std::time::Instant::now();
-        let here = for_agents(&snap);
+        let here = for_agents(&snap, &BTreeSet::new());
         assert_eq!(
             copies
                 .publish(&here, ["local", "imac"], || t0, go, write)
@@ -1718,7 +1831,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         );
         snap.mode = Mode::Away;
         snap.automatic = true;
-        let away = for_agents(&snap);
+        let away = for_agents(&snap, &BTreeSet::new());
         assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
         copies.publish(&away, ["local", "imac"], || t0, go, write);
         let w = writes.lock().unwrap().clone();
@@ -1749,9 +1862,26 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     #[test]
+    fn a_file_written_newer_than_it_was_asked_for_is_put_right_when_that_changes_back() {
+        let copies = AgentCopies::default();
+        let t0 = std::time::Instant::now();
+        // Changed while the write was on its way, and back again before the next tick.
+        let newer = |_: &str, _: &str| Ok("both".to_string());
+        assert_eq!(copies.publish("kim", ["a"], || t0, || true, newer).len(), 1);
+        let as_asked = |_: &str, j: &str| Ok(j.to_string());
+        assert_eq!(
+            copies.publish("kim", ["a"], || t0, || true, as_asked).len(),
+            1
+        );
+        assert!(copies
+            .publish("kim", ["a"], || t0, || true, as_asked)
+            .is_empty());
+    }
+
+    #[test]
     fn what_agents_read_follows_the_settings_toggle() {
         let s = setup();
-        let read = |now| for_agents(&s.presence.state(now, false).unwrap());
+        let read = |now| for_agents(&s.presence.state(now, false).unwrap(), &BTreeSet::new());
         assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);
@@ -1766,13 +1896,13 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
         let clock = std::cell::Cell::new(t0);
         let tries = Mutex::new(Vec::new());
         // Each write to the asleep Mac takes 8 seconds to give up.
-        let write = |h: &str, _: &str| {
+        let write = |h: &str, j: &str| {
             tries.lock().unwrap().push(h.to_string());
             if h == "asleep" {
                 clock.set(clock.get() + std::time::Duration::from_secs(8));
                 Err(BridgeError::Failed("ssh: timed out".into()))
             } else {
-                Ok(())
+                Ok(j.to_string())
             }
         };
         let now = || clock.get();
@@ -1796,9 +1926,9 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     fn stop_ends_the_writes_between_one_mac_and_the_next() {
         let copies = AgentCopies::default();
         let tries = Mutex::new(0);
-        let write = |_: &str, _: &str| {
+        let write = |_: &str, j: &str| {
             *tries.lock().unwrap() += 1;
-            Ok(())
+            Ok(j.to_string())
         };
         let go = || *tries.lock().unwrap() < 1;
         let t0 = std::time::Instant::now();
@@ -1814,6 +1944,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     use super::*;
+    use crate::auth::Standing;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
     use crate::store::KitchenRef;
@@ -1892,6 +2023,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     /// A project, the fake Plow, and presence first read at t=1000 with the
     /// private chat chosen and Auto-Away after 10 minutes.
     fn setup() -> Setup {
+        crate::auth::tests::stand(Standing::SignedOut);
         let rig = Rig::new();
         let dir = rig.bridge.store().dir().to_path_buf();
         let project = rig
@@ -2238,6 +2370,70 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post_as_written(&s, "o2", 4_000, ask);
         tick(&s, 5_000, true);
         assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn a_message_to_an_agent_and_the_host_is_texted_before_the_hosts_account_name_is_known() {
+        let text = "@Dragon, @Quillon: should I ship #12?";
+        let texted = |standing: Standing, text: &str| {
+            let s = setup();
+            crate::auth::tests::stand(standing);
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            s.presence.set(Mode::Away, 1_500, false).unwrap();
+            post_as_written(&s, "o1", 2_000, text);
+            tick(&s, 3_000, true);
+            sends(&s.plow).len()
+        };
+        let host = || crate::auth::tests::someone("Quillon");
+        assert_eq!(texted(Standing::NotYet, text), 1);
+        let to_all = "@all-agents, @Quillon: should I ship #12?";
+        assert_eq!(texted(Standing::NotYet, to_all), 1);
+        assert_eq!(texted(host(), text), 1);
+        // One to the agent alone is no one else's, once the host's name is known.
+        let agents_only = "@Dragon: should I ship #12?";
+        assert_eq!(texted(host(), agents_only), 0);
+        // No account name is coming on a Mac that is signed out.
+        assert_eq!(texted(Standing::SignedOut, agents_only), 0);
+        assert_eq!(texted(Standing::SignedOut, text), 0);
+    }
+
+    #[test]
+    fn what_was_queued_before_the_hosts_account_name_was_known_is_judged_again_once_it_is() {
+        let later = |text: &str| {
+            let s = setup();
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            crate::auth::tests::stand(Standing::NotYet);
+            post_as_written(&s, "o1", 2_000, text);
+            assert_eq!(tick(&s, 3_000, true).pending, 1);
+            // Nothing more is said in the thread before Away could turn itself on.
+            crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+            let soon = tick(&s, 8_000, true).pending;
+            let snap = tick(&s, 2_000 + 10 * 60_000, true);
+            (soon, snap.mode, sends(&s.plow).len())
+        };
+        let for_agent = later("@Dragon: should I ship #12?");
+        assert_eq!(for_agent, (0, Mode::Here, 0));
+        let for_both = later("@Dragon, @Quillon: should I ship #12?");
+        assert_eq!(for_both, (1, Mode::Away, 1));
+    }
+
+    #[test]
+    fn a_copy_that_failed_before_the_hosts_account_name_was_known_is_judged_again_too() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        crate::auth::tests::stand(Standing::NotYet);
+        post_as_written(&s, "o1", 2_000, "@all-agents: should we ship #12?");
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        assert!(tick(&s, 3_000, true).can_retry);
+        crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.can_retry, snap.problem), (false, None));
     }
 
     #[test]
