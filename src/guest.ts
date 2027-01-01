@@ -159,7 +159,7 @@ const nameOf = (room: string) => state.projects.find((p) => p.id === room)?.name
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string; why?: string | null; link?: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why, payload.link));
+  if (browserGuest) await listen<{ room: string; why?: string | null; link?: string; name?: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why, payload.link, payload.name));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -1114,8 +1114,8 @@ function forgetGuestRoom(room: string) {
 
 /** The saved room is gone: another tab removed it, or the join it was finishing by itself was
  *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
-/** `link`: the refused join's invite, when it can still be used. */
-function forgetBrowserRoom(room: string, why?: string | null, link?: string) {
+/** `link`: the refused join's invite, when it can still be used, to the project `name`. */
+function forgetBrowserRoom(room: string, why?: string | null, link?: string, name = "the other project") {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
@@ -1132,8 +1132,7 @@ function forgetBrowserRoom(room: string, why?: string | null, link?: string) {
   if (link && !waiting) {
     linkField().value = link;
     joinError = why ?? null;
-  } else if (link && waiting !== link) {
-    const name = state.projects.find((p) => p.id === room)?.name ?? "the other project";
+  } else if (link && parseInviteLink(waiting)?.room.toLowerCase() !== room) {
     toast(`You haven't joined ${name}. Add your name to your account, then open its invite again.`);
   }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));

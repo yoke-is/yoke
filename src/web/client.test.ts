@@ -358,7 +358,7 @@ it.each(['with the key', 'with a one-time token'])('hands back the unused invite
   const told: { room: string; why: string; link: string }[] = [];
   await client.listen('guest-forgotten', ({ payload }) => told.push(payload as typeof told[0]));
   await expect.poll(async () => { await client.invoke('guest_view'); return told.length; }).toBe(1);
-  expect(told[0]).toMatchObject({ room, why: NAME_NEEDED });
+  expect(told[0]).toMatchObject({ room, why: NAME_NEEDED, name: 'Garden & shed' });
   const { key_ask: _, ...asked } = invite as { key: string; key_token?: string; key_ask?: string };
   expect(parseLink(told[0].link, cfg.relay, [cfg.relay], true)).toEqual({ room, relay: cfg.relay, secret: 'unused', projectName: 'Garden & shed', ...asked });
   expect(redeems, 'it is not tried again by itself').toHaveLength(1);

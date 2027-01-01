@@ -139,7 +139,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!matchesRoom(id)) throw { kind: 'room_changed', message: 'The project changed. Open the intended project and try again.' };
     return room;
   };
-  let unheard: { room: string; why?: string; link?: string } | null = null;
+  let unheard: { room: string; why?: string; link?: string; name?: string } | null = null;
   const forgotten = (id: string, joinId?: string) => {
     const open = room?.record.room === id ? room : recoveries.get(id);
     if (open && open.record.join_id !== joinId) return;
@@ -148,7 +148,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     recoveries.delete(id);
     // A saved join can be refused while the page still starts, so the reason waits for its listener.
     // Asking for a name leaves the invite unused, and nothing else here holds it now.
-    const gone = { room: id, ...(open?.refused && { why: open.refused, ...(open.refused === NAME_NEEDED && { link: linkOf(open.record) }) }) };
+    const gone = { room: id, ...(open?.refused && { why: open.refused, ...(open.refused === NAME_NEEDED && { link: linkOf(open.record), name: open.record.projectName }) }) };
     if ('why' in gone && !listeners.get('guest-forgotten')?.size) unheard = gone; else emit('guest-forgotten', gone);
     emit('guest-changed');
   };
