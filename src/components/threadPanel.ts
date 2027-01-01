@@ -13,6 +13,7 @@ import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
+import { nextFrameUnlessScrolled } from "../scrollStill";
 import { sidePanel } from "./sidePanel";
 import { drawFollow } from "./threadFollow";
 import { threadName, type ThreadName } from "./threadName";
@@ -143,7 +144,7 @@ function make(project: string, root: string, beside: string): Drawn {
 }
 
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
- *  opened since takes the thread's place. */
+ *  opened since takes the thread's place, unless a task's link just asked for the thread (`focus`). */
 export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const open = openThread(p.id);
   const messages = open && threadMessages(p, open.root);
@@ -154,7 +155,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const key = `${p.id}|${open.root}`;
   if (drawn?.key !== key) drawn = make(p.id, open.root, beside);
   const d = drawn;
-  if (beside && beside !== d.beside) {
+  if (beside && beside !== d.beside && !open.focus) {
     drawn = null;
     dropThread();
     // The chat was drawn with its message box in the thread.
@@ -211,6 +212,16 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (focus) d.list.focus({ preventScroll: true });
   });
   return d.panel;
+}
+
+/** The person pressed Send in `project`'s open thread: it goes to its end, and follows it from there. */
+export function threadToEnd(project: string) {
+  const d = drawn;
+  if (!d?.key.startsWith(`${project}|`)) return;
+  goTo(d);
+  // Words a refused send hands back are in the box again before its change of height is seen,
+  // and Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  nextFrameUnlessScrolled(d.list, () => goTo(d));
 }
 
 /** Scroll to the message `show`, or to the end. */

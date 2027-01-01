@@ -5118,17 +5118,21 @@ mod tests {
     fn what_an_older_yoke_held_in_private_is_known_for_good_once_its_room_starts() {
         use crate::stop::Halt;
         // Started at launch, or opened later, as when the project list couldn't be read then.
-        for at_launch in [true, false] {
+        // And whether that Yoke kept a record of what was private, though not of what it held.
+        for (at_launch, kept) in [(true, true), (false, true), (true, false), (false, false)] {
             let d = tempfile::tempdir().unwrap();
             let r = rooms(d.path());
             r.bridge.store().save_projects(&[project("P")]).unwrap();
             let people = Some(vec!["m1".to_string()]);
             let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, people, "Dan").unwrap();
-            // As a Yoke that noted nothing of what was private left both files.
+            // As such a Yoke left both files.
             let file = d.path().join("channels/P.json");
             let read = std::fs::read(&file).unwrap();
             let mut channels: serde_json::Value = serde_json::from_slice(&read).unwrap();
-            channels.as_object_mut().unwrap().remove("private");
+            if !kept {
+                channels.as_object_mut().unwrap().remove("private");
+            }
+            channels.as_object_mut().unwrap().remove("settled");
             std::fs::write(&file, channels.to_string()).unwrap();
             let mut room = room::new_room("P", NOWHERE, ROOM, "org_1", 0);
             let held = serde_json::json!({"member": "m1", "id": "a", "text": "x", "channel": c.id});
@@ -5146,8 +5150,23 @@ mod tests {
             // Opened, and the app quits before anything else of the room is saved.
             crate::channels::set_people(d.path(), "P", &c.id, None, "Dan").unwrap();
             let again = HostRoom::load(d.path(), "P").unwrap().unwrap();
-            assert!(again.room.held[0].in_private, "at launch {at_launch}");
-            assert_eq!(again.room.held[0].spell, Some(0));
+            let held = &again.room.held[0];
+            let known = (held.in_private, held.spell);
+            assert_eq!(
+                known,
+                (true, kept.then_some(0)),
+                "at launch {at_launch}, kept {kept}"
+            );
+            let placed = crate::channels::place_held(
+                d.path(),
+                "P",
+                Some(&c.id),
+                held.in_private,
+                held.spell,
+            );
+            let view = crate::channels::view(d.path(), "P").unwrap();
+            let host_only = view.host_only.contains_key(&placed.unwrap().unwrap());
+            assert_eq!(host_only, !kept, "the host's alone when nothing was kept");
 
             // The file of a room that runs is its own to write.
             let mut own = std::fs::read(&file).unwrap();

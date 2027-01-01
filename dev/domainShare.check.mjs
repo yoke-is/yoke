@@ -21,9 +21,11 @@ try {
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.side button.people-invite').click();
+  await page.locator('.share-domains > summary').click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
   const row = dialog.locator('.domain-row', { hasText: 'ibm.com' });
   await row.waitFor();
+  assert.equal(await dialog.locator('.share-domains > summary').innerText(), 'Share with a domain (1)');
   assert.match(await row.textContent(), /ibm\.com\s*Collaborator\s*4 joined/);
   assert.match(await dialog.locator('.domain-help').textContent(), /verified email at the domain/);
   await dialog.locator('input.domain-input').fill('IBM.com');
@@ -49,6 +51,7 @@ try {
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.side button.people-invite').click();
+  await page.locator('.share-domains > summary').click();
   await dialog.getByText("Sharing with a domain isn't set up on this server. Invite people by email instead.").waitFor();
   assert.equal(await dialog.locator('.domain-form').count(), 0);
   assert.equal(await dialog.locator('button.domains-check').textContent(), 'Check again');
