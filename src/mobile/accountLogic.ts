@@ -61,6 +61,13 @@ export function afterFailure(
     : { account, accountError: error };
 }
 
+/** Whether `now`, what `cmd` left, is no longer the account `before`. A sign-in when that wasn't known
+ *  (null) may be the same person again: the paired Mac answers `mismatch` when it isn't. */
+export function isSomeoneElse(before: string | null, cmd: "sign_in" | "sign_out", now: Account): boolean {
+  if (now.kind === "signed_in") return before !== null && now.person.sub !== before;
+  return cmd === "sign_out";
+}
+
 /** A command's rejection in words for the page: Rust's own message, else a plain retry line. */
 export function failure(e: unknown, fallback: string): string {
   return typeof e === "string" && e ? e : fallback;

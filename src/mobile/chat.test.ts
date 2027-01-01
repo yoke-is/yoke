@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
+import type { Clip } from "./clip";
 import type { CommandState } from "./stopLogic";
 import type { Heard } from "./talk";
 import { phoneMarkdown } from "./phoneMarkdown";
@@ -21,7 +22,7 @@ function fakeVoice() {
 }
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), voiceUsed: vi.fn() };
+  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), voiceUsed: vi.fn(), clips: { pick: vi.fn(async (): Promise<Clip | null> => null), drop: vi.fn(), forget: vi.fn() } };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -173,9 +174,9 @@ describe("a tapped message link's message", () => {
 });
 
 describe("talking in the phone's chat", () => {
-  it("offers Send, then Push to Talk, then Speak", () => {
+  it("offers Send, then Push to Talk, then Speak, then Video", () => {
     const { chat } = mount();
-    expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Send", "Push to Talk", "Speak"]);
+    expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Send", "Push to Talk", "Speak", "Video"]);
   });
 
   it("with Speak on, reads only what agents say from then on, and puts what was said after what was typed", async () => {

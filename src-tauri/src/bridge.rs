@@ -1642,6 +1642,17 @@ impl KitchenBridge {
 
     /// Write `bytes` to a new private file named `name` in `host`'s temp folder; returns its path.
     pub(crate) fn put_temp_file(&self, host: &str, name: &str, bytes: &[u8]) -> Result<String> {
+        self.put_temp_file_until(host, name, bytes, &|| false)
+    }
+
+    /// `put_temp_file`, given up as soon as `cancelled` says so.
+    pub(crate) fn put_temp_file_until(
+        &self,
+        host: &str,
+        name: &str,
+        bytes: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
         if host == LOCAL {
             let path = std::env::temp_dir().join(name);
             let mut f = fs::OpenOptions::new()
@@ -1655,7 +1666,7 @@ impl KitchenBridge {
         let script = temp_file_script(name, bytes);
         // Slow links get time in proportion to the image: 30 s plus 1 s per 100 kB.
         let timeout = CALL_TIMEOUT + Duration::from_millis(script.len() as u64 / 100);
-        let out = self.ssh(host, &script, timeout)?;
+        let out = self.ssh_until(host, &script, timeout, cancelled)?;
         if !out.success() || out.stdout.trim().is_empty() {
             return Err(BridgeError::Failed(format!(
                 "saving {name} on {host}: {}",
@@ -1692,7 +1703,7 @@ impl KitchenBridge {
         }
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.ssh_until(host, &remote_script("/", &argv), cancelled)?;
+        let out = self.ssh_until(host, &remote_script("/", &argv), CALL_TIMEOUT, cancelled)?;
         if out.code == Some(STALE_TOOL) {
             // The cached path went stale: look it up again on the next call.
             let mut c = self.config.lock().unwrap();
@@ -1709,7 +1720,13 @@ impl KitchenBridge {
     }
 
     /// [`Self::ssh`], killed as soon as `cancelled` says so; the answer is a failure then.
-    fn ssh_until(&self, host: &str, script: &str, cancelled: &dyn Fn() -> bool) -> Result<Output> {
+    fn ssh_until(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Output> {
         self.no_guest()?;
         let ssh = self
             .config
@@ -1722,7 +1739,7 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let script = login_script(script);
-        self.ssh_resolving(host, CALL_TIMEOUT, &mut |address, alias, timeout| {
+        self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
             exec::run_until(
                 Spec {
                     program: &ssh,
@@ -3017,7 +3034,7 @@ impl KitchenBridge {
         let out = if host == LOCAL {
             self.run_script(host, script)?
         } else {
-            self.ssh_until(host, script, cancelled)?
+            self.ssh_until(host, script, CALL_TIMEOUT, cancelled)?
         };
         if !out.success() {
             return Err(BridgeError::Failed(format!(

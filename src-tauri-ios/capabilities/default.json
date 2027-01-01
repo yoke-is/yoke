@@ -15,6 +15,9 @@
     "yoke-voice:allow-stop",
     "yoke-voice:allow-cancel",
     "yoke-voice:allow-speak",
-    "yoke-voice:allow-hush"
+    "yoke-voice:allow-hush",
+    "yoke-clip:allow-pick",
+    "yoke-clip:allow-drop",
+    "yoke-clip:allow-forget"
   ]
 }

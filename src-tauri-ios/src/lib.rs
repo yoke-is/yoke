@@ -3,6 +3,7 @@
 
 mod account;
 pub mod auth;
+mod files;
 mod link;
 mod mirror;
 mod opened;
@@ -212,6 +213,47 @@ fn send_message(
     let op = message(&project, &text)?;
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     Ok(w.0.command(&t.room, op))
+}
+
+/// Where the video plugin leaves what the person picked (`ClipStore` in its Swift code).
+fn clips(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let cache = app.path().app_cache_dir();
+    Ok(cache
+        .map_err(|_| "This phone has nowhere to keep the video.")?
+        .join("clips"))
+}
+
+fn file_message(
+    project: &str,
+    text: &str,
+    name: &str,
+    file: &files::Outgoing,
+) -> Result<serde_json::Value, String> {
+    let mut op = message(project, text)?;
+    op["op"] = "send_file".into();
+    op["file"] = serde_json::json!({
+        "name": name, "mime": "video/mp4", "size": file.size, "sha256": file.sha256,
+    });
+    Ok(op)
+}
+
+/// `send_message`, with a video the person added: `file` in the plugin's folder, kept in the
+/// Mac's Library as `name`.
+#[tauri::command]
+async fn send_clip(
+    project: String,
+    text: String,
+    file: String,
+    name: String,
+    app: tauri::AppHandle,
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+) -> Result<String, String> {
+    let dir = clips(&app)?;
+    let file = blocking(move || files::outgoing(&dir, &file)).await?;
+    let op = file_message(&project, &text, &name, &file)?;
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    Ok(w.0.command_with(&t.room, op, file))
 }
 
 /// The message link the app was opened with, once: the page asks when it starts and on each
@@ -456,7 +498,7 @@ enum Settled {
 fn count_taken(op: &str, usage: &usage::Usage, now: &Now) {
     match op {
         "stop" => usage.count(Feature::StopUsed, now),
-        "send" => usage.count(Feature::MessageSent, now),
+        "send" | "send_file" => usage.count(Feature::MessageSent, now),
         _ => {}
     }
 }
@@ -493,6 +535,9 @@ async fn sign_out(
         auth.sign_out()
     })
     .await;
+    if r.is_ok() {
+        w.0.forget_files();
+    }
     w.0.wake();
     r.map_err(|e| e.to_string())?;
     usage.count(Feature::SignedOut, &Now::read());
@@ -564,6 +609,7 @@ pub fn run() {
         .plugin(tauri_plugin_yoke_web_auth::init())
         .plugin(tauri_plugin_yoke_push::init())
         .plugin(tauri_plugin_yoke_voice::init())
+        .plugin(tauri_plugin_yoke_clip::init())
         .manage(push)
         .manage(session.clone())
         .manage(pairing.clone())
@@ -644,6 +690,7 @@ pub fn run() {
             control_state,
             stop_mac,
             send_message,
+            send_clip,
             take_message_link,
             command_state,
             withdraw_command,
@@ -794,12 +841,21 @@ mod tests {
     fn a_message_or_stop_the_mac_took_counts_and_other_commands_dont() {
         let (usage, now) = usage::tests::sharing("taken");
         let send = message("p1", "zqxv").unwrap();
-        for op in ["stop", send["op"].as_str().unwrap(), "zqxv"] {
+        let video = files::Outgoing {
+            path: "/tmp/x.mp4".into(),
+            size: 4,
+            sha256: "ab".into(),
+        };
+        let with_video = file_message("p1", "zqxv", "a.mp4", &video).unwrap();
+        for op in ["stop", "zqxv"]
+            .into_iter()
+            .chain([&send, &with_video].map(|m| m["op"].as_str().unwrap()))
+        {
             count_taken(op, &usage, &now);
         }
         assert_eq!(
             usage::tests::counted(&usage),
-            serde_json::json!({"stop_used": 1, "message_sent": 1})
+            serde_json::json!({"stop_used": 1, "message_sent": 2})
         );
     }
 
@@ -901,6 +957,21 @@ mod tests {
         // Quotes and new lines take two bytes on the way, control characters six.
         assert!(message("p1", &"\"".repeat(MESSAGE_MAX)).is_ok());
         assert!(message("p1", &"\u{1}".repeat(MESSAGE_MAX)).is_err());
+    }
+
+    #[test]
+    fn a_clips_message_names_its_file_the_way_the_mac_reads_it() {
+        let file = files::Outgoing {
+            path: "/tmp/x.mp4".into(),
+            size: 4,
+            sha256: "ab".into(),
+        };
+        assert_eq!(
+            file_message("p1", " Use this \n", "Video from iPhone.mp4", &file).unwrap(),
+            serde_json::json!({"op": "send_file", "project": "p1", "text": "Use this",
+                "file": {"name": "Video from iPhone.mp4", "mime": "video/mp4", "size": 4, "sha256": "ab"}})
+        );
+        assert!(file_message("p1", " ", "a.mp4", &file).is_err());
     }
 
     #[test]

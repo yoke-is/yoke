@@ -3167,6 +3167,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-yoke-clip"
+version = "0.1.0"
+dependencies = [
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "tauri-plugin-yoke-push"
 version = "0.1.0"
 dependencies = [
@@ -4407,6 +4415,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",
+ "tauri-plugin-yoke-clip",
  "tauri-plugin-yoke-push",
  "tauri-plugin-yoke-voice",
  "tauri-plugin-yoke-web-auth",

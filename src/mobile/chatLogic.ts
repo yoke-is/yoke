@@ -2,6 +2,7 @@
 // until the Mac's thread has them.
 
 import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import { withClip, type Clip } from "./clip";
 import { isReceived } from "../handoffLogic";
 import type { CommandState, Phase } from "./stopLogic";
 
@@ -80,9 +81,13 @@ export interface Pending {
   n: number;
   project: string;
   text: string;
+  /** The video that goes with it. */
+  clip?: Clip;
+  /** How much of the video the Mac has, out of 100. */
+  percent?: number;
   /** The app core's id for it, once it has one. */
   id: string | null;
-  state: "sending" | Phase | "delivered" | "failed";
+  state: "sending" | Phase | "uploading" | "delivered" | "failed";
   /** Why it failed, as the person reads it. */
   error?: string;
   /** The person's own messages the thread already had when this one was sent. */
@@ -92,11 +97,11 @@ export interface Pending {
 const sentKeys = (events: unknown[]) =>
   once(events).filter((e): e is Extract<ChatEvent, { type: "sent" }> => e.type === "sent" && (e.author?.role ?? "host") === "host");
 
-export function newPending(n: number, project: string, text: string, events: unknown[]): Pending {
-  return { n, project, text, id: null, state: "sending", before: new Set(sentKeys(events).map(eventKey)) };
+export function newPending(n: number, project: string, words: string, events: unknown[], clip?: Clip): Pending {
+  return { n, project, text: clip ? withClip(words, clip) : words, clip, id: null, state: "sending", before: new Set(sentKeys(events).map(eventKey)) };
 }
 
-const PHASES: Phase[] = ["queued", "leaving", "sent"];
+const PHASES: Pending["state"][] = ["queued", "uploading", "leaving", "sent"];
 
 /** Where the app core says the message is. Null: it no longer knows the command. It was dropped with
  *  its pairing, or answered so long ago that the core forgot; it may have gone either way. */
@@ -105,7 +110,9 @@ export function afterCommand(p: Pending, c: CommandState | null): Pending {
   if (!c) return { ...p, state: "failed", error: "This phone lost track of it, so check on your Mac before sending it again." };
   if (c.state !== "acked") {
     // Only forward: an older read answered after a newer event is stale.
-    return PHASES.indexOf(c.state) > PHASES.indexOf(p.state as Phase) ? { ...p, state: c.state } : p;
+    const ahead = PHASES.indexOf(c.state) - PHASES.indexOf(p.state);
+    if (c.state === "uploading") return ahead < 0 ? p : { ...p, state: c.state, percent: Math.floor((c.have / c.size) * 100) };
+    return ahead > 0 ? { ...p, state: c.state } : p;
   }
   if (c.ack.status === "done" || c.ack.status === "already_handled") return { ...p, state: "delivered" };
   return { ...p, state: "failed", error: `Not sent. ${c.ack.error || "The Mac couldn't send it."}` };
@@ -135,13 +142,15 @@ export function stillPending(pending: Pending[], project: string, events: unknow
   return pending.filter((p) => !gone.has(p)).map((p) => (taken.size && p.project === project ? { ...p, before: new Set([...p.before, ...taken]) } : p));
 }
 
-/** What is said under a message on its way. */
-export function pendingLine(p: Pending, mac: string): string {
+/** What is said under a message on its way; `there` while the phone reaches the Mac. */
+export function pendingLine(p: Pending, mac: string, there = true): string {
   switch (p.state) {
     case "sending":
       return "Sending…";
     case "queued":
       return `Waiting to reach ${mac}`;
+    case "uploading":
+      return there ? `Sending the video, ${p.percent}%. Keep Yoke open` : `Waiting to reach ${mac}. It has ${p.percent}% of the video`;
     case "leaving":
       return "Sending…";
     case "sent":

@@ -1,9 +1,13 @@
-# UI tests that tap the installed app on a simulator (.github/workflows/ios.yml). They find it by
-# its bundle id, so this project builds only the tests, never the app.
+# UI tests on a simulator (.github/workflows/ios.yml). YokeUITests taps the installed app, which it
+# finds by its bundle id; ClipUITests drives the video picker in ClipHost, a small app of its own,
+# since the real one shows it only once it is paired with a Mac.
 name: YokeUITests
 options:
   deploymentTarget:
     iOS: "16.0"
+packages:
+  Clip:
+    path: ../plugins/clip/ios
 targets:
   YokeUITests:
     type: bundle.ui-testing
@@ -13,6 +17,30 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.yoke.ios.uitests
         GENERATE_INFOPLIST_FILE: YES
+  ClipHost:
+    type: application
+    platform: iOS
+    sources: [ClipHost]
+    dependencies:
+      - package: Clip
+        product: ClipCore
+      - package: Clip
+        product: ClipPicker
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.cliphost
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  ClipUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ClipPickerTests.swift]
+    dependencies:
+      - target: ClipHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.cliphost.uitests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   YokeUITests:
     build:
@@ -20,3 +48,10 @@ schemes:
         YokeUITests: [test]
     test:
       targets: [YokeUITests]
+  ClipUITests:
+    build:
+      targets:
+        ClipHost: [test]
+        ClipUITests: [test]
+    test:
+      targets: [ClipUITests]

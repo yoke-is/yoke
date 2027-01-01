@@ -10,8 +10,9 @@ import {
   requestPermissions,
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
-import { afterFailure, failure, type Account } from "./accountLogic";
+import { afterFailure, failure, isSomeoneElse, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { clipName, phoneClips } from "./clip";
 import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { nextStep, type MessageLink } from "./openLogic";
@@ -180,7 +181,11 @@ function leaveDemo() {
 /** The project whose chat is open. */
 let openProject: string | null = null;
 const chat = createChat({
-  send: (project, text) => invoke<string>("send_message", { project, text }),
+  send: (project, text, clip) =>
+    clip
+      ? invoke<string>("send_clip", { project, text, file: clip.file, name: clipName(new Date()) })
+      : invoke<string>("send_message", { project, text }),
+  clips: phoneClips,
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   voice: phoneVoice,
@@ -274,7 +279,9 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   state.accountError = null;
   render();
   try {
+    const before = state.account?.kind === "signed_in" ? state.account.person.sub : null;
     state.account = await invoke<Account>(cmd);
+    if (isSomeoneElse(before, cmd, state.account)) chat.forgetVideos();
     notifications.reset();
   } catch (e) {
     Object.assign(state, afterFailure(state.account, failure(e, fallback)));
@@ -362,6 +369,7 @@ followLink({
   apply: (l) => {
     state.link = l;
     state.stop = afterLink(state.stop, l);
+    if (l.kind === "mismatch") chat.forgetVideos();
     void notifications.update(l);
     render();
     refreshStop();

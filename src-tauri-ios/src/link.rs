@@ -9,6 +9,7 @@
 //! recorded answer replayed by the relay doesn't count.
 
 use crate::auth::AuthError;
+use crate::files::{Outgoing, Upload};
 use crate::mirror::Mirror;
 use crate::seal::{RoomKey, Sender};
 use serde::{Deserialize, Serialize};
@@ -139,6 +140,8 @@ pub enum Update {
 pub enum CommandState {
     /// On the phone: it can still be withdrawn.
     Queued,
+    /// Its file is on its way: the Mac has `have` of `size` bytes. It can still be withdrawn.
+    Uploading { have: u64, size: u64 },
     /// Being written, or written on a connection that failed: it may be at the relay, so
     /// it can't be withdrawn, and it goes again on the next connection.
     Leaving,
@@ -183,10 +186,19 @@ struct Command {
     room: String,
     id: String,
     op: serde_json::Value,
+    /// A file the Mac must have before the command goes, and how much of it the Mac has.
+    file: Option<(Outgoing, u64)>,
     /// A write has started: it may be at the relay from then on.
     out: bool,
     /// A write has finished.
     written: bool,
+}
+
+impl Command {
+    /// Once the command itself is out, the Mac had its whole file.
+    fn waits_for_file(&self) -> bool {
+        !self.out && (self.file.as_ref()).is_some_and(|(f, have)| *have < f.size)
+    }
 }
 
 /// How a connection ended.
@@ -240,8 +252,14 @@ enum Incoming {
     Out(String, CommandState),
     /// The relay counts from below our place: it started again, so catch up from its start.
     Restarted,
-    /// The Mac's answer to the phone's ask with this nonce: never stored by the relay, so no seq.
-    Present(u64),
+    /// The Mac's answer to the phone's ask with this nonce, and whether it takes files: never
+    /// stored by the relay, so no seq.
+    Present(u64, bool),
+    /// How much the Mac has of the file command `id` names, or why it won't take it.
+    File {
+        id: String,
+        have: Result<u64, String>,
+    },
     Frame(Opened),
 }
 
@@ -284,10 +302,23 @@ impl Reader {
             let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
             // Sealed, so the relay can't change it: the phone's own ask, relabelled as the
             // Mac's, says `remote`.
+            if beat["host"] == "file" {
+                let file = &beat["file"];
+                return Some(Incoming::File {
+                    id: file["id"].as_str()?.into(),
+                    have: match file["error"].as_str() {
+                        Some(e) => Err(e.into()),
+                        None => Ok(file["have"].as_u64()?),
+                    },
+                });
+            }
             if beat["host"] != "online" {
                 return None;
             }
-            return Some(Incoming::Present(beat["n"].as_u64()?));
+            return Some(Incoming::Present(
+                beat["n"].as_u64()?,
+                beat["files"] == true,
+            ));
         }
         let seq = seq?;
         // Only an authenticated payload advances this connection's history.
@@ -337,6 +368,15 @@ impl Link {
 
     /// Queue `op` for the Mac paired in `room`; returns the command's id, which its ack carries.
     pub fn command(&self, room: &str, op: serde_json::Value) -> String {
+        self.queue(room, op, None)
+    }
+
+    /// `command`, held until the Mac has `file`, which `op` names.
+    pub fn command_with(&self, room: &str, op: serde_json::Value, file: Outgoing) -> String {
+        self.queue(room, op, Some((file, 0)))
+    }
+
+    fn queue(&self, room: &str, op: serde_json::Value, file: Option<(Outgoing, u64)>) -> String {
         use base64::Engine;
         let mut raw = [0u8; 16];
         getrandom::getrandom(&mut raw).expect("the system random source failed");
@@ -345,6 +385,7 @@ impl Link {
             room: room.into(),
             id: id.clone(),
             op,
+            file,
             out: false,
             written: false,
         });
@@ -356,10 +397,14 @@ impl Link {
         // Both locks, in `settle`'s order, so a command being settled is found in one or the other.
         let cs = self.commands();
         if let Some(c) = cs.iter().find(|c| c.id == id) {
-            return Some(match (c.out, c.written) {
-                (_, true) => CommandState::Sent,
-                (true, false) => CommandState::Leaving,
-                (false, false) => CommandState::Queued,
+            return Some(match (c.out, c.written, &c.file) {
+                (_, true, _) => CommandState::Sent,
+                (true, false, _) => CommandState::Leaving,
+                (false, false, Some((f, have))) if *have > 0 => CommandState::Uploading {
+                    have: *have,
+                    size: f.size,
+                },
+                (false, false, _) => CommandState::Queued,
             });
         }
         let settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
@@ -382,11 +427,34 @@ impl Link {
         self.commands.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The first command for `room` whose file the Mac doesn't have yet.
+    fn next_file(&self, room: &str) -> Option<(String, Outgoing)> {
+        self.commands()
+            .iter()
+            .filter(|c| c.room == room && c.waits_for_file())
+            .find_map(|c| Some((c.id.clone(), c.file.as_ref()?.0.clone())))
+    }
+
+    /// Whether command `id` still waits for its file: it wasn't withdrawn.
+    fn sending_file(&self, id: &str) -> bool {
+        self.commands()
+            .iter()
+            .any(|c| c.id == id && c.waits_for_file())
+    }
+
+    /// The Mac has `have` bytes of the file command `id` names.
+    fn file_at(&self, id: &str, have: u64) {
+        let mut cs = self.commands();
+        if let Some((_, h)) = (cs.iter_mut().find(|c| c.id == id)).and_then(|c| c.file.as_mut()) {
+            *h = have;
+        }
+    }
+
     /// The ids of the commands for `room` not yet written on this connection (`sent` is per connection).
     fn unsent(&self, room: &str, sent: &[String]) -> Vec<String> {
         self.commands()
             .iter()
-            .filter(|c| c.room == room && !sent.contains(&c.id))
+            .filter(|c| c.room == room && !sent.contains(&c.id) && !c.waits_for_file())
             .map(|c| c.id.clone())
             .collect()
     }
@@ -429,6 +497,11 @@ impl Link {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+
+    /// The account changed: no video still on the phone goes, and neither does its message.
+    pub fn forget_files(&self) {
+        self.commands().retain(|c| c.out || c.file.is_none());
     }
 
     /// The kind of command `id`, which the Mac hasn't answered yet.
@@ -628,7 +701,7 @@ pub fn run(
             // sends again when it comes back (its roster, boards and open asks).
             Incoming::Restarted => forget_mirror(),
             // `session` keeps the beat to itself.
-            Incoming::Present(_) => {}
+            Incoming::Present(..) | Incoming::File { .. } => {}
             Incoming::Frame(f) if f.kind == "ack" => {
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
@@ -670,6 +743,7 @@ pub fn run(
             End::Woken => {}
             End::Stopped => return,
             End::Token(4001) if was_fresh => {
+                link.forget_files();
                 show(View::Mismatch { mac });
                 link.park(None);
             }
@@ -738,6 +812,14 @@ fn connect(url: &str) -> Result<Socket, String> {
     Ok(ws)
 }
 
+/// Settle command `id` as the Mac's refusal would: its file can't go, so it never does.
+fn refuse_here(link: &Link, id: &str, why: &str, on: &mut dyn FnMut(Incoming)) {
+    link.settle(id, &serde_json::json!({"status": "refused", "error": why}));
+    if let Some(state) = link.command_state(id) {
+        on(Incoming::Out(id.into(), state));
+    }
+}
+
 /// One connection, from the auth frame to its end.
 fn session(
     link: &Link,
@@ -766,6 +848,8 @@ fn session(
     // Its own clock: an answer drains `asked` but must not bring the next ask forward.
     let mut next_ask = Instant::now();
     let mut incompatible = false;
+    // Whether the Mac takes files, once it has answered, and the one on its way to it.
+    let (mut takes_files, mut upload) = (None, None::<Upload>);
     loop {
         if greeted && Instant::now() >= next_ask {
             asked.retain(|(_, at)| at.elapsed() < HOST_GONE_AFTER);
@@ -806,6 +890,44 @@ fn session(
                 }
             }
         }
+        if mac_here == Some(true) && !incompatible {
+            if upload.as_ref().is_some_and(|u| !link.sending_file(&u.id)) {
+                upload = None;
+            }
+            if upload.is_none() {
+                upload = (link.next_file(&t.room)).map(|(id, file)| Upload::new(id, file));
+            }
+            let refused = match (upload.as_mut(), takes_files) {
+                (Some(_), Some(false)) => {
+                    Some("Update Yoke on your Mac to send it videos from this phone.".to_string())
+                }
+                (Some(up), Some(true)) => match up.due() {
+                    Ok(None) => None,
+                    Ok(Some(part)) => {
+                        let plain = serde_json::json!({"remote": "file", "file": part});
+                        let body = reader.key.seal(
+                            Sender::Remote,
+                            "presence",
+                            &t.room,
+                            "remote",
+                            plain.to_string().as_bytes(),
+                        );
+                        let frame = serde_json::json!({"type": "presence", "body": body});
+                        ws.send(Message::text(frame.to_string()))
+                            .map_err(|e| e.to_string())?;
+                        None
+                    }
+                    Err(_) => {
+                        Some("That video is no longer on this phone. Add it again.".to_string())
+                    }
+                },
+                _ => None,
+            };
+            if let (Some(why), Some(up)) = (refused, &upload) {
+                refuse_here(link, &up.id, &why, on);
+                upload = None;
+            }
+        }
         if link.stopped() || link.take_wake() {
             let _ = ws.close(None);
             let _ = ws.flush();
@@ -842,11 +964,35 @@ fn session(
                     on(Incoming::Incompatible);
                     continue;
                 }
-                if let Some(Incoming::Present(n)) = got {
+                if let Some(Incoming::File { id, have }) = got {
+                    // An answer about another file is a late one.
+                    let Some(up) = upload.as_mut().filter(|u| u.id == id) else {
+                        continue;
+                    };
+                    match have {
+                        Ok(have) => {
+                            let whole = up.answered(have);
+                            link.file_at(&id, have);
+                            if whole {
+                                upload = None;
+                            }
+                            if let Some(state) = link.command_state(&id) {
+                                on(Incoming::Out(id, state));
+                            }
+                        }
+                        Err(why) => {
+                            refuse_here(link, &id, &why, on);
+                            upload = None;
+                        }
+                    }
+                    continue;
+                }
+                if let Some(Incoming::Present(n, files)) = got {
                     // Each nonce counts once: it and every older ask are done with.
                     if let Some(i) = asked.iter().position(|(a, _)| *a == n) {
                         asked.drain(..=i);
                         mac_beat = Some(Instant::now());
+                        takes_files = Some(files);
                         incompatible = false;
                     }
                     continue;
@@ -1342,6 +1488,175 @@ mod tests {
         p.link.stop();
     }
 
+    /// What the phone sends next, its asks for the Mac left out: a frame's kind, id and plain JSON.
+    fn next_from_phone(
+        key: &RoomKey,
+        ws: &mut tungstenite::WebSocket<TcpStream>,
+    ) -> (String, String, serde_json::Value) {
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        loop {
+            let Ok(Message::Text(t)) = ws.read() else {
+                continue;
+            };
+            let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+            let kind = f["type"].as_str().unwrap();
+            let (id, plain) = key
+                .open(Sender::Remote, kind, ROOM, f["body"].as_str().unwrap())
+                .unwrap();
+            let plain: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+            if plain["remote"] != "online" {
+                return (kind.into(), id, plain);
+            }
+        }
+    }
+
+    fn from_mac(key: &RoomKey, plain: serde_json::Value) -> Message {
+        let body = key.seal(
+            Sender::Host,
+            "presence",
+            ROOM,
+            "host",
+            plain.to_string().as_bytes(),
+        );
+        Message::text(
+            serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
+                .to_string(),
+        )
+    }
+
+    /// A paired phone, connected to a Mac that takes files when `files` says so.
+    fn with_mac(
+        p: &Phone,
+        conns: &mpsc::Receiver<Conn>,
+        files: bool,
+    ) -> tungstenite::WebSocket<TcpStream> {
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        let n = latest_ask(&p.key, &mut ws);
+        let beat = serde_json::json!({"host": "online", "n": n, "files": files});
+        ws.send(from_mac(&p.key, beat)).unwrap();
+        ws
+    }
+
+    fn clip(name: &str, len: usize) -> (std::path::PathBuf, Vec<u8>, Outgoing) {
+        let dir = std::env::temp_dir().join(format!("yoke-link-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 253) as u8).collect();
+        std::fs::write(dir.join("c.mp4"), &bytes).unwrap();
+        let file = crate::files::outgoing(&dir, "c.mp4").unwrap();
+        (dir, bytes, file)
+    }
+
+    #[test]
+    fn a_clips_parts_go_ahead_and_on_after_a_drop_and_its_message_only_once_the_mac_has_it_all() {
+        use base64::Engine;
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (dir, bytes, file) = clip("whole", 300_000);
+        let op = serde_json::json!({"op": "send_file", "project": "p1"});
+        let id = p.link.command_with(ROOM, op.clone(), file);
+        assert_eq!(p.link.command_state(&id), Some(CommandState::Queued));
+        let mut ws = with_mac(&p, &conns, true);
+        let mut got: Vec<u8> = Vec::new();
+        let mut dropped = false;
+        loop {
+            let (kind, sealed_id, plain) = next_from_phone(&p.key, &mut ws);
+            if kind == "control" {
+                assert_eq!((sealed_id, plain), (id.clone(), op.clone()));
+                break;
+            }
+            let part = &plain["file"];
+            assert_eq!(
+                (part["id"].as_str(), part["size"].as_u64()),
+                (Some(&*id), Some(300_000))
+            );
+            if let Some(data) = part["data"].as_str() {
+                if part["at"].as_u64() == Some(got.len() as u64) {
+                    let data = base64::engine::general_purpose::STANDARD.decode(data);
+                    got.extend(data.unwrap());
+                }
+            }
+            // The connection drops with a part taken and not answered.
+            if got.len() == 240_000 && !dropped {
+                dropped = true;
+                drop(ws);
+                ws = with_mac(&p, &conns, true);
+                continue;
+            }
+            let file = serde_json::json!({"id": id, "have": got.len()});
+            ws.send(from_mac(
+                &p.key,
+                serde_json::json!({"host": "file", "file": file}),
+            ))
+            .unwrap();
+        }
+        assert!(dropped && got == bytes, "every byte once, in order");
+        let seen: Vec<CommandState> =
+            std::iter::from_fn(|| p.acks.recv_timeout(Duration::from_secs(1)).ok())
+                .map(|(_, s)| s)
+                .collect();
+        assert!(
+            seen.contains(&CommandState::Uploading {
+                have: 120_000,
+                size: 300_000
+            }),
+            "{seen:?}"
+        );
+        assert_eq!(seen.last(), Some(&CommandState::Sent));
+        p.link.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_the_mac_wont_take_is_refused_in_words_and_no_message_goes() {
+        let refused = |why: &str| CommandState::Acked {
+            ack: serde_json::json!({"status": "refused", "error": why}),
+            report: None,
+        };
+        // A Mac whose Yoke doesn't know files is sent nothing at all.
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (dir, _, file) = clip("old", 10);
+        let id = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        let mut ws = with_mac(&p, &conns, false);
+        let update = refused("Update Yoke on your Mac to send it videos from this phone.");
+        assert_eq!(
+            p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (id, update)
+        );
+        nothing_but_its_asks(&mut ws, 500);
+        // One that takes them, with no room for this one.
+        let n = latest_ask(&p.key, &mut ws);
+        let beat = serde_json::json!({"host": "online", "n": n, "files": true});
+        ws.send(from_mac(&p.key, beat)).unwrap();
+        let id = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        let (_, _, ask) = next_from_phone(&p.key, &mut ws);
+        assert_eq!(ask["file"]["id"], id);
+        let full = serde_json::json!({"id": id, "error": "No room."});
+        ws.send(from_mac(
+            &p.key,
+            serde_json::json!({"host": "file", "file": full}),
+        ))
+        .unwrap();
+        assert_eq!(
+            p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (id, refused("No room."))
+        );
+        // Taken back while it is on its way: nothing more of it goes.
+        let id = p.link.command_with(ROOM, serde_json::json!({}), file);
+        let _ = next_from_phone(&p.key, &mut ws);
+        assert!(p.link.withdraw(&id));
+        nothing_but_its_asks(&mut ws, 800);
+        p.link.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn unpairing_forgets_what_the_mac_said_and_pairing_again_catches_up_from_the_start() {
         let (url, conns) = relay();
@@ -1625,6 +1940,38 @@ mod tests {
         link.forget_commands();
         assert_eq!(link.command_state(&id), None);
         assert_eq!(link.command_state(&done), None);
+    }
+
+    #[test]
+    fn someone_else_signed_in_drops_a_waiting_clip_but_no_plain_command() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (dir, _, file) = clip("mismatch", 10);
+        let sent = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        p.link.file_at(&sent, file.size);
+        assert!(p.link.take_out(&sent, ROOM, &p.key).is_some());
+        let waits = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        let whole = p.link.command_with(ROOM, serde_json::json!({}), file);
+        p.link.file_at(&whole, 10);
+        let plain = p.link.command(ROOM, serde_json::json!({"op": "stop"}));
+        for _ in 0..2 {
+            let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+            close(&mut ws, 4001);
+        }
+        while p.views.recv_timeout(Duration::from_secs(5)).unwrap()
+            != (View::Mismatch { mac: mac() })
+        {}
+        assert_eq!(p.link.command_state(&waits), None);
+        assert_eq!(p.link.command_state(&whole), None);
+        assert_eq!(p.link.command_state(&plain), Some(CommandState::Queued));
+        // The Mac has its video, and the relay may have the message.
+        assert_eq!(p.link.command_state(&sent), Some(CommandState::Leaving));
+        p.link.stop();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

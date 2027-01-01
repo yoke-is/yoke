@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-yoke-clip"
+version = "0.1.0"
+description = "Yoke for iPhone: a short video, recorded or picked, made small enough to send"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "tauri-plugin-yoke-clip"
+
+[dependencies]
+tauri = { version = "2" }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

@@ -495,6 +495,49 @@ impl Library {
         Self::add_for(store, project, new, by, now)
     }
 
+    /// A file the owner's phone sent with a message, and where it is kept. Sent again, the same
+    /// file is the same item: a send that failed after this keeps one copy.
+    pub(crate) fn keep_phone_file(
+        store: &Store,
+        project: &str,
+        file: &crate::control::PhoneFile,
+        from: &Path,
+        by: &str,
+        now: u64,
+    ) -> io::Result<PathBuf> {
+        let bytes = fs::read(from)?;
+        let library = Self::of(store.dir(), project)?;
+        // Shared with Forget's deletion, so a late file can't recreate a forgotten project's Library.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.get_project(project)?;
+        let index = library.read()?;
+        let mut item = Item::new(Kind::File, &file.name, by, now, false);
+        // The ids this file can have here: the next one once the person removed the one before,
+        // which can still be put back.
+        let ids: Vec<String> = (0..16)
+            .map(|n| phone_file_id(project, &file.sha256, n))
+            .collect();
+        if let Some(live) = index.items.iter().find(|i| ids.contains(&i.id)) {
+            return library.find_stored(&live.id).map(|(_, path)| path);
+        }
+        let free = |id: &&String| !index.removed.iter().any(|r| r.item.id == **id);
+        if let Some(id) = ids.iter().find(free) {
+            // Left by a Yoke that quit before the index had it.
+            let left = library
+                .files()
+                .join(format!("{id}.{}", extension(item.kind, &file.name, "")));
+            match fs::remove_file(left) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => item.id = id.clone(),
+            }
+        }
+        item.mime = clean_mime(&file.mime);
+        let ext = extension(item.kind, &file.name, &item.mime);
+        library.write_item_file(&mut item, &bytes, &ext)?;
+        let item = library.write_added(index, item, true)?;
+        library.find_stored(&item.id).map(|(_, path)| path)
+    }
+
     /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
@@ -1532,6 +1575,14 @@ fn clean_labels(labels: Vec<String>) -> io::Result<Vec<String>> {
         return Err(invalid(format!("An item takes {LABELS} labels at most.")));
     }
     Ok(kept)
+}
+
+/// The `n`th id a file from the phone can have in `project`, in the ULID syntax a reference to an
+/// item takes.
+fn phone_file_id(project: &str, sha256: &str, n: u8) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("phone-file/{project}/{sha256}/{n}"));
+    ulid::Ulid::from_bytes(digest[..16].try_into().unwrap()).to_string()
 }
 
 /// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`

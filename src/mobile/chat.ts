@@ -5,6 +5,7 @@ import { Check } from "lucide";
 import { icon } from "../components/icons";
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { clipFacts, type Clip, type Clips } from "./clip";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { prepareSpeech } from "../speech/prepare";
 import { createTalk, type TalkView, type Voice } from "./talk";
@@ -13,7 +14,8 @@ import { canStop, type CommandState } from "./stopLogic";
 
 export interface ChatDeps {
   /** Hands the message to the app core, which returns its id for it. */
-  send(project: string, text: string): Promise<string>;
+  send(project: string, text: string, clip?: Clip): Promise<string>;
+  clips: Clips;
   /** Takes one back; false once it has left the phone. */
   withdraw(id: string): Promise<boolean>;
   read(id: string): Promise<CommandState | null>;
@@ -46,6 +48,8 @@ export interface Chat {
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
   forget(): void;
+  /** Someone else is signed in, or no one: every video that hasn't left the phone is gone. */
+  forgetVideos(): void;
   /** Ask the core about every message on its way: events can be missed while the page sleeps. */
   refresh(): void;
 }
@@ -68,6 +72,12 @@ export function createChat(deps: ChatDeps): Chat {
   let marked: string | null = null;
   /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
   const unsure = new Set<string>();
+  /** Each project's video, added and not sent yet. */
+  const clips = new Map<string, Clip>();
+  /** The projects whose video is being recorded, picked or made smaller, and which try it is. */
+  const picking = new Map<string, number>();
+  const clipProblems = new Map<string, string>();
+  let picks = 0;
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
 
   const head = h("header", { class: "phone-head chat-head" });
@@ -81,8 +91,10 @@ export function createChat(deps: ChatDeps): Chat {
   sendButton.addEventListener("mousedown", (e) => e.preventDefault());
   const holdButton = h("button", { type: "button", class: "chat-talk" }, "Push to Talk");
   const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
+  const clipButton = button("Video", () => void addClip(), "chat-clip-add");
+  const clipView = h("div", { class: "chat-clip" });
   const heard = h("div", { class: "chat-heard", role: "status" });
-  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
+  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, heard, clipView, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton, clipButton)));
 
   const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk, used: deps.voiceUsed });
   /** Agents' messages already here, or already read, while this chat is open. */
@@ -115,13 +127,71 @@ export function createChat(deps: ChatDeps): Chat {
     const text = unsure.has(project) ? words : withDraft(project, words);
     if (!unsure.has(project)) setDraft(project, "");
     if (s?.project.id === project) moveOn();
-    dispatch(project, text);
+    dispatch(project, text, takeClip(project));
     if (s?.project.id === project) toEnd();
   }
 
   function keepSpoken(project: string, words: string) {
     setDraft(project, withDraft(project, words));
     unsure.add(project);
+  }
+
+  async function addClip() {
+    if (!s || clipButton.disabled) return;
+    const project = s.project.id;
+    const mine = ++picks;
+    picking.set(project, mine);
+    clipProblems.delete(project);
+    drawClip();
+    const over = () => picking.get(project) !== mine;
+    try {
+      const clip = await deps.clips.pick();
+      if (clip && over()) deps.clips.drop(clip);
+      else if (clip) clips.set(project, clip);
+    } catch (e) {
+      if (!over()) clipProblems.set(project, (typeof e === "string" && e) || "That video couldn't be added. Try again.");
+    }
+    if (!over()) picking.delete(project);
+    drawClip();
+  }
+
+  /** The video goes with the message about to be sent. */
+  function takeClip(project: string): Clip | undefined {
+    const clip = clips.get(project);
+    clips.delete(project);
+    drawClip();
+    return clip;
+  }
+
+  /** Every video on the phone goes, with the messages `gone` picks. */
+  function forgetClips(gone: (p: Pending) => boolean) {
+    for (const p of pending) if (gone(p) && p.clip && p.id && p.state !== "failed") void deps.withdraw(p.id).catch(() => {});
+    pending = pending.filter((p) => !gone(p));
+    clips.clear();
+    // One still being made ready is dropped when it comes.
+    picking.clear();
+    clipProblems.clear();
+    deps.clips.forget();
+    drawClip();
+    drawLines();
+  }
+
+  function drawClip() {
+    const project = s?.project.id ?? "";
+    const clip = clips.get(project);
+    const problem = clipProblems.get(project);
+    clipView.replaceChildren(
+      ...(clip
+        ? [
+            ...(clip.poster ? [h("img", { src: clip.poster, alt: "" })] : []),
+            h("p", {}, h("strong", {}, `Video · ${clipFacts(clip)}`), h("span", {}, "Say what to do with it, then send. It's saved to the project's Library.")),
+            button("Remove", () => { const gone = takeClip(project); if (gone) deps.clips.drop(gone); }),
+          ]
+        : picking.has(project) ? [h("p", { role: "status" }, "Getting the video ready…")]
+        : problem ? [h("p", { role: "status", class: "problem" }, problem)]
+        : []),
+    );
+    fit();
   }
 
   function drawTalk() {
@@ -158,8 +228,13 @@ export function createChat(deps: ChatDeps): Chat {
     const can = !!s && canStop(s.link);
     // What is typed goes with the spoken words on their way: it isn't added to, or sent apart from them.
     box.readOnly = !!s && talk.sending() === s.project.id;
-    sendButton.disabled = !can || box.readOnly || !box.value.trim();
-    holdButton.disabled = speakButton.disabled = !can;
+    const project = s?.project.id ?? "";
+    // Nothing goes while its video is still being made ready: it would go without it.
+    const waits = picking.has(project);
+    sendButton.disabled = !can || waits || box.readOnly || (!box.value.trim() && !clips.has(project));
+    holdButton.disabled = speakButton.disabled = !can || waits;
+    // The camera and Push to Talk both need the microphone.
+    clipButton.disabled = !can || waits || clips.has(project) || talk.view().speak || talk.view().phase !== "idle";
   }
 
   function send() {
@@ -169,17 +244,23 @@ export function createChat(deps: ChatDeps): Chat {
     drafts.delete(s.project.id);
     moveOn();
     unsure.delete(s.project.id);
-    dispatch(s.project.id, text);
+    dispatch(s.project.id, text, takeClip(s.project.id));
     fit();
     toEnd();
   }
 
-  function dispatch(project: string, text: string) {
-    const p = newPending(++count, project, text, s?.project.id === project ? s.events : []);
+  function dispatch(project: string, words: string, clip?: Clip) {
+    const p = newPending(++count, project, words, s?.project.id === project ? s.events : [], clip);
+    dispatchPending(p);
+  }
+
+  function dispatchPending(p: Pending) {
     pending.push(p);
     drawLines();
-    deps.send(project, text).then(
+    (p.clip ? deps.send(p.project, p.text, p.clip) : deps.send(p.project, p.text)).then(
       (id) => {
+        // Forgotten while it was handed over.
+        if (!pending.some((q) => q.n === p.n)) return void deps.withdraw(id).catch(() => {});
         change(p.n, (q) => ({ ...q, id, state: "queued" }));
         // The Mac may have answered before the id came back.
         refreshOne(id);
@@ -189,7 +270,13 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   function change(n: number, f: (p: Pending) => Pending | null) {
-    pending = pending.flatMap((p) => (p.n === n ? (f(p) ?? []) : p));
+    pending = pending.flatMap((p) => {
+      if (p.n !== n) return p;
+      const now = f(p);
+      // The Mac has it, or the person took it back; a failed one keeps its video for Try again.
+      if (p.clip && p.state !== "delivered" && (!now || now.state === "delivered")) deps.clips.drop(p.clip);
+      return now ?? [];
+    });
     drawLines();
   }
 
@@ -287,11 +374,12 @@ export function createChat(deps: ChatDeps): Chat {
     if (!s) return;
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
+    const there = s.link.kind === "connected";
     const lines = chatLines(s.events);
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
       ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
-      ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.error}|${mac}`, () => pendingRow(p, mac))),
+      ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.percent}|${p.error}|${mac}|${there}`, () => pendingRow(p, mac, there))),
     ];
     const live = new Set(rows);
     for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
@@ -301,11 +389,16 @@ export function createChat(deps: ChatDeps): Chat {
     readNew(lines);
   }
 
-  function pendingRow(p: Pending, mac: string): HTMLElement {
+  function retry(p: Pending) {
+    pending = pending.filter((q) => q.n !== p.n);
+    dispatchPending({ ...newPending(++count, p.project, p.text, s?.project.id === p.project ? s.events : []), clip: p.clip });
+  }
+
+  function pendingRow(p: Pending, mac: string, there: boolean): HTMLElement {
     const actions =
-      p.state === "queued" ? [button("Don't send", () => void takeBack(p))]
+      p.state === "queued" || p.state === "uploading" ? [button("Don't send", () => void takeBack(p))]
       : p.state === "failed" ? [
-          button("Try again", () => { change(p.n, () => null); dispatch(p.project, p.text); }),
+          button("Try again", () => retry(p)),
           button("Remove", () => change(p.n, () => null)),
         ]
       : [];
@@ -313,7 +406,7 @@ export function createChat(deps: ChatDeps): Chat {
       "li",
       { class: p.state === "failed" ? "line mine failed" : "line mine pending" },
       h("div", { class: "bubble" }, phoneMarkdown(p.text)),
-      h("div", { class: "line-state", role: "status" }, pendingLine(p, mac), ...actions),
+      h("div", { class: "line-state", role: "status" }, pendingLine(p, mac, there), ...actions),
     );
   }
 
@@ -335,10 +428,8 @@ export function createChat(deps: ChatDeps): Chat {
     },
     quiet: () => talk.off(),
     command,
-    forget() {
-      pending = [];
-      drawLines();
-    },
+    forget: () => forgetClips(() => true),
+    forgetVideos: () => forgetClips((p) => !!p.clip && ["sending", "queued", "uploading", "failed"].includes(p.state)),
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;
@@ -355,6 +446,7 @@ export function createChat(deps: ChatDeps): Chat {
         known = new Set(chatLines(next.events).map((l) => l.key));
         box.value = drafts.get(next.project.id) ?? "";
       }
+      if (opened) drawClip();
       drawLines();
       fit();
       if (opened) {
