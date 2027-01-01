@@ -115,7 +115,8 @@ async function run(name, browser) {
     const slot = await box(page, '.sketch-slot');
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
-    assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);
+    assert.ok((await box(page, '.vc-field')).height >= 52, `${label}: the line being typed keeps its height`);
+    assert.ok(await reaches(page.locator('.thread-panel .vc button', { hasText: /^Send$/ }).last()), `${label}: Send takes a click`);
     assert.ok((await box(page, '.thread-list')).height >= 24, `${label}: the thread keeps a line`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });

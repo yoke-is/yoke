@@ -8,11 +8,11 @@ import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
-import { button, focusAgain, focusKeyed } from "./dom";
+import { button, focusAgain, focusKeyed, onLeave } from "./dom";
 import { browserGuest } from "./platform";
 import { holdWhileSelecting, selectingDone } from "./pressHold";
 import { ARCI, ARCI_HELP } from "./arciLogic";
-import { cardComposer, type CardComposer } from "./cardComposer";
+import { cardComposer, type CardComposer, type CardMentions } from "./cardComposer";
 import { voiceMoved } from "./voice/holder";
 import { newItem, newItemForm, type NewKind } from "./components/newItem";
 import { holderPicker, statusPicker } from "./components/serverTask";
@@ -153,6 +153,8 @@ export const TOAST_MS = 8000;
 export interface ChatLinks {
   /** The project has no agents, so a change here has nobody to be told of. */
   noAgents?: () => boolean;
+  /** Open the card a merge is approved on, which checks its pull request on GitHub first. */
+  review?: (id: string) => void;
   /** The project is on the server: whether this person may change its tasks, who may hold one, and
    *  which of them a Mac took. */
   server?: () => { write: boolean; people: string[]; leases?: Record<string, TaskLease> } | undefined;
@@ -176,6 +178,12 @@ export interface ChatLinks {
   discussion?: (id: string) => DiscussionLine[];
   /** Post words to a task's or epic's discussion, as a chat message about it: null once sent, else why not. */
   discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
+  /** Names in the box those words are written in: the @ menu and pills. */
+  cardMentions?: CardMentions;
+  /** Chat text with each known @name as its pill, the rest as `plain` draws it. */
+  withMentions?: (text: string, plain: (text: string) => (Node | string)[]) => (Node | string)[];
+  /** Who has a message there (`sends`, its turns): in words, and the chat's lines while it waits. */
+  messageStatus?: (sends: readonly string[]) => { words: string; lines: HTMLElement[] } | null;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
   /** A task's or epic's Files: what was added on it, kept in the Library. Null when there's none to show. */
@@ -1270,7 +1278,7 @@ class Board {
           noAgents: () => !!this.links.noAgents?.(),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
-          askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
+          askHost: this.room && !browserGuest ? (drew) => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name, drew }) : undefined,
           // Invite people, from this canvas: its link opens on this canvas of this card.
           onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
@@ -1774,7 +1782,8 @@ class Board {
     const gone = keep && again?.dataset.focusKey !== field?.dataset.focusKey;
     if (gone) field?.dispatchEvent(new Event("blur"));
     if (again && keep && !gone) {
-      again.value = keep.value;
+      // A title nobody changed takes the one drawn now: someone else may have renamed the task.
+      if (keep.name !== "title" || keep.value !== field?.defaultValue) again.value = keep.value;
       again.focus({ preventScroll: true });
       if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
       if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
@@ -1824,11 +1833,12 @@ class Board {
       const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
       drawer.toggleAttribute("data-wide", wide);
       if (state.parentElement === (wide ? side : top)) return;
-      const active = document.activeElement;
+      const active = document.activeElement, atEnd = this.chatAtEnd;
       if (wide) side.prepend(state);
       else top.querySelector(".drawer-head")!.after(state);
-      // A move takes focus off what is inside it.
+      // A move takes focus off what is inside it. Giving it back isn't the person going there.
       if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+      this.chatAtEnd = atEnd;
     };
     place();
     this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
@@ -3290,10 +3300,16 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    // Over the Inbox, a merge is approved with Review, which first checks its pull request on GitHub.
-    const byReview = plan.approve && !!this.presentation?.needsFirst && !!mergePrs(taskCard(plan)!);
-    const canApprove = plan.approve && !this.room && !byReview;
-    if (canApprove) {
+    const canApprove = plan.approve && !this.room;
+    // A merge is approved in one place, on the card that first checks its pull request.
+    if (canApprove && mergePrs(taskCard(plan)!)) {
+      const review = h("button", { type: "button", class: "approve", title: "Checks the pull request on GitHub before you approve" }, "Review");
+      review.addEventListener("click", () => {
+        this.blockedOpen?.dialog.close();
+        this.links.review?.(b.id);
+      });
+      actions.push(review);
+    } else if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here${this.links.noAgents?.() ? "" : "; the Concierge is told too"}` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => {
@@ -3302,7 +3318,6 @@ class Board {
       });
       actions.push(approve);
     }
-    if (byReview) actions.push(h("p", { class: "muted" }, "To approve it, press Review under Merge approvals."));
     // The move Share offers, here where the task asks for it, so the person needn't find the menu.
     const offersMove = plan.appAction === "move-live" && !this.room;
     if (offersMove) this.drawnMove = liveServerMoveKey(this.project);
@@ -3475,8 +3490,9 @@ class Board {
     const blocks = parseMarkdown(text);
     // A paragraph or item that says "PR" anywhere makes the bare numbers in it pull requests.
     const line = (xs: Inline[]) => inline(xs, saysPr(inlineText(xs)));
-    const inline = (xs: Inline[], prs: boolean): (HTMLElement | Text | string)[] => xs.flatMap((x): (HTMLElement | Text | string)[] => {
-      if (x.kind === "text") return this.references(x.text, prs, agent);
+    const inline = (xs: Inline[], prs: boolean): (Node | string)[] => xs.flatMap((x): (Node | string)[] => {
+      const plain = (text: string) => this.references(text, prs, agent);
+      if (x.kind === "text") return this.links.withMentions?.(x.text, plain) ?? plain(x.text);
       if (x.kind === "code") return [taskAlone(x.text, (t) => this.references(t)) ?? codeChip(x.text)];
       if (x.kind === "link") {
         const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
@@ -3531,7 +3547,10 @@ class Board {
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
     // The same refusal reads differently once this person is let in, or either end connects or drops.
-    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) return this.render();
+    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) {
+      this.drawnOnItsWay = onItsWay(this.project);
+      return this.render();
+    }
     if (this.startReason() !== this.drawnStartReason) {
       this.drawnStartReason = this.startReason();
       if (this.detail) this.render();
@@ -3560,7 +3579,7 @@ class Board {
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     const sameFiles = this.filesKey(id) === this.drawnFiles;
-    if (sameMedia && sameFiles && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
+    if (sameMedia && sameFiles && this.discussionKey(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
     const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     this.render();
@@ -3575,7 +3594,7 @@ class Board {
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
   private titleField(b: Bead, title: string): HTMLElement {
     const t = focusKeyed(h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title }), `title:${b.id}`);
-    t.value = title;
+    t.defaultValue = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -3596,13 +3615,7 @@ class Board {
       selectingDone();
       window.setTimeout(() => this.pressedRedraw && this.render(), 0);
     });
-    // Chromium also blurs a field that a redraw takes off the page. By the end of the redraw the title being
-    // typed has the focus again, in this field or the one drawn in its place: only a real leave saves.
-    t.addEventListener("blur", () => queueMicrotask(() => {
-      const at = document.activeElement;
-      if (document.hasFocus() && at instanceof HTMLElement && at.dataset.focusKey === t.dataset.focusKey) return;
-      if (t.value !== title) void this.rename(b, t.value);
-    }));
+    onLeave(t, () => t.value !== title && void this.rename(b, t.value));
     return t;
   }
 
@@ -3614,7 +3627,7 @@ class Board {
     const id = b.id;
     const chatLines = this.links.discussion?.(id) ?? [];
     // A redraw compares the chat's part alone: comments change only with a read, which redraws.
-    this.drawnDiscussion = discussionSignature(chatLines);
+    this.drawnDiscussion = this.discussionKey(chatLines);
     const lines = withComments(chatLines, comments ?? []);
     const kind = isEpic(b) ? "epic" : "task";
     const filed = citedMessages(this.beads ?? []);
@@ -3628,16 +3641,27 @@ class Board {
         jump.title = "Show in the agent-to-agent chat log";
         jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
       }
+      const status = l.sends ? this.links.messageStatus?.(l.sends) : null;
       const events = chat.threads.get(this.project.id);
       const only = l.sending ? sendingHostOnly(events, chat.sending.get(this.project.id)?.find((m) => m.id === l.turn)) : hostOnlyMark(events, l.turn);
       return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key, ...only },
-        h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump),
+        h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump, status?.words ? h("span", { class: "discussion-status" }, status.words) : null),
         h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment, l.reply || l.agent)),
+        ...(status?.lines ?? []),
         tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
     }));
     const empty = lines.length || !comments ? null : h("p", { class: "muted" }, `No messages about this ${kind} yet.`);
     return h("section", { class: `task-section card-discussion${isEpic(b) ? " epic-discussion" : ""}`, "data-task-section": "discussion", "aria-label": `Chat about this ${kind}` },
       empty, lines.length ? list : null);
+  }
+
+  /** What a redraw of the discussion compares: its lines, and who has each message. Clocks count on by themselves. */
+  private discussionKey(lines: DiscussionLine[]): string {
+    const status = lines.flatMap((l) => (l.sends ? this.links.messageStatus?.(l.sends) ?? [] : []));
+    return JSON.stringify([discussionSignature(lines), status.map((s) => [s.words, ...s.lines.map((line) => {
+      line.querySelectorAll("[data-since]").forEach((clock) => clock.replaceChildren());
+      return line.outerHTML;
+    })])]);
   }
 
   /** The open card's message box, made when the card first shows one and kept until it closes. */
@@ -3669,11 +3693,13 @@ class Board {
   private makeComposer(id: string, epic: boolean): CardComposer {
     const stand = this.draftsStand = cardDraftsStand(this.project.id);
     const made: CardComposer = cardComposer({
-      project: this.project.id, card: id, epic, draft: cardDraft(this.project.id, id),
+      project: this.project.id, card: id, epic, draft: cardDraft(this.project.id, id), mentions: this.links.cardMentions,
       keep: (words) => {
         if (stand()) keepCardDraft(this.project.id, id, words);
       },
       send: async (words) => {
+        // What was just written, and the answer to it, are at the end.
+        this.chatAtEnd = true;
         clearCardFailure(this.project.id, id);
         const bead = this.beads?.find((b) => b.id === id);
         const data = this.detail?.id === id ? this.detail.data : null;
