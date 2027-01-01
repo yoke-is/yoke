@@ -9,3 +9,5 @@
 [data-blank-host-only] :is([data-host-only], [data-repeats-host-only]):has([data-stays]),
 [data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is(:has([data-stays]), [data-stays], [data-stays] *) { opacity: 1 !important; }
 [data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is([data-stays], [data-stays] *) { visibility: visible !important; pointer-events: auto !important; }
+/* The canvas draws its Export image window, with the whole drawing in it, outside the editor. */
+[data-blank-host-only]:has(.canvas-host[data-host-only]) .ImageExportModal__preview { visibility: hidden !important; }

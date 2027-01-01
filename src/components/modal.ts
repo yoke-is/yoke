@@ -20,10 +20,12 @@ export function topLayer(): HTMLElement {
 }
 
 /** Give `view`, which opens over the window, the `HOST_ONLY` of the row that `from` is in: it shows what that
- *  row holds. While a video records it is then blank too, but for `close`. Whatever opens a view calls this. */
-export function markedAs(from: Element | null | undefined, view: HTMLElement, close?: HTMLElement) {
-  view.toggleAttribute(HOST_ONLY, !!from?.closest(`[${HOST_ONLY}]`));
+ *  row holds. While a video records it is then blank too, but for `close`. Whatever opens a view calls this.
+ *  Where the row is gone, as for a kept sketch, `from` says whether only the host saw it. */
+export function markedAs<T extends HTMLElement>(from: Element | boolean | null | undefined, view: T, close?: HTMLElement): T {
+  view.toggleAttribute(HOST_ONLY, typeof from === "boolean" ? from : !!from?.closest(`[${HOST_ONLY}]`));
   close?.setAttribute("data-stays", "");
+  return view;
 }
 
 /** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is

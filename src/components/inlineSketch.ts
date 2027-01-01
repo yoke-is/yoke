@@ -3,6 +3,8 @@ import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
+import { isHostOnlyScene } from "../imageFeedbackLogic";
+import { markedAs } from "./modal";
 import { icon, iconButton } from "./icons";
 import { SketchDmPicker } from "./sketchDmPicker";
 import type { DmGroup, DmPerson } from "../sketchDm";
@@ -12,7 +14,7 @@ import { Trash2 } from "lucide";
 /** `entry`: the history entry this draft was kept as, so keeping it again updates that one unless it is attached or removed. */
 export interface SketchDraft { scene: string; note: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. */
-export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null; channel?: string }
+export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null; channel?: string; /** Its drawing is an `isHostOnlyScene`. */ host_only?: boolean }
 /** One taken out of the history, which has no picture to show. */
 export type RemovedSketch = Omit<SketchHistoryItem, "thumb">;
 export interface SketchHistory {
@@ -279,6 +281,8 @@ class Sketch {
   }
 
   private mount(scene: string | null) {
+    // The drawing alone: the note is the person's own, and the buttons stay.
+    markedAs(isHostOnlyScene(scene), this.host);
     this.editor = this.adapter!.mount(this.host, scene, scene => {
       this.empty = scene.empty;
       this.revision++;
@@ -308,7 +312,7 @@ class Sketch {
       const name = item.name || UNTITLED;
       const kind = item.kind === "attached" ? "Attached" : "Draft";
       const open = button([
-        item.thumb ? h("img", { src: item.thumb, alt: "" }) : h("span", { class: "sketch-history-blank" }),
+        markedAs(!!item.host_only, item.thumb ? h("img", { src: item.thumb, alt: "" }) : h("span", { class: "sketch-history-blank" })),
         h("span", { class: "sketch-history-name" }, name),
         h("span", { class: "sketch-history-kind" }, kind),
       ], () => void this.reopen(item), "sketch-history-item");

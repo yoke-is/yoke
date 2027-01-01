@@ -5,6 +5,7 @@ import { attachQuestionImage } from "../drag/questionImage";
 import { contextBlock } from "../drag/selection";
 import type { Project } from "../logic";
 import { openViewer, type Viewed } from "./attachmentViewer";
+import { markedAs } from "./modal";
 import { pngViewerActions } from "./pngViewerActions";
 import { toast } from "./toast";
 import { stepFailed, type Step } from "./viewerSteps";
@@ -41,6 +42,7 @@ export function openChatScreenshot(project: Project, message: string, image: Vie
         document.removeEventListener("keydown", escape, true);
         opener()?.focus();
       }, (text) => attachQuestionImage(current, text, image.name, picture, roomPicture), "screenshot");
+      markedAs(anchor, popover.el.querySelector<HTMLElement>(".sel-tag")!);
       const outside = (event: PointerEvent) => {
         if (event.target instanceof Node && !popover.el.contains(event.target)) void popover.close();
       };

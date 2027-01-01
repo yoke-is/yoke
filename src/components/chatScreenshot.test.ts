@@ -33,6 +33,7 @@ beforeEach(() => {
   isGuestIn.mockReturnValue(false);
   openPopover.mockImplementation((_project, _anchor, _block, onClose: () => void) => {
     const el = document.body.appendChild(document.createElement("div"));
+    el.innerHTML = '<div class="sel-tag"></div><div class="yk-pop-composer"></div>';
     const close = vi.fn(async () => {
       if (!el.isConnected) return;
       el.remove();
@@ -55,6 +56,16 @@ function invokeChat(picture = png) {
 }
 
 describe("a screenshot sent in chat", () => {
+  it.each([["data-host-only", 1], ["data-other", 0]])("its question window hides only the line that names it, and only for a row only the host sees (%s)", (mark, hidden) => {
+    const row = document.body.appendChild(document.createElement("div"));
+    row.setAttribute(mark, "");
+    const button = row.appendChild(document.createElement("button"));
+    openChatScreenshot(project, "message-1", screenshot, () => button);
+    invokeChat();
+    expect(document.querySelectorAll(".sel-tag[data-host-only]")).toHaveLength(hidden);
+    expect(document.querySelectorAll("[data-host-only]")).toHaveLength(hidden * 2);
+  });
+
   it("opens the kept PNG in the shared viewer without reading a source file", () => {
     const button = document.body.appendChild(document.createElement("button"));
     const opener = () => button;

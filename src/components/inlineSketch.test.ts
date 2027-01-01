@@ -665,3 +665,12 @@ it("Send DM while everything is stopped says so in a sender's words",async()=>{
  const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
  expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
 });
+it("marks the drawing, and a past sketch's picture, that came from a row only the host sees, and leaves the note and buttons",async()=>{
+ const own=JSON.stringify({type:"excalidraw",elements:[{id:"picture",customData:{hostOnly:true}}],files:{}});
+ const r=rig({scene:own,note:"Move it"});const thumb="data:image/png;base64,AA==";
+ withHistory(r,[{id:"a1",name:"Own",kind:"attached",at:2,thumb,host_only:true},{id:"a2",name:"Plain",kind:"attached",at:1,thumb}]);
+ const root=await r.open();const marked=()=>[...root.querySelectorAll("[data-host-only]")].map(el=>el.closest("[data-entry]")?.getAttribute("data-entry")??el.className);
+ expect(marked()).toEqual(["inline-sketch-editor canvas-host","a1"]);
+ root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Plain"]')!.click();await flush();
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a2"));expect(marked()).toEqual(["a1"]);
+});

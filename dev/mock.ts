@@ -351,6 +351,7 @@ import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
+import { HOST_ONLY, sendingHostOnly } from "../src/imessageLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
@@ -2637,7 +2638,9 @@ mockIPC(async (cmd, args) => {
         return null;
       }
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: desk ? (to?.chief || "Concierge") : cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
+      // As chat.rs's send_from_host marks one that names a message only the host sees.
+      const mark = !guest && HOST_ONLY in sendingHostOnly(thread(a.id), { text: a.text, context }) ? "<!-- yoke:imessage quoted Private. -->\n" : "";
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: mark + a.text, to: a.to, label: desk ? (to?.chief || "Concierge") : cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
@@ -4425,7 +4428,7 @@ mockIPC(async (cmd, args) => {
       const gone = JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]") as { id: string }[];
       const fixed = list.some((e) => e.id === keep.id && e.kind === "attached") || gone.some((e) => e.id === keep.id);
       const id = keep.id && !fixed ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
-      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now(), ...(keep.channel ? { channel: keep.channel } : {}) };
+      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now(), ...(keep.channel ? { channel: keep.channel } : {}), ...(keep.scene.includes('"hostOnly"') ? { host_only: true } : {}) };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
     }

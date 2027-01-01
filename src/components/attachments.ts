@@ -16,9 +16,11 @@ import { h } from "../dom";
 import { dmGroups, dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
+import { hostOnlyScene, isHostOnlyScene } from "../imageFeedbackLogic";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { markedAs } from "./modal";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
@@ -300,12 +302,13 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
- *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+ *  Attaching the new version takes the place of the old one when that is still in the composer.
+ *  `hostOnly`: it was sent in a message only the host sees. */
+export async function editSketch(p: Project, sketch: string, name: string, hostOnly = false) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    await draw(p, hostOnly ? hostOnlyScene(scene) : scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
   } catch (e) {
     notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
@@ -432,6 +435,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
       image.name = sketchName(draft);
       image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
+      image.hostOnly = isHostOnlyScene(draft.scene);
       [image, editable].forEach((f) => sketchChannels.set(f, drawnIn.channel));
       const id = holding(p, { ...drawnIn, thread: sketchPlace(p.id) });
       const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
@@ -470,7 +474,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       render();
     }, "attach-x");
     const sketch = f.path === undefined ? undefined : f.sketch;
-    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined });
+    if (f.thumb) return markedAs(f.path !== undefined && !!f.hostOnly, attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined }), remove);
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

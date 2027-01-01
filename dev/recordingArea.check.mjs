@@ -13,10 +13,9 @@ const browser = await (process.env.ENGINE === "webkit" ? webkit : chromium).laun
 const problems = [];
 // Every file that opens something over the window. A new one fails here until it is on a list. One that can show what a
 // row holds calls `markedAs` (modal.ts), or marks its own rows, and gets a scene below.
-const SHOWS_A_ROW = "attachmentViewer docLink inboxCard modal pagePreview pastedPill threadPreview toast".split(" ").map((x) => `components/${x}`).concat("commandPalette", "drag/popover");
-// The sketch editor keeps the person's own drawing, as the message box keeps what they type: found by words only.
+const SHOWS_A_ROW = "attachmentViewer docLink inboxCard inlineSketch modal pagePreview pastedPill threadPreview toast".split(" ").map((x) => `components/${x}`).concat("commandPalette", "drag/popover");
 const SHOWS_NONE = `board boardTestFixtures profile shortcuts signin usage drag/gesture drag/textSelection mobile/nameAsk mobile/usage
-  ${"blockedDialog boardView confirmDialog copyLogs dialogs inlineSketch joinName kitchenRestart limitBanner listenButton memoryStorage newChat pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
+  ${"blockedDialog boardView confirmDialog copyLogs dialogs joinName kitchenRestart limitBanner listenButton memoryStorage newChat pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
 const opening = /showModal\(|document\.body\.append(Child)?\(|topLayer\(\)|[^.\w]modal\(|"aria-modal"(: |, )"true"/;
 const openers = readdirSync("src", { recursive: true }).filter((x) => /\.ts$/.test(x) && !/\.test\.ts$/.test(x) && opening.test(readFileSync(`src/${x}`, "utf8"))).map((x) => x.slice(0, -3));
 const listed = [...SHOWS_A_ROW, ...SHOWS_NONE];
@@ -32,7 +31,7 @@ async function opened(colorScheme, events, height = 800, flags = "calm") {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.locator('.msg[data-msg^="01ORDINARY"]').first().waitFor();
   // Loaded once: Chromium can lose the answer to a call that waits for an import.
-  await page.evaluate(async () => { const modules = ["attention", "frontLine", "threadOpen", "drag/popover", ...["chatView", "composer", "catchUpView", "agentChatLogPanel", "agentPanel", "personPanel", "chatTaskPanel", "dialogs"].map((x) => `components/${x}`), "chat", "app"];
+  await page.evaluate(async () => { const modules = ["attention", "frontLine", "attachLogic", "threadOpen", "drag/popover", ...["attachments", "inlineSketch", "chatView", "composer", "catchUpView", "agentChatLogPanel", "agentPanel", "personPanel", "chatTaskPanel", "dialogs"].map((x) => `components/${x}`), "chat", "app"];
     window.yoke = Object.assign({}, ...await Promise.all(modules.map((x) => import(`/src/${x}.ts`)))); });
   return page;
 }
@@ -51,7 +50,7 @@ async function pixels(page, within, words, again = 20) {
       const found = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       while (walk.nextNode()) if (walk.currentNode.textContent.includes(words)) found.push(walk.currentNode);
       for (const field of root.querySelectorAll("input, textarea")) if (field.value.includes(words)) found.push(field);
-      for (const picture of root.querySelectorAll("img, iframe")) if ((picture.alt ?? picture.title).includes(words)) found.push(picture);
+      for (const picture of root.querySelectorAll("img, iframe, canvas")) if ((picture.alt ?? picture.title).includes(words)) found.push(picture);
       return found;
     });
     document.querySelectorAll("[data-measured]").forEach((el) => el.removeAttribute("data-measured"));
@@ -73,7 +72,7 @@ async function pixels(page, within, words, again = 20) {
     for (let tries = 0; ; tries++) {
       const shots = [];
       for (const clear of [false, true, false, true]) {
-        const style = clear && await page.addStyleTag({ content: `[data-measured="${i}"] { -webkit-text-fill-color: transparent !important } :is(img, iframe)[data-measured="${i}"] { opacity: 0 !important }` });
+        const style = clear && await page.addStyleTag({ content: `[data-measured="${i}"] { -webkit-text-fill-color: transparent !important } :is(img, iframe, canvas)[data-measured="${i}"] { opacity: 0 !important }` });
         shots.push(await as());
         if (style) await style.evaluate((el) => el.remove());
       }
@@ -82,7 +81,7 @@ async function pixels(page, within, words, again = 20) {
         const range = document.createRange();
         return [...document.querySelectorAll(`[data-measured="${i}"]`)].some((el) => {
           range.selectNodeContents(el);
-          const b = (el.matches("input, textarea, img, iframe") ? el : range).getBoundingClientRect();
+          const b = (el.matches("input, textarea, img, iframe, canvas") ? el : range).getBoundingClientRect();
           return b.width > 0 && b.left <= x + 1 && b.right >= x && b.top <= y + 1 && b.bottom >= y;
         });
       }, { i, x: clip.x, y: clip.y });
@@ -185,6 +184,9 @@ try {
   // A message with a paste and a page, and an answer with a picture and a document: each opens over the window.
   const views = (id, only, picture, title, paste, doc) => [sentBy(id, `About yoke-7k2.1\n\n\`\`\`pasted\n${paste}\n\`\`\`\n\n\`\`\`preview\n${JSON.stringify({ id, url: new URL("/NOTICE-unicode", process.env.YOKE_MOCK_URL).href, title })}\n\`\`\``, only), answer(id,
     `![${picture}](${SOLID})\n\n[its plan](docs/${doc}.md)`)];
+  // A sent screenshot and a sent sketch.
+  const SENT = "01MA2R7PVQZH4EQDN36ZJBBQ";
+  const files = (id, only, name) => sentBy(id, `Two files\n\nAttached:\n- /tmp/yoke-shots/Screenshot-${id}.png\n- /tmp/sketches/Sketch-${id}.png\n\n![Screenshot-${id}.png](${SOLID})\n\n![${name}](${SOLID})`, only);
   const events = [
     // First, as the mock's audit log is about the first message.
     sentBy("01AUDITED", "Walrus teapot", true),
@@ -192,6 +194,7 @@ try {
     { ...sentBy("01INTHREAD", "Gecko harp", true), context: quoting("01ORDINARY") }, answer("01INTHREAD", "Tapir flute"),
     { ...sentBy("01QUOTING", "Another ordinary message."), context: quoting(SHORT, { image: 1, text: "Zebra xylophone" }) }, answer("01QUOTING", "An ordinary yes."),
     ...views("01PLAINVIEWS", false, "Marmot lyre", "Dingo sitar", "Okapi ukulele", "Civet"), ...views("01OWNVIEWS", true, "Jackal lyre", "Weasel sitar", "Wombat ukulele", "Yak"),
+    files(`${SENT}11`, false, "Lynx"), files(`${SENT}12`, true, "Mole"),
     sentBy(TASK, "About yoke-7k2.1", true), answer(TASK, "Heron trumpet"),
     { ...answer(TASK, `![Puffin kazoo](${SOLID})`), file: "picture" },
     { ...sentBy(SHIPPED, "Otter violin", true), context: inCard("01ORDINARY") }, { ...sentBy("01TALK", "Stoat fiddle", true), context: inCard(SHORT) }, answer("01TALK", "Crane whistle"),
@@ -234,8 +237,74 @@ try {
     ["a linked document", fromRow(id, '.reply-body a[title^="docs/"]'), ".doc-dialog", doc, !own, ".doc-close"],
   ]);
   opens.push(["Close on a larger picture", fromRow("01OWNVIEWS", PICTURE), ".image-scrim", "Close", true], ["Close on a live page", load("01OWNVIEWS", expand), ".page-live-layer", "Close preview", true]);
+  // The canvas is named by what is drawn on it, so that it can be measured.
+  const named = async (page, name, selector = ".inline-sketch canvas.static") => {
+    await page.locator(selector).first().waitFor({ state: "attached" });
+    await page.waitForTimeout(1200);
+    await page.locator(selector).first().evaluate((el, name) => { el.title = name; }, name);
+  };
+  const sketch = (id, then = () => {}) => async (page) => {
+    await fromRow(id, '.image-tools [aria-label="Sketch"]')(page);
+    await named(page, "Drawing");
+    await then(page);
+  };
+  const note = (words) => (page) => page.locator('.inline-sketch [aria-label="Sketch note"]').fill(words);
+  const button = (page, name) => page.locator(".inline-sketch").getByRole("button", { name, exact: true }).click();
+  // Kept, and read again from the disk as after Yoke quits.
+  const reopened = async (page) => {
+    await note("Kept sketch")(page);
+    await button(page, "Keep draft");
+    await page.waitForTimeout(600);
+    await inYoke(page, "y.discardSketch(p.id)");
+    await inYoke(page, "y.draw(p)");
+    await named(page, "Drawing");
+  };
+  const past = async (page) => {
+    await reopened(page);
+    await named(page, "Past", ".sketch-history img");
+    await page.locator(".sketch-history img").first().evaluate((el) => { el.alt = "Past"; el.scrollIntoView(); });
+  };
+  const exported = async (page) => {
+    await page.locator('.inline-sketch [data-testid="main-menu-trigger"]').evaluate((el) => el.click());
+    await page.locator('[data-testid="image-export-button"]').evaluate((el) => el.click());
+    await named(page, "Exported", ".ImageExportModal__preview canvas");
+  };
+  // Beside words already in the box, so it isn't sent at once.
+  const attached = async (page) => {
+    await page.locator(".side-panel .vc-text").first().evaluate((el) => { el.value = "Look"; el.dispatchEvent(new Event("input", { bubbles: true })); });
+    await note("Attached sketch")(page);
+    await button(page, "Send to chat");
+    await page.locator(".side-panel .attach-tile").last().waitFor({ state: "attached" });
+    // The recording's bar lies over it here.
+    await page.addStyleTag({ content: ".screen-video-bar { display: none !important }" });
+  };
+  // As pressed before the recording: in it, a private picture's own buttons are blank too.
+  const sent = (id, tile, button) => async (page) => {
+    await fromRow(id, `.attach-tile[data-path*="${tile}-"] .attach-open`)(page);
+    await page.locator(`.image-scrim ${button}`).evaluate((el) => el.click());
+  };
+  const sketches = [[false, "01PLAINVIEWS", `${SENT}11`], [true, "01OWNVIEWS", `${SENT}12`]].flatMap(([own, id, file]) => [
+    ["a sketch on a picture", sketch(id), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
+    ["its note", sketch(id, note("Typed here")), ".inline-sketch", "Typed here", true],
+    ["a sketch on a picture, kept and opened again", sketch(id, reopened), ".inline-sketch", "Drawing", !own, ".sketch-expand"],
+    ["a past sketch's picture", sketch(id, past), ".sketch-history", "Past", !own],
+    ["the canvas's Export image", sketch(id, exported), ".ImageExportModal__preview", "Exported", !own],
+    ["an attached sketch in the message box", sketch(id, attached), ".side-panel .vc-box", "Attached sketch", !own],
+    ["a sent sketch opened again", async (page) => {
+      await page.evaluate(([file, picture]) => localStorage.setItem(`yoke-mock-scene-${file}`, JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", appState: {}, files: {}, elements: [{ type: "rectangle", id: "r", x: 0, y: 0, width: 300, height: 200, backgroundColor: "#c04020", fillStyle: "solid", strokeColor: "#c04020" }] })), [file]);
+      await sent(file, "Sketch", ".viewer-edit")(page);
+      await named(page, "Drawing");
+    }, ".inline-sketch", "Drawing", !own, ".sketch-expand"],
+    ["the question about a screenshot", sent(file, "Screenshot", '[aria-label="Chat"]'), ".sel-tag", "from msg-01MA", !own],
+    ["Close on that question", sent(file, "Screenshot", '[aria-label="Chat"]'), ".yk-pop", "×", true, ".yk-pop-close"],
+    ["the screenshot in that question", sent(file, "Screenshot", '[aria-label="Chat"]'), ".yk-pop-thread", `Screenshot-${file}`, !own],
+    ["what is typed in that question", async (page) => {
+      await sent(file, "Screenshot", '[aria-label="Chat"]')(page);
+      await page.locator(".yk-pop .vc-text").pressSequentially("Typed question");
+    }, ".yk-pop-composer .vc-text", "Typed question", true],
+  ]);
   const places = [
-    ...opens,
+    ...opens, ...sketches,
     ["a message in the chat", () => {}, ".thread .msg.me", "Zebra"],
     ["a progress note", (page) => inYoke(page, 'y.showInChat(p.id, "01WAITING#0")'), ".side-panel", "Panda"],
     ["an answer being written", (page) => inYoke(page, 'y.tookFrontText({ thread: p.id, id: "01WAITING", text: "Koala lute" }); y.render()'), ".being-written", "Koala"],
@@ -332,7 +401,9 @@ try {
       await said("an ordinary paragraph", bold, "An ordinary paragraph", true);
       await page.close();
     }
-    for (const [place, open, within, words, ordinary, close] of places) {
+    // Three at a time, each in a page of its own.
+    const left = places.values();
+    await Promise.all(Array.from({ length: 3 }, async () => { for (const [place, open, within, words, ordinary, close] of left) {
       if (only && !only.includes(words)) continue;
       // Opened again when it went away before it was measured, as a redraw can close a card and a note goes by itself.
       let bad;
@@ -342,12 +413,12 @@ try {
         await page.waitForTimeout(600);
         try {
           await open(page);
-          await page.waitForFunction(([within, words]) => [...document.querySelectorAll(within)].some((el) => [el.textContent, ...[...el.querySelectorAll("input, textarea")].map((x) => x.value)].some((x) => x.includes(words))), [within, words], { timeout: 15_000 });
+          await page.waitForFunction(([within, words]) => [...document.querySelectorAll(within)].some((el) => [el.textContent, ...[...el.querySelectorAll("input, textarea, canvas, img")].map((x) => x.value ?? (x.alt || x.title))].some((x) => x.includes(words))), [within, words], { timeout: 15_000 });
           await page.waitForTimeout(300);
           bad = await see(page, recording, place, within, words, ordinary);
           if (close && !bad) {
             await page.locator(close).click({ timeout: 5_000 });
-            await page.waitForFunction((within) => !document.querySelector(within)?.closest('.image-scrim, [aria-modal="true"]'), within, { timeout: 5_000 });
+            await page.waitForFunction((within) => !document.querySelector(within)?.closest('.image-scrim, .yk-pop, [aria-modal="true"]'), within, { timeout: 5_000 });
           }
         } catch (e) { bad = `${place}, ${recording ? "recording" : "before"}: ${e.message.split("\n")[0]}`; }
         if (bad) await page.screenshot({ path: `${out}/${words}-${recording ? "recording" : "before"}.png` });
@@ -355,7 +426,7 @@ try {
         if (!bad || / drawn$/.test(bad) && !/ 0 of 0 drawn$/.test(bad)) break;
       }
       if (bad) problems.push(bad);
-    }
+    } }));
   }
 } finally {
   await browser.close();
