@@ -108,11 +108,12 @@ function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElement {
+/** One message. Without `d`, the panel it is in, a message that didn't arrive isn't offered again. */
+export function dmLine(m: DmMessage, me: string | null, name: string, d?: Drawn): HTMLElement {
   const mine = m.from === me;
   const status = deliveryOf(m, me);
   const unconfirmed = status === "Delivered, but the picture isn't confirmed";
-  const again = unconfirmed || status === "Not delivered yet"
+  const again = d && (unconfirmed || status === "Not delivered yet")
     ? button("Send again", () => void resendDm(m.id).then((e) => showError(d, e)), "link dm-again")
     : null;
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
@@ -222,7 +223,7 @@ export function dmPanel(p: Project): HTMLElement | null {
       button("Undo", () => void unforgetDm().then((e) => showError(d, e)), "link dm-undo"))
     : null;
   d.list.replaceChildren(...(gone ? [gone] : []), ...(messages.length
-    ? messages.map((m) => line(m, me, name, d))
+    ? messages.map((m) => dmLine(m, me, name, d))
     : gone ? [] : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
   // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down. So
   // does coming back to the page, where taking the panel off it left the list at its oldest.

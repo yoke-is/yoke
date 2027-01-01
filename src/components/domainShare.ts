@@ -139,6 +139,13 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   return [top, ...list.domains.map((d) => row(p, d)), noted];
 }
 
+/** The folded row's title: how many domains project `p` is open to, or that they couldn't be read. */
+export function domainsTitle(p: Project): string {
+  const list = lists.get(p.id);
+  if (list === null) return "Share with a domain: couldn't check";
+  return `Share with a domain${list && list !== "off" && list.domains.length ? ` (${list.domains.length})` : ""}`;
+}
+
 /** Forget what was read (tests). */
 export function forgetDomains() {
   for (const m of [lists, drafts, roles, confirming, notes]) m.clear();

@@ -294,12 +294,14 @@ describe("an Owner guest's new agent", () => {
   it("says whether it started or waits for the host's approval", () => {
     expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(guestHireText({ state: "waiting", name: "eng2" })).toContain("Nothing starts until they approve it");
+    expect(guestHireText({ state: "starting", name: "eng2" })).toBe("eng2 starts by itself on the owner's Mac. How it went shows here.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "starting" })).toBe("eng2 starts on the owner's Mac when it's its turn.");
   });
 
   it("says how the host answered one they kept for approval", () => {
     expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("The owner approved eng2. It waits for room on their Mac and starts by itself.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
+    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("eng2 waits for room on the owner's Mac and starts by itself.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
 });
