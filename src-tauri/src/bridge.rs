@@ -4467,6 +4467,8 @@ t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 # One post can fail for several agents: each reason stays, once.
 [ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# A file whose ack failed is read again, and can end the other way: only the newest outcome stays.
+case $3 in why) rm -f "$c/$2.linked" ;; linked) rm -f "$c/$2.why" ;; esac
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;

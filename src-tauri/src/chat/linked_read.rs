@@ -313,8 +313,12 @@ impl Threads {
         };
         match words {
             Err(why) => {
+                // The reason is left and the file is done with, or neither.
+                if !deliver() {
+                    return Ok(false);
+                }
                 let why = format!("Nothing was read: {}.", why.trim_end_matches('.'));
-                agent::tell_session(bridge, reader, &from, (&post.file, None), &why, deliver);
+                agent::tell_session(bridge, reader, &from, (&post.file, None), &why, &|| true);
             }
             Ok((source, words)) => {
                 let left =

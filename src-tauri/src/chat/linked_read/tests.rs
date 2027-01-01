@@ -736,6 +736,47 @@ fn stop_holds_a_request_and_resume_checks_it_again() {
 }
 
 #[test]
+fn a_request_refused_as_stop_lands_waits_and_is_told_why_after_resume() {
+    for step in ["mktemp", "list", "status"] {
+        let desk = Desk::new();
+        desk.ask();
+        let stop = desk.rig.dir.path().join("stopped");
+        let land = format!("echo >> '{}'", stop.display());
+        let arms = format!("  {step}) {land}; exit 1 ;;\n  list) cat tasks.json ;;");
+        desk.rig.kitchen_cases(&arms);
+        if step == "mktemp" {
+            desk.share("none");
+            desk.stand_in(step, &land);
+        }
+        let go = || !stop.exists();
+        (desk.t.outbox_while(&desk.rig.bridge, &desk.notes.id, &go)).unwrap();
+        assert!(stop.exists() && !desk.left("sent/a.md"), "{step}");
+        let note = |name: &str| fs::read_to_string(desk.outbox().join(name)).unwrap();
+        assert_eq!(note("claimed/a.md.held").trim_end(), HOLD, "{step}");
+        desk.look();
+        assert!(note("sent/a.md.why").starts_with("Nothing was read: "));
+    }
+}
+
+#[test]
+fn a_request_read_again_after_its_move_failed_keeps_only_the_newest_outcome() {
+    let desk = Desk::new();
+    let rounds = [
+        ("none", "cat tasks.json", true),
+        ("admins", "exit 1", false),
+    ];
+    for (first, list, answered) in rounds {
+        desk.share(first);
+        desk.fails("mv", "*/sent/a.md) exit 1");
+        desk.share("admins");
+        desk.rig.kitchen_cases(&format!("  list) {list} ;;"));
+        desk.look();
+        let left = ["linked", "why"].map(|kind| desk.left(&format!("sent/a.md.{kind}")));
+        assert_eq!(left, [answered, !answered]);
+    }
+}
+
+#[test]
 fn a_request_that_waits_says_why_beside_it() {
     let desk = Desk::new();
     desk.ask();
