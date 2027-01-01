@@ -45,8 +45,9 @@ pub(super) fn handoff_of(events: &[Event], id: &str) -> Option<Handoff> {
 
 /// Whether message `id` went to its swarm, or may have.
 pub(super) fn went(events: &[Event], id: &str) -> bool {
-    handoff_of(events, id)
-        .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
+    !sent_with_id(events, id).is_some_and(given_to_no_agent)
+        && handoff_of(events, id)
+            .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
 }
 
 /// A message an agent that had left was meant for went to the lead: its `Sent` line, written
@@ -107,7 +108,7 @@ impl Drop for Turn<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
-    /// counts against its sender's day as any other.
+    /// counts against its sender's day as any other when an agent is given it too.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,

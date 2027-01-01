@@ -296,8 +296,8 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
     o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
-/// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
-/// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
+/// Whether the host's agent `owner` is the host's own. Only the host's own messages, and ones no
+/// agent was given (so with no owner), are marked `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
 /// Mac's account (no user id: Yoke records an owner only as `owners::current`, the person on
 /// this Mac), or the user id signed in here, `me`. A sign-in Yoke can't name counts as someone
 /// else, so the entry claims nothing.
@@ -555,6 +555,13 @@ fn agent_of(cook: &Option<String>) -> String {
     cook.clone().unwrap_or_else(|| "Concierge".into())
 }
 
+/// The hash of a message's words. The context's length first, so no other split of the same
+/// characters hashes alike.
+fn input_of(context: Option<&str>, text: &str) -> String {
+    let context = context.unwrap_or("");
+    hash(&format!("{}:{context}{text}", context.len()))
+}
+
 /// What a thread event adds to its project's log.
 pub fn from_event(e: &Event) -> Fact {
     match e {
@@ -568,6 +575,14 @@ pub fn from_event(e: &Event) -> Fact {
             context,
             ..
         } => {
+            if crate::chat::asked_no_agent(e) {
+                let action = format!("{} wrote to people in {to}", author.name);
+                let mut f = Fact::new(*at, "message", action, Actor::person(author));
+                f.approval = Some(Approval::NotRequired);
+                f.link = Some(format!("message:{id}"));
+                f.input = Some(input_of(context.as_deref(), text));
+                return f;
+            }
             let agent = agent_of(cook);
             let notice = author.role == Role::Notice;
             let (kind, did) = if notice {
@@ -588,9 +603,7 @@ pub fn from_event(e: &Event) -> Fact {
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
             f.link = Some(format!("message:{id}"));
-            // The context's length first, so no other split of the same characters hashes alike.
-            let context = context.as_deref().unwrap_or("");
-            f.input = Some(hash(&format!("{}:{context}{text}", context.len())));
+            f.input = Some(input_of(context.as_deref(), text));
             f
         }
         Event::Reply {

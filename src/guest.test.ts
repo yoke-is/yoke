@@ -541,6 +541,9 @@ describe("a project waiting to let this person in", () => {
   it("tells someone who may write that a message can wait, only where the message box is", async () => {
     expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
     expect(await said({ access: "collaborator" }, "board")).toBe(words);
+    // The web app refuses to send until then, so it doesn't promise it.
+    platform.browser = true;
+    expect(await said({ access: "collaborator" })).toBe(words);
   });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
@@ -558,6 +561,9 @@ describe("a project waiting to let this person in", () => {
       expect(waitingRoom(rocket, "board")?.textContent).toBe(words);
       expect(waitingRoom({ id: "in", name: "Apollo" } as never, "board")).toBeNull();
     }
+  });
+  it.each([{ connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }])("doesn't say the chat is loading for %o", async (over) => {
+    expect(await said({ admitted: true, ...over })).toBeNull();
   });
   it("keeps a lost connection's own notice", async () => {
     expect(await said({ connected: false })).toBe(words);
@@ -1639,6 +1645,74 @@ describe("pending turns", () => {
     const said = pendingTurns(project as never)[0].textContent;
     expect(said).toContain("Our secret");
     expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
+  });
+
+  const here = { id: "r", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } } as never;
+  const drawn = () => pendingTurns(here).map((el) => [el.querySelector(".working")!.textContent, el.classList.contains("saved")]);
+  const AWAY = (what: string) => `Saved. It goes to the owner when they're back. You can keep sending, or close ${what}. If they're away more than a day, open Yoke again so it still goes.`;
+  const CUT = (where: string) => `Saved ${where}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+
+  it.each([
+    ["Yoke for Mac", false, "Yoke", "on this Mac"],
+    ["the web app", true, "this tab", "in this browser"],
+  ])("says in %s that a message waiting for the host or the project is saved, in full under the newest only", (_, browser, what, where) => {
+    platform.browser = browser;
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }, { id: "o2", at: 2, text: "Second", ack: null }];
+    app.state.joined = [view({ admitted: true, host_online: false, outbox })];
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true]]);
+    app.state.joined = [view({ admitted: true, host_online: true, connected: false, outbox })];
+    expect(drawn()).toEqual([["Saved", true], [CUT(where), true]]);
+    // One the host refused stays marked as not sent, and the newest that waits still says it all.
+    app.state.joined = [view({ admitted: true, host_online: false, outbox: [...outbox, { id: "o3", at: 3, text: "Third", ack: { status: "refused", error: "no" } }] })];
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true], ["Not sent: no · Dismiss", false]]);
+    platform.browser = false;
+  });
+
+  it("names the owner in what it says of a message that waits, once their name is known", () => {
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }];
+    const named = { admitted: true, host: { name: "Ada" }, outbox };
+    app.state.joined = [view({ ...named, host_online: false })];
+    expect(drawn()).toEqual([["Saved. It goes to Ada when they're back. You can keep sending, or close Yoke. If they're away more than a day, open Yoke again so it still goes.", true]]);
+    app.state.joined = [view({ ...named, removed: true })];
+    expect(drawn()).toEqual([["Ada may not have got this", false]]);
+    app.state.joined = [view({ ...named, admitted: false })];
+    expect(drawn()).toEqual([["Waiting for Ada to let you in", false]]);
+  });
+
+  it("doesn't call a message saved while it is being sent, waits for Admit, or on Yoke's server, which keeps none", () => {
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }];
+    app.state.joined = [view({ admitted: true, host_online: true, outbox })];
+    expect(drawn()).toEqual([["Sending…", false]]);
+    app.state.joined = [view({ admitted: false, host_online: false, outbox })];
+    expect(drawn()).toEqual([["Waiting for the owner to let you in", false]]);
+    app.state.joined = [view({ admitted: true, connected: false, host_online: false, server: { requests: [], mine: false, people: [], at: null }, outbox })];
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
+  it.each([{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }])("promises nothing to someone shut out: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    expect(drawn()).toEqual([["The owner may not have got this", false]]);
+  });
+
+  it.each([{ other_account: true }, { not_let_in: true }])("doesn't say to keep sending while the project isn't letting this account in: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
+  it("says a saved message goes after Resume while everything is stopped, when nothing more can be sent", async () => {
+    // The copy of the module this test's guest.ts reads.
+    const { observeStop } = await import("./stopSignal");
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    observeStop(true);
+    expect(drawn()).toEqual([["Saved on this Mac. It goes after you press Resume.", true]]);
+    observeStop(false);
+    expect(drawn()).toEqual([[CUT("on this Mac"), true]]);
   });
 
   it("says the owner declined a message, whichever words the answer came in", () => {

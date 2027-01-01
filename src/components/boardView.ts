@@ -33,6 +33,7 @@ import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
 import { taskSession } from "./taskSession";
+import { openTaskAsk } from "./inboxView";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectDialog.css";
@@ -120,6 +121,7 @@ function content(p: Project, presentation?: DetailPresentation) {
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
+    review: (id) => openTaskAsk(p.id, id),
     server: () => {
       const s = onServer(p.id);
       return s && { leases: s.leases ?? {}, write: !!joinedIn(p.id)?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
@@ -164,6 +166,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
+    tasksLeftOut: () => isGuestIn(p.id) && !!joinedIn(p.id)?.omitted_beads,
   }, () => workers(p), () => (noAgents() ? (listedOwnerAgents(p).length ? null : "This project has no agents yet.") : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }
 

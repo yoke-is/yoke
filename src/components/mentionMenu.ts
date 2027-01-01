@@ -227,7 +227,14 @@ export function mentionMenu(opts: {
   /** The project the open menu was drawn for. */
   let menuFor = "";
 
+  /** A name is typed at a caret: with words selected, Return does what it does in the box instead of putting one over them. */
+  const wordsPicked = () => text.selectionStart !== text.selectionEnd;
+  // Listened for only while the list is open, so a box taken apart leaves nothing on the page.
+  const reselected = () => {
+    if (wordsPicked()) hide();
+  };
   function hide() {
+    document.removeEventListener("selectionchange", reselected);
     // The next @ reads again, showing what was kept until then.
     const kept = list.hidden ? undefined : menuData.get(menuFor);
     if (kept) kept.at = 0;
@@ -244,7 +251,7 @@ export function mentionMenu(opts: {
   /** `keep` is the row to highlight: its place, or what it is. */
   function suggest(keep?: number | string) {
     selected = typeof keep === "number" ? keep : 0;
-    const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
+    const at = !wordsPicked() && mentionAt(text.value, text.selectionStart ?? text.value.length);
     const p = opts.project();
     if (!at || !p) {
       hide();
@@ -291,6 +298,7 @@ export function mentionMenu(opts: {
       }),
     );
     list.hidden = rows.length === 0;
+    if (rows.length) document.addEventListener("selectionchange", reselected);
     markChoice();
   }
   function markChoice() {
@@ -334,9 +342,11 @@ export function mentionMenu(opts: {
   // Sent or replaced with the box still focused: the @ the menu was for is gone.
   text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   return {
-    open: () => rows.length > 0,
+    open: () => rows.length > 0 && !wordsPicked(),
     hide,
     key(e) {
+      // A key can come ahead of the selection's own event. Escape closes the list below.
+      if (rows.length && e.key !== "Escape" && wordsPicked()) hide();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
