@@ -216,15 +216,15 @@ fn words_in(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The codes and numbers in `text`, such as a booking code or a phone number: each word, and what
-/// stands between spaces without its punctuation, when it is long and has a digit.
+/// The codes and numbers in `text`, such as a booking code or a phone number: what stands
+/// between spaces without its punctuation, and each part of that, when it is long and has a digit.
 fn codes_in(text: &str) -> HashSet<String> {
     use unicode_normalization::UnicodeNormalization;
     let text: String = text_only(text).nfkc().collect();
-    text.to_lowercase()
-        .split_whitespace()
+    let text = text.to_lowercase();
+    text.split_whitespace()
         .map(|token| token.chars().filter(|c| c.is_alphanumeric()).collect())
-        .chain(words_in(&text))
+        .chain(text.split(|c: char| !c.is_alphanumeric()).map(String::from))
         .filter(|code: &String| code.chars().count() > 4 && code.chars().any(char::is_numeric))
         .collect()
 }
@@ -7861,6 +7861,7 @@ exit 5
             reply("a", "The clinic is booked for noon."),
             sent("b", imessage_text(&from, "Yes")),
             sent("c", imessage_text(&from, "Zorn Blick")),
+            sent("i", imessage_text(&from, "QV2490’s late")),
             sent("g", imessage_text(&from, "Can't.")),
             sent("h", imessage_text(&from, "Don't tell Mira")),
             sent("f", imessage_text(&from, "Call me on 555-0123 by 4")),
@@ -7872,6 +7873,8 @@ exit 5
             "please book **DR. VANCE**",
             "the code is ZQ4471.",
             "noon/zq4471",
+            "chase zq4471's booking",
+            "is qv2490 here?",
             "I hear the clinic is\nbooked",
             "ring (555-0123), please",
             "ask zorn blick",
