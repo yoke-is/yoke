@@ -110,6 +110,13 @@ function sh(command, { cwd, input = "", minutes, env = process.env }) {
   });
 }
 
+/** Remove a copy, or say where it is: something the agent left running can still be writing there, and
+ *  neither the other tasks nor Ctrl-C should stop for that. */
+function removeCopy(dir) {
+  copies.delete(dir);
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { console.error(`couldn't remove ${dir}: ${e.message}`); }
+}
+
 /** The agent gets this Mac's settings and sign-ins, but not what makes it part of a running swarm or
  *  session, nor GitHub's sign-in, since the answer is there. */
 function agentEnv(dir) {
@@ -130,6 +137,7 @@ async function copyBefore(task, dir, prompts) {
   git(work, "config", "user.email", "benchmark@localhost");
   git(work, "config", "commit.gpgsign", "false");
   git(work, "config", "core.hooksPath", "/dev/null");
+  git(work, "config", "maintenance.auto", "false"); // It goes on in the background, and could still be writing when the copy is removed.
   save(work, "Start");
   const { code, err } = await sh("npm ci --no-audit --no-fund --prefer-offline", { cwd: work, minutes: 10 });
   if (code !== 0) throw new Error(`npm ci failed: ${err.trim().split("\n").at(-1)}`);
@@ -271,7 +279,7 @@ async function main() {
         continue;
       }
       if (command === "check") {
-        const ok = await check(task, work).catch((e) => console.log(`BROKEN ${task.id}: ${e.message.trim().replace(/\s*\n\s*/g, ": ")}`));
+        const ok = await check(task, work).catch(async (e) => { await settle(); console.log(`BROKEN ${task.id}: ${e.message.trim().replace(/\s*\n\s*/g, ": ")}`); });
         if (!ok) process.exitCode = 1;
         continue;
       }
@@ -283,11 +291,11 @@ async function main() {
         console.error(JSON.stringify(row));
         throw e;
       }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { removeCopy(dir); }
   }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => { if (stopping) return; stopping = true; for (const c of children) stop(c, "SIGTERM"); if (children.size) await sleep(GRACE_MS); for (const c of children) stop(c, "SIGKILL"); for (const d of copies) rmSync(d, { recursive: true, force: true }); process.exit(130); });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => { if (stopping) return; stopping = true; for (const c of children) stop(c, "SIGTERM"); if (children.size) await sleep(GRACE_MS); for (const c of children) stop(c, "SIGKILL"); for (const d of copies) removeCopy(d); process.exit(130); });
   main().catch((e) => { console.error(e.message); process.exitCode = 2; });
 }

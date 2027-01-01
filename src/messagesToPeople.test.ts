@@ -27,6 +27,11 @@ describe("messages to people", () => {
     expect(dana({ text: "Keep improving is on." }).toPeople).toBeUndefined();
     expect(dana({ author: { id: "", name: "Yoke", role: "notice" } }).toPeople).toBeUndefined();
   });
+  it("were given to no agent when they name no recipient", () => {
+    expect(dana({ author: guest, label: "" })).toMatchObject({ toPeople: true, noAgent: true });
+    expect(dana({ author: guest }).noAgent).toBeUndefined();
+    expect(dana({ author: guest, label: "", cook: "otter" }).noAgent).toBeUndefined();
+  });
   it("are told by the mentions the backend reads in the same words", () => {
     for (const { text, mentions } of written) expect([text, authoredMentions(text)]).toEqual([text, mentions]);
   });
