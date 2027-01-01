@@ -1267,7 +1267,7 @@ fn edited(text: &str) -> &str {
 }
 
 /// `text` with each code block and span replaced by the word "code".
-fn prose(text: &str) -> String {
+pub(crate) fn prose(text: &str) -> String {
     let mut prose = String::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
@@ -1296,7 +1296,7 @@ fn prose(text: &str) -> String {
 }
 
 /// Whether a message asks something of another agent, which settles it without the person.
-fn asks_an_agent(text: &str, names: &Names) -> bool {
+pub(crate) fn asks_an_agent(text: &str, names: &Names) -> bool {
     // Joiners hold some scripts' names together and split none.
     let words = prose(&copy_text(text)).replace(['\u{200C}', '\u{200D}'], "");
     let said: Vec<&str> = (words.lines())

@@ -3148,6 +3148,18 @@ impl Threads {
                         }
                     };
                 }
+                if crate::ask_gate::refuses(bridge, &project.id, &text) {
+                    if deliver() {
+                        let from = from.as_deref().unwrap_or(agent::chief(project));
+                        let request = (post.file.as_str(), None);
+                        let why = crate::ask_gate::REFUSED;
+                        agent::tell_session(bridge, project, from, request, why, deliver);
+                        files.push(post.file);
+                    } else {
+                        claimed.waits(&post.file, HOLD);
+                    }
+                    continue;
+                }
                 post.text = text;
                 ordinary.push(post.clone());
                 files.push(post.file);
@@ -6754,6 +6766,45 @@ exit 5
                 assert_eq!(got, people, "{marker}, older: {older}");
             }
         }
+    }
+
+    #[test]
+    fn at_yolo_an_ask_that_names_no_reason_is_shown_nowhere_and_its_sender_hears_to_decide() {
+        let (rig, p, outbox, t) = channel_rig();
+        let post = |name: &str, text: &str, deliver: bool| {
+            fs::write(outbox.join(name), text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| deliver)
+                .unwrap();
+            t.load(&p.id).unwrap().len()
+        };
+        let ask = "<!-- yoke:needs-answer -->\nBlue or green?";
+        let named = "<!-- yoke:needs-answer -->\nBuy it?\n\nWhy only you: spending money.";
+        // Below YOLO any ask is shown.
+        let before = post("teammate.md", ask, true);
+        assert!(!outbox.join("sent/teammate.md.why").exists());
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        assert_eq!(post("held.md", ask, false), before);
+        assert!(!outbox.join("sent/held.md").exists());
+        assert_eq!(post("ask.md", ask, true), before);
+        for file in ["held", "ask"] {
+            assert_eq!(
+                fs::read_to_string(outbox.join(format!("sent/{file}.md.why"))).unwrap(),
+                format!("{}\n", crate::ask_gate::REFUSED)
+            );
+        }
+        assert_eq!(post("buy.md", named, true), before + 1);
+        assert_eq!(post("done.md", "It shipped.", true), before + 2);
+        // What one agent asks another is no person's to answer.
+        let to_agent = format!(
+            "<!-- yoke:needs-answer -->\nFor {}: blue or green?",
+            agent::chief(&p)
+        );
+        assert_eq!(post("agent.md", &to_agent, true), before + 3);
     }
 
     #[test]
