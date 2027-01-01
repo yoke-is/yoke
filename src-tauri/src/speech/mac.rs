@@ -220,8 +220,9 @@ impl AvSynth {
 impl Synth for AvSynth {
     fn speak(&self, u: Utterance, sink: Sink) {
         on_main(move |main| {
+            let volume = u.volume;
             let (utterance, sink) = prepare(main, u, sink);
-            let output = match Output::start(sink.clone()) {
+            let output = match Output::start(volume, sink.clone()) {
                 Ok(output) => output,
                 Err(error) => {
                     sink(SynthEvent::Error(error));

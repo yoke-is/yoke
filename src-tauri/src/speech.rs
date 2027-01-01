@@ -2,7 +2,7 @@
 //! commands. An opted-in natural-voice request uses the signed-in relay.
 //!
 //! Local speech emits `tts_word` {id, start, len} with UTF-16 offsets into the spoken text,
-//! `tts_level` {id, level} with PCM RMS, `tts_done` {id}, and `tts_error` {id, message}. One
+//! `tts_level` {id, level} with pre-gain PCM RMS, `tts_done` {id}, and `tts_error` {id, message}. One
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
 
@@ -127,6 +127,8 @@ pub struct Utterance {
     /// None, or an id the Mac doesn't have, means the system default voice.
     pub voice: Option<String>,
     pub av_rate: f32,
+    /// 1.0 for everything a person hears; the opt-in hardware test plays at 0.0.
+    pub volume: f32,
 }
 
 /// The speech engine underneath: AVSpeechSynthesizer on a Mac, a stub in tests.
@@ -376,6 +378,7 @@ impl Speech {
                 text: req.text,
                 voice: req.voice,
                 av_rate: av_rate(req.rate),
+                volume: 1.0,
             },
         );
         Ok(())
@@ -421,6 +424,7 @@ impl Speech {
                 text: PREVIEW_TEXT.into(),
                 voice,
                 av_rate: av_rate(rate),
+                volume: 1.0,
             },
         );
         Ok(())
