@@ -213,6 +213,8 @@ describe("adding while a save is in flight", () => {
     press(13);
     await flush();
     expect(calls("library_add")).toHaveLength(1);
+    // Words left in a closed form would change its button's name for the next tests.
+    box.value = "";
   });
 });
 
