@@ -794,6 +794,7 @@ impl<'a> Reach<'a> {
             );
             return front_desk::handed_on(
                 self.bridge,
+                self.thread,
                 self.project,
                 self.id,
                 slot,
@@ -1294,6 +1295,11 @@ impl Hands for Reach<'_> {
         if self.stopped() {
             return Sent::NotDelivered;
         }
+        // Its work can have moved since the cancel was saved, and it can have left the swarm.
+        let helper = (n == GIVEN_ON)
+            .then(|| front_desk::helper_now(self.bridge, &self.project.id, id).ok()?)
+            .flatten();
+        let to = helper.as_deref().unwrap_or(to);
         let Some(roster) = self.roster() else {
             return Sent::NotDelivered;
         };
@@ -2616,6 +2622,39 @@ mod tests {
         w.cancel().unwrap();
         assert_eq!(w.told(), ["sous", "researcher-1"]);
         assert_eq!(w.progress(), Some(Progress::Ended));
+    }
+
+    #[test]
+    fn a_cancel_reaches_whoever_has_the_researcher_s_work_now() {
+        // `late`: the work moves again before the notice could go.
+        for late in [false, true] {
+            let mut w = given_on_by_the_lead();
+            let store = w.rig.bridge.store();
+            let moves = |from: &str, to: &str, cook: &str| {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: to.into(),
+                    cook: cook.into(),
+                    at: now_ms(),
+                };
+                crate::limit_move::record_ticket_move(store, &w.project.id, from, route).unwrap();
+            };
+            moves("t9", "t10", "researcher-2");
+            // The one it moved off has left.
+            w.says(&["sous", "researcher-2", "researcher-3"], &[]);
+            if late {
+                w.flag("down", true);
+            }
+            w.cancel().unwrap();
+            if late {
+                assert!(w.told().is_empty());
+                moves("t10", "t11", "researcher-3");
+                w.flag("down", false);
+                w.later(AGAIN_MS);
+            }
+            let now = if late { "researcher-3" } else { "researcher-2" };
+            assert_eq!(w.told(), ["sous", now]);
+            assert!(w.record().unwrap().is_settled());
+        }
     }
 
     #[test]

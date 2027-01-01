@@ -265,3 +265,18 @@ it("pastes words at the top of a code block above it, and a language or code whe
     expect(paste(draft, words)).toBeNull();
   }
 });
+
+it("adds no list item for the Return that takes an input method's word, only for the next one", async () => {
+  const { setCmdReturnSends } = await import("../sendKey");
+  setCmdReturnSends(true);
+  try {
+    write("- 会議");
+    // As WebKit on a Mac sends it: the word is in, and only the key code tells it apart.
+    expect(key({ key: "Enter", keyCode: 229 })).toBe(false);
+    expect(box().value).toBe("- 会議");
+    expect(key({ key: "Enter", keyCode: 13 })).toBe(true);
+    expect(box().value).toBe("- 会議\n- ");
+  } finally {
+    setCmdReturnSends(false);
+  }
+});

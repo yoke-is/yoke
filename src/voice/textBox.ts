@@ -449,7 +449,9 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   });
   box.addEventListener("blur", () => {
     syncSelection(true);
-    following?.abort();
+    // Another app in front leaves the box the page's active element, and the caret can still move:
+    // macOS may finish a word there. Not followed, coming back would undo that move.
+    if (!focused()) following?.abort();
   });
 
   Object.defineProperties(box, {

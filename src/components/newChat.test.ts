@@ -17,6 +17,7 @@ vi.mock("./channelsPanel", () => ({
   showChannel: m.showChannel,
   channelsOf: () => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["a"] }], placed: {} }),
 }));
+const { onUsed } = await import("../called");
 const { openNewChat, recipients } = await import("./newChat");
 const { setCmdReturnSends } = await import("../sendKey");
 
@@ -77,6 +78,19 @@ it("goes to one channel or group, or to several people", () => {
   expect(ticked()).toEqual(["#General"]);
 });
 
+it("counts a message that went, and none that didn't", async () => {
+  const count = vi.fn();
+  onUsed(count);
+  tick("#General");
+  write("Ship it");
+  m.sendMessage.mockResolvedValueOnce(false);
+  await send();
+  expect(count).not.toHaveBeenCalled();
+  await send();
+  expect(count.mock.calls).toEqual([["message_sent"]]);
+  onUsed(null);
+});
+
 it("sends to a group in its own channel and opens it", async () => {
   tick("Engineering");
   await send();
@@ -87,6 +101,19 @@ it("sends to a group in its own channel and opens it", async () => {
   expect(m.sendMessage.mock.calls[0][9], "answers no agent's question").toBe(true);
   expect(m.showChannel).toHaveBeenCalledWith("p", "c1");
   expect(shown()).toBe(false);
+});
+
+it("doesn't send on the Return that takes an input method's word", async () => {
+  tick("#General");
+  write("会議");
+  const press = async (keyCode: number) => {
+    $("textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true, cancelable: true }));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  await press(229);
+  expect(m.sendMessage).not.toHaveBeenCalled();
+  await press(13);
+  expect(m.sendMessage).toHaveBeenCalledOnce();
 });
 
 it("says why a channel message didn't go, keeps the words, and tries again under the same id", async () => {
