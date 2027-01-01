@@ -291,6 +291,12 @@ fn a_change_that_wasnt_sent_goes_with_the_same_request_again() {
     assert!(!already && !unsent);
     assert_eq!((&ran[0], ran.last().unwrap()), (&pull, &push));
     assert_eq!(ran.len(), 3, "{ran:?}");
+    let (already, unsent, _) = does("exit 1", a_release("tt-1"));
+    assert!(!already && unsent);
+    let free = mine.replace("Pip (Andi's)", "");
+    std::fs::write(rig.dir.path().join("list.json"), free).unwrap();
+    let both = vec![pull, push];
+    assert_eq!(does("exit 0", a_release("tt-1")), (true, false, both));
 }
 
 #[test]
