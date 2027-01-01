@@ -436,7 +436,7 @@ pub enum Picked {
 
 /// What the person is told of [`Picked::Still`].
 pub const STILL_UP: &str =
-    "the question is still on the agent's screen; try again, or answer it in the agent's terminal";
+    "The question is still on the agent's screen. Try again, or answer it in the agent's terminal.";
 
 /// What the phone is told of [`Picked::Unseen`].
 pub const UNSEEN: &str =

@@ -30,6 +30,8 @@ const DONE_MAX: usize = 500;
 const HISTORY: usize = 30;
 const TICK: Duration = Duration::from_secs(4);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// What the phone is told when an agent's screen can't be read before an answer goes.
+const UNREAD: &str = "Yoke couldn't read the agent's screen, so nothing was pressed. Try again.";
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
@@ -880,9 +882,11 @@ impl Control {
                         let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
                         let unread = |why: String| {
-                            let error = format!(
-                                "Yoke couldn't check the agent's screen, so nothing was pressed: {why}"
-                            );
+                            let why = crate::secrets::redact(&why);
+                            crate::report::record(&format!(
+                                "yoke: couldn't read {agent}'s prompt: {why}"
+                            ));
+                            let error = UNREAD.into();
                             (Ack::Failed { error }, Vec::new())
                         };
                         let screen = match host.screen(&a.project, &agent) {
@@ -3590,15 +3594,10 @@ mod tests {
             };
         let tap = |after, stops_on| tap_with(after, stops_on, "");
         // What it shows, or whose it is, can't be read: that isn't the prompt having gone.
-        for (breaks, why) in [
-            ("screen", "kitchen peek failed"),
-            ("agents", "kitchen status failed"),
-        ] {
-            let said =
-                format!("Yoke couldn't check the agent's screen, so nothing was pressed: {why}");
+        for breaks in ["screen", "agents"] {
             assert_eq!(
                 tap_with(Vec::new(), None, breaks),
-                (said, Vec::new(), false)
+                (UNREAD.into(), Vec::new(), false)
             );
         }
         let gone = || ("Enter", "› Ask Codex".to_string());
