@@ -112,7 +112,7 @@ describe("direct message state", () => {
 
   describe("with several people", () => {
     const said = (id: string, from: string, over = {}) => ({ id, from, to: "dmg-1", text: id, at: 1, delivered: true, when: 1, ...over });
-    const group = (over = {}) => ({ me: "me", conversations: [{ with: "dmg-1", people: ["ann", "bo"], names: { ann: "Ann Lee", bo: "Bo Diaz" }, last: said("hi", "ann"), unread: 1, ...over }] });
+    const group = (over = {}) => ({ me: "me", conversations: [{ with: "dmg-1", people: ["ann", "bo"], last: said("hi", "ann"), unread: 1, ...over }] });
     let listed: unknown;
     beforeEach(() => {
       listed = group();
@@ -122,7 +122,7 @@ describe("direct message state", () => {
     it("starts one with everyone picked, whatever the order, and gives it to open", async () => {
       const dm = await import("./dm");
       expect(await dm.sendGroupDm("p", ["bo", "ann"], "Lunch", "Noon?")).toEqual({ with: "dmg-1" });
-      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["bo", "ann"], name: "Lunch", names: {}, text: "Noon?" } });
+      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["bo", "ann"], name: "Lunch", text: "Noon?" } });
       expect(app.call).not.toHaveBeenCalledWith("dm_send", expect.anything());
     });
 
@@ -133,19 +133,21 @@ describe("direct message state", () => {
       listed = { me: "me", conversations: [] };
       await dm.forgetDm();
       expect(await dm.sendDm("Still on?")).toBeNull();
-      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["ann", "bo"], name: null, names: {}, text: "Still on?" } });
+      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["ann", "bo"], name: null, text: "Still on?" } });
     });
 
-    it("is called by its name, else its people's, whom it goes by only when no one else names them", async () => {
+    it("is called by its name, else its people's as this Mac knows them, and never as a message in it calls them", async () => {
       const dm = await import("./dm");
+      listed = group({ names: { ann: "Dan", bo: "Dan" } });
       await dm.refreshDms();
-      expect(dm.dmName("p", "dmg-1")).toBe("Ann Lee and Bo Diaz");
+      expect([dm.dmName("p", "dmg-1"), dm.dmName("p", "ann")]).toEqual(["2 people in this project", dm.UNNAMED]);
       listed = group({ name: "Lunch" });
       await dm.refreshDms();
       expect(dm.dmName("p", "dmg-1")).toBe("Lunch");
       const { chat } = await import("./chat");
       chat.threads.set("p", [{ author: { id: "bo", name: "Robert" } }] as never);
-      expect([dm.dmName("p", "ann"), dm.dmName("p", "bo"), dm.dmName("p", "cy")]).toEqual(["Ann Lee", "Robert", dm.UNNAMED]);
+      expect([dm.dmName("p", "ann"), dm.dmName("p", "bo"), dm.dmName("p", "cy")]).toEqual([dm.UNNAMED, "Robert", dm.UNNAMED]);
+      expect(dm.dmNames("p", ["ann", "bo"])).toBe("Robert and 1 more in this project");
       chat.threads.clear();
     });
 

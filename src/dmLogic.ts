@@ -32,8 +32,6 @@ export interface DmConversation {
   people?: string[];
   /** What it was named, if it was. */
   name?: string;
-  /** What those who wrote in it call its people, by member id. */
-  names?: Record<string, string>;
   last: DmMessage;
   /** Messages from others newer than what this person last read. */
   unread: number;

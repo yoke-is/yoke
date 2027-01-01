@@ -434,7 +434,7 @@ const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: 
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_unconfirmed?: boolean; waiting?: string[]; apart?: string[] };
 /** Conversations of several, by id: everyone but the person here, and the name. */
-const mockDmGroups = new Map<string, { people: string[]; name?: string; names?: Record<string, string> }>();
+const mockDmGroups = new Map<string, { people: string[]; name?: string }>();
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -3392,11 +3392,11 @@ mockIPC(async (cmd, args) => {
         return true;
       }
       if (cmd === "dm_send_group") {
-        const { people, name, names, text } = a.draft as unknown as { people: string[]; name: string | null; names: Record<string, string>; text: string };
+        const { people, name, text } = a.draft as unknown as { people: string[]; name: string | null; text: string };
         const id = `dmg-${[...people].sort().join("-")}`;
         const was = mockDmGroups.get(id);
         if (guestIn(a.id) && params.get("access") === "viewer" && !was) throw { kind: "invalid", message: "A Viewer can answer a direct message but can't start one" };
-        mockDmGroups.set(id, { people, name: name ?? was?.name, names: { ...was?.names, ...names } });
+        mockDmGroups.set(id, { people, name: name ?? was?.name });
         const now = Date.now();
         const m: MockDm = { id: `dm-${now}`, from: me, to: id, text: text.trim(), at: now, delivered: false, when: now, waiting: [...people] };
         of.set(id, [...(of.get(id) ?? []), m]);

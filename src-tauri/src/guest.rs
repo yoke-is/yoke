@@ -2262,7 +2262,7 @@ impl GuestRoom {
             return Err(dm::NO_RELAY.into());
         }
         let me = self.j.member.clone();
-        let mut group = dm::Group::of(&me, &self.j.name, draft)?;
+        let mut group = dm::Group::new(&me, &draft.people, draft.name.as_deref())?;
         let store = self.dms();
         let id = group.id();
         if self.j.access == crate::room::RoomRole::Viewer
@@ -6173,7 +6173,7 @@ pub(crate) mod tests {
             let to = ["m1".to_string(), "m2".to_string()];
             let mut draft = draft(&to, text);
             draft.name = name.map(Into::into);
-            let frames = self.host.dm_group("Dan", &draft).unwrap();
+            let frames = self.host.dm_group(&draft).unwrap();
             assert_eq!(frames.len(), 2, "one for each");
             self.carry(frames, "host-1");
         }
@@ -6268,9 +6268,6 @@ pub(crate) mod tests {
                 assert_eq!(list.len(), 1, "one conversation, not one a person");
                 let name = (starts == "host-1").then_some("Lunch");
                 assert_eq!((list[0].people.len(), list[0].name.as_deref()), (2, name));
-                let names = &list[0].names;
-                let both = (names["host-1"].as_str(), names["m2"].as_str());
-                assert_eq!(both, ("Dan", "Kim"), "each says what they are called");
             }
 
             // No agent, thread or anything an agent reads got a word of it.
@@ -6318,7 +6315,7 @@ pub(crate) mod tests {
         t.host_says(None, "hello");
         t.host.room.revoked.push("m2".into());
         let to = ["m1".to_string(), "m2".to_string()];
-        let sent = t.host.dm_group("Dan", &draft(&to, "to Sam")).unwrap();
+        let sent = t.host.dm_group(&draft(&to, "to Sam")).unwrap();
         let ends: Vec<_> = sent.iter().map(|f| f.to.as_deref()).collect();
         assert_eq!(ends, [Some("m1")]);
         // What the host sees: it isn't on its way to them, and goes again only to who is left.
@@ -6343,7 +6340,7 @@ pub(crate) mod tests {
         assert_eq!(after.gone, gone);
 
         // One who waits for Admit again hasn't left, and gets nothing until then.
-        t.host.dm_group("Dan", &draft(&to, "again")).unwrap();
+        t.host.dm_group(&draft(&to, "again")).unwrap();
         let sam = t.host.room.members.iter_mut().find(|m| m.id == "m1");
         sam.unwrap().admitted = false;
         let waits = last(&t);
@@ -6356,7 +6353,7 @@ pub(crate) mod tests {
 
         let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
         t.host.room.revoked.push("m2".into());
-        let refused = t.host.dm_group("Dan", &draft(&to, "hello")).unwrap_err();
+        let refused = t.host.dm_group(&draft(&to, "hello")).unwrap_err();
         assert_eq!(refused, crate::dm::NOT_MEMBER);
         assert!(t.host.dms().conversations("host-1").unwrap().is_empty());
     }
@@ -6365,7 +6362,7 @@ pub(crate) mod tests {
     fn one_to_several_is_sent_again_only_to_those_who_havent_it() {
         let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
         let to = ["m1".to_string(), "m2".to_string()];
-        let frames = t.host.dm_group("Dan", &draft(&to, "hello")).unwrap();
+        let frames = t.host.dm_group(&draft(&to, "hello")).unwrap();
         t.carry(vec![frames[0].clone()], "host-1");
         let id = crate::dm::Group::new("host-1", &to, None).unwrap().id();
         let last = |t: &Three| {

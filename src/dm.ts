@@ -19,14 +19,14 @@ export const dmLists = new Map<string, DmList>();
 
 /** Conversations of several by "project|id", as last listed: one whose copy was deleted still has
  *  its people and its name, to write to and to undo. */
-const groups = new Map<string, Pick<DmConversation, "people" | "name" | "names">>();
+const groups = new Map<string, Pick<DmConversation, "people" | "name">>();
 
 /** Everyone but this person in the conversation `id` of several, or undefined for a person's. */
 export const dmGroupPeople = (project: string, id: string): string[] | undefined => groups.get(`${project}|${id}`)?.people;
 
 function listed(id: string, list: DmList) {
   dmLists.set(id, list);
-  for (const c of list.conversations) if (c.people) groups.set(`${id}|${c.with}`, { people: c.people, name: c.name, names: c.names });
+  for (const c of list.conversations) if (c.people) groups.set(`${id}|${c.with}`, { people: c.people, name: c.name });
 }
 
 /** The conversation open in the side panel. */
@@ -142,16 +142,11 @@ export function startDmPolling(): void {
   setInterval(tick, POLL_MS);
 }
 
-/** What this window calls each of `people` that it has a name for: an invited person's may have none. */
-function namesOf(project: string, people: readonly string[]): Record<string, string> {
-  return Object.fromEntries(people.map((id) => [id, dmName(project, id)]).filter(([, name]) => name !== UNNAMED));
-}
-
 /** Send `text` to the conversation this person shares with `people`, called `name` from now on if one
  *  is given. The conversation's id once listed, to open it, or an error sentence. */
 export async function sendGroupDm(project: string, people: readonly string[], name: string, text: string): Promise<{ with?: string; error?: string }> {
   try {
-    await call("dm_send_group", { id: project, draft: { people, name: name || null, names: namesOf(project, people), text } });
+    await call("dm_send_group", { id: project, draft: { people, name: name || null, text } });
   } catch (e) {
     return { error: plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." }) };
   }
@@ -262,11 +257,19 @@ export async function markReadWith(project: string, other: string, at: number): 
 
 export const UNNAMED = "Someone in this project";
 
+/** `people` of project `p` by name, with those this Mac has no name for counted after them. */
+export function dmNames(p: string, people: readonly string[]): string {
+  const known = people.map((id) => dmName(p, id)).filter((name) => name !== UNNAMED);
+  const more = people.length - known.length;
+  const rest = known.length ? `${more} more in this project` : more === 1 ? UNNAMED : `${more} people in this project`;
+  return andList(more ? [...known, rest] : known);
+}
+
 /** Who a member id is in project `p`, as this Mac knows them, or what a conversation of several is
  *  called: its name, else its people's. */
 export function dmName(p: string, member: string): string {
   const group = groups.get(`${p}|${member}`);
-  if (group) return group.name || andList(group.people!.map((id) => dmName(p, id)));
+  if (group) return group.name || dmNames(p, group.people!);
   const project = state.projects.find((x) => x.id === p);
   if (project && !isGuestIn(p)) {
     const m = roomMembers(project)?.find((x) => x.id === member);
@@ -281,11 +284,6 @@ export function dmName(p: string, member: string): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
     if (a?.id === member && a.name?.trim()) return spelled(a.name.trim());
-  }
-  // Last, as it is only what someone else in a conversation with them calls them.
-  for (const c of dmLists.get(p)?.conversations ?? []) {
-    const said = c.names?.[member]?.trim();
-    if (said && said !== NO_NAME && said !== UNNAMED) return spelled(said);
   }
   return UNNAMED;
 }

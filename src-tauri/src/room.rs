@@ -5354,15 +5354,15 @@ impl HostRoom {
         ))
     }
 
-    /// `draft` from the host, whom the project calls `host`: kept here, and a frame for each of
+    /// `draft` from the host: kept here, and a frame for each of
     /// its people let in.
-    pub fn dm_group(&mut self, host: &str, draft: &crate::dm::Draft) -> Result<Vec<Frame>, String> {
+    pub fn dm_group(&mut self, draft: &crate::dm::Draft) -> Result<Vec<Frame>, String> {
         use crate::dm;
         let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
             (Some(me), true, false) => me.clone(),
             _ => return Err(dm::NO_RELAY.into()),
         };
-        let mut group = dm::Group::of(&me, host, draft)?;
+        let mut group = dm::Group::new(&me, &draft.people, draft.name.as_deref())?;
         let store = self.dms();
         let had = store.group(&group.id()).map_err(|e| e.to_string())?;
         let to: Vec<String> = group

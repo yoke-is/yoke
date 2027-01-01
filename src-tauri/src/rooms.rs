@@ -1228,8 +1228,7 @@ impl Rooms {
 
     /// Send `draft` from the host to its people in `project`.
     pub fn dm_send_group(&self, project: &str, draft: &crate::dm::Draft) -> Result<(), String> {
-        let host = self.bridge.host_author().name;
-        self.with(project, |h, _, _| match h.dm_group(&host, draft) {
+        self.with(project, |h, _, _| match h.dm_group(draft) {
             Ok(frames) => (Ok(()), frames),
             Err(e) => (Err(e), Vec::new()),
         })
