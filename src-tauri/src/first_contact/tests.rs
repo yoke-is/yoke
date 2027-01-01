@@ -49,6 +49,8 @@ struct Fake {
     /// What the config sets for a name asked about by itself, and each name asked about so.
     config: RefCell<Vec<(&'static str, Target)>>,
     asked: RefCell<Vec<String>>,
+    /// The config gives every name a longer host name.
+    lengthens: Cell<bool>,
     /// A key the Mac offers wasn't read.
     partly_read: Cell<bool>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -92,6 +94,7 @@ impl Fake {
             revoking_too: RefCell::default(),
             config: RefCell::default(),
             asked: RefCell::default(),
+            lengthens: Cell::new(false),
             partly_read: Cell::new(false),
         }
     }
@@ -137,10 +140,18 @@ impl Link for Fake {
             revoked_lists: (self.revoked_list.borrow().iter())
                 .map(|_| "/revoked".into())
                 .collect(),
+            given: vec![],
         })
     }
     fn config_for(&self, name: &str) -> Result<Target> {
         self.asked.borrow_mut().push(name.into());
+        assert!(self.asked.borrow().len() < 100, "still asking");
+        if self.lengthens.get() {
+            return Ok(Target {
+                host: format!("x{name}.lan"),
+                ..Target::default()
+            });
+        }
         let config = self.config.borrow();
         let set = config.iter().find(|(n, _)| *n == name);
         Ok(set.map(|(_, t)| t.clone()).unwrap_or_default())
@@ -1786,4 +1797,140 @@ fn a_known_hosts_file_that_cant_be_read_stops_the_password_and_says_so() {
         );
         assert!(f.authorized.borrow().is_empty());
     }
+}
+
+/// A key's data: its type, then its other parts, each with its length first.
+fn key_data(parts: &[&[u8]]) -> String {
+    use base64::Engine;
+    let sized = |p: &&[u8]| [&(p.len() as u32).to_be_bytes()[..], p].concat();
+    let data: Vec<u8> = parts.iter().flat_map(sized).collect();
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+#[test]
+fn a_revoked_certificate_counts_for_the_key_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let keygen = |args: &[&str]| {
+        let done = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-q"])
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    let read = |file: &str| {
+        let text = std::fs::read_to_string(dir.path().join(file)).unwrap();
+        let mut words = text.split(' ').map(|w| w.trim().to_string());
+        host_key(&words.next().unwrap(), &words.next().unwrap())
+    };
+    let mut pairs = vec![];
+    for (file, kind, bits) in [
+        ("ed", "ed25519", "256"),
+        ("ec", "ecdsa", "384"),
+        ("rsa", "rsa", "2048"),
+        ("other", "ed25519", "256"),
+    ] {
+        keygen(&["-t", kind, "-b", bits, "-N", "", "-C", "", "-f", file]);
+        keygen(&["-s", "ed", "-h", "-I", "x", &format!("{file}.pub")]);
+        pairs.push((
+            read(&format!("{file}.pub")),
+            read(&format!("{file}-cert.pub")),
+        ));
+    }
+    // A security key's has two parts, and its type ends in `@openssh.com` without a certificate too.
+    pairs.push((
+        host_key(
+            "sk-ssh-ed25519@openssh.com",
+            &key_data(&[b"sk-ssh-ed25519@openssh.com", &[7; 32], b"ssh:"]),
+        ),
+        host_key(
+            "sk-ssh-ed25519-cert-v01@openssh.com",
+            &key_data(&[
+                b"sk-ssh-ed25519-cert-v01@openssh.com",
+                &[1; 32],
+                &[7; 32],
+                b"ssh:",
+                b"serial and the rest",
+            ]),
+        ),
+    ));
+    let file = dir.path().join("known_hosts");
+    let says = |line: String, key: &HostKey| {
+        std::fs::write(&file, line).unwrap();
+        saved(std::slice::from_ref(&file), "mini.local", key)
+    };
+    for (i, (key, _)) in pairs.iter().enumerate() {
+        for (j, (_, certificate)) in pairs.iter().enumerate() {
+            let want = if i == j {
+                Saved::Revoked
+            } else {
+                Saved::Unknown
+            };
+            let line = format!("@revoked old-mini {}\n", certificate.text());
+            assert_eq!(says(line, key), want, "{} {}", key.kind, certificate.kind);
+            let names = names_of(std::slice::from_ref(&file), std::slice::from_ref(key));
+            assert_eq!(names.len(), usize::from(i == j), "{names:?}");
+        }
+        // Only a revocation reaches inside a certificate: none makes its key a trusted one.
+        for kind in [&pairs[i].1.kind, &key.kind] {
+            let line = format!("mini.local {kind} {}\n", pairs[i].1.key);
+            assert_eq!(says(line, key), Saved::Unknown, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn a_revocation_counts_for_the_alias_or_host_the_config_gives_another_of_the_macs_names() {
+    let named = |host: &str, alias: Option<&str>| Target {
+        host: host.into(),
+        alias: alias.map(str::to_string),
+        ..Target::default()
+    };
+    for (given, asked) in [
+        (named("first", Some("vault")), "vault"),
+        (named("Vault.lan", None), "Vault.lan"),
+        (named("Vault.lan", None), "Vault"),
+    ] {
+        let f = Fake::new(ReachStep::Login);
+        f.write("etc/ssh_known_hosts", &format!("first ssh-ed25519 {KEY}\n"));
+        f.write("ssh/for-it", &format!("@revoked x ssh-ed25519 {KEY}\n"));
+        f.config.borrow_mut().push(("first", given));
+        assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+        let set = own_file(&f, "ssh/for-it");
+        f.config.borrow_mut().push((asked, set));
+        assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked", "{asked}");
+    }
+}
+
+#[test]
+fn a_name_the_config_gives_is_followed_once_a_line_holds_the_key_under_it() {
+    let f = Fake::new(ReachStep::Login);
+    f.write("etc/ssh_known_hosts", &format!("first ssh-ed25519 {KEY}\n"));
+    f.write("ssh/for-given", &format!("given ssh-ed25519 {KEY}\n"));
+    f.write("ssh/for-vault", &format!("@revoked x ssh-ed25519 {KEY}\n"));
+    let first = Target {
+        alias: Some("given".into()),
+        ..Target::default()
+    };
+    let given = Target {
+        alias: Some("vault".into()),
+        ..own_file(&f, "ssh/for-given")
+    };
+    let vault = own_file(&f, "ssh/for-vault");
+    f.config
+        .borrow_mut()
+        .extend([("first", first), ("given", given), ("vault", vault)]);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
+}
+
+#[test]
+fn a_config_that_lengthens_every_name_is_not_followed_for_ever() {
+    // As `Host *` with `HostName x%h.lan` does.
+    let f = Fake::new(ReachStep::Login);
+    f.lengthens.set(true);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+    let asked = f.asked.take();
+    assert!(asked.contains(&"xmini.local.lan".to_string()), "{asked:?}");
+    assert!(asked.len() < 12, "{asked:?}");
 }

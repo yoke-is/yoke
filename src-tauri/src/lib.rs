@@ -110,6 +110,8 @@ pub mod node_server;
 pub mod onepassword;
 mod outbox_loop;
 pub mod owners;
+#[cfg(target_os = "macos")]
+mod page_crash;
 pub mod page_preview;
 pub mod page_publish;
 pub mod photo;
@@ -169,6 +171,7 @@ mod share_image;
 mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
+mod shipped_asks;
 mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -272,6 +275,7 @@ const HOST_ONLY: &[&str] = &[
     "node_agents",
     "node_macs",
     "node_pair",
+    "node_revoke",
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
@@ -691,6 +695,8 @@ const GUEST_SAFE: &[&str] = &[
     "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
+    // Saves pictures a message shows to the person's own Downloads.
+    "picture_download",
     // Reads pixels already visible in the person's own Yoke window.
     "screen_video_prepare",
     "screen_video_recording",
@@ -6870,6 +6876,42 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
+/// Save pictures from project `id`'s messages in ~/Downloads and show the first in Finder.
+/// Returns the files' names. Only the host's window saves from the file a picture was attached
+/// from, in a project on this Mac: anyone else's saves what the message holds.
+#[tauri::command]
+async fn picture_download(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    pictures: Vec<library::Picture>,
+) -> R<Vec<String>> {
+    let host = g.mode_in(&id) == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        let events = if host
+            && pictures.iter().any(|p| p.path.is_some())
+            && b.store().get_project(&id)?.kitchen.host == store::LOCAL
+        {
+            t.load(&id)?
+        } else {
+            Vec::new()
+        };
+        let saved = library::save_pictures(&store::home().join("Downloads"), &pictures, &events)?;
+        // The copies are made either way; Finder not coming forward isn't worth an error.
+        if let Some(first) = saved.first() {
+            let _ = links::reveal(first);
+        }
+        Ok(saved
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect())
+    })
+    .await
+}
+
 /// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
@@ -10056,6 +10098,39 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Removes another of the signed-in person's Macs from Yoke's server after they confirm in
+/// Settings: the server revokes that node's key, and only if their account paired it. `account`
+/// is who the row was listed for and confirmed by; a sign-in to anyone else since removes
+/// nothing. Logged in `node-pairing.jsonl`; there is no undo on the server, so that Mac comes
+/// back by pairing again.
+#[tauri::command]
+async fn node_revoke(b: State<'_, Bridge>, id: String, account: Option<String>) -> R<()> {
+    blocking(&b, move |b| {
+        // One at a time with Pair and Unpair, which change this Mac's key and pairing.
+        let _held = node_pairing_held()?;
+        let base = relay::base();
+        let token = auth::access_token_for(&base).map_err(node_sign_in)?;
+        // The account the server acts for is the one this token names.
+        let user = auth::sub_claim(&token)
+            .ok_or_else(|| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        if account.as_deref() != Some(user.as_str()) {
+            return Err(BridgeError::Refused(node_server::ACCOUNT_CHANGED.into()).into());
+        }
+        let home = store::home();
+        let this_key =
+            node_local::this_key(&yoked::contract::dir(&home), || node_local::ensure(&home))
+                .map_err(BridgeError::Refused)?;
+        node_server::revoke(&base, &token, &id, &this_key).map_err(BridgeError::Refused)?;
+        if let Err(e) = node_server::record(b.store().dir(), "revoked", &user, &id) {
+            applog::write(&format!(
+                "a removed Mac not noted in node-pairing.jsonl: {e}"
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Whether this Mac's node keeps a pairing with a server, for Sign out and Remove this Mac to say
 /// so: None when that can't be read. Read from the node's file, so the node needn't run.
 #[tauri::command]
@@ -11620,6 +11695,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each person in the chat when what they asked for there is out.
+    let shipped_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(shipped_asks::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = shipped_asks::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Shipped asks: {e}"));
+            }
+        })
+    };
     // Sends the lead of each project its agents' permission prompts, whatever the window shows.
     let prompt_loop = {
         let b = Arc::clone(&bridge);
@@ -11868,6 +11957,8 @@ pub fn run() {
             lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&shipped_loop) as Arc<dyn stop::Halt>);
+            shipped_loop.start();
             stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
             prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
@@ -12024,6 +12115,8 @@ pub fn run() {
             });
             Ok(())
         });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(page_crash::crashed);
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     #[cfg(all(feature = "voice", target_os = "macos"))]
@@ -12150,6 +12243,7 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_image,
+            picture_download,
             chat_send,
             chat_interrupt,
             hands_list,
@@ -12381,6 +12475,7 @@ pub fn run() {
             node_macs,
             node_pair,
             node_paired,
+            node_revoke,
             node_unpair,
             node_agent_stop,
             node_agents,

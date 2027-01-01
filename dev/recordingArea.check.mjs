@@ -16,7 +16,7 @@ const problems = [];
 // ways to open one: not a second view in a listed file, one that only calls `openViewer` or `openPopover`, or one a library draws.
 const SHOWS_A_ROW = "attachmentViewer docLink inboxCard inlineSketch modal pagePreview pastedPill threadPreview toast".split(" ").map((x) => `components/${x}`).concat("commandPalette", "drag/popover");
 const SHOWS_NONE = `board boardTestFixtures profile shortcuts signin usage drag/gesture drag/textSelection mobile/nameAsk mobile/usage
-  ${"blockedDialog boardView confirmDialog copyLogs dialogs joinName kitchenRestart limitBanner listenButton memoryStorage newChat pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
+  ${"blockedDialog boardView confirmDialog copyLogs dialogs joinName kitchenRestart limitBanner listenButton memoryStorage pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
 const opening = /showModal\(|(?<!\bnext)\.show\(\)|(show|toggle)Popover\(|\bpopover(:| =) ?["']|["']popover["']|document\.body\.(append(Child)?|prepend|insertBefore)\(|topLayer\(\)|[^.\w]modal\(|"aria-modal"(: |, )"true"/;
 const openers = readdirSync("src", { recursive: true }).filter((x) => /\.ts$/.test(x) && !/\.test\.ts$/.test(x) && opening.test(readFileSync(`src/${x}`, "utf8"))).map((x) => x.slice(0, -3));
 const listed = [...SHOWS_A_ROW, ...SHOWS_NONE];
@@ -236,6 +236,7 @@ try {
     ["a live page, expanded", load(id, expand), ".page-live-layer", title, !own, ".page-live-tools > :last-child"],
     ["a pasted text", fromRow(id, ".paste-open"), ".paste-dialog", paste, !own, ".paste-close"],
     ["a linked document", fromRow(id, '.reply-body a[title^="docs/"]'), ".doc-dialog", doc, !own, ".doc-close"],
+    ["the note after Download", fromRow(id, '[aria-label="Download picture"]'), ".toast", picture, !own],
   ]);
   opens.push(["Close on a larger picture", fromRow("01OWNVIEWS", PICTURE), ".image-scrim", "Close", true], ["Close on a live page", load("01OWNVIEWS", expand), ".page-live-layer", "Close preview", true]);
   // The canvas is named by what is drawn on it, so that it can be measured.

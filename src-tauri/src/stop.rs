@@ -1503,6 +1503,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("node_agent_start", "start an agent"),
     ("node_macs", "list your Macs"),
     ("node_pair", "pair this Mac"),
+    ("node_revoke", "remove one of your Macs"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("owner_agent_ask", "message someone's agent"),
@@ -1743,6 +1744,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_record",
     "dismiss_project_action",
     "last_project_action",
+    // Saves pictures the window already shows to the person's own Downloads.
+    "picture_download",
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
