@@ -1662,9 +1662,7 @@ impl KitchenBridge {
         let script = temp_file_script(name, bytes);
         // Slow links get time in proportion to the image: 30 s plus 1 s per 100 kB.
         let timeout = CALL_TIMEOUT + Duration::from_millis(script.len() as u64 / 100);
-        let out = self
-            .ssh_until(host, &script, timeout, cancelled)?
-            .ok_or_else(|| BridgeError::Failed("Everything is stopped.".into()))?;
+        let out = self.ssh_until(host, &script, timeout, cancelled)?;
         if !out.success() || out.stdout.trim().is_empty() {
             return Err(BridgeError::Failed(format!(
                 "saving {name} on {host}: {}",
@@ -1676,53 +1674,6 @@ impl KitchenBridge {
 
     pub(crate) fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
         self.kitchen_call_within(host, kitchen, args, CALL_TIMEOUT)
-    }
-
-    /// `ssh`, killed as soon as `cancelled` says so: then it answers `None`.
-    fn ssh_until(
-        &self,
-        host: &str,
-        script: &str,
-        timeout: Duration,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<Output>> {
-        let ssh = self
-            .config
-            .lock()
-            .unwrap()
-            .tools
-            .ssh
-            .clone()
-            .unwrap_or_else(|| "/usr/bin/ssh".into());
-        fs::create_dir_all(&self.control_dir)?;
-        set_private(&self.control_dir);
-        let script = login_script(script);
-        let mut killed = false;
-        let out = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
-            exec::run_until(
-                Spec {
-                    program: &ssh,
-                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
-                    cwd: Path::new("/"),
-                    path: &exec::path_for(&[&ssh]),
-                    stdin: Some(&script),
-                    timeout,
-                },
-                cancelled,
-            )
-            .map_err(|e| match e {
-                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
-                other => BridgeError::Unreachable(format!("{host}: {other}")),
-            })?
-            .ok_or_else(|| {
-                killed = true;
-                BridgeError::Failed("Everything is stopped.".into())
-            })
-        });
-        match out {
-            _ if killed => Ok(None),
-            out => out.map(|(out, _)| Some(out)),
-        }
     }
 
     /// `kitchen_call`, given up as soon as `cancelled` says so; on another Mac the SSH call is
@@ -1748,9 +1699,7 @@ impl KitchenBridge {
         }
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self
-            .ssh_until(host, &remote_script("/", &argv), CALL_TIMEOUT, cancelled)?
-            .ok_or_else(stopped)?;
+        let out = self.ssh_until(host, &remote_script("/", &argv), CALL_TIMEOUT, cancelled)?;
         if out.code == Some(STALE_TOOL) {
             // The cached path went stale: look it up again on the next call.
             let mut c = self.config.lock().unwrap();
@@ -1761,9 +1710,50 @@ impl KitchenBridge {
             )));
         }
         if !out.success() {
-            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
+            return Err(kitchen_failed(sub, host, &out));
         }
         Ok(out.stdout)
+    }
+
+    /// [`Self::ssh`], killed as soon as `cancelled` says so; the answer is a failure then.
+    fn ssh_until(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Output> {
+        self.no_guest()?;
+        let ssh = self
+            .config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into());
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let script = login_script(script);
+        self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|e| match e {
+                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                other => BridgeError::Unreachable(format!("{host}: {other}")),
+            })?
+            .ok_or_else(|| BridgeError::Failed("Everything is stopped.".into()))
+        })
+        .map(|(out, _)| out)
     }
 
     pub(crate) fn kitchen_call_within(
@@ -1779,14 +1769,7 @@ impl KitchenBridge {
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
-            let msg = if out.stderr.trim().is_empty() {
-                out.stdout.trim()
-            } else {
-                out.stderr.trim()
-            };
-            return Err(BridgeError::Failed(format!(
-                "kitchen {sub} on {host}: {msg}"
-            )));
+            return Err(kitchen_failed(sub, host, &out));
         }
         Ok(out.stdout)
     }
@@ -2152,6 +2135,38 @@ impl KitchenBridge {
             threads,
             hand_off,
             card_discussion,
+            false,
+        )
+    }
+
+    /// [`Self::send_ticket_in_thread`] for a retry Yoke makes on its own: a global Stop pressed at
+    /// any point before the ticket command runs keeps it from going (`NotDelivered`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_retry(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+        card_discussion: bool,
+    ) -> Result<Sent> {
+        crate::agents::check_cook(agent)?;
+        self.send_ticket_id_with(
+            project,
+            agent,
+            id,
+            text,
+            context,
+            author,
+            thread,
+            threads,
+            false,
+            card_discussion,
+            true,
         )
     }
 
@@ -2191,6 +2206,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
             false,
             false,
         )
@@ -2398,6 +2414,7 @@ impl KitchenBridge {
         })
     }
 
+    /// With `stoppable`, a global Stop is looked for until the ticket command runs.
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -2411,6 +2428,7 @@ impl KitchenBridge {
         threads: &crate::chat::Threads,
         hand_off: bool,
         card_discussion: bool,
+        stoppable: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -2472,12 +2490,15 @@ impl KitchenBridge {
             || text.contains(crate::chat::IMESSAGE_PRIVATE)
             || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
         let joined = (person && !private)
-            .then(|| self.join_waiting(&k, project, agent, id, (&body, &dressed), thread))
+            .then(|| {
+                self.join_waiting(&k, project, agent, id, (&body, &dressed), thread, stoppable)
+            })
+            .transpose()?
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &dressed);
+                let sent = self.queue_message(&k, agent, id, &dressed, stoppable);
                 let unknown = match &sent {
                     Ok(sent) => sent.ticket_id().is_none(),
                     Err(e) => matches!(
@@ -2670,7 +2691,7 @@ impl KitchenBridge {
         let kitchen = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
-        self.queue_message(&kitchen, cook, id, body)
+        self.queue_message(&kitchen, cook, id, body, false)
     }
 
     /// `body` without its standing instructions when `agent`'s conversation has them already, else
@@ -2725,22 +2746,36 @@ impl KitchenBridge {
             .into_owned()
     }
 
+    /// Queues `body` for `agent`. A `stoppable` one isn't started once everything is stopped, and a
+    /// Stop while it is on its way to another Mac ends that call, which may have queued it.
     fn queue_message(
         &self,
         kitchen: &KitchenRef,
         agent: &str,
         id: &str,
         body: &str,
+        stoppable: bool,
     ) -> Result<Sent> {
+        let args = ["ticket", "--", agent, body];
+        let sent = if stoppable {
+            // Looked up first, since that can go over SSH: past the check below, the ticket command
+            // is what runs.
+            self.tool(&kitchen.host, "kitchen")?;
+            crate::remote_recovery::running(self)
+                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+            self.kitchen_call_until(&kitchen.host, &kitchen.name, &args, &|| {
+                crate::remote_recovery::running(self).is_err()
+            })
+        } else {
+            self.kitchen_call(&kitchen.host, &kitchen.name, &args)
+        };
         // After the command runs, a timeout or connection loss could hide a queued ticket.
-        let out = self
-            .kitchen_call(&kitchen.host, &kitchen.name, &["ticket", "--", agent, body])
-            .map_err(|e| match e {
-                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
-                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
-                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
-                e => e,
-            })?;
+        let out = sent.map_err(|e| match e {
+            BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
+            BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+            BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
+            e => e,
+        })?;
         Ok(Sent {
             message_id: id.into(),
             ticket: out.trim().into(),
@@ -2749,8 +2784,12 @@ impl KitchenBridge {
 
     /// A person's message that joins their last one to `agent`, while that is still a queued
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
-    /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket. A
+    /// `stoppable` one isn't written there once everything is stopped. A Stop while it is on its way
+    /// to another Mac ends that write (`Unconfirmed`) and leaves it kept, so it goes again as its own
+    /// ticket if that one ends without an answer to it.
     /// `body` is kept whole; the folder gets it `dressed` for the agent ([`Self::dress`]).
+    #[allow(clippy::too_many_arguments)]
     fn join_waiting(
         &self,
         k: &KitchenRef,
@@ -2759,11 +2798,14 @@ impl KitchenBridge {
         id: &str,
         (body, dressed): (&str, &str),
         thread: &str,
-    ) -> Option<Sent> {
+        stoppable: bool,
+    ) -> Result<Option<Sent>> {
         let dir = self.store.dir();
-        let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
-            return None;
+        let Some(ahead) = crate::waiting::last_ticket(dir, &project.id, agent) else {
+            return Ok(None);
+        };
+        if !matches!(self.ticket_status(k, &ahead), Ok(Some(s)) if s == crate::waiting::QUEUED) {
+            return Ok(None);
         }
         let before = crate::waiting::kept(dir, id);
         let entry = crate::waiting::Entry {
@@ -2780,8 +2822,15 @@ impl KitchenBridge {
             maybe_sent: false,
         };
         let at = entry.at;
-        crate::waiting::keep(dir, entry.clone()).ok()?;
-        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, dressed) {
+        let stopped = || stoppable && crate::remote_recovery::running(self).is_err();
+        // Its own ticket is held back too, and says so.
+        if stopped() || crate::waiting::keep(dir, entry.clone()).is_err() {
+            return Ok(None);
+        }
+        if let Err(e) = self.write_waiting_until(k, &project.id, agent, at, id, dressed, &stopped) {
+            if stopped() {
+                return Err(BridgeError::Unconfirmed(e.to_string()));
+            }
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
@@ -2799,12 +2848,12 @@ impl KitchenBridge {
                     ..left
                 },
             );
-            return None;
+            return Ok(None);
         }
-        Some(Sent {
+        Ok(Some(Sent {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
-        })
+        }))
     }
 
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
@@ -2925,6 +2974,21 @@ impl KitchenBridge {
         id: &str,
         body: &str,
     ) -> Result<()> {
+        self.write_waiting_until(k, project, agent, at, id, body, &|| false)
+    }
+
+    /// `write_waiting`; on another Mac, killed as soon as `cancelled` says so.
+    #[allow(clippy::too_many_arguments)]
+    fn write_waiting_until(
+        &self,
+        k: &KitchenRef,
+        project: &str,
+        agent: &str,
+        at: u64,
+        id: &str,
+        body: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let dir = format!(
             "\"$HOME\"/{}",
             sh_quote(&crate::waiting::folder(project, agent))
@@ -2938,7 +3002,7 @@ impl KitchenBridge {
             body.as_bytes(),
             Some(&format!("mv -f \"$f\" {dir}/{}", sh_quote(&name))),
         );
-        self.waiting_script(&k.host, &script, &name)
+        self.waiting_script(&k.host, &script, &name, cancelled)
     }
 
     /// Deletes kept message `e`'s file from its agent's waiting folder, if it is there.
@@ -2949,11 +3013,23 @@ impl KitchenBridge {
             &k.host,
             &format!("rm -f -- \"$HOME\"/{}", sh_quote(&path)),
             &name,
+            &|| false,
         )
     }
 
-    fn waiting_script(&self, host: &str, script: &str, name: &str) -> Result<()> {
-        let out = self.run_script(host, script)?;
+    /// On another Mac, the SSH call is killed as soon as `cancelled` says so.
+    fn waiting_script(
+        &self,
+        host: &str,
+        script: &str,
+        name: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let out = if host == LOCAL {
+            self.run_script(host, script)?
+        } else {
+            self.ssh_until(host, script, CALL_TIMEOUT, cancelled)?
+        };
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "{name} on {host}: {}",
@@ -2973,7 +3049,7 @@ impl KitchenBridge {
         let body = self.dress(&k, &e.agent, &e.body);
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &body)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &body, false)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
@@ -4355,6 +4431,15 @@ unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir Y
     )
 }
 
+/// What `kitchen sub` on `host` said when it failed.
+fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
+    let msg = match out.stderr.trim() {
+        "" => out.stdout.trim(),
+        said => said,
+    };
+    BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}"))
+}
+
 /// The script a remote host runs: check the program, cd, run the quoted argv.
 /// The command's own exits 255, 96 and 97 become 254, so those codes only ever
 /// mean ssh failed, the program is missing, or the folder is missing.
@@ -4876,13 +4961,14 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 
 /// A shell script that writes `bytes` to the file `name` in the folder `folder_f` sets `$f` to.
 /// Without `then`, it refuses to overwrite a file already there and prints the path; with it,
-/// `then` runs once the file is written.
+/// `then` runs once the file is written. The braces make the shell read the whole script before
+/// running any of it, so a connection lost part-way never leaves part of a file.
 pub(crate) fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
     use base64::Engine;
     // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
     const END: &str = "YOKE_DATA_END";
     let mut script = format!(
-        "{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
+        "{{\n{set}{folder_f}/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && {then}\n",
         set = if then.is_none() { "set -C; " } else { "" },
         then = then.unwrap_or("printf '%s' \"$f\""),
         n = sh_quote(name)
@@ -4893,7 +4979,7 @@ pub(crate) fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option
         script.push('\n');
     }
     script.push_str(END);
-    script.push_str("\nexit\n");
+    script.push_str("\nexit\n}\n");
     script
 }
 
@@ -5742,6 +5828,33 @@ pub(crate) mod tests {
         assert!(check_id("").is_err());
         assert!(check_id("../x").is_err());
         assert!(check_id("a*").is_err());
+    }
+
+    /// A connection lost part-way ends the shell's input early.
+    #[test]
+    fn a_file_script_cut_off_anywhere_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            let mut sh = std::process::Command::new("/bin/sh")
+                .arg("-s")
+                .current_dir(dir.path())
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            // The shell may stop reading before the end.
+            let _ = std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes());
+            sh.wait().unwrap();
+            fs::read_dir(dir.path()).unwrap().count()
+        };
+        let body = "Fix the login page. ".repeat(12);
+        let script = file_script("f=.", ".m.tmp", body.as_bytes(), Some("mv -f \"$f\" m"));
+        let whole = script.trim_end().len();
+        for end in (0..whole).step_by(7).chain([whole - 1]) {
+            assert_eq!(run(&script[..end]), 0, "cut at {end} of {whole}");
+        }
+        assert_eq!(run(&script), 1);
+        assert_eq!(fs::read_to_string(dir.path().join("m")).unwrap(), body);
     }
 
     #[test]
