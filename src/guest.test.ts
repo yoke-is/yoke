@@ -135,6 +135,41 @@ describe("the web app's window once signed in", () => {
     await opening;
     expect(app.state.selected).toBe("mac");
     expect(app.select).not.toHaveBeenCalled();
+    // One picked after that takes the window as ever.
+    const again = openBrowserRoom("srv");
+    await vi.waitFor(() => expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_open")).toHaveLength(2));
+    opened(view({ room: "srv" }));
+    await again;
+    expect(app.select).toHaveBeenCalledWith("srv");
+  });
+
+  it("says nothing over a Mac project when the one left opening behind it fails", async () => {
+    const { openBrowserRoom, showLater } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    let fail!: (e: unknown) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "guest_open" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null));
+    const opening = openBrowserRoom("srv");
+    showLater("mac");
+    fail({ kind: "project", message: "The server didn't answer." });
+    await opening;
+    expect(document.querySelector(".toast")).toBeNull();
+    expect(app.state.selected).toBe("mac");
+  });
+
+  it("opens the Mac project on screen once it has moved to the server, though another is still opening behind it", async () => {
+    const { loadInvitations, openBrowserRoom, showLater } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    const asked: unknown[] = [];
+    app.call.mockImplementation(async (cmd: string, args: { room?: string }) => {
+      if (cmd === "web_invites") return { invites: [], failed: false };
+      if (cmd === "guest_open") asked.push(args.room);
+      return cmd === "guest_open" ? new Promise(() => {}) : null;
+    });
+    void openBrowserRoom("srv");
+    showLater("mac");
+    app.state.projects = [{ id: "mac", name: "Flower shop" }, onServer];
+    await loadInvitations();
+    expect(asked).toEqual(["srv", "mac"]);
   });
 
   it("opens the Mac project on screen once it has moved to the server, and leaves one that hasn't", async () => {
@@ -1410,6 +1445,86 @@ describe("watching for invite links", () => {
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
     onLink({ payload: "" } as never);
     await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
+  });
+});
+
+describe("the web app, with a project still on a Mac picked while another opens", () => {
+  const garden = { project: "g".repeat(32), name: "Garden", role: "viewer", host: "Hana", admitted: true };
+  const shed = { ...garden, project: "s".repeat(32), name: "Shed" };
+  const shop = { ...garden, project: "f".repeat(32), name: "Flower shop", host: "Dana", onServer: false };
+
+  /** The window on the real bridge, with a stand-in server that holds back Shed's answer. */
+  async function picked(openFirst: boolean, outAtOnce = false) {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const { BrowserStore } = await import("./web/store");
+    const { createGuestBridge } = await import("./web/tauri");
+    const { listen } = await import("@tauri-apps/api/event");
+    const guest = await import("./guest");
+    const store = await BrowserStore.open(new IDBFactory());
+    await store.signIn({ sub: "A", name: "Alice", signedIn: true });
+    const sockets = new Map<string, WebSocket>();
+    let projects: object[] = [garden, shed, shop];
+    let answer: (() => void) | undefined;
+    const bridge = createGuestBridge(store, {
+      token: async () => "A", persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
+      socket: (url: string) => {
+        const ws = { send() {}, close() {} } as unknown as WebSocket;
+        sockets.set(url.includes(shed.project) ? "Shed" : "Garden", ws);
+        if (outAtOnce && url.includes(shed.project)) queueMicrotask(() => ws.onclose!({ code: 4003 } as CloseEvent));
+        return ws;
+      },
+      fetch: (async (url: string) => {
+        if (url.endsWith("/api/projects")) return Response.json({ projects, invites: [] });
+        if (url.includes(shed.project) && !answer) await new Promise<void>((r) => (answer = r));
+        return Response.json({ seq: 1, host: "hana", channels: [], tasks: [], requests: [], leases: [], members: [], messages: [] });
+      }) as typeof fetch,
+    }, () => "A", "https://yoke.is", ["https://yoke.is"]);
+    platform.browser = true;
+    app.call.mockImplementation((cmd: string, args?: Record<string, unknown>) => bridge.invoke(cmd, args));
+    vi.mocked(listen).mockImplementation((event, handler) => bridge.listen(event, handler as never) as never);
+    app.select.mockImplementation((id: string) => void (app.state.selected = id));
+    Object.assign(app.state, { role: "fresh", projects: await bridge.invoke("list_projects") });
+    guest.setBrowserStart(() => guest.watchGuest());
+    if (openFirst) await guest.openBrowserRoom(garden.project);
+    const opening = guest.openBrowserRoom(shed.project);
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    guest.showLater(shop.project);
+    return {
+      /** Shed has opened, and the window has read all it asked for. */
+      opened: async () => { answer!(); await opening; await Promise.all(app.call.mock.results.map((r) => r.value)); },
+      takeOut: (name: string) => {
+        projects = projects.filter((p) => (p as typeof shed).name !== name);
+        sockets.get(name)!.onclose!({ code: 4003 } as CloseEvent);
+      },
+      end: () => { bridge.dispose(); store.db.close(); sessionStorage.clear(); },
+    };
+  }
+  const listed = () => (app.state.projects as { name: string }[]).map((p) => p.name);
+  const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
+
+  it.each([
+    { first: "with another open before it", openFirst: true },
+    { first: "as the first one opened", openFirst: false },
+  ])("says when they are taken out of the one that opened behind it, $first", async ({ openFirst }) => {
+    const f = await picked(openFirst);
+    try {
+      await f.opened();
+      expect(app.state).toMatchObject({ selected: shop.project, joined: [{ room: shed.project }] });
+      expect(toasts()).toEqual([]);
+      f.takeOut("Shed");
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Shed."]));
+      expect(listed()).toEqual(["Garden", "Flower shop"]);
+      expect(app.state).toMatchObject({ selected: shop.project, joined: [] });
+    } finally { f.end(); }
+  });
+
+  it("says so too when they were taken out just as it opened", async () => {
+    const f = await picked(true, true);
+    try {
+      await f.opened();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Shed."]));
+      expect(app.state).toMatchObject({ selected: shop.project, joined: [] });
+    } finally { f.end(); }
   });
 });
 
