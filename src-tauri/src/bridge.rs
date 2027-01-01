@@ -2564,7 +2564,20 @@ impl KitchenBridge {
         let private = text.contains(crate::chat::IMESSAGE_MARK)
             || text.contains(crate::chat::IMESSAGE_PRIVATE)
             || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
-        let joined = (person && !private)
+        // One to other people gets no answer to show it was read, so it goes as its own ticket, and
+        // no later message is left for that turn to answer. Nor does a later one join a ticket from
+        // before it, where the agent could read that one first. Forgotten before it goes, since it
+        // may be queued though its send isn't confirmed.
+        let waits = person && !text.starts_with(crate::chat::NOT_FOR_YOU);
+        if person && !waits {
+            if let Err(e) = crate::waiting::forget_last_ticket(self.store.dir(), &project.id, agent)
+            {
+                crate::report::record(&format!(
+                    "waiting messages: the last ticket wasn't forgotten: {e}"
+                ));
+            }
+        }
+        let joined = (waits && !private)
             .then(|| {
                 self.join_waiting(&k, project, agent, id, (&body, &dressed), thread, stoppable)
             })
@@ -2600,12 +2613,15 @@ impl KitchenBridge {
                 }
                 let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
-                    if let Err(e) = crate::waiting::set_last_ticket(
-                        self.store.dir(),
-                        &project.id,
-                        agent,
-                        &ticket,
-                    ) {
+                    let last = waits.then(|| {
+                        crate::waiting::set_last_ticket(
+                            self.store.dir(),
+                            &project.id,
+                            agent,
+                            &ticket,
+                        )
+                    });
+                    if let Some(Err(e)) = last {
                         crate::report::record(&format!(
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));

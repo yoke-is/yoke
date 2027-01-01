@@ -20,6 +20,7 @@ mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
 pub use live_line::{FrontText, HandoffLine};
+pub(crate) use people::NOT_FOR_YOU;
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
