@@ -152,6 +152,7 @@ fn undelivered_why(to: &str, error: &BridgeError) -> String {
         NEEDS_REVIEW => "it is at a question only a person can answer",
         PROMPT_CHANGED | PROMPT_STAYED => "it is at a permission prompt that Yoke couldn't clear",
         s if s.starts_with("can't reach ") => "Yoke couldn't reach its Mac",
+        s if swarm_closed(s) => "its swarm isn't running on its Mac",
         _ => "Yoke couldn't check on it or hand it the message",
     };
     format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
@@ -550,6 +551,29 @@ pub(super) fn publish_directory(
     Ok(())
 }
 
+/// Where an agent's outbox post is left.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    /// Sent, or refused and said so: the file is done with.
+    Settled,
+    /// Stop or an automatic review came before it had all gone.
+    Stopped,
+    /// Agents have posted too often in a row with no word from a person.
+    Paused,
+    /// Nothing more of it is sent, but if an agent didn't get it, its sender hasn't been told.
+    Untold,
+}
+
+/// What the sender of an `Untold` post is told beside its file. It names no failure: a post sent in
+/// two reads is `Untold` too when every agent got it.
+pub(super) const UNTOLD_HOLD: &str = "Yoke sends nothing more of this. It keeps the file until it can say beside it which agents didn't get it, if any, so don't post it again.";
+
+/// What the sender of a `Paused` post is told beside its file: it may read neither the chat nor an
+/// inbox.
+pub(super) fn paused_hold() -> String {
+    format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.")
+}
+
 impl Threads {
     pub(super) fn agent_outbox(
         &self,
@@ -557,7 +581,7 @@ impl Threads {
         source: &Project,
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> Result<Outcome> {
         self.agent_outbox_with_transport(
             bridge,
             source,
@@ -568,6 +592,7 @@ impl Threads {
     }
 
     /// [`Self::agent_outbox_with_transport`], less telling the sender of an agent that missed it.
+    /// False when the post waits; `paused` is set when that is for a person's word, not for Stop.
     fn send_outbox_request(
         &self,
         bridge: &KitchenBridge,
@@ -575,6 +600,7 @@ impl Threads {
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
+        paused: &mut bool,
     ) -> Result<bool> {
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         // A replay of the same bytes must not ticket twice. A corrected request
@@ -606,6 +632,7 @@ impl Threads {
                     source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
+                    None,
                     &mut false,
                 )?;
                 self.mark_untold(source, post);
@@ -740,25 +767,7 @@ impl Threads {
             let since = format!("{:x}", Sha256::digest(since.as_bytes()));
             let file = format!("agent-thread-paused-{}.md", &since[..16]);
             self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
-            // The sender may read neither the chat nor an inbox: it is told beside its file,
-            // once per run of posts.
-            // One try per run, even a failed one: a Mac that can't be reached isn't asked on
-            // every poll, and its sender has only the chat's note until the next run.
-            let key = format!("{}/{}/{since}", source.id, post.file);
-            if deliver()
-                && self
-                    .outbox_notes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key)
-            {
-                let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
-                if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Held, &why) {
-                    crate::report::record(&format!(
-                        "a held outbox post's note could not be left: {error}"
-                    ));
-                }
-            }
+            *paused = true;
             return Ok(false);
         }
         if open_copies + routes.len() > MAX_OPEN_THREAD_COPIES {
@@ -1093,9 +1102,16 @@ impl Threads {
         match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
-                if matches!(error, BridgeError::NotDelivered(_)) {
+                if let BridgeError::NotDelivered(cause) = &error {
                     let mut untold = false;
-                    self.not_delivered_note(bridge, source, &id, deliver(), &mut untold)?;
+                    self.not_delivered_note(
+                        bridge,
+                        source,
+                        &id,
+                        deliver(),
+                        Some(cause),
+                        &mut untold,
+                    )?;
                     // A resend's file is Yoke's own, not one its sender wrote.
                     if untold && resend_of.is_none() {
                         self.mark_untold(source, post);
@@ -1428,6 +1444,7 @@ impl Threads {
         source: &Project,
         request: &str,
         tell: bool,
+        cause: Option<&str>,
         untold: &mut bool,
     ) -> Result<()> {
         let thread = source.id.as_str();
@@ -1459,6 +1476,18 @@ impl Threads {
         let check = if recipient.session {
             format!(
                 "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
+                recipient.name
+            )
+        } else if cause.is_some_and(swarm_closed) {
+            // Opening a swarm restarts its saved agents, which only a person decides: an agent
+            // is told the fact and to wait.
+            let next = if to.person {
+                "open it there"
+            } else {
+                "wait until it's open"
+            };
+            format!(
+                "{}'s swarm isn't running on its Mac: {next}",
                 recipient.name
             )
         } else {
@@ -1506,24 +1535,29 @@ impl Threads {
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
-    ) -> Result<bool> {
+    ) -> Result<Outcome> {
         let key = untold_key(source, post);
         let untold = || self.untold.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.only_telling_left(source, post)
-            && !self.send_outbox_request(bridge, source, post, deliver, transport)?
-        {
-            return Ok(false);
+        if !self.only_telling_left(source, post) {
+            let mut paused = false;
+            if !self.send_outbox_request(bridge, source, post, deliver, transport, &mut paused)? {
+                return Ok(match paused {
+                    true => Outcome::Paused,
+                    false if self.nothing_left_to_send(source, post) => Outcome::Untold,
+                    false => Outcome::Stopped,
+                });
+            }
         }
         if let Some(only_this_left) = untold().get_mut(&key) {
             *only_this_left = true;
         } else {
-            return Ok(true);
+            return Ok(Outcome::Settled);
         }
-        let told = deliver() && self.leave_undelivered(bridge, source, post);
-        if told {
-            untold().remove(&key);
+        if !deliver() || !self.leave_undelivered(bridge, source, post) {
+            return Ok(Outcome::Untold);
         }
-        Ok(told)
+        untold().remove(&key);
+        Ok(Outcome::Settled)
     }
 
     /// Whether all that is left to do with outbox file `post` is to tell its sender that an agent
@@ -1610,6 +1644,11 @@ impl Threads {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
         self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// Whether a refusal says the recipient's swarm isn't open at all, so there is no screen to check.
+fn swarm_closed(cause: &str) -> bool {
+    cause.contains("supervisor unavailable") && cause.contains("is not open")
 }
 
 /// Names outbox file `post` by its words too: a corrected request may reuse a file's name.
@@ -1898,6 +1937,250 @@ mod tests {
         assert_eq!(held(&restarted), 1);
     }
 
+    /// Every kind of post, written to `source`'s outbox oldest first.
+    fn one_of_each(rig: &crate::bridge::tests::Rig, source: &Project) -> std::path::PathBuf {
+        request(rig, source, "agent.md", "AD", "@AP ping");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        for (file, text) in [
+            ("plow.md", "<!-- yoke:plow cedar -->\nLook at this."),
+            ("memory.md", &format!("{}\n{{}}", memory::MARKER)),
+            (
+                "prompt.md",
+                &format!("{}\n{{}}", crate::prompt_route::MARKER),
+            ),
+            ("react.md", &format!("{}\n{{}}", reaction::MARKER)),
+            ("link.md", &format!("{}\n{{}}", secret_link::MARKER)),
+            ("channel.md", "<!-- yoke:channel nowhere -->\nHello."),
+        ] {
+            fs::write(outbox.join(file), text).unwrap();
+        }
+        outbox
+    }
+
+    #[test]
+    fn every_post_a_hold_leaves_claimed_says_why_beside_it() {
+        for review in [false, true] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = pair(&rig);
+            let outbox = one_of_each(&rig, &source);
+            fs::write(outbox.join("plain.md"), "Good morning.").unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            t.outbox_holding(&rig.bridge, &source.id, review, &|| false, None)
+                .unwrap();
+            assert!(outbox.join("sent/plain.md").exists(), "a plain post goes");
+            for file in [
+                "agent", "plow", "memory", "prompt", "react", "link", "channel",
+            ] {
+                assert!(outbox.join(format!("claimed/{file}.md")).exists(), "{file}");
+                let held = fs::read_to_string(outbox.join(format!("claimed/{file}.md.held")))
+                    .unwrap_or_else(|e| panic!("{file}, review {review}: {e}"));
+                if file == "channel" {
+                    assert!(
+                        held.contains("can't post this as it stands: there is no"),
+                        "{held}"
+                    );
+                } else {
+                    assert_eq!(held.trim_end(), crate::chat::HOLD, "{file}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_posts_note_is_left_once_and_goes_with_the_post() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let note = held_file(&rig, &source, "ask.md.held");
+        let poll = |review, go: bool| {
+            t.outbox_holding(&rig.bridge, &source.id, review, &|| go, None)
+                .unwrap()
+        };
+        poll(false, false);
+        assert!(note.exists());
+        // Written once: a sender that clears it isn't told the same again.
+        fs::remove_file(&note).unwrap();
+        poll(false, false);
+        assert!(!note.exists());
+        poll(true, false);
+        assert!(!note.exists());
+        poll(false, true);
+        assert!(!note.exists() && !held_file(&rig, &source, "ask.md").exists());
+        // A later post of the same name is told afresh.
+        request(&rig, &source, "ask.md", "AD", "@AP ping again");
+        poll(true, false);
+        assert!(note.exists());
+        // So is one that follows a post its sender took back.
+        fs::remove_file(held_file(&rig, &source, "ask.md")).unwrap();
+        poll(true, false);
+        assert!(!note.exists(), "a note for a file that is gone");
+        request(&rig, &source, "ask.md", "AD", "@AP ping once more");
+        poll(true, false);
+        assert!(note.exists());
+    }
+
+    #[test]
+    fn a_mac_that_stops_answering_is_asked_for_one_note_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        for file in ["one.md", "two.md", "three.md"] {
+            request(&rig, &source, file, "AD", "@AP ping");
+        }
+        // Answers the read, then nothing.
+        let calls = rig.dir.path().join("asked");
+        let ssh = rig.bridge.config().tools.ssh.clone().unwrap();
+        let once = rig.dir.path().join("ssh-once");
+        fs::write(
+            &once,
+            format!(
+                "#!/bin/sh\necho x >> '{0}'\n[ $(wc -l < '{0}') -gt 1 ] && {{ echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255; }}\nexec '{ssh}' \"$@\"\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&once, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("ssh", once.to_str()).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_outbox(&rig.bridge, &source.id, &source, true, &|| false)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
+        // Answering again, it gets all three.
+        rig.bridge.set_tool("ssh", Some(&ssh)).unwrap();
+        t.poll_outbox(&rig.bridge, &source.id, &source, true, &|| false)
+            .unwrap();
+        for file in ["one.md.held", "two.md.held", "three.md.held"] {
+            assert!(held_file(&rig, &source, file).exists(), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_kitchen_that_gives_no_answer_still_leaves_every_held_post_its_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        // The Mac answers; only a look at its swarm doesn't.
+        let ssh = rig.bridge.config().tools.ssh.clone().unwrap();
+        let slow = rig.dir.path().join("ssh-slow");
+        fs::write(
+            &slow,
+            format!(
+                "#!/bin/sh\nasked=$(cat)\ncase \"$* $asked\" in *status*) echo 'timed out' >&2; exit 255 ;; esac\nprintf '%s\\n' \"$asked\" | '{ssh}' \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("ssh", slow.to_str()).unwrap();
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let answer = serde_json::json!({"from": "sous", "ask": "a", "key": "k", "answer": 1});
+        for file in ["one.md", "two.md"] {
+            let text = format!("{}\n{answer}", crate::prompt_route::MARKER);
+            fs::write(outbox.join(file), text).unwrap();
+        }
+        // Its own trouble, not theirs: the project's channels can't be read.
+        let plain = "<!-- yoke:channel product -->\nHi.";
+        fs::write(outbox.join("three.md"), plain).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let note = |file: &str| {
+            let path = outbox.join("claimed").join(format!("{file}.held"));
+            let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{file}: {e}"));
+            text.trim_end().to_string()
+        };
+        t.poll_outbox(&rig.bridge, &source.id, &source, false, &|| false)
+            .unwrap();
+        assert_eq!(note("one.md"), crate::chat::HOLD);
+        let channels = rig.bridge.store().dir().join("channels");
+        fs::create_dir_all(channels.join(format!("{}.json", source.id))).unwrap();
+        let error = t
+            .poll_outbox(&rig.bridge, &source.id, &source, false, &|| true)
+            .unwrap_err();
+        assert!(crate::chat::silent(&error), "{error:?}");
+        // The reason changed, and so does the note.
+        for file in ["one.md", "two.md"] {
+            assert_eq!(note(file), crate::chat::unfinished(&error));
+        }
+        let channel = note("three.md");
+        assert!(
+            channel.starts_with("Yoke hasn't finished with this: ") && channel != note("one.md"),
+            "{channel}"
+        );
+    }
+
+    #[test]
+    fn a_post_stopped_on_the_way_is_noted_though_stop_has_ended_by_then() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        // Going, then stopped just before it is sent, then going again.
+        let asked = std::cell::Cell::new(0);
+        let deliver = || {
+            asked.set(asked.get() + 1);
+            asked.get() != 2
+        };
+        t.poll_outbox(&rig.bridge, &source.id, &source, false, &deliver)
+            .unwrap();
+        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+        let note = fs::read_to_string(held_file(&rig, &source, "ask.md.held")).unwrap();
+        assert_eq!(note.trim_end(), crate::chat::HOLD);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_claimed_is_reported_beside_a_held_post() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let poll = || t.outbox_holding(&rig.bridge, &source.id, true, &|| false, None);
+        assert!(poll().unwrap().errors.is_empty());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::write(outbox.join("stuck.md"), "Good morning.").unwrap();
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
+        let errors = poll().unwrap().errors;
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(errors[0].1.contains("reading the outbox: "), "{errors:?}");
+        assert!(held_file(&rig, &source, "ask.md.held").exists());
+        assert!(poll().unwrap().errors.is_empty());
+        assert!(outbox.join("sent/stuck.md").exists());
+        // Nor does it keep the sessions from hearing who they can write to.
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        fs::write(outbox.join("stuck.md"), "Good evening.").unwrap();
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
+        let polled = t.outbox(&rig.bridge, &source.id);
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755)).unwrap();
+        let errors = polled.unwrap().errors;
+        assert!(errors[0].1.contains("reading the outbox: "), "{errors:?}");
+        let sessions = rig.dir.path().join(".yoke/sessions").join(&source.id);
+        assert!(sessions.join("agents.json").exists());
+    }
+
+    #[test]
+    fn a_post_an_error_keeps_back_says_so_beside_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("plain.md"), "Good morning.").unwrap();
+        // The thread can't be read, which ends the read before anything is posted.
+        let thread = t.path(&source.id);
+        fs::create_dir_all(&thread).unwrap();
+        let _ = t.outbox_while(&rig.bridge, &source.id, &|| true);
+        assert!(outbox.join("claimed/plain.md").exists());
+        let held = fs::read_to_string(outbox.join("claimed/plain.md.held")).unwrap();
+        assert!(
+            held.starts_with("Yoke hasn't finished with this: "),
+            "{held}"
+        );
+        fs::remove_dir(&thread).unwrap();
+        t.outbox_while(&rig.bridge, &source.id, &|| true).unwrap();
+        assert!(outbox.join("sent/plain.md").exists());
+        assert!(!outbox.join("claimed/plain.md.held").exists());
+    }
+
     #[test]
     fn the_same_request_text_held_again_from_a_new_file_gets_its_own_note() {
         let rig = crate::bridge::tests::Rig::new();
@@ -1934,15 +2217,21 @@ mod tests {
             file: "uncertain.md".into(),
             text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
         };
-        assert!(!threads
-            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| false, &transport)
-            .unwrap());
+        assert_eq!(
+            threads
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| false, &transport)
+                .unwrap(),
+            Outcome::Stopped
+        );
         assert!(threads.load(&source.id).unwrap().is_empty());
         assert_eq!(transport.0.get(), 0);
         for _ in 0..2 {
-            assert!(threads
-                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &transport)
-                .unwrap());
+            assert_eq!(
+                threads
+                    .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &transport)
+                    .unwrap(),
+                Outcome::Settled
+            );
         }
         assert_eq!(transport.0.get(), 1);
         let events = threads.load(&source.id).unwrap();
@@ -1969,9 +2258,12 @@ mod tests {
             text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
         };
         for _ in 0..2 {
-            assert!(threads
-                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
-                .unwrap());
+            assert_eq!(
+                threads
+                    .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+                    .unwrap(),
+                Outcome::Settled
+            );
         }
         let events = threads.load(&source.id).unwrap();
         let Some(Event::AgentChat { id, text, .. }) = events
@@ -2000,6 +2292,45 @@ mod tests {
                 "Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.\n\n{}",
                 crate::waiting::ahead(&source.id, "sous")
             )
+        );
+    }
+
+    #[test]
+    fn an_undelivered_request_to_a_closed_swarm_says_so_instead_of_check_the_screen() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                // As this Mac's log recorded it when the iMac's swarm was closed.
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "closed.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        threads
+            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Closed)
+            .unwrap();
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { id, text, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert_eq!(
+            text,
+            "Agent message was not delivered. AP's swarm isn't running on its Mac: wait until it's open before submitting a new request. It was not resent automatically."
+        );
+        let request = id.trim_start_matches("not-delivered-");
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[5].clone()).collect();
+        assert_eq!(
+            told,
+            [format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. AP's swarm isn't running on its Mac: wait until it's open before you send it again.\n\n{}", crate::waiting::ahead(&source.id, "sous"))]
         );
     }
 
@@ -2196,12 +2527,12 @@ mod tests {
         };
         let copies = || thread_copies(&t, &source.id, "@eng1 @eng2 plan it").len();
         mode(0o555);
-        assert!(!read(), "it stays claimed");
+        assert_eq!(read(), Outcome::Untold, "it stays claimed");
         assert_eq!(copies(), 2, "one agent's trouble holds up no other");
         // What is left needs nothing of the swarm, which can be down by then.
         rig.kitchen_cases("  *) echo no >&2; exit 1 ;;");
         mode(0o755);
-        assert!(read());
+        assert_eq!(read(), Outcome::Settled);
         let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
         assert!(why.contains("to eng1.") && !why.contains("eng2"), "{why}");
         assert_eq!(copies(), 2, "each participant once");
@@ -2235,9 +2566,9 @@ mod tests {
             asked.set(asked.get() + 1);
             asked.get() == 1
         };
-        assert!(!read(&once, false));
+        assert_eq!(read(&once, false), Outcome::Stopped);
         assert!(!claimed.join("ask.md.why").exists());
-        assert!(read(&|| true, true));
+        assert_eq!(read(&|| true, true), Outcome::Settled);
         let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
         assert_eq!(why, "Agent message was not delivered to eng1. It was not resent automatically; check before submitting it again.\n");
         let t = Threads::new(rig.bridge.store().dir());
@@ -2269,14 +2600,22 @@ mod tests {
             read(&t, &until_sent);
             let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
             assert!(outbox.join("claimed/ask.md").exists());
+            // Its sender is told so beside the file, by each read, and never that Stop holds it.
+            let note = outbox.join("claimed/ask.md.held");
+            let said = || fs::read_to_string(&note).unwrap();
+            assert_eq!(said().trim_end(), UNTOLD_HOLD);
             // The same Yoke, then one started again meanwhile.
             for t in [t, Threads::new(rig.bridge.store().dir())] {
+                fs::remove_file(&note).unwrap();
+                t.holds.lock().unwrap().clear();
                 read(&t, &|| false);
+                assert_eq!(said().trim_end(), UNTOLD_HOLD);
                 let events = t.load(&source.id).unwrap();
                 assert!(!(events.iter()).any(|e| matches!(e, Event::Posted { .. })));
             }
             read(&Threads::new(rig.bridge.store().dir()), &|| true);
             assert!(outbox.join("sent/ask.md.why").exists());
+            assert!(!note.exists());
         }
     }
 
@@ -2316,12 +2655,12 @@ mod tests {
                 from,
                 going: std::cell::Cell::new(true),
             };
-            assert!(!post.read().unwrap());
+            assert_eq!(post.read().unwrap(), Outcome::Stopped);
             assert_eq!(post.copies(), ["eng1", "eng2"]);
             post
         }
 
-        fn read(&self) -> Result<bool> {
+        fn read(&self) -> Result<Outcome> {
             Threads::new(self.rig.bridge.store().dir()).agent_outbox_with_transport(
                 &self.rig.bridge,
                 &self.source,
@@ -2373,7 +2712,7 @@ mod tests {
         post.rig.bridge.swarm_pending(&post.source.id, false);
         assert_eq!((post.why(), post.notes()), (None, vec![]));
         post.agents(&["eng1", "eng2", "eng3"]);
-        assert!(post.read().unwrap());
+        assert_eq!(post.read().unwrap(), Outcome::Settled);
         assert_eq!(post.copies(), ["eng1", "eng2", "eng3"], "each once");
         assert_eq!(post.why().unwrap(), "Agent message was not delivered to eng2. It was not resent automatically; check before submitting it again.\n");
     }
@@ -2406,7 +2745,8 @@ mod tests {
                 let copies = thread_copies(&t, &post.source.id, CutShort::TEXT);
                 fs::remove_file(t.dispatch_path(&copies[0].0)).unwrap();
             }
-            assert!(!post.read().unwrap(), "{from}: while stopped");
+            let stopped = post.read().unwrap();
+            assert_eq!(stopped, Outcome::Stopped, "{from}");
             assert_eq!((post.why(), post.notes()), (None, vec![]), "{from}");
             post.going.set(true);
             // Its sender can't be told at first, and no agent is missing by the next read.
@@ -2418,12 +2758,14 @@ mod tests {
             };
             let mode = |m| fs::set_permissions(&place, fs::Permissions::from_mode(m)).unwrap();
             mode(0o555);
-            assert!(!post.read().unwrap(), "{from}: it stays claimed");
+            // Never said to be held until Stop is off: nothing more goes out.
+            let untold = post.read().unwrap();
+            assert_eq!(untold, Outcome::Untold, "{from}: it stays claimed");
             mode(0o755);
             post.agents(&["eng1", "eng2", "eng3"]);
             let why = format!("Yoke won't send this agent thread post to anyone else: {reason}. {eng1} eng1. It was not delivered to eng2, eng3. Don't send it again to an agent that has it.");
             for _ in 0..2 {
-                assert!(post.read().unwrap(), "{from}");
+                assert_eq!(post.read().unwrap(), Outcome::Settled, "{from}");
                 assert_eq!(post.why().unwrap(), format!("{why}\n"));
             }
             assert_eq!(post.copies(), ["eng1", "eng2"], "{from}: none after");
@@ -2439,6 +2781,32 @@ mod tests {
                 assert_eq!(file["context"], PARTLY_SENT);
             }
         }
+    }
+
+    #[test]
+    fn a_thread_post_sent_in_two_reads_that_every_agent_got_isnt_said_to_have_missed_one() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        thread_post(&rig, &source, "talk.md", "AD", "@eng1 @eng2 plan it");
+        // Stop comes once `n` copies have gone, and stays.
+        let read = |n: usize| {
+            t.outbox_while(&rig.bridge, &source.id, &|| tickets(&rig).len() < n)
+                .unwrap();
+            tickets(&rig).len()
+        };
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        let note = || fs::read_to_string(outbox.join("claimed/talk.md.held")).unwrap();
+        assert_eq!(read(1), 1);
+        assert_eq!(note().trim_end(), crate::chat::HOLD);
+        assert_eq!(read(2), 2);
+        assert_eq!(
+            note().trim_end(),
+            "Yoke sends nothing more of this. It keeps the file until it can say beside it which agents didn't get it, if any, so don't post it again."
+        );
+        assert_eq!(read(3), 2);
+        assert!(outbox.join("sent/talk.md").exists());
+        assert!(!outbox.join("sent/talk.md.why").exists());
+        assert!(!outbox.join("claimed/talk.md.held").exists());
     }
 
     #[test]
@@ -2465,11 +2833,14 @@ mod tests {
                 .unwrap()
         };
         let t = Threads::new(rig.bridge.store().dir());
-        assert!(!read(&t));
+        assert_eq!(read(&t), Outcome::Untold);
         assert!(!claimed.join("ask.md.why").exists());
         // Yoke may have been started again since.
         going.set(true);
-        assert!(read(&Threads::new(rig.bridge.store().dir())));
+        assert_eq!(
+            read(&Threads::new(rig.bridge.store().dir())),
+            Outcome::Settled
+        );
         assert!(claimed.join("ask.md.why").exists());
         assert!(tickets(&rig).is_empty());
     }
@@ -2527,6 +2898,41 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_request_to_a_closed_swarm_tells_them_to_open_it() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let _ = threads.host_thread_post(
+            &rig.bridge,
+            &source,
+            "DROdio",
+            "@AP hello",
+            &|| true,
+            &Closed,
+            None,
+        );
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { text, to, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert!(to.person, "{to:?}");
+        assert_eq!(
+            text,
+            "<!-- yoke:needs-answer -->\nAgent message was not delivered. AP's swarm isn't running on its Mac: open it there before submitting a new request. It was not resent automatically."
+        );
+    }
+
+    #[test]
     fn selected_transport_gets_the_durable_canonical_request_once() {
         use crate::agent_transport::{Message, Transport};
         struct Capture<'a> {
@@ -2572,9 +2978,12 @@ mod tests {
             text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
         };
         for _ in 0..2 {
-            assert!(threads
-                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &capture)
-                .unwrap());
+            assert_eq!(
+                threads
+                    .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &capture)
+                    .unwrap(),
+                Outcome::Settled
+            );
         }
         assert_eq!(capture.calls.borrow().len(), 1);
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
@@ -3231,13 +3640,17 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() == 1
         };
-        assert!(!t
-            .agent_outbox(&rig.bridge, &source, &post, &first_only)
-            .unwrap());
+        assert_eq!(
+            t.agent_outbox(&rig.bridge, &source, &post, &first_only)
+                .unwrap(),
+            Outcome::Stopped
+        );
         assert_eq!(tickets(&rig).len(), 1);
-        assert!(t
-            .agent_outbox(&rig.bridge, &source, &post, &|| true)
-            .unwrap());
+        assert_eq!(
+            t.agent_outbox(&rig.bridge, &source, &post, &|| true)
+                .unwrap(),
+            Outcome::Settled
+        );
         let copies = thread_copies(&t, &source.id, "@eng1 @eng2 plan it");
         let mut to: Vec<_> = copies.iter().map(|(_, to, _)| to.as_str()).collect();
         to.sort();
@@ -4073,6 +4486,7 @@ mod tests {
             ("The remote prompt changed. Nothing was pressed or delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("The remote prompt did not clear. Message not delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("can't reach den-imac.local: Permission denied for sam", "Yoke couldn't reach its Mac"),
+            ("command failed: kitchen peek on den-imac.local: ERR_KITCHEN supervisor unavailable: kitchen den is not open; run kitchen open --resume in /Users/sam/plans", "its swarm isn't running on its Mac"),
             ("command failed: kitchen peek on den-imac.local: /Users/sam/plans: no such agent", "Yoke couldn't check on it or hand it the message"),
             ("writing to Dragon's inbox: mkdir: /Users/sam/.yoke: No space left", "Yoke couldn't check on it or hand it the message"),
             // One of Yoke's own sentences with something after it isn't its own any more.

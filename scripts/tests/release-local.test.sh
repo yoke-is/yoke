@@ -99,12 +99,18 @@ stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
 stub "$tmp/fake/npx" 'compgen -e > "'"$tmp"'/build-env"
+env | sed -n "s/^CARGO_PROFILE_RELEASE_//p" | sort | paste -sd " " - > "'"$tmp"'/profile"
+for p in yoke yoke-session yoked; do d=src-tauri/target/release; mkdir -p "$d/out-$p/$p.dSYM"; ln -sfn "out-$p/$p.dSYM" "$d/$p.dSYM"; done
 b=src-tauri/target/release/bundle
 mkdir -p "$b/macos/Yoke.app" "$b/dmg"; : > "$b/dmg/Yoke_1.0_aarch64.dmg"; : > "$b/dmg/icon.icns"
 cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
 # Tauri's create-dmg script: makes the DMG named next to last, from the app named last.
 printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
 chmod +x "$tmp/bundle_dmg.sh"
+# Each program and its symbol file have one build id, but for the program NO_SYMBOLS names.
+stub "$tmp/fake/dwarfdump" 'p="$(basename "$2" .dSYM)"; [ "$2" = "${2%.dSYM}" ] || [ "$p" != "$NO_SYMBOLS" ] || p=older
+echo "UUID: ID-$p (arm64) $2"'
+stub "$tmp/fake/hog" '[ -z "$HOG_FAILS" ]'
 stub "$tmp/fake/xcrun" 'if [ "$1 $2" = "notarytool submit" ]; then
   s="${FAKE_NOTARY:-Accepted}"
   for a; do case "$a" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac; done
@@ -114,6 +120,7 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
   : > "$log"; rm -f "$tmp/build-env"
   env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
     -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY -u FAKE_NOTARY_DMG -u FAKE_NOTARY_EXIT \
+    -u HOG_PERSONAL_API_KEY HOME="$tmp/home" \
     PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
     TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/notes.md" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=pw \
     YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@" \
@@ -128,7 +135,7 @@ steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*-
   | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
 # The notary and updater credentials the build was handed, if any; "unseen" if it never ran.
 leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
-  grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*' "$tmp/build-env"; }
+  grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*|HOG_PERSONAL_API_KEY' "$tmp/build-env"; }
 P=--keychain-profile
 copy="node scripts/changelog/release-copy.mjs notes.md"
 gate="$copy
@@ -152,6 +159,24 @@ $staged
 $(steps)
 $(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+# The symbol files: kept on this Mac by build id, readable by its person alone, and uploaded only with a key.
+kept="$(cd "$tmp/home/.yoke-release/symbols" && find . -type f | sort | paste -sd ' ' -) $(stat -f %Lp "$tmp/home/.yoke-release/symbols")"
+check "without a PostHog key the symbol files are kept, not uploaded, and it says so" \
+  "./ID-yoke-session.zip ./ID-yoke.zip ./ID-yoked.zip 700 yes 0" \
+  "$kept $(said 'symbol files not uploaded') $(grep -c '^hog' "$log")"
+check "the build is told to put the names in symbol files" "DEBUG=line-tables-only SPLIT_DEBUGINFO=packed STRIP=symbols" "$(cat "$tmp/profile")"
+uploads="$(for p in yoke yoke-session yoked; do echo "hog error-tracking upload $(cd "$repo" && pwd -P)/src-tauri/target/release/out-$p"; done)"
+check "with a key each is uploaded, and the build never sees the key" "0 no
+$uploads
+" "$(with_profile HOG_PERSONAL_API_KEY=fake) $(said 'symbol files')
+$(grep '^hog' "$log")
+$(leaked)"
+check "an upload that fails warns and the release goes on" "0 yes yes" \
+  "$(with_profile HOG_PERSONAL_API_KEY=fake HOG_FAILS=1) $(said "PostHog didn't get the symbol files") $(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+check "a program whose symbol file is another build's stops it before Apple" "1 yes
+$gate" "$(with_profile NO_SYMBOLS=yoked) $(said "yoked.dSYM isn't the symbol file")
+$(steps)"
+with_profile >/dev/null
 mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
 with_profile >/dev/null
 check "the publish steps name the version tauri.conf.json gives" yes "$(said_out "gh release edit v0.1.30 --draft=false")"
