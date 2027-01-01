@@ -641,6 +641,7 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
             }
         }
     }
+    env_after_written_breaks(text, hits);
     const WORDS: &[&str] = &[
         "key",
         "token",
@@ -686,6 +687,41 @@ fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
         }
         at = at.max(r.end);
         hits.push((r, Kind::Env));
+    }
+}
+
+/// `env`'s settings on a line of their own, for one that starts after a written-out line break: its
+/// value ends at the next break, real or written out. Backslashes in the value, as in a Windows
+/// path, are written with twice as many as that first break has: what they leave over is a break's.
+fn env_after_written_breaks(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
+    static SETTING: LazyLock<Regex> = LazyLock::new(|| {
+        // The pattern takes only the value's first character, so no part of a line is read again for
+        // the next setting on it.
+        re(
+            r"(?P<b>\\+)[nr](?:[ \t]|\\+t)*(?:export(?:[ \t]|\\+t)+)?(?:[A-Z][A-Z0-9_]*(?:[ \t]|\\+t)*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:[ \t]|\\+t)*:)[ \t]*(?P<v>[^\s])",
+        )
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nr]|[\r\n]"));
+    let mut at = 0;
+    while let Some(caps) = SETTING.captures_at(text, at) {
+        let start = caps.name("v").map_or(text.len(), |v| v.start());
+        // Written once, twice or more times over, a break has 1, 2, 4 and so on. Any more here are the
+        // line before's own.
+        let depth = 1 << caps["b"].len().trailing_zeros();
+        let end = END
+            .find_iter(&text[start..])
+            .find_map(|e| match (e.len() - 1) % (2 * depth) {
+                0 if e.len() > 1 => None,
+                over if over > depth => None,
+                over => Some(start + e.end() - 1 - over),
+            })
+            .unwrap_or(text.len());
+        at = start;
+        let value = text[start..end].trim_end();
+        if !value.is_empty() {
+            hits.push((start..start + value.len(), Kind::Env));
+            at += value.len();
+        }
     }
 }
 
@@ -1975,8 +2011,8 @@ pub(crate) mod tests {
                 assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
             }
             assert_eq!(
-                redact(r"so\nAPI_URL=abc\\n ok", level, &People::default()),
-                format!(r"so\nAPI_URL={}\\n ok", placeholder(Kind::Env, 3))
+                redact(r"so\\nAPI_URL=abc\n ok", level, &People::default()),
+                format!(r"so\\nAPI_URL={}\n ok", placeholder(Kind::Env, 3))
             );
             for sep in r"\t= =\t \t=\t \\t\t= \t: :\t \t:\t".split(' ') {
                 let out = redact(
@@ -1999,8 +2035,79 @@ pub(crate) mod tests {
             r"C:\new\tools\readme.txt and \\nas\team\reports",
             r"^\s*(\w+)\t(\d{4})\r?\n$",
             r#"{"note":"Ship it\n\n- one\n- two\tthree\r\n","at":"12\nMain Street"}"#,
+            r#"{"note":"Left\nTODO: call\nNext: a = b\nDone","path":"D:\\New_Files\\notes"}"#,
         ] {
             assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    #[test]
+    fn a_setting_after_a_written_out_break_is_hidden_as_after_a_real_one() {
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            for br in [r"\n", r"\\n", r"\r\n", r"\n\n", r"\n\t", r"\n  "] {
+                for setting in [
+                    "API_URL = ",
+                    "API_URL= ",
+                    "API_URL\t=",
+                    r"API_URL\t=",
+                    "DEBUG=",
+                    "DEBUG = ",
+                    "DB_NAME: ",
+                    "export MODE = ",
+                ] {
+                    // A value can start with a backslash, or a written-out tab, which goes with it.
+                    for value in [
+                        "demoValue",
+                        "demo value, two",
+                        r"C:\temp",
+                        r"\\team\\x",
+                        r"\tx",
+                    ] {
+                        let hidden = placeholder(Kind::Env, value.len());
+                        assert_eq!(
+                            hide(&format!("so{br}{setting}{value}{br}ok")),
+                            format!("so{br}{setting}{hidden}{br}ok"),
+                            "{level:?}"
+                        );
+                    }
+                }
+            }
+            // The rest of the line goes, as it does after a real break.
+            let rest = placeholder(Kind::Env, r#"demoValue"}"#.len());
+            for br in [r"\n", "\n"] {
+                assert_eq!(
+                    hide(&format!("{{\"log\":\"so{br}API_URL = demoValue\"}}\nok")),
+                    format!("{{\"log\":\"so{br}API_URL = {rest}\nok")
+                );
+            }
+            // More backslashes than the break before the setting has are part of its value.
+            let path = r"C:\\Users\\runner\\new";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"so\nBUILD_DIR = {path}\nok")),
+                format!(r"so\nBUILD_DIR = {hidden}\nok")
+            );
+            // A value's own last backslash, written as two, comes before the break's.
+            let path = r"C:\\build\\";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"so\nOUT_DIR = {path}\nDone\nok")),
+                format!(r"so\nOUT_DIR = {hidden}\nDone\nok")
+            );
+            // So can the line before the setting end in one.
+            let path = r"C:\\Users\\runner";
+            let hidden = placeholder(Kind::Env, path.len());
+            assert_eq!(
+                hide(&format!(r"to D:\\build\\\nOUT_DIR = {path}\nok")),
+                format!(r"to D:\\build\\\nOUT_DIR = {hidden}\nok")
+            );
+            // One with no value takes nothing of the next line, and the next one is still found.
+            let one = placeholder(Kind::Env, 1);
+            assert_eq!(
+                hide(r"\nEMPTY=\nMODE = x\nLAST: y\nA_B: z"),
+                format!(r"\nEMPTY=\nMODE = {one}\nLAST: y\nA_B: {one}")
+            );
         }
     }
 
