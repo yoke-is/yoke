@@ -216,13 +216,26 @@ fn words_in(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The codes and numbers in `text`, such as a booking code or a phone number: each word, and what
+/// stands between spaces without its punctuation, when it is long and has a digit.
+fn codes_in(text: &str) -> HashSet<String> {
+    use unicode_normalization::UnicodeNormalization;
+    let text: String = text_only(text).nfkc().collect();
+    text.to_lowercase()
+        .split_whitespace()
+        .map(|token| token.chars().filter(|c| c.is_alphanumeric()).collect())
+        .chain(words_in(&text))
+        .filter(|code: &String| code.chars().count() > 4 && code.chars().any(char::is_numeric))
+        .collect()
+}
+
 /// Whether `text` repeats words of a line in `events` that stays with the host (`host_only`):
-/// `REPEATED_WORDS` of them in a row, all of a line of two, or one long word with a digit in it,
-/// as a code or a phone number has. The same thing said in other words isn't found.
+/// `REPEATED_WORDS` of them in a row, all of a line of two, or a code (`codes_in`). The same thing
+/// said in other words isn't found.
 fn repeats_private(events: &[Event], text: &str) -> bool {
     let said = words_in(text);
+    let codes = codes_in(text);
     let ids = private_ids(events);
-    let code = |word: &String| word.chars().count() > 4 && word.chars().any(char::is_numeric);
     events
         .iter()
         .filter(|e| host_only(e, &ids))
@@ -234,9 +247,10 @@ fn repeats_private(events: &[Event], text: &str) -> bool {
             _ => None,
         })
         .any(|line| {
+            let repeats_code = !codes.is_disjoint(&codes_in(line));
             let line = words_in(line);
             let run = line.len().min(REPEATED_WORDS);
-            line.iter().any(|word| code(word) && said.contains(word))
+            repeats_code
                 || (run > 1
                     && line
                         .windows(run)
@@ -7847,6 +7861,7 @@ exit 5
             reply("a", "The clinic is booked for noon."),
             sent("b", imessage_text(&from, "Yes")),
             sent("c", imessage_text(&from, "Zorn Blick")),
+            sent("f", imessage_text(&from, "Call me on 555-0123 by 4")),
             sent("d", imessage_text(&from, "明日は病院です")),
             sent("e", "Ship the blue button today".into()),
             reply("e", "The blue button has shipped."),
@@ -7854,7 +7869,9 @@ exit 5
         for repeated in [
             "please book **DR. VANCE**",
             "the code is ZQ4471.",
+            "noon/zq4471",
             "I hear the clinic is\nbooked",
+            "ring (555-0123), please",
             "ask zorn blick",
             "彼は病院です",
         ] {
@@ -7864,6 +7881,7 @@ exit 5
             "",
             "Yes",
             "Is the clinic open?",
+            "Is it 4 yet?",
             "Ship the blue button today",
             "The blue button has shipped.",
         ] {

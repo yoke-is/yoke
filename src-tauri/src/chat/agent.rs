@@ -1175,7 +1175,7 @@ impl Threads {
                         crate::store::write_json(&self.dispatch_path(id), &true)?;
                         return Ok(());
                     }
-                    let handed = self.hand_answer(bridge, source, &answer, words);
+                    let handed = self.hand_answer(bridge, source, &answer, words, deliver);
                     swarm_away = !matches!(handed, Ok(true));
                     handed.map(drop)
                 });
@@ -1191,15 +1191,17 @@ impl Threads {
     }
 
     /// Tickets the agent that asked with `answer` to its request `(id, words)`, and says whether
-    /// the swarm can be given the next one now. After an error, or when the swarm isn't open,
-    /// nothing was sent and a later poll tries again. One that may have arrived is only recorded:
-    /// the answer is in the log, and there is nothing for the person to do.
+    /// the swarm can be given the next one now. After an error, a Stop, or
+    /// when the swarm isn't open or can't be marked, nothing was sent and a later poll tries again. One
+    /// that may have arrived is only recorded: the answer is in the log, and there is nothing for
+    /// the person to do.
     fn hand_answer(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         answer: &crate::agent_transport::Message,
         request: (&str, &str),
+        deliver: &dyn Fn() -> bool,
     ) -> Result<bool> {
         bridge.kitchen_of(source)?;
         // The ticket quotes the request. One that repeats what only the host sees goes, as the
@@ -1219,6 +1221,10 @@ impl Threads {
                     return Ok(false);
                 }
             };
+            // Finding the swarm can take a while, and Stop may have come meanwhile.
+            if !deliver() {
+                return Ok(false);
+            }
             &held
         } else {
             source
@@ -4459,6 +4465,12 @@ mod tests {
 
         in_swarm(&rig, "i9");
         t.answers_paused.lock().unwrap().clear();
+        // Stopped while Yoke was marking the swarm: it waits for Resume.
+        let going = || !rig.bridge.config().imessage_swarms.contains(&"i9".into());
+        t.outbox_since(&rig.bridge, &source.id, &going, None).unwrap();
+        assert!(!going());
+        assert_eq!(sent(), 0);
+
         // One that may have arrived went to the marked swarm too.
         fs::write(rig.dir.path().join("ticket-disconnect"), "").unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
