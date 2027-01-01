@@ -287,6 +287,7 @@
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
+//   unsent              with joined: that room hasn't sent its tasks yet; `__sendTasks()` sends them
 //   urgent[=N]          N more Urgent tasks (12), more than Yoke leaves alone; 4 of them quiet, so the
 //                       Inbox lists those
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
@@ -1605,6 +1606,8 @@ if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAME
 }
 
 /** What Sam's room holds when a Mac with projects of its own joins it: its host's thread and tasks. */
+let tasksUnsent = params.has("unsent");
+(window as unknown as { __sendTasks: () => void }).__sendTasks = () => { tasksUnsent = false; };
 const invitedBeads = [
   { id: "launch-1", title: "Write the launch page", status: "in_progress", issue_type: "task", assignee: "app" },
   { id: "launch-2", title: "Pick a launch day", status: "open", issue_type: "task" },
@@ -2812,6 +2815,7 @@ mockIPC(async (cmd, args) => {
         if (remoteSample(a.id)) return remoteTasks;
         if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
         if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+        if (a.id === INVITED && tasksUnsent) throw { kind: "not_ready", message: "This project hasn't sent its tasks to this Mac yet." };
         if (a.id === INVITED) return invitedBeads.map(bead);
         if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         const version = typeof a.known === "string" ? await beadsVersion() : null;

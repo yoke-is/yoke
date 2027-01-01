@@ -156,6 +156,27 @@ it.each([
   expect(now({ host_online: true })).toContain("Loading tasks…");
 });
 
+it("a joined project's tasks say they are loading, then show once the host sends them, an empty list included", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const p = project();
+  state.projects = [p];
+  state.joined = [{ room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] }];
+  const b = backend([]);
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its tasks to this Mac yet." } });
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project has sent its agents, but not its tasks." } });
+  const el = boardView(p, b.call as never, true);
+  const says = () => el.querySelector(".board-state")?.textContent;
+  await vi.waitFor(() => expect(says()).toBe("Loading tasks…This project hasn't sent its tasks to this Mac yet."));
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(says()).toBe("Loading tasks…This project has sent its agents, but not its tasks."));
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.textContent).toContain("No tasks. Ask the Concierge."));
+  expect(says()).toBeUndefined();
+  b.store.list = [first];
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+});
+
 it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([first]);
