@@ -157,6 +157,8 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
   const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; paint(); }, () => { noBrowser = true; paint(); });
   let mac = "";
   let attemptedStart = false;
+  /** What the last Start answers, kept so that a Cancel can still show it; null once another step is taken. */
+  let starting: Promise<WorkerCheck> | null = null;
   // Made once, so a redraw while Yoke checks for the sign-in never swaps them out from under a click.
   const reopen = button("Open the sign-in page again", () => { if (current?.url) void openSignin(current.url); }, "link");
   const codeCopy = copyButton(() => current?.code ?? "", "Copy the sign-in code");
@@ -309,8 +311,29 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
     if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end, direction ?? undefined); }
   };
+  const setupStep = (action: string, to: WorkerTarget) => call<WorkerCheck>("worker_setup", { target: to, action });
+  /** After a Cancel, show how the Start it was for ended: only Start knows whether the worker runs. Another step drops it. */
+  async function showStart(start: Promise<WorkerCheck>, mine: number) {
+    let said = "";
+    let next: WorkerCheck | null;
+    try { next = await start; }
+    catch (e) {
+      if (mine !== generation) return;
+      said = refusal(e) ?? "Start didn't finish. Check this Mac to see whether the worker is running.";
+      // A swarm that couldn't be stopped is only in the status, and then Start's "stopped" isn't the whole story.
+      next = await setupStep("status", target).catch(() => null);
+      if (next?.cleanup_pending) said = "";
+    }
+    if (mine !== generation) return;
+    starting = null;
+    if (next) current = next;
+    error.textContent = said;
+    fix.replaceChildren(...fixFor(said, target.host));
+    paint();
+  }
   async function run(command: string, signinCode?: string) {
     if ((busy || checking) && command !== "worker_cancel") return;
+    if (command !== "worker_cancel") starting = null;
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
@@ -378,13 +401,13 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
         reach = got; reachFor = target.host;
         if (contactStep(got, mac)) { succeeded = true; error.textContent = ""; return; }
       }
-      const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
+      const answer = setupStep(command.slice(7), signinCode ? {...target, signin_code: signinCode} : target); if (command === "worker_start") starting = answer; const next = await answer; if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch (e) { if (mine !== generation) return; // A failed check while waiting says so and keeps the step it was on (an accepted Claude code stays accepted).
       if (signing && command === "worker_status") timedOut = true; else awaitingExchange = false;
       signing = false;
       const revealed = command === "worker_check" && !host.input.value.includes("@");
       if (command === "worker_check") showAddress();
-      if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
+      if (command === "worker_start") { try { const recovered = await setupStep("status", target); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       // A worker refusal is a complete sentence; the account hint belongs to the generic failure.
       fix.replaceChildren(...fixFor(refusal(e), target.host));
       error.textContent = refusal(e) ?? ("This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : "")); }
@@ -404,6 +427,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
     }, 2000);
     else if (current?.phase !== "signin") signing = false;
     paint();
+    if (command === "worker_cancel" && starting) void showStart(starting, mine);
   }
   form.addEventListener("submit", e => { e.preventDefault(); void run("worker_check"); });
   built = h("section", { class: "worker-setup", "aria-label": "Set up a worker Mac" },

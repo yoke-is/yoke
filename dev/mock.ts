@@ -321,6 +321,7 @@
 //   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|keys_unread|cant_check|folder  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
+//   worker-start-waits  Worker setup: Start answers once `window.__answerStart()` is called, or refuses with the words passed to it
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
 import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
@@ -2601,6 +2602,10 @@ mockIPC(async (cmd, args) => {
     case "worker_start": {
       // As the core: the Mac is kept as one of the person's Macs, not a project.
       const to = (a as unknown as { target: { host: string; folder: string; name: string } }).target;
+      if (params.has("worker-start-waits")) {
+        const message = await new Promise<string | undefined>((r) => void ((window as unknown as { __answerStart: (refusal?: string) => void }).__answerStart = r));
+        if (message) throw { kind: "refused", message };
+      }
       if (!load().some((p) => p.id === "01WORKERMAC")) save([...load(), { ...seed[0], id: "01WORKERMAC", name: to.name, folder: to.folder, chief: "", subtitle: "", kitchen: { host: to.host, name: "worker" }, remote_agent: true }]);
       return { project: "01WORKERMAC", phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
     }
