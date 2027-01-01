@@ -157,15 +157,17 @@ for (const engine of [chromium, webkit]) {
           await page.locator('.composer-wrap [data-mode="speak"]').click();
           await page.locator('.composer-wrap .vc-banner', { hasText: 'Open System Settings' }).waitFor();
           await paste();
-          const remove = picture.locator('.attach-x');
-          await remove.scrollIntoViewIfNeeded();
-          assert.ok(await remove.evaluate((el) => {
+          // Found, scrolled to and measured in one step: a redraw can replace it in between.
+          await page.waitForFunction(() => {
+            const el = document.querySelector('.composer-wrap .attach-image .attach-x');
+            if (!el) return false;
+            el.scrollIntoView({ block: 'nearest' });
             const [b, slot] = [el.getBoundingClientRect(), el.closest('.above-slot').getBoundingClientRect()];
-            return b.top >= slot.top - 1 && b.bottom <= slot.bottom + 1;
-          }), 'with the mic refused, all of Remove shows');
+            return b.height > 0 && b.top >= slot.top - 1 && b.bottom <= slot.bottom + 1;
+          }, null, { timeout: 5000 }).catch(() => assert.fail('with the mic refused, all of Remove shows'));
           await reachable('the mic refused, a long draft and a picture');
           await page.screenshot({ path: `${out}/terminal-refused-${engine.name()}-${tag}.png` });
-          await remove.click();
+          await picture.locator('.attach-x').click();
         }
         assert.deepEqual(errors, []);
         console.log(`ok ${at}: up to ${high}px`);
