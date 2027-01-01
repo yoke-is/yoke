@@ -205,12 +205,17 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     if (!s?.rangeCount || !focused() || box.scrollHeight <= box.clientHeight) return;
     const range = s.getRangeAt(0).cloneRange();
     range.collapse(false);
+    // Just after a line break Chromium gives a caret no place, and WebKit the line above: measure the break, one line up.
+    const { endContainer: node, endOffset: end } = range;
+    const down = node instanceof Text && node.data[end - 1] === "\n" ? parseFloat(getComputedStyle(box).lineHeight) || 0 : 0;
+    if (down) range.setStart(node, end - 1);
     const at = range.getClientRects?.()[0] ?? (range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement)?.getBoundingClientRect();
     if (!at) return;
     const view = box.getBoundingClientRect();
-    if (seen !== undefined && (at.bottom <= view.top || at.top >= view.top + seen)) return;
-    if (at.bottom > view.bottom) box.scrollTop += at.bottom - view.bottom + 6;
-    else if (at.top < view.top) box.scrollTop -= view.top - at.top + 12;
+    const top = at.top + down, bottom = at.bottom + down;
+    if (seen !== undefined && (bottom <= view.top || top >= view.top + seen)) return;
+    if (bottom > view.bottom) box.scrollTop += bottom - view.bottom + 6;
+    else if (top < view.top) box.scrollTop -= view.top - top + 12;
   };
   /** Read the caret from the page; `leaving` reads it as focus goes, when the box no longer has it.
    *  While an input method composes the page holds words the draft doesn't yet, so it waits. */

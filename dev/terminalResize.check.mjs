@@ -143,6 +143,24 @@ for (const engine of [chromium, webkit]) {
           assert.ok(await lineShows(), 'the line being typed shows');
           await page.setViewportSize({ width, height: 580 });
           assert.ok(await lineShows(), 'it still shows in a shorter window');
+          // Counted, 21px a line: just after a line break the engines give the caret no place, or the line above's.
+          const newLineShows = async () => {
+            await page.waitForTimeout(300);
+            return draft.evaluate((el) => {
+              const top = 12 + 21 * (el.value.slice(0, el.selectionEnd).split('\n').length - 1) - el.scrollTop;
+              return top >= 0 && top + 21 <= el.clientHeight + 1;
+            });
+          };
+          for (const [where, at] of [['middle', 55], ['end', long.length + 4]]) {
+            await draft.evaluate((el, n) => { el.setSelectionRange(n, n); el.scrollTop = 0; }, at);
+            for (const press of [1, 2, 3]) {
+              await draft.press('Shift+Enter');
+              assert.ok(await newLineShows(), `the new line shows after Shift+Return ${press} at the ${where}`);
+            }
+          }
+          await draft.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', cancelable: true })); });
+          assert.ok(await newLineShows(), 'Undo shows the new line it goes back to');
+          await page.keyboard.type('!');
           await paste();
           await picture.waitFor();
           assert.ok(await lineShows(), 'it still shows under a pasted picture');
