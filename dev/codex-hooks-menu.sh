@@ -11,8 +11,14 @@
 set -eu
 codex=$(command -v "${CODEX:-codex}") || { echo "no Codex here: ${CODEX:-codex}" >&2; exit 2; }
 command -v tmux >/dev/null || { echo "tmux isn't installed" >&2; exit 2; }
-root=$(cd "$(mktemp -d /tmp/codex-menu.XXXXXX)" && pwd -P)
-t() { tmux -S "$root/tmux" -f /dev/null "$@"; }
+# Cleaning up deletes $root, so it is only ever a folder this run made: `cd ""` stays where it is.
+made=$(mktemp -d /tmp/codex-menu.XXXXXX) && [ -n "$made" ] || { echo "couldn't make a folder in /tmp" >&2; exit 2; }
+root=$(cd "$made" && pwd -P)
+# Codex gets its environment from this tmux server: nothing of the caller's, such as a key, reaches it.
+t() {
+  env -i PATH="$PATH" LANG=en_US.UTF-8 HOME="$root/home" CODEX_HOME="$root/home/.codex" \
+    GIT_ALLOW_PROTOCOL=file tmux -u -S "$root/tmux" -f /dev/null "$@"
+}
 cleanup() {
   t kill-server 2>/dev/null || true
   # Codex can still be writing its home for a moment after its terminal has gone.
@@ -47,10 +53,9 @@ screen() { t capture-pane -p -t menu 2>/dev/null || echo "(Codex has closed)"; }
 show() { echo "== $1"; screen | grep . || true; }
 
 "$codex" --version 2>/dev/null
-# GIT_ALLOW_PROTOCOL stops Codex cloning its plugin list, and --no-daemon its helpers: both outlive
-# the terminal.
-t new-session -d -s menu -x 110 -y 34 -c "$root/project" \
-  env -u OPENAI_API_KEY -u CODEX_API_KEY GIT_ALLOW_PROTOCOL=file HOME="$root/home" CODEX_HOME="$root/home/.codex" "$codex" --no-daemon
+# GIT_ALLOW_PROTOCOL above stops Codex cloning its plugin list, and --no-daemon its helpers: both
+# outlive the terminal.
+t new-session -d -s menu -x 110 -y 34 -c "$root/project" "$codex" --no-daemon
 tries=0
 until screen | grep -q 'Hooks need review'; do
   tries=$((tries + 1))
