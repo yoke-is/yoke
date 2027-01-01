@@ -193,7 +193,7 @@ export class ProjectLog {
   private fresh: Event[] = [];
   private work: Leases;
 
-  /** `host` is the project's creator, who reads every channel. */
+  /** `owner` says who the project's Owner is now, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private owner: () => string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
     this.sql.exec(LOG_SCHEMA);

@@ -225,6 +225,14 @@ describe("someone else became the Owner while a request of the old one's waited"
     expect(await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(f.p.host.user)), (_, s) => s.storage.sql.exec("SELECT at FROM invite_emails").toArray())).toEqual([]);
   });
 
+  it("emails no link of a project deleted while the email was being counted", async () => {
+    const f = await full();
+    const sent = mailed();
+    expect(await atList("countInviteEmail", () => f.p.rooms("POST", "/invite-email", emailed(f)), async () => expect((await f.p.rooms("DELETE", "?erase=project")).status).toBe(204))).toEqual({ status: 403, body: { error: "host_only" } });
+    expect(sent).toEqual([]);
+    expect(await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(f.p.host.user)), (_, s) => s.storage.sql.exec("SELECT at FROM invite_emails").toArray())).toEqual([]);
+  });
+
   it("makes no video link once its space is claimed, and gives the space back", async () => {
     const f = await full();
     const before = await kept(f.p);

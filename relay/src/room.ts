@@ -2455,10 +2455,13 @@ export class Room extends DurableObject<RoomEnv> {
     const list = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user));
     const counted = await list.countInviteEmail(now, PERSON_SENDS_PER_DAY);
     if (counted && this.stillOwner(user)) return true;
-    const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
-    const at = mine.lastIndexOf(now);
-    if (at >= 0) mine.splice(at, 1);
-    this.setMeta("email_sends", JSON.stringify(mine));
+    // Deleted meanwhile, the room keeps no count.
+    if (this.exists()) {
+      const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
+      const at = mine.lastIndexOf(now);
+      if (at >= 0) mine.splice(at, 1);
+      this.setMeta("email_sends", JSON.stringify(mine));
+    }
     if (counted) await list.uncountInviteEmail(now);
     return false;
   }
