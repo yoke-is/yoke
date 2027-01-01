@@ -111,7 +111,7 @@ describe("a project's key in Share", () => {
   it("offers Try again for a change the Keychain missed, with the rest of Share", async () => {
     await show({ ...well, keychain: "Couldn't save this change to the Keychain" });
     expect(document.querySelector(".room-key")?.textContent).toBe("Couldn't save this change to the KeychainTry again");
-    expect(text()).toContain("Share a secret link");
+    expect(find("Copy secret link")).toHaveLength(1);
   });
 
   it("out of step, offers only Stop sharing, asked twice, and says why one failed", async () => {
