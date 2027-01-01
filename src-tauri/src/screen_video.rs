@@ -265,7 +265,7 @@ mod mac {
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
         SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
-        SCStreamConfiguration, SCStreamDelegate,
+        SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     };
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -382,6 +382,15 @@ mod mac {
 
     fn failed(what: &str) -> BridgeError {
         BridgeError::Failed(format!("Couldn't record the video: {what}."))
+    }
+
+    /// What an error of ScreenCaptureKit's means: macOS refusing the screen, which it can do after
+    /// `capture::screen_access` said yes, or a failure.
+    pub(super) fn refusal(e: &NSError) -> BridgeError {
+        if e.code() == SCStreamErrorCode::UserDeclined.0 {
+            return BridgeError::ScreenDenied;
+        }
+        failed(&e.localizedDescription().to_string())
     }
 
     /// The handle the watcher holds: the recording runs on its own thread, which owns the
@@ -514,7 +523,7 @@ mod mac {
             );
             stream
                 .addRecordingOutput_error(&output)
-                .map_err(|e| failed(&e.localizedDescription().to_string()))?;
+                .map_err(|e| refusal(&e))?;
             // The handler answers under `late`'s lock. Once the wait below has given up, it is
             // set, and a start that succeeds after that stops its stream at once, so the screen
             // and microphone are never left on with no handle to stop them.
@@ -526,7 +535,7 @@ mod mac {
             let handler = RcBlock::new(move |error: *mut NSError| {
                 let gave_up = gave_up.lock().unwrap_or_else(|e| e.into_inner());
                 if !*gave_up {
-                    let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+                    let _ = tell.send(error.as_ref().map(refusal));
                 } else if error.is_null() {
                     // Nobody holds this recording: stop it and delete what it wrote. The delegate
                     // holds the stream, the output and itself until the output has finished the
@@ -559,7 +568,7 @@ mod mac {
                 }
             };
             if let Some(e) = answer {
-                return Err(failed(&e));
+                return Err(e);
             }
             Ok(Live {
                 stream,
@@ -698,8 +707,8 @@ mod mac {
                 // SAFETY: ScreenCaptureKit passes valid objects or null for the handler's call.
                 let answer = match unsafe { (content.as_ref(), error.as_ref()) } {
                     (Some(c), _) => Ok(unsafe { Content(c.displays(), c.applications()) }),
-                    (None, Some(e)) => Err(e.localizedDescription().to_string()),
-                    (None, None) => Err("no displays".to_string()),
+                    (None, Some(e)) => Err(refusal(e)),
+                    (None, None) => Err(failed("no displays")),
                 };
                 let _ = tell.send(answer);
             },
@@ -708,7 +717,7 @@ mod mac {
         unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
         let Content(displays, apps) = match told.recv_timeout(STEP) {
             Ok(Ok(content)) => content,
-            Ok(Err(e)) => return Err(failed(&e)),
+            Ok(Err(e)) => return Err(e),
             Err(_) => return Err(failed("ScreenCaptureKit didn't answer")),
         };
         let yoke = this_yoke(&apps);
@@ -992,6 +1001,16 @@ mod tests {
         assert_eq!(window(page(1200.0, 10.0, 1400.0, 90.0)), None);
         assert_eq!(window(page(5.0, 5.0, 6.0, 50.0)), None);
         assert_eq!(window(page(f64::NAN, 0.0, 9.0, 9.0)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_refusing_the_screen_is_a_missing_permission_and_other_errors_are_failures() {
+        use objc2_foundation::{ns_string, NSError};
+        let said =
+            |code| crate::UiError::from(mac::refusal(&NSError::new(code, ns_string!("x")))).kind;
+        assert_eq!(said(-3801), "screen-denied");
+        assert_eq!(said(-3802), "failed");
     }
 
     #[cfg(target_os = "macos")]

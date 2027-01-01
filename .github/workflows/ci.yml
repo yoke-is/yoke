@@ -43,7 +43,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
+      own_mac_leg: ${{ steps.own-mac.outputs.leg }}
       macos: ${{ steps.classify.outputs.macos }}
       macos_legs: ${{ steps.classify.outputs.macos_legs }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
@@ -51,15 +53,25 @@ jobs:
       web_project: ${{ steps.classify.outputs.web_project }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/health-notice.test.sh
           bash scripts/tests/app-bar-fit-gate.test.sh
+          bash scripts/tests/voice-tests.test.sh
+          bash scripts/tests/own-mac-leg.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
       - name: No forbidden name in this pull request's commits
@@ -71,6 +83,17 @@ jobs:
           # Both in full (main's whole history is about 18 MB): the check refuses a cut range.
           git fetch --quiet --no-tags origin "$BASE" "$HEAD_SHA"
           bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
+      # Which build-and-test leg, if any, runs on our own Mac instead of one of GitHub's.
+      - id: own-mac
+        if: github.event_name == 'merge_group'
+        env:
+          SWITCH: ${{ vars.YOKE_OWN_MAC }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          leg=$(bash scripts/ci/own-mac-leg.sh) || leg=
+          echo "leg=$leg" | tee -a "$GITHUB_OUTPUT"
       - id: classify
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
@@ -164,9 +187,9 @@ jobs:
           fi
           # The legs build-and-test runs, from what needs-macos.sh printed. dev-tools also builds the
           # command-line checks, which the app bundle leaves out; update-e2e (test builds only) is
-          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code;
-          # the tests that need model files are ignored. "scripts" is the default leg's script tests
-          # with no Rust.
+          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code
+          # (scripts/ci/voice-tests.sh); the tests that need model files are ignored. "scripts" is the
+          # default leg's script tests with no Rust.
           case "$macos" in
             full)
               macos=true
@@ -211,7 +234,10 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       # relay/redact-wasm builds the Mac's redactor to WebAssembly (npm run build:redact).
-      - run: rustup target add wasm32-unknown-unknown
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: Redactor crate's format and lint
         run: cargo fmt --check --manifest-path redact-wasm/Cargo.toml && cargo clippy --release --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml -- -D warnings
       - name: Save the npm cache on main
@@ -225,6 +251,16 @@ jobs:
         run: npm run test:workerd
       - name: Self-hosted server download, unpacked and run on workerd
         run: npm run test:selfhost
+      - name: Get the pinned call server
+        env:
+          LIVEKIT: 1.14.1
+          LIVEKIT_SHA256: 29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/livekit.tgz" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT/livekit_${LIVEKIT}_linux_amd64.tar.gz"
+          echo "$LIVEKIT_SHA256  $RUNNER_TEMP/livekit.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/livekit" && tar -xzf "$RUNNER_TEMP/livekit.tgz" -C "$RUNNER_TEMP/livekit"
+      - name: Calls against a real call server
+        run: LIVEKIT_BIN="$RUNNER_TEMP/livekit/livekit-server" npm run test:calls
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter
@@ -306,8 +342,10 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
       - name: Reply threads open, take a reply and share a secret link
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/replyThreads.check.mjs
+      - name: An open thread follows its replies, or says how many came in below
+        run: python3 scripts/check-ui.py --timeout 120 -- node dev/threadNewReplies.check.mjs
       - name: Every release scene captures
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 480 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -386,7 +424,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
         with:
           components: rustfmt
       - name: Rust format
@@ -403,7 +447,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -449,9 +493,14 @@ jobs:
     name: build-and-test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
+    # Our own Mac takes one leg of the merge queue's first entry (scripts/ci/own-mac-leg.sh), never a
+    # pull request's job. That isn't what protects it, since a pull request can edit this file: the
+    # Mac itself refuses every other job (scripts/ci/own-mac-job-started.sh). The leg with the script
+    # tests stays on GitHub's Macs, because it mounts disk images.
+    runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
     # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
-    timeout-minutes: 65
+    # On our own Mac the job takes about 9, and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
+    timeout-minutes: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && 30 || 65 }}
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -472,11 +521,12 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy, rustfmt
+      # Our own Mac builds from nothing: the cache holds builds made under GitHub's paths.
       - uses: Swatinem/rust-cache@v2
-        if: matrix.rust
+        if: matrix.rust && runner.environment == 'github-hosted'
         with:
           workspaces: src-tauri
           key: ${{ matrix.name }}
@@ -512,6 +562,7 @@ jobs:
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/ios-check-signing.test.sh
+          bash scripts/tests/ios-testflight-build.test.sh
           bash scripts/tests/ios-xcode.test.sh
           bash scripts/tests/ios-project.test.sh
           bash scripts/tests/ios-check-icon.test.sh
@@ -519,6 +570,7 @@ jobs:
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
           bash scripts/tests/no-loud-roborev-review.test.sh
+          bash scripts/tests/no-outside-refs.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
@@ -535,10 +587,14 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/ci-short-checkout.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/voice-tests.test.sh
+          bash scripts/tests/own-mac-leg.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui && matrix.rust
@@ -595,23 +651,47 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
       - name: Rust tests
-        if: matrix.rust
+        if: matrix.ui && matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
+      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has,
+      # and one whose answer depends on the build.
+      # ci-gate compares the two legs' lists, so a test that ran in neither fails the run,
+      # except one our own Mac left out (scripts/ci/own-mac.md).
+      - name: Rust tests only the voice build has
+        if: matrix.rust && !matrix.ui
+        working-directory: src-tauri
+        run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}
+      - name: List this build's Rust tests
+        if: matrix.rust
+        working-directory: src-tauri
+        run: ../scripts/ci/voice-tests.sh list "$RUNNER_TEMP/rust-tests" ${{ matrix.features }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.rust
+        with:
+          name: rust-tests-${{ matrix.name }}
+          path: ${{ runner.temp }}/rust-tests
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
       # A filter that matches nothing passes too, so the count is checked.
       # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
       - name: Private image on the real hdiutil
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
-        timeout-minutes: 5
+        timeout-minutes: 8
         env:
           YOKE_REAL_HDIUTIL: '1'
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
-          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
-          grep -q '^test result: ok\. 4 passed; 0 failed' "$log" || { echo "expected all four real hdiutil tests to run"; exit 1; }
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored --show-output 2>&1 | tee "$log"
+          grep -q '^test result: ok\. 5 passed; 0 failed' "$log" || { echo "expected all five real hdiutil tests to run"; exit 1; }
+          # What a person starts on a spare Mac with a real power cut: here each cut is a kill.
+          cargo build --locked ${{ matrix.features }} --example power-loss
+          target/debug/examples/power-loss ci "$RUNNER_TEMP/power-loss" 2>&1 | tee "$log"
+          grep -qx 'PASS: killed at 10 steps' "$log" || { echo "expected power-loss to pass at all ten steps"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
@@ -644,6 +724,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - name: Check out again if the first try hung or failed
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
@@ -689,3 +775,13 @@ jobs:
           else
             [ "$WEB_PROJECT" = skipped ] || { echo "the web project check should have been skipped"; exit 1; }
           fi
+      # After the results above, so a leg that failed is named first.
+      - name: Fetch the Rust legs' test lists
+        if: contains(needs.changes.outputs.macos_legs, '"rust":true')
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rust-tests-*
+          path: rust-tests
+      - name: Every test of the voice build ran in one of the Rust legs
+        if: contains(needs.changes.outputs.macos_legs, '"rust":true')
+        run: scripts/ci/voice-tests.sh check 'rust-tests/rust-tests-default features' rust-tests/rust-tests-voice

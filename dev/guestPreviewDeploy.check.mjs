@@ -28,7 +28,7 @@ async function prepare(browser, role) {
     return route.abort();
   });
   await page.route('**/dev/mock.html*', async route => {
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 2 });
     await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
   });
   await page.route('**/dev/beads.local.json*', route => route.fulfill({ status: 404, contentType: 'application/json', body: '{}' }));

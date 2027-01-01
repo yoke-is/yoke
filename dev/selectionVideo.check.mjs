@@ -18,6 +18,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => {
     window.recorded = [];
+    window.positionReads = 0;
     // No camera here: headless WebKit would leave the request unanswered.
     MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); };
     let internals;
@@ -31,6 +32,9 @@ try {
           configurable: true,
           get: () => (cmd, args, ...rest) => {
             if (cmd === "screen_video_start") window.recorded.push(args.rect);
+            // The browser mock has no desktop window; keep its page at the recorder's origin.
+            if (cmd === "plugin:window|inner_position") { window.positionReads++; return { x: 0, y: 0 }; }
+            if (cmd === "plugin:window|scale_factor") return 1;
             return invoke(cmd, args, ...rest);
           },
           set: (next) => { invoke = next; },
@@ -43,8 +47,12 @@ try {
   const surrounds = async () => {
     const rect = await page.evaluate(() => window.recorded.at(-1));
     assert(rect, "the recording's area was seen");
-    await outline.waitFor({ state: "visible" });
-    const box = await outline.boundingBox();
+    // Resizing can hide the line between separate visibility and geometry reads.
+    const box = await (await page.waitForFunction(() => {
+      const line = document.querySelector(".recording-outline");
+      const rect = line?.getBoundingClientRect();
+      return rect?.width && rect.height ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
+    })).jsonValue();
     const near = (a, b, what) => assert(Math.abs(a - b) < 0.1, `${what}: ${a}, not ${b}`);
     near(box.x, rect.left - 3, "left");
     near(box.y, rect.top - 3, "top");
@@ -58,7 +66,7 @@ try {
   };
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const target = page.getByRole("img", { name: "Yoke", exact: true });
+  const target = page.locator("nav.side .side-home img");
   await target.waitFor();
   const { x, y, width, height } = await target.boundingBox();
   await page.mouse.move(x + 2, y + 2);
@@ -69,6 +77,12 @@ try {
   await viewer.waitFor();
   const video = viewer.getByRole("button", { name: "Video", exact: true });
   await video.waitFor();
+  await viewer.getByRole("button", { name: "Sketch", exact: true }).waitFor({ timeout: 2000 });
+  const look = await video.evaluate((b) => {
+    const svg = b.querySelector("svg"), dot = svg.querySelector("circle"), box = svg.getBoundingClientRect();
+    return { width: box.width, height: box.height, dot: dot && getComputedStyle(dot).fill };
+  });
+  assert.deepEqual(look, { width: 20, height: 16, dot: "rgb(217, 45, 32)" }, "a red dot in a wider screen");
   await viewer.screenshot({ path: `${out}/selection-video-button${tag}.png` });
 
   await video.click();
@@ -79,7 +93,7 @@ try {
   // No camera in this browser: the bar says so and the bubble isn't left in the video.
   await bar.getByText("Yoke couldn't use the camera.", { exact: false }).waitFor();
   assert.equal(await page.locator(".camera-bubble").count(), 0);
-  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
+  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 10:00$/);
   await surrounds();
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 
@@ -141,6 +155,7 @@ try {
       await saved.waitFor({ state: "detached" });
     }
   }
+  assert.ok(await page.evaluate(() => window.positionReads > 0), "the outline read the stand-in window position");
   assert.deepEqual(errors, []);
   console.log(`Screenshots in ${out}`);
 } finally {

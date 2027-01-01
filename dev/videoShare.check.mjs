@@ -23,7 +23,9 @@ async function saved(query, viewport = { width: 1024, height: 900 }, colorScheme
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const { x, y, width, height } = await page.getByRole("img", { name: "Yoke", exact: true }).boundingBox();
+  const target = page.locator("nav.side .side-home img");
+  await target.waitFor();
+  const { x, y, width, height } = await target.boundingBox();
   await page.mouse.move(x + 2, y + 2);
   await page.mouse.down();
   await page.mouse.move(x + width - 2, y + height - 2, { steps: 5 });

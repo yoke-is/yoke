@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setCmdReturnSends } from "../sendKey";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer as makeComposer } from "./composer";
@@ -561,6 +562,22 @@ describe("marked words in the draft", () => {
   });
 });
 
+it("the Return that takes an input method's word leaves the message in the box, and the next one sends it", async () => {
+  const { vc, sent } = await mount();
+  try {
+    const text = vc.el.querySelector<HTMLTextAreaElement>(".vc-text")!;
+    text.value = "会議";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const press = async (keyCode: number) => {
+      const key = new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true, cancelable: true });
+      text.dispatchEvent(key); await flush();
+      return key.defaultPrevented;
+    };
+    expect(await press(229)).toBe(false); expect(sent).toEqual([]);
+    expect(await press(13)).toBe(true); expect(sent).toEqual(["会議"]);
+  } finally { vc.destroy(); }
+});
+
 it("Return on the voice-mode control sends a counting draft immediately", async () => {
   const { vc, sent, emit } = await mount();
   try {
@@ -587,6 +604,23 @@ it("Return sends a countdown while focus is on the page", async () => {
     document.body.dispatchEvent(key); await flush();
     expect(key.defaultPrevented).toBe(true); expect(sent).toEqual(["Ship the memo."]);
   } finally { vc.destroy(); }
+});
+it("where ⌘Return sends, a countdown goes at once on ⌘Return and not on Return, and its hint says so", async () => {
+  document.body.replaceChildren();
+  setCmdReturnSends(true);
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    expect(vc.el.querySelector(".vc-hint")!.textContent).toBe("⌘↩ to send now");
+    expect(vc.el.querySelector(".vc-hint kbd")!.getAttribute("aria-label")).toBe("⌘Return");
+    const press = async (init: KeyboardEventInit) => {
+      const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(key); await flush();
+      return key.defaultPrevented;
+    };
+    expect(await press({})).toBe(false); expect(sent).toEqual([]);
+    expect(await press({ metaKey: true })).toBe(true); expect(sent).toEqual(["Ship the memo."]);
+  } finally { setCmdReturnSends(false); vc.destroy(); }
 });
 it("Return on a mode control does not send a paused countdown", async () => {
   const { vc, sent, emit } = await mount();

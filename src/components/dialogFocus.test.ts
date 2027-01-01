@@ -7,7 +7,7 @@ import { closeDialog, dialogOverlay, openDialog } from "./dialogs";
 
 const videos = vi.hoisted(() => ({ openedVideoLinks: vi.fn() }));
 vi.mock("./videoLinks", () => videos);
-vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
+vi.mock("../room", () => ({ shareAs: vi.fn(), prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
 
 /** Like the window's render: every redraw builds a new toolbar button, keyed so focus can find it again. */
 function draw() {

@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, 
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error: a plain script, with no types
-import { collectErrors, noNetwork } from "./webBuild.mjs";
+import { collectErrors, noNetwork, retryScreenshots } from "./webBuild.mjs";
 
 const checks = readdirSync("dev").filter((file) => file.endsWith(".check.mjs") && readFileSync(join("dev", file), "utf8").includes("webBuild()"));
 
@@ -94,5 +95,63 @@ describe("the web app's browser checks", () => {
     const { status, output } = run(...helper);
     expect(status).toBe(0);
     expect(output.trim().endsWith("dist-web")).toBe(true);
+  });
+});
+
+describe("a screenshot", () => {
+  const refused = "Protocol error (Page.captureScreenshot): Unable to capture screenshot";
+  // A Playwright connection whose calls fail with `errors`, one each, and then work.
+  const failing = (...errors: string[]) => {
+    const sent: unknown[][] = [];
+    const connection = {
+      sendMessageToServer: async (...call: unknown[]) => {
+        sent.push(call);
+        const error = errors.shift();
+        if (error) throw new Error(error);
+        return "picture";
+      },
+    };
+    retryScreenshots(connection, 0);
+    return { send: connection.sendMessageToServer, sent };
+  };
+  const call = ["page", "screenshot", { type: "png" }, { internal: true }];
+
+  it("is taken again when Chromium could not take it", async () => {
+    const { send, sent } = failing(refused, refused);
+    expect(await send(...call)).toBe("picture");
+    expect(sent).toEqual([call, call, call]);
+  });
+
+  it("fails the check when Chromium can't take it three times", async () => {
+    const { send, sent } = failing(refused, refused, refused);
+    await expect(send(...call)).rejects.toThrow(refused);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("fails the check at once on any other error", async () => {
+    const { send, sent } = failing("Target page, context or browser has been closed");
+    await expect(send(...call)).rejects.toThrow("has been closed");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("is the only call sent again", async () => {
+    const { send, sent } = failing(refused);
+    await expect(send("page", "click", {}, {})).rejects.toThrow(refused);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("is tried again in every check: each runs under check-ui.py or imports webBuild.mjs", () => {
+    const shooting = readdirSync("dev").filter((file) => file.endsWith(".check.mjs"))
+      .map((file) => ({ file, text: readFileSync(join("dev", file), "utf8") })).filter(({ text }) => text.includes(".screenshot("));
+    expect(shooting.length).toBeGreaterThan(300);
+    // dev/previewChecks.sh runs visualWork.check.mjs, itself under check-ui.py.
+    expect(shooting.filter(({ text }) => !/YOKE_MOCK_URL|check-ui\.py|previewChecks\.sh|\.\/webBuild\.mjs/.test(text)).map(({ file }) => file)).toEqual([]);
+  });
+
+  it("goes through the connection the pinned Playwright's pages use", () => {
+    const { _connection: connection } = chromium as unknown as { _connection: object };
+    // Its own method, before this file's import replaced it on this one connection.
+    expect(Object.getPrototypeOf(connection)).toHaveProperty("sendMessageToServer");
+    expect(Object.hasOwn(connection, "sendMessageToServer")).toBe(true);
   });
 });

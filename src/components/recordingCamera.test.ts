@@ -268,7 +268,7 @@ it("can't press the icon once Stop is pressed, while the file saves", async () =
 it("turns the camera off when the start is refused", async () => {
   start = async () => { throw { kind: "screen-denied" }; };
   await record();
-  expect(say).toHaveBeenCalled();
+  expect(bar()?.textContent).toContain("Yoke needs Screen Recording");
   expect(bubble()).toBeNull();
   expect(allOff()).toBe(true);
 });

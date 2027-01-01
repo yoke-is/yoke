@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/threadPreview.check.mjs [OUT_DIR]
-// Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it fits
+// Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it scrolls to
+// the rest of them and of a long one, draws ids as the chat's pills, fits
 // the window beside the line, stays while the pointer moves onto it, never moves the chat, leaves the
-// thread unread, and a press on it opens the thread.
+// thread unread, and a press on it opens the thread. A thread's count in the Threads list does the same.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -10,6 +11,7 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 const ID = '01SEEDLOCAL';
+const ASK = '01MADQTHXVTZV6469905F58PJ6';
 const now = Date.now() - 3_600_000;
 const quote = (id) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: 'Owner', text: 'x' })}\n[End quoted Yoke message]`;
 const sam = { role: 'guest', id: 'm1', name: 'Sam Lee' };
@@ -22,7 +24,7 @@ const events = [
   ask('few', 2, 'Can we ship the new pricing page this week?'),
   answer('few', 3, 'Yes. Two things are left:\n\n- the FAQ\n- the **yearly** discount'),
   ask('few2', 4, 'I can write the FAQ today.', { author: sam, context: quote('few') }),
-  answer('few2', soon, 'Thanks. The yearly plan now shows 20% off.'),
+  answer('few2', soon, `Thanks. The yearly plan now shows 20% off, for yoke-7k2 (an epic) and yoke-7k2.1, as asked in msg-${ASK}.`),
   ask('many', 5, 'Post each step here as you finish it.'),
   ...Array.from({ length: 40 }, (_, i) => answer('many', 6 + i / 10, `Step ${i + 1} is done, and its result is in the plan.`)),
   ask('long', 12, 'Write up what happened.'),
@@ -58,21 +60,21 @@ async function run(engine) {
       await page.waitForTimeout(500);
     };
     // What is wrong with the way the preview lies.
-    const lies = (root) => page.evaluate((root) => {
+    const lies = (root, at = `.thread .thread-bar[data-thread="${root}"]`, view = '.thread') => page.evaluate(([at, view]) => {
       const c = document.querySelector('.thread-preview');
-      const [r, l] = [c.getBoundingClientRect(), document.querySelector(`.thread .thread-bar[data-thread="${root}"]`).getBoundingClientRect()];
+      const [r, l] = [c.getBoundingClientRect(), document.querySelector(at).getBoundingClientRect()];
       const list = c.querySelector('.thread-preview-list');
       const box = list.getBoundingClientRect();
       const off = [];
       if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) off.push('outside the window');
-      if (innerWidth > 1000 && r.right > document.querySelector('.thread').getBoundingClientRect().right) off.push('over what is beside the chat');
+      if (innerWidth > 1000 && r.right > document.querySelector(view).getBoundingClientRect().right) off.push('over what is beside the chat');
       if (r.bottom > l.top && r.top < l.bottom) off.push('over its line');
       if (Math.min(Math.abs(r.top - l.bottom), Math.abs(l.top - r.bottom)) > 6) off.push('away from its line');
       if (c.scrollWidth > c.clientWidth || list.scrollWidth > list.clientWidth) off.push('wider than it shows');
       if (box.bottom > r.bottom + 0.5) off.push('its replies run out of it');
-      if (!list.classList.contains('cut') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
+      if (!list.classList.contains('more-below') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
       return off;
-    }, root);
+    }, [at, view]);
 
     for (const [root, at] of [['few', 0.8], ['few', 0.1], ['many', 0.5], ['many', 0.9], ['long', 0.15], ['long', 0.7]]) {
       await put(root, at);
@@ -82,7 +84,7 @@ async function run(engine) {
       assert.deepEqual(await lies(root), [], `${root} at ${at}`);
       await shot(`${root}-${at}`);
       if (root === 'many') assert.match(await card.innerText(), /^Latest \d+ of 40 replies[\s\S]*Step 40 is done/, 'the newest, and how many there are');
-      if (root === 'long') assert.ok(await card.locator('.cut').count(), 'one too long to fit is cut short');
+      if (root === 'long') assert.ok(await card.locator('.more-below').count(), 'one too long to fit is cut short');
       // Onto the preview, by way of the gap, and a turn of the wheel there.
       const box = await card.boundingBox();
       await page.mouse.move(box.x + 60, box.y + box.height / 2, { steps: 12 });
@@ -90,6 +92,26 @@ async function run(engine) {
       await page.waitForTimeout(700);
       assert.ok(await card.isVisible(), 'open while the pointer is on it');
       assert.equal(await top(), before, 'the chat stays where it was');
+      // A turn of the wheel reads the rest: down to the end of a long reply, and up to the older ones.
+      if (root !== 'few') {
+        const shows = (text) => card.getByText(text).evaluate((p, last) => {
+          const list = p.closest('.thread-preview-list').getBoundingClientRect();
+          const words = document.createRange();
+          words.selectNodeContents(p);
+          const lines = [...words.getClientRects()];
+          const line = lines[last ? lines.length - 1 : 0];
+          return line.top >= list.top - 1 && line.bottom <= list.bottom + 1;
+        }, root === 'long');
+        const wanted = root === 'long' ? /^Line 1 of/ : /^Step 21 is done/;
+        assert.equal(await shows(wanted), false, 'out of sight at first');
+        await page.mouse.wheel(0, root === 'long' ? 20_000 : -20_000);
+        await page.waitForTimeout(500);
+        assert.equal(await shows(wanted), true, `${root}: scrolled to`);
+        assert.equal(await card.locator('.more-below').count(), root === 'long' ? 0 : 1, 'faded only where there is more');
+        assert.equal(await top(), before, 'the chat stays where it was while they scroll');
+        await shot(`${root}-${at}-scrolled`);
+      } else assert.deepEqual(await card.locator('p .chip').evaluateAll((all) => all.map((c) => c.dataset.beadId ?? c.textContent)), ['yoke-7k2', 'yoke-7k2.1', 'msg-5F58PJ6'], 'ids are pills');
+      assert.ok(await card.locator('p .chip').evaluateAll((all) => all.every((c) => c.getBoundingClientRect().height < 30)), 'each on one line among the words');
       await away();
       assert.equal(await top(), before, 'and after it closes');
     }
@@ -117,14 +139,18 @@ async function run(engine) {
     await page.evaluate(async ([id, e]) => {
       const { chat, replaceThread } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      const line = document.querySelector('.thread .thread-bar[data-thread="few"]');
-      window.oldLine = line;
-      // From the page itself, so it lands within the rest however slow this Mac is.
-      line.addEventListener('pointerenter', () => setTimeout(() => {
-        window.openedFirst = !!document.querySelector('.thread-preview');
-        replaceThread(id, [...chat.threads.get(id), e]);
-        render();
-      }, 50), { once: true });
+      // From the page itself, so it lands within the rest however slow this Mac is, and by whichever line the
+      // pointer finds: a redraw still due from the last step can replace the one there now.
+      document.addEventListener('pointerenter', function entered({ target }) {
+        if (!target.matches?.('.thread .thread-bar[data-thread="few"]')) return;
+        document.removeEventListener('pointerenter', entered, true);
+        window.oldLine = target;
+        setTimeout(() => {
+          window.openedFirst = !!document.querySelector('.thread-preview');
+          replaceThread(id, [...chat.threads.get(id), e]);
+          render();
+        }, 50);
+      }, true);
     }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
     await bar('few').hover();
     await card.getByText('And on the phone.').waitFor();
@@ -252,6 +278,40 @@ async function run(engine) {
     await card.waitFor({ state: 'detached' });
     await page.waitForFunction(() => !document.querySelector('.thread .thread-bar[data-thread="few"]').classList.contains('unread'));
     await shot('opened');
+
+    // In the Threads list, from the count and its New badge: the first row, and the last at the window's edge.
+    await page.locator('.thread-panel .side-panel-close').click();
+    await page.evaluate(async ([id, more]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), ...more]);
+      (await import('/src/app.ts')).render();
+    }, [ID, [answer('few2', soon + 20, 'And in the app.'), ...Array.from({ length: 12 }, (_, i) => answer(`late${i}`, soon + 21 + i, `Answer ${i}.`))]]);
+    await page.locator('.threads-row').click();
+    const count = (root) => `.threads-item[data-thread="${root}"] .threads-count`;
+    for (const [root, badge] of [['late11', false], ['few', true]]) {
+      const at = page.locator(count(root));
+      await at.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      await (badge ? at.locator('.threads-new') : at).hover();
+      await card.waitFor();
+      assert.match(await card.innerText(), badge ? /And in the app\.$/ : /^1 reply[\s\S]*Answer 11\.$/);
+      assert.deepEqual(await lies(root, count(root), '.threads-list'), [], `${root} in the Threads list`);
+      await shot(`list-${root}`);
+      assert.equal(await at.locator('.threads-new').count(), 1, 'looking left it unread');
+      await page.evaluate(() => { const list = document.querySelector('.threads-list'); list.scrollTop += list.scrollTop ? -300 : 300; });
+      await card.waitFor({ state: 'detached' });
+      await page.mouse.move(4, 4);
+    }
+    // Tab from row to row opens each one's, and closes it on the way to anything else.
+    await page.locator('.threads-picks button').last().focus();
+    const tab = name === 'webkit' ? 'Alt+Tab' : 'Tab';
+    for (const [key, n] of [[tab, 11], [tab, 10], [tab, 9], [`Shift+${tab}`, 10], [`Shift+${tab}`, 11]]) {
+      await page.keyboard.press(key);
+      await card.getByText(`Answer ${n}.`, { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.thread), `late${n}`);
+    }
+    await page.keyboard.press(`Shift+${tab}`);
+    await card.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

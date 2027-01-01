@@ -546,7 +546,9 @@ fn reason(e: &BridgeError) -> String {
         | BridgeError::NotDelivered(m)
         | BridgeError::Store(m)
         | BridgeError::Refused(m)
+        | BridgeError::Changed(m)
         | BridgeError::Unconfirmed(m) => m.clone(),
+        BridgeError::ScreenDenied => e.to_string(),
     }
 }
 
