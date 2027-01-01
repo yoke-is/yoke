@@ -306,7 +306,8 @@ pub(crate) const GUIDES: [(&str, &str); 3] = [
     ),
 ];
 
-/// The guides `named` in a preamble, spelled out for a Mac Yoke hasn't written them to yet.
+/// The guides `named` in a preamble, spelled out for a Mac Yoke hasn't written them to yet: about
+/// 2 KB, besides the next-task command.
 fn spelled_guides(named: &str) -> String {
     GUIDES
         .iter()
@@ -4008,7 +4009,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         // What a message carries when the agent's conversation has the standing part already.
         const OWN: usize = 4 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
-        // tickets there are about 9 KB longer.
+        // tickets there are about 7 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
