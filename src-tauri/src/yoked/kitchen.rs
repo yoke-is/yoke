@@ -112,11 +112,13 @@ impl Local {
         })
     }
 
-    /// The swarms that have a folder on this Mac.
+    /// The swarms that have a folder on this Mac: Kitchen runs and lists only one with its
+    /// `project.json`, so an old folder or a stray file isn't one.
     fn swarms(&self) -> Vec<String> {
         let all = std::fs::read_dir(self.home.join(".kitchen/kitchens"));
         let all = all.into_iter().flatten().flatten();
-        all.filter_map(|s| s.file_name().into_string().ok())
+        all.filter(|s| s.path().join("project.json").exists())
+            .filter_map(|s| s.file_name().into_string().ok())
             .collect()
     }
 

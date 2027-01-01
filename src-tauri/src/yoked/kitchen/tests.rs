@@ -81,12 +81,19 @@ impl Mac {
     /// it in the swarm's folder.
     fn runs(&self, v: &str, yokes: &str, linked: bool) {
         fs::write(self.home.join("up-i1"), v).unwrap();
-        let link = self.home.join(".kitchen/kitchens/i1/bin/kitchen");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let link = self.swarm("i1").join("bin/kitchen");
         let yokes = self.home.join(yokes);
         if linked {
             symlink(if v == "40" { &self.chosen } else { &yokes }, link).unwrap();
         }
+    }
+
+    /// Swarm `id`'s folder, as Kitchen makes it.
+    fn swarm(&self, id: &str) -> PathBuf {
+        let dir = self.home.join(".kitchen/kitchens").join(id);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("project.json"), "{}").unwrap();
+        dir
     }
 
     fn up(&self) -> bool {
@@ -245,9 +252,7 @@ fn a_kitchen_that_cant_answer_spoils_a_stop_only_where_it_may_run_a_swarm() {
     let other = mac.home.join("other/kitchen");
     mac.build("41", &other);
     mac.program(&other, "#!/bin/sh\nexit 1\n");
-    let bin = mac.home.join(".kitchen/kitchens/i2/bin");
-    fs::create_dir_all(&bin).unwrap();
-    symlink(&other, bin.join("kitchen")).unwrap();
+    symlink(&other, mac.swarm("i2").join("bin/kitchen")).unwrap();
     let (state, said) = mac.stop(YOKES);
     assert!(state == State::Failed && !mac.up(), "{said}");
     assert!(said.contains(other.to_str().unwrap()), "{said}");
@@ -255,6 +260,28 @@ fn a_kitchen_that_cant_answer_spoils_a_stop_only_where_it_may_run_a_swarm() {
     mac.build("40", &mac.chosen);
     let (state, said) = mac.stop(YOKES);
     assert_eq!(state, State::Done, "no longer installed: {said}");
+}
+
+#[test]
+fn what_isnt_a_swarm_in_kitchens_folder_never_spoils_a_stop() {
+    let mac = Mac::new(YOKES);
+    mac.runs("39", YOKES, true);
+    mac.program(&mac.chosen, "#!/bin/sh\nexit 1\n");
+    let all = mac.home.join(".kitchen/kitchens");
+    fs::write(all.join(".DS_Store"), "x").unwrap();
+    fs::create_dir_all(all.join("old/bin")).unwrap();
+    for stopped in [1, 0] {
+        let (state, said) = mac.stop(YOKES);
+        assert!(state == State::Done && !mac.up(), "{said}");
+        assert!(
+            said.starts_with(&format!("Stopped {stopped} swarms.")),
+            "{said}"
+        );
+    }
+    // With its own file the same folder is a swarm, which the broken program may run.
+    fs::write(all.join("old/project.json"), "{}").unwrap();
+    let (state, said) = mac.stop(YOKES);
+    assert_eq!(state, State::Failed, "{said}");
 }
 
 #[test]
@@ -271,6 +298,7 @@ fn a_chosen_program_that_hangs_costs_a_stop_of_several_swarms_its_wait_once() {
                 mac.runs("39", YOKES, false);
                 for id in ["i2", "i3"] {
                     fs::write(mac.home.join(format!("up-{id}")), "39").unwrap();
+                    mac.swarm(id);
                 }
                 mac.program(&mac.chosen, body);
                 let started = Instant::now();
