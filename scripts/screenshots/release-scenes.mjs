@@ -189,6 +189,8 @@ export const SCENES = {
       await page.getByRole('checkbox', { name: 'Make it without agents', exact: true }).check();
       await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
       await page.locator('.no-agents').waitFor();
+      // The sample data's other Mac has agents of other projects: folded, so the new project doesn't look staffed.
+      await page.getByRole('button', { name: /^Fold the agents on (?!this Mac)/ }).click();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -420,9 +422,9 @@ export const SCENES = {
     },
   },
   'task-session': {
-    alt: 'A task’s card ending its details with a link to its agent’s session',
+    alt: 'A task’s card naming the agent on it, with a link to that agent’s session',
     steps: [
-      { text: 'The agent doing the task.', at: '.drawer .assignee-label' },
+      { text: 'The agent doing the task.', at: '.drawer .assignee-label .arci-chip' },
       { text: 'Open its live session from here.', at: '.drawer .task-session button' },
     ],
     run: async ({ page }) => {
@@ -436,6 +438,8 @@ export const SCENES = {
       await page.locator('main.board [data-bead="srch-42"]').click();
       await page.locator('.drawer .task-session button').first().waitFor();
       await settled(page, '.drawer .task-session');
+      // The agent's row at the top of what scrolls, so it and the link are both in the picture.
+      await page.locator('.drawer .assignee-label').first().evaluate((el) => el.scrollIntoView({ block: 'start' }));
       return { selector: '.window', pad: 0 };
     },
   },
