@@ -18,6 +18,8 @@ import { CONNECT_SUBSCRIPTION } from "./addAgent";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
+import { agentName } from "./agentLogic";
+import { assumedOwners } from "./assumedOwners";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
@@ -538,7 +540,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
       h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
       h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
-      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception. Above Intern, this Mac can first ask for your Touch ID or password. One yes covers your other agents in the same project and folder too, up to that level, until Yoke's node on this Mac restarts. Without a yes, that message fails.")),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
     leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
@@ -598,6 +600,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
+  const assumed = assumedOwners(call, (id, cook) => {
+    const p = ownProjects().find((p) => p.id === id);
+    return p ? `${agentName(p, { name: cook, role: cook === "sous" ? "sous" : undefined }, agents.aliases[id])} (${p.name})` : cook;
+  });
   const instructionUpdates = instructionUpdatesSection(call, () => {
     if (left()) return reload?.();
     void call<SettingsData>("get_settings")
@@ -904,6 +910,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           void save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents.");
         }))),
         instructionUpdates,
+        assumed,
       ),
       h(
         "section",
@@ -1005,7 +1012,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay, " in:"),
         h("div", { class: "retire-in", role: "group", "aria-label": "Projects whose idle agents are retired" }, ...retireIn),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
+        settingsHelp(`Its ⋯ menu says how long is left. Choose Keep there to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

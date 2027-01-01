@@ -4,6 +4,7 @@ import { state, type GuestView } from "../app";
 import { chat } from "../chat";
 import { h } from "../dom";
 import type { Project } from "../logic";
+import { browserGuest } from "../platform";
 import { isGuestIn, joinedIn, shutOut } from "../role";
 
 /** Whether this guest joined the project but isn't let in yet. */
@@ -23,7 +24,8 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id) || chat.threads.get(p.id)?.length) return null;
   if (waitsForAdmit(v)) {
-    const writes = where === "chat" && v.access !== "viewer";
+    // The web app takes no message until the room key comes, which a single-use link brings only then.
+    const writes = where === "chat" && v.access !== "viewer" && !browserGuest;
     return h("div", { class: "chat-start", role: "status" },
       h("h2", {}, "Waiting to be let in"),
       h("p", { class: "muted" }, `You've joined ${p.name}. The person who shared it still has to let you in. Its chat and Board show here once they do. ${writes

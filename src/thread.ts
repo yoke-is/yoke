@@ -163,11 +163,19 @@ function toPeople(e: ChatEvent): boolean {
   return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
+/** Whether `e` is a message to people that no agent was given: an invited person's
+ *  (`given_to_no_agent` in src-tauri/src/chat/people.rs), or the host's own in a project without agents. */
+function noAgent(e: ChatEvent): boolean {
+  return e.type === "sent" && !e.label && !e.cook && toPeople(e);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
   /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
   toPeople?: boolean;
+  /** No agent was given it, so none can be told to drop it. */
+  noAgent?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -296,6 +304,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
       if (toPeople(e)) t.toPeople = true;
+      if (noAgent(e)) t.noAgent = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -737,6 +746,10 @@ const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
 // Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
 const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 
+/** Bold, italic and strikethrough marks beside words: "**otter:** look" speaks to otter. A list's star has a space after it. */
+const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~/gu;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
+
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
  * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
@@ -744,7 +757,12 @@ const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
  * don't count, as with @-mentions.
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
-  const prose = mentionSource(text).replace(/\0+/g, " ");
+  const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
+  // An underscore can be a mark or the name's own.
+  return spokenTo(prose, cooks) ?? spokenTo(prose.replace(UNDERSCORES, ""), cooks);
+}
+
+function spokenTo(prose: string, cooks: readonly Cook[]): Cook | undefined {
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;

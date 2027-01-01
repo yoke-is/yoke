@@ -1,5 +1,7 @@
 // Recording a short: what the dialog offers and what it says about each way a recording ends.
 
+import { needsScreen } from "./screenAccess";
+
 /** The lengths the Mac records, in seconds (`short_clip::LENGTHS`). */
 export const CLIP_LENGTHS = [15, 30, 60] as const;
 export type ClipLength = (typeof CLIP_LENGTHS)[number];
@@ -39,7 +41,7 @@ export function clipMessage(end: ClipEnd): string {
     case "stopped":
       return "Everything was stopped, so the recording ended. Nothing was kept.";
     case "screen-denied":
-      return "Yoke needs Screen Recording to record a short. Turn it on in System Settings, then try again.";
+      return needsScreen("record a short");
     case "paused":
       return "Resume Yoke to record a short.";
     case "failed":

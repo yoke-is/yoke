@@ -7,7 +7,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { installAll, resumeSetup, setupView, startSetup } = await import("./setup");
+const { CONNECT_SUBSCRIPTION } = await import("./addAgent");
+const { installAll, refreshSetup, resumeSetup, setupView, startSetup } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
@@ -76,14 +77,90 @@ describe("host setup", () => {
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
   });
 
+  it("says in plain words what each part is for, whether it is ready, and what adds it", async () => {
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true }));
+    await startSetup();
+    const view = setupView();
+    expect(view.querySelector(".first-run-tally")!.textContent).toBe("Five parts, each with one job. Two are already on this Mac.");
+    const rows = [...view.querySelectorAll(".first-run-parts li")].map((li) => [li.querySelector("h3")!.textContent, li.querySelector("p")!.textContent, li.lastElementChild!.getAttribute("aria-label") ?? li.lastElementChild!.textContent]);
+    expect(rows).toEqual([
+      ["Your agents", "The ones who do the work: they read, write and run things in your folder.", "Install Claude Code"],
+      ["The engine", "Starts your agents, and lets many of them work at once.", "Ready"],
+      ["The task list", "One list your agents share, so each knows what to do next.", "Ready"],
+      ["A place to work", "Keeps each agent running in the background, out of your way.", "Use Yoke's tmux"],
+      ["Your Claude Code subscription", "Lets your agents work, under your own sign-in.", "Sign in…"],
+    ]);
+  });
+
+  it("names the button that adds Codex as a button, in the panel it is in", async () => {
+    app.call.mockResolvedValue(steps({}));
+    await startSetup();
+    const codex = setupView().querySelectorAll(".first-run-kinds li")[1]!;
+    expect(codex.textContent).toBe(`Codex joins after that: in the project's Agents panel, press ${CONNECT_SUBSCRIPTION}.`);
+    expect([...codex.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Codex", CONNECT_SUBSCRIPTION]);
+  });
+
+  it("calls what a person signs in with a subscription, and the agent Claude Code, as that button does", async () => {
+    app.call.mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toMatch(/\baccount/i);
+    expect(setupView().querySelector(".first-run-kinds b")!.textContent).toBe("Claude Code");
+  });
+
+  it("leaves what the welcome just said to the welcome", async () => {
+    app.call.mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain("You don't need agents");
+  });
+
+  it("says a sign-in couldn't be checked, and shows no file paths", async () => {
+    app.call.mockResolvedValue(steps({ bd: true }).map((s) => (s.id === "sign_in" ? { ...s, detail: "couldn't check: /x/claude: timed out after 20s" } : s)));
+    await startSetup();
+    expect(setupView().querySelector("li .error")!.textContent).toContain("Yoke couldn't check whether you're signed in.");
+    expect(setupView().textContent).not.toContain("/x/");
+    expect(setupView().querySelector("li .error")!.outerHTML).not.toContain("/x/");
+    await refreshSetup();
+    // Logged once, not at each look back at the window.
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "log_ui")).toEqual([["log_ui", { line: "setup sign_in: couldn't check: /x/claude: timed out after 20s" }]]);
+  });
+
+  it("gives the keyboard back to a part's button when adding it failed", async () => {
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "setup_install") throw { kind: "failed", message: "offline" };
+      return steps({});
+    });
+    app.render.mockImplementation(() => document.body.replaceChildren(setupView()));
+    await startSetup();
+    const tmux = () => document.querySelector<HTMLButtonElement>("[data-focus-key=setup-tmux]")!;
+    tmux().focus();
+    tmux().click();
+    await vi.waitFor(() => expect(document.querySelector(".first-run-card > .error")?.textContent).toBe("tmux: offline"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(tmux()));
+    app.render.mockReset();
+    document.body.replaceChildren();
+  });
+
+  it("offers something to read while it installs, and says so only then", async () => {
+    let installed!: (v: unknown) => void;
+    app.call.mockImplementation((cmd: string) => (cmd === "setup_install" ? new Promise((r) => (installed = r)) : Promise.resolve(steps({ bd: true, claude: true, tmux: true }))));
+    const heading = () => setupView().querySelector("aside h2")!.textContent;
+    await startSetup();
+    expect(heading()).toBe("How people and agents swarm together");
+    const adding = installAll();
+    expect(heading()).toBe("While it installs");
+    installed(null);
+    await adding;
+    expect(heading()).toBe("How people and agents swarm together");
+  });
+
   const press = (name: string) => [...setupView().querySelectorAll("button")].find((b) => b.textContent === name)!.click();
 
-  it("says a project needs no agents, and makes one without installing or signing in to anything", async () => {
+  it("offers a project without agents, and makes one without installing or signing in to anything", async () => {
     app.call.mockReset().mockResolvedValue(steps({}));
     await startSetup();
     const text = setupView().textContent;
-    expect(text).toContain("You don't need agents to make a project.");
-    for (const kind of ["Claude leads", "Codex joins after that", "Grok can't be added yet"]) expect(text).toContain(kind);
+    expect(text).toContain("Make one now and invite people");
+    for (const kind of ["Claude Code leads", "Codex joins after that", "Grok can't be added yet"]) expect(text).toContain(kind);
     press("Make a project without agents");
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add", withoutAgents: true });
     expect(app.state.setup).toBe(false);

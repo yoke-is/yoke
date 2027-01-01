@@ -27,7 +27,7 @@ try {
   await owner.screenshot({ path: `${out}/${tag}-1-owner-add-agents.png` });
   // The host's Mac is the second choice, after the Owner's own.
   await dialog.locator(".where-tile", { hasText: "Ask for one on" }).click();
-  await dialog.locator("button.type-tile", { hasText: "Codex" }).click();
+  await dialog.locator('[aria-label="Kinds of agent"] button.type-tile', { hasText: "Codex" }).click();
   await dialog.locator('input[name="cook"]').fill("helper");
   await dialog.locator('form[aria-label="Request an agent"] button[type="submit"]').click();
   const said = dialog.locator('form[aria-label="Request an agent"] .hire-status .notice');

@@ -12,7 +12,7 @@ import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
 import { inBrackets, isKitchenText, kitchenPlain } from "./kitchenWords";
-import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } from "./logic";
+import { isUnreachable, logLeftOut, plainWords, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
@@ -384,13 +384,21 @@ export function lightFactsChange(projectId: string, c: { blocked: number; needsY
   return chat.blocked.get(projectId) !== c.blocked || chat.needsYou.get(projectId) !== c.needsYou || chat.inProgress.get(projectId) !== c.inProgress;
 }
 
-export async function loadThreads(projects: Project[]) {
-  void loadBots();
-  if (state.selected) ensureBeadIds(state.selected);
+const COULDNT_LOAD = "couldn't load this thread: ";
+const loadingThreads = new Set<string>();
+
+/** Read each project's thread once. `early`: some of them, before every Mac's agents are checked; the
+ *  rest of what a load reads waits for the call with them all. */
+export async function loadThreads(projects: Project[], early = false) {
+  if (!early) {
+    void loadBots();
+    if (state.selected) ensureBeadIds(state.selected);
+  }
   await Promise.all(
     projects
-      .filter((p) => !p.on_mac && !chat.threads.has(p.id))
+      .filter((p) => !p.on_mac && !chat.threads.has(p.id) && !loadingThreads.has(p.id))
       .map(async (p) => {
+        loadingThreads.add(p.id);
         haveChannels(p.id);
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
@@ -406,7 +414,9 @@ export async function loadThreads(projects: Project[]) {
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
           if (savedEarly.delete(p.id)) void readSaved(p.id);
         } catch (e) {
-          chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
+          chat.sendError.set(p.id, COULDNT_LOAD + (e as UiError).message);
+        } finally {
+          loadingThreads.delete(p.id);
         }
       }),
   );
@@ -429,7 +439,7 @@ export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[])
 
 /** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
  *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
-function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
+export function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
   const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
   if (!owned.size) return undefined;
   const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));
@@ -1115,7 +1125,9 @@ const roomCounted = new Map<string, Set<string>>();
 
 /** Take a backend snapshot as a thread's history, if none was taken yet. */
 function baseline(id: string, events: ChatEvent[]) {
-  if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, viewerIn(id)));
+  if (roomCounted.has(id)) return;
+  roomCounted.set(id, roomConversationKeys(events, viewerIn(id)));
+  if (chat.sendError.get(id)?.startsWith(COULDNT_LOAD)) chat.sendError.delete(id);
 }
 
 /** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. True when
@@ -1288,7 +1300,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     if (showCopy(id, events) || errorsChanged || requestChanged) drawNews();
   } catch (e) {
-    if (cmd !== "chat_poll") return;
+    if (cmd !== "chat_poll") {
+      // Refused, as while everything is stopped: a thread never read can still be, from this Mac's file.
+      if (!chat.threads.has(id) && !refusedWhilePreparing(e)) void loadThreads(state.projects.filter((p) => p.id === id), true);
+      return;
+    }
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);
