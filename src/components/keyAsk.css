@@ -1,0 +1,19 @@
+.key-ask { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
+.key-ask::backdrop { background: rgb(var(--shade) / 0.27); }
+.key-ask-card { position: relative; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.key-ask h2 { font-size: 18px; margin: 0 28px 12px 0; }
+.key-ask p { margin: 0 0 10px; }
+.key-ask-said { margin: 14px 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 6px; }
+.key-ask-said h3 { margin: 0 0 8px; font-size: 13px; }
+.key-ask-said h3 span { color: var(--muted); font-weight: 400; }
+.key-ask-said dl { display: grid; gap: 4px; margin: 0; }
+.key-ask-said dl div { display: flex; gap: 8px; }
+.key-ask-said dt { flex: none; width: 44px; color: var(--muted); }
+.key-ask-said dd { margin: 0; min-width: 0; }
+.key-ask-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 12px; }
+.key-ask-field input { flex: 1 1 200px; min-width: 0; font: inherit; border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; }
+.key-ask-count { color: var(--muted); }
+.key-ask-problem { color: var(--danger); }
+.key-ask-problem:empty { display: none; }
+.key-ask-saved:focus { outline: none; }
+.key-ask-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }

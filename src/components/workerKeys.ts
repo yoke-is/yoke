@@ -1,13 +1,13 @@
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { DeployEntry } from "./deployHistoryLogic";
+import { keyField, type KeyField } from "./keyField";
 
 /** A preview's keys as the Ship tab shows them: names only, since no command answers with a value.
  * `name` and `value` are the form's own fields, kept across redraws so half-typed words and the
- * caret stay; `value` is emptied as soon as a key is saved or the form closes. `lines` is a pasted
- * key of several lines (a PEM file), which a password field can't hold as it is. `changed` numbers the
- * last change a live Worker doesn't have yet. */
-interface State { names?: string[]; loading?: boolean; busy?: string; error?: string; changed?: number; form?: { name: HTMLInputElement; value: HTMLInputElement; lines?: string } }
+ * caret stay; `value` is emptied as soon as a key is saved or the form closes, and `allow` is the drawn
+ * form's check of them. `changed` numbers the last change a live Worker doesn't have yet. */
+interface State { names?: string[]; loading?: boolean; busy?: string; error?: string; changed?: number; form?: { name: HTMLInputElement; value: KeyField; allow?: () => void } }
 const states = new Map<string, State>();
 let edits = 0;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -22,7 +22,7 @@ async function load(id: string, s: State) {
 }
 
 function close(s: State) {
-  if (s.form) { s.form.value.value = ""; s.form.lines = undefined; }
+  s.form?.value.clear();
   s.form = undefined;
 }
 
@@ -34,6 +34,16 @@ async function change(s: State, busy: string, ask: () => Promise<string[]>) {
   try { s.names = await ask(); s.changed = ++edits; return true; }
   catch (e) { s.error = said(e, "That didn't go through. Try again."); return false; }
   finally { s.busy = undefined; render(); }
+}
+
+/** What to know before a deploy that carries a key: it isn't the key's change alone. */
+export const publishes = (app = "the app") => `A deploy publishes everything in ${app}'s folder as it is then, agents' unreviewed changes included, with every key saved for it. If you don't know what changed, find out before you deploy.`;
+
+/** A key of preview `id`, which now has `names`, was saved outside its Keys: they list it, and say to deploy again. */
+export function keySaved(id: string, names: string[]) {
+  const s = states.get(id) ?? {};
+  Object.assign(s, { names, changed: ++edits });
+  states.set(id, s);
 }
 
 /** Deploy preview `id`, or `product` as a new one of project `id`. Once that goes through, its Worker has every key change made before
@@ -60,12 +70,14 @@ export function workerKeys(id: string, live: boolean, deploys = true): HTMLEleme
   if (!deploys && !state.names?.length && !state.form && !state.changed) return null;
   const open = (name = "") => {
     close(state);
-    const field = (type: string, label: string, placeholder: string) => h("input", { type, "aria-label": label, placeholder, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: "" });
-    state.form = { name: field("text", "Key name", "API_KEY"), value: field("password", "Key value", "Paste the key") };
+    state.form = {
+      name: h("input", { type: "text", "aria-label": "Key name", placeholder: "API_KEY", autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: "" }),
+      value: keyField(() => state.form?.allow?.()),
+    };
     state.form.name.value = name;
     state.error = undefined;
     render();
-    (name ? state.form.value : state.form.name).focus();
+    (name ? state.form.value.el : state.form.name).focus();
   };
   const addKey = `worker-key-add:${id}`;
   const rows = (state.names ?? []).map(name => {
@@ -80,7 +92,7 @@ export function workerKeys(id: string, live: boolean, deploys = true): HTMLEleme
     h("h4", {}, "Keys"),
     h("p", {}, "For services this Worker calls. A key stays in this Mac's Keychain and goes to the Worker when you deploy. Its code reads it from env by name; visitors never get it unless that code sends it to them."),
     rows.length ? h("ul", {}, ...rows) : null,
-    state.changed && live ? h("p", { role: "status" }, "Deploy again to update the live Worker. Roll back brings back the keys that version had. To shut a key off for good, turn it off where you got it.") : null,
+    state.changed && live ? h("p", { role: "status" }, `Deploy again to update the live Worker. ${publishes()} Roll back brings back the keys that version had. To shut a key off for good, turn it off where you got it.`) : null,
     state.form ? form(id, state, state.form, addKey)
       : (add => { add.disabled = !!state.busy || !state.names; return add; })(focusKeyed(button("Add a key", () => open(), "btn"), addKey)),
     state.error ? h("p", { role: "alert" }, state.error) : null,
@@ -90,28 +102,19 @@ export function workerKeys(id: string, live: boolean, deploys = true): HTMLEleme
 function form(id: string, s: State, fields: NonNullable<State["form"]>, addKey: string): HTMLElement {
   const { name, value } = fields;
   const save = focusKeyed(h("button", { type: "submit", class: "btn" }, s.busy === "save" ? "Saving…" : "Save key"), `worker-key-save:${id}`, addKey);
-  const allow = () => { save.disabled = !!s.busy || !NAME.test(name.value.trim()) || !value.value.trim(); };
+  const allow = () => { save.disabled = !!s.busy || !NAME.test(name.value.trim()) || !value.value().trim(); };
   allow();
-  name.oninput = allow;
-  value.oninput = () => { fields.lines = undefined; allow(); };
-  value.onpaste = e => {
-    const text = e.clipboardData?.getData("text/plain").trim() ?? "";
-    if (!/[\r\n]/.test(text)) return;
-    e.preventDefault();
-    value.value = text.replace(/\s+/g, " ");
-    fields.lines = text;
-    allow();
-  };
-  name.readOnly = value.readOnly = !!s.busy;
+  name.oninput = fields.allow = allow;
+  name.readOnly = value.el.readOnly = !!s.busy;
   focusKeyed(name, `worker-key-name:${id}`, addKey);
-  focusKeyed(value, `worker-key-value:${id}`, addKey);
+  focusKeyed(value.el, `worker-key-value:${id}`, addKey);
   const cancel = focusKeyed(button("Cancel", () => { close(s); s.error = undefined; render(); }, "btn"), `worker-key-cancel:${id}`, addKey);
   cancel.disabled = !!s.busy;
-  const el = h("form", { class: "worker-key-form", "aria-label": "Add a key" }, name, value, save, cancel);
+  const el = h("form", { class: "worker-key-form", "aria-label": "Add a key" }, name, value.el, save, cancel);
   el.addEventListener("submit", e => {
     e.preventDefault();
     if (save.disabled) return;
-    void change(s, "save", () => call<string[]>("worker_key_set", { id, name: name.value.trim(), value: fields.lines ?? value.value }))
+    void change(s, "save", () => call<string[]>("worker_key_set", { id, name: name.value.trim(), value: value.value() }))
       .then(ok => { if (ok) { close(s); render(); } });
   });
   return el;

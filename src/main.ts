@@ -2,6 +2,7 @@ import { pageDrawn, startUsage, usageNote } from "./usage";
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
+import { startKeyAskPolling } from "./components/keyAsk";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -455,6 +456,7 @@ function start() {
     startTicketPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
+  startKeyAskPolling(loaded);
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();

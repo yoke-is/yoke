@@ -317,8 +317,9 @@ Section 3. New `src/components/keyAsk.ts`, and `keyField.ts` moved out of `worke
 
 ```ts
 keyField(onChange: () => void): { el: HTMLInputElement; value(): string; clear(): void }
-openKeyAsk(ask: KeyAskView): void
-keySaved(id: string): void // in workerKeys.ts: the Ship tab then says to deploy again
+openKeyAsk(ask: KeyAsk, from: HTMLElement): void // focus goes back to from
+keySaved(id: string, names: string[]): void // in workerKeys.ts: the Ship tab then says to deploy again
+showPreview(id: string): void // in sitePreview.ts: the Ship tab lands on this app's section
 ```
 
 **Done when:**

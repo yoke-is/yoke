@@ -311,11 +311,27 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
     removal?.error ? h("p", { role: "alert" }, removal.error) : null);
 }
 
+/** The preview the Ship tab brings into view once it and the ones above it are read. */
+let landing: string | undefined;
+export function showPreview(id: string) { landing = id; }
+
+function land(project: string, products: readonly NamedPreview[]) {
+  if (!landing || projectOf(landing) !== project || [project, ...products.map(({ id }) => id)].some(id => previewFor(id).loading)) return;
+  const at = `[data-focus-key="preview:${landing}"]`;
+  landing = undefined;
+  requestAnimationFrame(() => {
+    const heading = document.querySelector<HTMLElement>(at);
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+  });
+}
+
 export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement | null {
   const state = previewFor(p.id);
   const products = state.value?.products ?? [];
   const first = productSection(p.id, state, products.length ? p.name : "Preview", checks);
   if (!first) return null;
+  land(p.id, products);
   return h("div", {}, first,
     ...products.map(({ id, name }) => productSection(id, previewFor(id), name, checks)),
     ...(state.value?.unlisted ?? []).map(u => unlistedSection(p.id, u, removals.get(u.id), () => void takeDownUnlisted(state, u.id),
@@ -374,7 +390,8 @@ export function noteDeployed(id: string) {
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: PreviewAccess) => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
   const attrs = { class: "deploy-note deploy-preview", "aria-label": title };
-  if (!v) return s.error ? h("section", attrs, h("h3", {}, title), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
+  const heading = focusKeyed(h("h3", { tabindex: "-1" }, title), `preview:${id}`);
+  if (!v) return s.error ? h("section", attrs, heading, h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
   if (!v.local) return null;
   const live = v.live;
   const paused = v.pack?.state === "paused";
@@ -417,7 +434,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (link) focusKeyed(link, linkKey);
   link?.addEventListener("click", e => { e.preventDefault(); if (openPreview) openPreview(); else void call("open_url", { url: live }).catch(() => {}); });
   return h("section", attrs,
-    h("h3", {}, title),
+    heading,
     h("p", {}, siteLine(v)),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,

@@ -1,7 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
@@ -37,6 +37,7 @@ import { beadKind, inboxKindIcon } from "./inboxKind";
 import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
+import { keyAskProject, keyAskTitle, openKeyAsk, waitingKeyAsks } from "./keyAsk";
 import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
 import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
@@ -244,7 +245,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + tickets().length + handsCount() + tasksNeedingYou().length + requestsForHost().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + tickets().length + handsCount() + tasksNeedingYou().length + requestsForHost().length + ownAgentAsks().length + waitingKeyAsks().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -370,7 +371,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + tickets().length + requestsForHost().length + ownAgentAsks().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + tickets().length + requestsForHost().length + ownAgentAsks().length + waitingKeyAsks().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -503,6 +504,27 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
     ))),
   );
+}
+
+/** Keys agents ask the owner for. A row says nothing an agent wrote; the box it opens does. */
+function keysSection(f: InboxFilter, now: number): HTMLElement | null {
+  const items = ordered(waitingKeyAsks(), { ...f, priorities: [] }, keyAskProject, () => null);
+  if (!items.length) return null;
+  const title = "Keys your agents ask for";
+  return h("section", { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("ul", { class: "inbox-items" }, ...items.map(({ item: a, p }) => {
+      const where = state.projects.find((x) => x.id === keyAskProject(a));
+      const row = focusKeyed(button([
+        inboxKindIcon("chat"),
+        priorityIcon(p),
+        h("span", { class: "inbox-project" }, where ? projectLabel(where, state.projects) : ""),
+        h("span", { class: "inbox-text" }, keyAskTitle(a)),
+        h("span", { class: "inbox-ago muted" }, ago(a.at * 1000, now)),
+      ], () => openKeyAsk(a, row), "inbox-item"), `key-ask:${a.id}`, "inbox-search");
+      row.setAttribute("title", "Open what it asks for");
+      return h("li", {}, row);
+    })));
 }
 
 /** Conversations with messages this person hasn't read, in every project on this Mac. */
@@ -824,7 +846,7 @@ export function searchInbox(q: string) {
 
 function searchField(): HTMLInputElement {
   if (field) return field;
-  const input = h("input", { type: "search", class: "inbox-search", "aria-label": "Search the Inbox", placeholder: "Search the Inbox", autocomplete: "off", spellcheck: "false" });
+  const input = h("input", { type: "search", class: "inbox-search", "aria-label": "Search the Inbox", "data-focus-key": "inbox-search", placeholder: "Search the Inbox", autocomplete: "off", spellcheck: "false" });
   input.value = query;
   input.addEventListener("input", () => { query = input.value; render(); });
   input.addEventListener("keydown", (e) => {
@@ -908,6 +930,7 @@ export function inboxView(): HTMLElement {
     mergeSection(ordered(asks, f, (a) => a.project, (a) => taskPriority(a.project, a.id), (a) => a.news?.at ?? 0), f.project === null ? orphans : [], now, reviewMerge, (a) => markTaskHandled(a.project, a.id)),
     // Someone is waiting on each of these, so they come before the tasks and questions, however many.
     requestsSection(held, f),
+    keysSection(f, now),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
@@ -925,7 +948,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + dms.length + support.length + asked.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + waitingKeyAsks().length + dms.length + support.length + asked.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

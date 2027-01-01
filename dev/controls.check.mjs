@@ -11,6 +11,7 @@ const only = process.argv[4];
 const BASE = 'relay=up&signedin=1&silent=1&update=none';
 const enter = (sel) => async (p) => { await p.locator(sel).first().focus(); await p.keyboard.press('Enter'); };
 const MESSAGE = '.composer-wrap .vc-text';
+const KEY_ROW = "section[aria-label='Keys your agents ask for']";
 const palette = (words) => async (p) => {
   await p.locator(MESSAGE).first().focus();
   await p.keyboard.press('Meta+k');
@@ -46,6 +47,10 @@ const windows = [
   ['delete-account', BASE, accountItem('Delete account', true), '.account-confirm', '.side .account-row'],
   ['record-a-short', BASE, palette('Record a short'), '.short-clip', MESSAGE],
   ['link-project', `projectlinks&${BASE}`, async (p) => { await enter('.plus-button')(p); await p.keyboard.press('Enter'); }, '.link-dialog', '.plus-button'],
+  ['paste-a-key', `keyask&${BASE}`, async (p) => {
+    await p.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+    await enter(`${KEY_ROW} .inbox-item`)(p);
+  }, '.key-ask', `${KEY_ROW} .inbox-item`],
   ['whats-new', 'updated=1&signedin=1&silent=1', async () => {}, '.release-notes', null],
 ];
 // [name, query, how its button is reached, the button, the menu]

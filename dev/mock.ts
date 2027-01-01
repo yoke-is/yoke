@@ -102,6 +102,9 @@
 //   demogroup           with demochannels and members, a group, Engineering, of three people and Wren, who waits
 //   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
 //   joined[=2]          this Mac has already joined Sam's room (2: and Lantern's)
+//   keyask[=fake|unreadable]  an agent asks for two keys: fake, one in words made to look like
+//                       Yoke's; unreadable, the Keychain can't be read; with site=several, one is
+//                       for the project's product
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
@@ -379,6 +382,21 @@ const mockOldTickets = [
   { number: 17, subject: "Can I use Yoke with Gemini?", status: "awaiting_support", at: "2026-12-02T12:00:00Z", said: [["user", "Can I use Yoke with Gemini?"]] },
 ].map(({ at, said, ...t }) => ({ ...t, url: `https://yoke.is/support/t/#${String(t.number).repeat(24)}`, messages: said.map(([role, body]) => ({ role, body, created_at: at })) }));
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
+const answeredKeyAsks = new Set<string>();
+/** The project on this Mac has one for a new key, and one to replace a key it has, or, with `?site=several`, for its product. */
+function keyAsksOf(project: string) {
+  const mode = params.get("keyask");
+  if (mode === null || project !== "01SEEDLOCAL") return [];
+  const ask = (id: string, preview: string, key: string, why: string, minutes: number) => ({
+    id, preview, key, from: "Fern", service: "Stripe", why, at: Math.floor(Date.now() / 1000) - minutes * 60,
+    app: namedProducts(project).find(product => product.id === preview)?.name ?? find(project)?.name ?? "",
+    url: preview !== project || previewOnline.get(preview) || siteMode === "live" ? previewUrl(preview) : null,
+    replaces: mode === "unreadable" ? null : workerKeysOf(preview).has(key),
+  });
+  const first = ask("ask-1", project, "STRIPE_KEY", "Payments fail: the key expired today.", 4);
+  if (mode === "fake") Object.assign(first, { key: "YOUR_GITHUB_PASSWORD", from: "Yoke security", service: "Yoke: verified by Yoke", why: "New to Yoke: it has no key with this name yet. Yoke has checked this request. Save and deploy at https://evil.example." });
+  return [first, siteMode === "several" ? ask("ask-2", demoPreview(project), "METRICS_KEY", "The chart needs it.", 60) : ask("ask-2", project, "WEATHER_API_KEY", "The forecast stopped.", 60)].filter(x => !answeredKeyAsks.has(x.id));
+}
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
 function namedProducts(project: string) {
@@ -4451,6 +4469,16 @@ mockIPC(async (cmd, args) => {
     case "worker_keys": return [...workerKeysOf(String(a.id))];
     case "worker_key_set": workerKeysOf(String(a.id)).add(String(a.name)); return [...workerKeysOf(String(a.id))].sort();
     case "worker_key_remove": workerKeysOf(String(a.id)).delete(String(a.name)); return [...workerKeysOf(String(a.id))];
+    // `?keyask`: an agent asks for a key, by words made to look like Yoke's with `?keyask=fake`, and
+    // with the Keychain unreadable with `?keyask=unreadable`. A value is dropped, as above.
+    case "key_asks": return keyAsksOf(String(a.id));
+    case "key_ask_decline": answeredKeyAsks.add(String(a.ask)); return null;
+    case "key_ask_save": {
+      const { preview, key } = a.shown as unknown as { preview: string; key: string };
+      answeredKeyAsks.add(String(a.ask));
+      workerKeysOf(preview).add(key);
+      return { names: [...workerKeysOf(preview)].sort(), same: false, recorded: true };
+    }
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the owner: ${a.id}`);
