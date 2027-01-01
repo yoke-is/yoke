@@ -324,7 +324,7 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
         }
     }
     (lines.iter().zip(hide))
-        .map(|(l, hide)| marked(l, hide))
+        .map(|(l, hide)| marked(l, hide, MARKER))
         .collect()
 }
 

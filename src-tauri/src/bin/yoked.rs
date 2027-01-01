@@ -1,6 +1,6 @@
 //! `yoked`, the seed of a Yoke node, run by launchd in the person's session. `yoked run` (or no
 //! argument) serves; `yoked call` carries stdin's messages to the running one (the path over
-//! SSH) and prints what it answers. `yoked install --from BIN` installs BIN as this Mac's node
+//! SSH) and prints what it answers; a released node takes no agent's start or message from it. `yoked install --from BIN` installs BIN as this Mac's node
 //! as the app does, and `yoked uninstall` removes it, for runs of a real node without the app.
 
 use std::path::{Path, PathBuf};
@@ -128,6 +128,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
         confirm: Arc::new(yoked::confirm::Owner),
+        may_start: yoked::caller::allowed,
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
         talks: Mutex::default(),

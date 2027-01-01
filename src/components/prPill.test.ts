@@ -69,6 +69,9 @@ it("keeps PR context across emphasis without taking it from code", () => {
   h.append(...markdown("PR **#337** and _#338_.\n\n`PR` issue #339", undefined, undefined, undefined, undefined, "p"));
   expect(h.querySelectorAll(".pr-pill")).toHaveLength(2);
   expect(h.querySelector("strong .pr-pill")).not.toBeNull();
+  const struck = document.createElement("div");
+  struck.append(...markdown("~~The PR~~ #337", undefined, undefined, undefined, undefined, "p"));
+  expect(struck.querySelectorAll(".pr-pill")).toHaveLength(1);
 });
 
 it("resolves shorthand destinations even while every state slot is busy", async () => {

@@ -6,20 +6,24 @@ export interface ProjectAction {
   id: string;
   at: number;
   project: string;
-  kind: "added" | "own_team" | "claude_pointer";
+  kind: "added" | "own_team" | "claude_pointer" | "codex_hooks";
   summary: string;
   before?: KitchenRef;
   after: KitchenRef;
-  /** The file it wrote, for an action that wrote one. */
+  /** The file it wrote or removed, for an action that did. */
   file?: string;
   undone: boolean;
   dismissed?: boolean;
 }
 
+/** Whether it changed one file in the folder: closed or undone, it gives an earlier action's Undo the slot back. */
+export const changedOneFile = (a: Pick<ProjectAction, "kind">): boolean => a.kind === "claude_pointer" || a.kind === "codex_hooks";
+
 /** What Undo will do, so the person knows before pressing it. */
 export function undoHint(a: ProjectAction, projects: Project[]): string {
   if (a.kind === "added") return "Undo removes it from Yoke. Its folder, swarm and beads stay.";
   if (a.kind === "claude_pointer") return "Undo deletes that CLAUDE.md while it still holds just that line.";
+  if (a.kind === "codex_hooks") return "Undo puts it back, and Yoke leaves it there.";
   if (a.before && withoutAgents({ kitchen: a.before })) return "Undo leaves the project without agents. The ones that started keep running.";
   const was = projects.find((x) => x.id !== a.project && a.before && x.kitchen.host === a.before.host && x.kitchen.name === a.before.name);
   return `Undo moves it back to ${was?.name ?? a.before?.name ?? "the shared"}'s Concierge. The new one keeps running.`;
