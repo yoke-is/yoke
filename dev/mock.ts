@@ -89,6 +89,7 @@
 //   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
+//   logUploadLost       Copy logs lists an unconfirmed upload with Delete, without a share link
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
@@ -581,7 +582,10 @@ const cleanLog = () => [
   "2026-12-21 10:05:02 -0800 [hidden]",
 ].join("\n");
 // Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
-let mockLogLinks: { url: string; expires_at: string }[] = [];
+// ?logUploadLost seeds the upload whose response never reached the Mac, with only Delete available.
+let mockLogLinks: { url: string; expires_at: string; pending?: boolean }[] = params.has("logUploadLost")
+  ? [{ url: `https://yoke.is/api/log-uploads?pending=${"a".repeat(64)}`, expires_at: "", pending: true }]
+  : [];
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [
