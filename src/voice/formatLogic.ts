@@ -790,8 +790,10 @@ function joinedAt(text: string, block: FormatSpan): { at: number; quote: string;
   for (let n = fence.length - 1; n >= 3; n--) {
     const at = block.start + lead.length + n;
     const apart = `${text.slice(0, at)}\n${quote}${text.slice(at)}`;
-    const whole = formatSpans(apart).find((s) => s.kind === "fence" && s.start === block.start && s.close);
-    if (whole) return { at, quote, end: whole.end };
+    const fences = formatSpans(apart).filter((s) => s.kind === "fence");
+    const whole = fences.find((s) => s.start === block.start && s.close);
+    // No language holds the fence's character. Without one, a fence then left open was held by a longer one.
+    if (whole && (after.includes(fence[0]) || fences.every((s) => s.close))) return { at, quote, end: whole.end };
   }
   return null;
 }

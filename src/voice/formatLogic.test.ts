@@ -668,6 +668,9 @@ describe("a code block", () => {
     expect(press("~~~|~/bin/x\n~~~", "fence")).toBe("|~/bin/x");
     // A longer fence not closed yet holds the shorter ones in it.
     expect(press("````md\n|```\ny\n```", "fence")).toBe("|```\ny\n```");
+    expect(press("````python\nx|\n```", "fence")).toBe("x|\n```");
+    expect(press("````mermaid\n|```\ny\n```", "fence")).toBe("mermaid\n|```\ny\n```");
+    expect(press("```|`a` b\nx\n```\n```\ny", "fence")).toBe("|`a` b\nx\n```\ny");
     expect(press("```[`a` b\nx\n```\nby]e", "fence")).toBe("[`a` b\nx\nby]e");
     expect(press("````a` b\nx\n```\nby|e", "fence")).toBe("`a` b\nx\nby|e");
     // Words typed right after the closing fence stay.
