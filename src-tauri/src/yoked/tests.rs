@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod front;
+mod raise;
 mod wake;
 mod work;
 
