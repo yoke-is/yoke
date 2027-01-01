@@ -1,6 +1,7 @@
 // A message reference keeps its full destination while showing a compact chat label.
 import { MessageSquare } from "lucide";
 import { button } from "../dom";
+import { MESSAGE_CITATION } from "../messageIdLogic";
 import { icon } from "./icons";
 
 /** A full chat destination (including an optional reply index) behind its short label. */
@@ -18,7 +19,7 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
 /** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. One
  *  `known` turns down stays text. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t], known: (id: string) => boolean = () => true): (Node | string)[] {
-  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
+  const refs = new RegExp(MESSAGE_CITATION, "g");
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {

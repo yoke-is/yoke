@@ -238,15 +238,32 @@ fn preview(version: String, os: String, lines: &[String]) -> Preview {
     }
 }
 
+/// The same after Yoke couldn't start project `id`'s agents: a fixed list of facts, and no log.
+fn repair_preview(b: &crate::bridge::KitchenBridge, id: &str, version: String) -> Preview {
+    let facts = crate::agents_start::facts(b, id, &version);
+    Preview {
+        diagnostics: crate::repair_context::report(&facts),
+        version,
+        os: os_line(),
+    }
+}
+
+/// `repair` is the project whose agents Yoke couldn't start, when the report is about that.
 #[tauri::command]
 pub async fn report_preview<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    bridge: tauri::State<'_, std::sync::Arc<crate::bridge::KitchenBridge>>,
+    repair: Option<String>,
 ) -> Result<Preview, String> {
     let version = app.package_info().version.to_string();
-    // one-shot: cleans the log for the report the person opened
-    tauri::async_runtime::spawn_blocking(move || preview(version, os_line(), &recent()))
-        .await
-        .map_err(|_| "Couldn't collect diagnostics.".to_string())
+    let bridge = std::sync::Arc::clone(&bridge);
+    // one-shot: cleans the log, or reads how the agents stand, for the report the person opened
+    tauri::async_runtime::spawn_blocking(move || match repair {
+        Some(id) => repair_preview(&bridge, &id, version),
+        None => preview(version, os_line(), &recent()),
+    })
+    .await
+    .map_err(|_| "Couldn't collect diagnostics.".to_string())
 }
 
 #[derive(Deserialize)]
@@ -258,11 +275,14 @@ pub struct Report {
     diagnostics: Option<String>,
 }
 
-/// The JSON body for POST /api/tickets.
+/// The JSON body for POST /api/tickets. The version and OS go beside the diagnostics only while the
+/// diagnostics show them; with none, the window shows the version alone.
 pub fn ticket_body(r: &Report, version: &str, os: &str) -> serde_json::Value {
+    let shown = |what: &str| r.diagnostics.as_ref().is_some_and(|d| d.contains(what));
     serde_json::json!({
         "email": r.email, "subject": r.subject, "message": r.message, "source": "app",
-        "app_version": version, "os": if r.diagnostics.is_some() { Some(os) } else { None },
+        "app_version": (r.diagnostics.is_none() || shown(version)).then_some(version),
+        "os": shown(os).then_some(os),
         "diagnostics": r.diagnostics.as_deref().map(|d| &d[..d.floor_char_boundary(MAX_DIAGNOSTICS)]),
     })
 }
@@ -540,6 +560,32 @@ mod tests {
         let url = post_ticket(ticket_body(&r, "0.1.3", &os_line())).expect("ticket accepted");
         assert!(url.starts_with("https://yoke.is/support/t/#"), "{url}");
         println!("ticket landed");
+    }
+
+    #[test]
+    fn a_changed_repair_report_reaches_the_server_byte_for_byte_with_nothing_beside_it() {
+        let (base, asked) = crate::support_api::tests::site(vec![(200, "{}"), (200, "{}")]);
+        let body = |text: String| {
+            let report = serde_json::json!({ "email": "p@x.co", "subject": "s", "message": "m", "diagnostics": text });
+            let report: Report = serde_json::from_value(report).unwrap();
+            ticket_body(&report, "0.1.56", "macos 15.1 aarch64")
+        };
+        let shown = crate::repair_context::report(&Default::default());
+        let changed = format!("  {shown}\n«Ana’s» note \t\"quoted\" \u{1F600}\n\n");
+        for text in [shown, changed] {
+            ureq::post(&base).send_json(body(text.clone())).unwrap();
+            let got = asked.recv().unwrap();
+            let got: serde_json::Value =
+                serde_json::from_str(got.split_once('\n').unwrap().1).unwrap();
+            let want = serde_json::json!({ "email": "p@x.co", "subject": "s", "message": "m", "source": "app", "app_version": null, "os": null, "diagnostics": text });
+            assert_eq!(got, want);
+        }
+        // The log's own first lines show both, so they still go with it.
+        let log = body(preview("0.1.56".into(), "macos 15.1 aarch64".into(), &[]).diagnostics);
+        assert_eq!(
+            [&log["app_version"], &log["os"]],
+            ["0.1.56", "macos 15.1 aarch64"]
+        );
     }
 
     #[test]
