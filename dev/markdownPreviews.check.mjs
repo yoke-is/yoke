@@ -40,7 +40,7 @@ try {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await page.locator('.thread [data-msg="m19"]').waitFor();
   assert.match(await page.locator('.thread [data-msg="m19"]').innerText(), /# Springboard/);
-  await page.locator('.thread [data-msg="preview-ask"]').waitFor();
+  await page.locator('.thread [data-msg="preview-ask#0"]').waitFor();
   await page.keyboard.press("Meta+k");
   await page.locator('.command-palette [role="combobox"]').fill("Springboard");
   const snippet = page.locator('.command-results [aria-label="Messages"] .command-snippet');
