@@ -7,8 +7,9 @@ import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentCounts, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
+import { countsBadge } from "./agentCounts";
 import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
@@ -40,7 +41,8 @@ function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] 
 export function ownerAgentsGroup(p: Project): HTMLElement | null {
   const own = mine(p);
   // The person's own group comes from their offers, which say more than the host's copy.
-  const groups = ownerAgentGroups(listedOwnerAgents(p).filter((a) => a.member !== own?.member));
+  const listed = listedOwnerAgents(p);
+  const groups = ownerAgentGroups(listed.filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
   const host = !isGuestIn(p.id);
   return h(
@@ -52,12 +54,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       { class: "owner-agents" },
       ...(own
         ? [
-            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`)),
+            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`), countsBadge(ownerAgentCounts(listed.filter((a) => a.member === own.member)))),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name))),
+        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name)), countsBadge(ownerAgentCounts(g.agents))),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
