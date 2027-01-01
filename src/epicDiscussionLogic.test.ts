@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { discussionMessage, discussionOf, discussionSignature, sendingLines, withComments } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
-import { HOST, turns, type ChatEvent } from "./thread";
+import { cookMentionables, HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
 
 const sent = (id: string, at: number, text: string, extra: object = {}): ChatEvent => ({ type: "sent", id, at, text, to: "Y", label: "AD", author: HOST, ...extra });
@@ -24,6 +24,11 @@ describe("discussionOf", () => {
       ["01C", "Owner", false, "@otter anything for epic-ep1 today?"],
       ["01C#0", "Otter", true, "Filed two tasks."],
     ]);
+  });
+
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const thread = turns([sent("01A", 1, "so epic-ep1 is the one I mean"), reply("01A", 2, "<!-- yoke:room-conversation -->")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => l.key)).toEqual(["01A"]);
   });
 
   it("takes in agents' lines to each other that name the epic, by time between whole turns", () => {
@@ -62,6 +67,16 @@ describe("discussionOf", () => {
   it("drops a task's own \"re: task-…\" the way it drops an epic's", () => {
     const posts = turns([sent("01A", 1, "re: task-7k2 is this done?"), sent("01B", 2, "@otter re: task-7k2 check it")]);
     expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
+  });
+
+  it("shows a message to several agents once, with each one's answer", () => {
+    const to = (cook: string) => ({ cook, label: cook, group_id: "g1" });
+    const thread = turns([sent("01A", 1, "@otter @ash re: yoke-ep1 thoughts?", to("otter")), sent("01B", 1, "@otter @ash re: yoke-ep1 thoughts?", to("ash")), reply("01B", 2, "Ship it."), reply("01A", 3, "Wait.")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => [l.key, l.who, l.sends])).toEqual([
+      ["01A", "Owner", ["01A", "01B"]],
+      ["01A#0", "otter", undefined],
+      ["01B#0", "ash", undefined],
+    ]);
   });
 
   it("shows an agent's reply without the STATUS: DONE line it ends with", () => {
@@ -117,6 +132,8 @@ describe("withComments", () => {
 });
 
 describe("discussionMessage", () => {
+  const reach = (...names: string[]) => names.map((handle) => ({ handle, project: "H", label: handle }));
+
   it("names a task as a task", () => {
     expect(discussionMessage("yoke-7k2", "done yet?", [], false).message).toBe("re: task-7k2 done yet?");
   });
@@ -150,6 +167,40 @@ describe("discussionMessage", () => {
     // An agent of another project whose name starts with one here's.
     const elsewhere = [{ handle: "ranker Lead", project: "I", label: "ranker Lead", given: true as const }];
     expect(discussionMessage("yoke-7k2", "@ranker Lead status?", cooks, false, null, elsewhere)).toEqual({ message: "re: task-7k2 @ranker Lead status?", recipient: "@ranker Lead status?" });
+  });
+
+  it("leaves the holder out when the words name another agent further in", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    expect(discussionMessage("yoke-7k2", "Could @dragon look?", team, false, "otter", reach("otter", "Dragon"))).toEqual({ message: "re: task-7k2 Could @dragon look?", recipient: "Could @dragon look?" });
+    // A name in code asks no one, and one the message doesn't reach leaves it with the holder.
+    expect(discussionMessage("yoke-7k2", "What is `@Dragon`?", team, false, "otter", reach("Dragon")).message).toBe("@otter re: task-7k2 What is `@Dragon`?");
+    expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", reach("Dragon")).message).toBe("@otter re: task-7k2 Tell @Dana too");
+  });
+
+  it("puts the agent an invited person names ahead of their words, which go to the one agent they start with", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    const guest = (words: string) => discussionMessage("yoke-7k2", words, team, false, "otter", reach("AD", "otter", "Dragon"), true).message;
+    expect(guest("Could @dragon look?")).toBe("@Dragon re: task-7k2 Could @dragon look?");
+    expect(guest("@Dana could @Dragon look?")).toBe("@Dragon re: task-7k2 @Dana could @Dragon look?");
+    // Already in front, or the first of two: that one alone.
+    expect(guest("@Dragon look with @otter")).toBe("@Dragon re: task-7k2 look with @otter");
+    expect(guest("Could @Dragon and @otter look?")).toBe("@Dragon re: task-7k2 Could @Dragon and @otter look?");
+    // The Concierge is reached by name anywhere; no name leaves it with the holder.
+    expect(guest("Could @AD look?")).toBe("re: task-7k2 Could @AD look?");
+    expect(guest("Could you look?")).toBe("@otter re: task-7k2 Could you look?");
+  });
+
+  it("reads the name an agent was given wherever it stands in the words", () => {
+    const team = [{ name: "otter" }, { name: "Fern" }, { name: "cx-9", label: "Fern Helper" }, { name: "cx-4", label: "Sage" }, { name: "cx-5", label: "Sage" }];
+    const known = cookMentionables("H", team.map((c) => ({ label: c.name, ...c })));
+    const post = (words: string, guest = false) => discussionMessage("yoke-7k2", words, team, false, "otter", known, guest).message;
+    expect(post("Could @Fern Helper look?")).toBe("re: task-7k2 Could @Fern Helper look?");
+    // An invited person's goes to that agent alone, not the one its name starts with.
+    expect(post("Could @Fern Helper look?", true)).toBe("@cx-9 re: task-7k2 Could @Fern Helper look?");
+    expect(post("@Fern Helper look with @otter", true)).toBe("@cx-9 re: task-7k2 look with @otter");
+    // A name two agents share asks neither of them, nor the holder in their place.
+    expect(post("Could @Sage look?")).toBe("re: task-7k2 Could @Sage look?");
+    expect(post("Could @Sage look?", true)).toBe("re: task-7k2 Could @Sage look?");
   });
 
   const cooks = [{ name: "otter" }];

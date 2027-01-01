@@ -27,7 +27,7 @@ if hit=$(grep -m1 -E '^(src-tauri/src/speech|src-tauri/tests/speech_render\.rs$|
   stay "#$pr changes $hit"
 fi
 # A job that ran out of time there means the Mac needs a look, and the next would hold up the queue as long. GitHub calls
-# that job and its run cancelled, though ci-gate fails. A healthy job takes about 9 minutes, so one cancelled after 28 or more reached its limit (30, in ci.yml).
+# that job and its run cancelled, though ci-gate fails. A healthy job took about 9 minutes before voice-leg-share.txt was added to it, so one cancelled after 28 or more reached its limit (30, in ci.yml).
 long='((.[1] | fromdateiso8601) - (.[0] | fromdateiso8601) >= 1680)'
 runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=merge_group&status=cancelled&per_page=100" \
   --jq ".workflow_runs[] | select(.created_at > \"$since\" and ([.created_at, .updated_at] | $long)) | .id") || stay "couldn't read the cancelled runs"

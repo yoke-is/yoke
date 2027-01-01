@@ -1,12 +1,15 @@
 """own-mac-worker.py on a real Mac: what a job can't leave behind. Needs macOS's own sandbox, so it skips elsewhere."""
+import importlib.util
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "ci", "own-mac-worker.py")
 
@@ -23,12 +26,20 @@ class OwnMacWorker(unittest.TestCase):
         # The real shared folders hold other programs' files on this Mac, so stand-ins are used instead.
         with open(f"{self.root}/run.py", "w") as f:
             f.write(
-                "import importlib.util, stat, sys\n"
+                "import glob, importlib.util, sys\n"
                 f"spec = importlib.util.spec_from_file_location('w', {self.root + '/own-mac-worker.py'!r})\n"
                 "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
                 f"w.SHARED_TMP = {self.shared!r}\n"
                 # Only root can set the flag macOS puts on its services' folders, so one a test may set stands in for it.
                 "w.stat.SF_NOUNLINK = w.stat.UF_HIDDEN\n"
+                # macOS closes a TemporaryItems folder only to what launchd started, which a test isn't. Here it's put
+                # back after each delete instead.
+                "real = w.subprocess.run\n"
+                "def run(*args, **kw):\n"
+                "    closed = glob.glob(w.SHARED_TMP[1] + '/*/TemporaryItems')\n"
+                "    try: return real(*args, **kw)\n"
+                "    finally: [w.os.makedirs(d, exist_ok=True) for d in closed]\n"
+                "w.subprocess.run = run\n"
                 "sys.exit(w.main(sys.argv[1:]))\n"
             )
         self.kept = sorted(["home", "own-mac-worker.py", "runner", "run.py", "tmp0", "tmp1"])
@@ -87,6 +98,75 @@ class OwnMacWorker(unittest.TestCase):
         out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left; mkdir -p {new}/e/f; chmod +a "everyone deny delete" {new}/e/f; chmod 000 {new}/e {new}')[1]
         self.assertEqual(out, "refused\n")
         self.assertEqual((os.listdir(there), os.listdir(new)), ([], []))
+
+    def test_a_folder_macos_keeps_closed_doesnt_stop_later_jobs(self):
+        service, plain = f"{self.shared[1]}/service", f"{self.shared[1]}/plain"
+        for d in (service, plain):
+            os.makedirs(f"{d}/TemporaryItems")
+            open(f"{d}/left", "w").close()
+        open(f"{service}/TemporaryItems/the-services", "w").close()
+        subprocess.run(["/usr/bin/chflags", "hidden", service], check=True)
+        with open(f"{self.root}/shared-before.json", "w") as f:
+            f.write("[]")  # As if both had appeared during the last job.
+        for _ in range(2):
+            self.assertEqual(self.job("echo ran"), (0, "ran\n"))
+        self.assertEqual((os.listdir(self.shared[1]), os.listdir(service)), (["service"], ["TemporaryItems"]))
+        self.assertEqual(os.listdir(f"{service}/TemporaryItems"), ["the-services"])
+
+    def test_a_job_cant_use_a_folder_macos_keeps_closed(self):
+        tmp = self.shared[1]
+        code, out = self.job(
+            f"mkdir {tmp}/a; for n in TemporaryItems temporaryitems; do mkdir {tmp}/a/$n 2>/dev/null || echo refused; done\n"
+            f'mkdir -p "$HOME/b/TemporaryItems"; echo hi > "$HOME/b/TemporaryItems/f"; cat "$HOME/b/TemporaryItems/f"\n'
+            f'mv "$HOME/b" {tmp}/b; cat {tmp}/b/TemporaryItems/f 2>/dev/null || echo refused'
+        )
+        self.assertEqual((code, out), (0, "refused\nrefused\nhi\nrefused\n"))
+        self.assertEqual((os.listdir(tmp), self.left()), ([], self.kept))
+
+    def test_another_users_closed_or_vanished_folder_doesnt_stop_a_job(self):
+        spec = importlib.util.spec_from_file_location("own_mac_worker", SCRIPT)
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        folder = f"{self.shared[1]}/theirs"
+        os.makedirs(f"{folder}/d")
+        os.chflags(folder, stat.UF_HIDDEN)
+        with mock.patch.object(worker.subprocess, "run"):  # Another user's folder can't be opened up.
+            for mode in (0o444, 0o000):
+                os.chmod(folder, mode)
+                with self.assertRaises(RuntimeError), mock.patch.object(worker.stat, "SF_NOUNLINK", stat.UF_HIDDEN):
+                    worker.delete_new(folder)
+                with mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1):
+                    worker.delete_new(folder)
+            with mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1), mock.patch.object(worker.os, "scandir", side_effect=FileNotFoundError):
+                worker.delete_new(folder)
+        os.chmod(folder, 0o755)
+        os.mkdir(f"{folder}/e")
+        seen, delete_new = [], worker.delete_new
+
+        def out_of_reach(path):
+            seen.append(os.path.basename(path))
+            raise PermissionError
+
+        with mock.patch.object(worker, "delete_new", out_of_reach), mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1):
+            delete_new(folder)
+        self.assertEqual(sorted(seen), ["d", "e"])  # One out of reach doesn't keep the others.
+
+    def test_the_runner_can_report_a_job_that_doesnt_start(self):
+        shutil.rmtree(f"{self.root}/home")
+        inbound, outbound = os.pipe(), os.pipe()
+        job = subprocess.Popen(
+            ["/usr/bin/python3", "-B", f"{self.root}/run.py", "spawnclient", str(inbound[0]), str(outbound[1])],
+            pass_fds=(inbound[0], outbound[1]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        os.close(inbound[0])
+        os.close(outbound[1])
+        with os.fdopen(inbound[1], "wb") as message:  # More than a pipe holds, and the runner keeps its end open.
+            message.write(b"job message " * 20_000)
+            message.flush()
+            out = job.communicate(timeout=30)[0]
+        os.close(outbound[0])
+        self.assertEqual(job.returncode, 1)
+        self.assertNotIn("job message", out)
 
     def test_a_cancelled_job_ends_and_is_cleared_away(self):
         with open(f"{self.root}/runner/bin/Runner.Worker", "w") as f:
@@ -153,10 +233,17 @@ class OwnMacWorker(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(out), 0)
 
+    def test_a_locked_folder_in_the_shared_ones_goes_too(self):
+        tmp = self.shared[1]
+        self.assertEqual(self.job(f'mkdir -p {tmp}/x/y; chflags uchg {tmp}/x/y; chmod 000 {tmp}/x'), (0, ""))
+        self.assertEqual(os.listdir(tmp), [])
+
     def test_what_a_job_that_was_cut_short_left_is_cleared_before_the_next(self):
-        os.makedirs(f"{self.root}/job/home")
-        open(f"{self.root}/job/home/left", "w").close()
+        for folder in ("job/home", "moved"):
+            os.makedirs(f"{self.root}/{folder}")
+            open(f"{self.root}/{folder}/left", "w").close()
         self.assertEqual(self.job('ls -A "$HOME"'), (0, ".cargo\n"))
+        self.assertEqual(self.left(), self.kept)
 
     def test_what_it_left_in_the_shared_folders_is_cleared_too(self):
         with open(f"{self.root}/shared-before.json", "w") as f:
