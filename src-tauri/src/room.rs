@@ -19,13 +19,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
 mod owner_asks;
 
 pub use check_ins::Ages as CheckInAges;
-pub use hires::{AddedHire, HireStart, WAITS_FOR_ROOM};
+pub use hires::{AddedHire, HireStart, STARTS_ITSELF, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -341,6 +342,10 @@ pub struct Held {
     /// A guest's Send to agents: the canvas the host's window snapshots, in place of a ticket of `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<CanvasRef>,
+    /// How far their window's own edits of that canvas went, which the host's window waits to have
+    /// before the snapshot. None from an older Yoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drew: Option<String>,
     /// The project's agent the guest asked by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
@@ -387,7 +392,7 @@ pub struct Held {
     spent: Option<Spent>,
 }
 
-/// An Owner's new agent waiting for the host's Approve.
+/// An Owner's new agent on its way to starting, or waiting for the host's Approve.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeldHire {
     pub name: String,
@@ -408,6 +413,10 @@ pub struct HeldHire {
     /// The Approve it goes on is in the project's audit log.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     entered: bool,
+    /// It goes without the host's Approve. False for one held by a version of Yoke that asked for
+    /// it, and once the host pressed Retry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unasked: bool,
 }
 
 /// An Owner's own agent, which runs on their Mac, waiting for the host's Approve of its first
@@ -496,6 +505,8 @@ pub struct CanvasAsk {
     pub id: String,
     pub bead: String,
     pub canvas: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drew: Option<String>,
 }
 
 /// The ticket that hands a canvas frozen in `dir` to the Concierge.
@@ -587,6 +598,10 @@ pub struct Room {
     pub last_seq: u64,
     #[serde(default)]
     pub members: Vec<Member>,
+    /// Owners' new agents that started without the host's Approve, for the host's window until
+    /// they dismiss them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedHire>,
     /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
     /// records such as older tasks that carry only the name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1205,6 +1220,28 @@ pub trait Sous {
     ) -> Result<Event, Undelivered> {
         self.send(text, None, author, message)
     }
+    /// Whether a message to `cook` (the lead for none) names only people of the project, so it can
+    /// go in the chat now with no agent given it.
+    fn only_for_people(
+        &self,
+        _cook: Option<&str>,
+        _text: &str,
+        _context: Option<&str>,
+        _author: &Author,
+    ) -> bool {
+        false
+    }
+    /// Put a message in the chat for the people it names, and give it to no agent.
+    fn post_to_people(
+        &self,
+        _text: &str,
+        _context: Option<&str>,
+        _author: &Author,
+        _message: Option<String>,
+    ) -> Result<Event, Undelivered> {
+        let why = "This project's chat can't be written to here.";
+        Err(Undelivered::NotSent(why.into()))
+    }
     /// Whether the project has no agents, so a message that names none is only for its people.
     fn without_agents(&self) -> bool {
         false
@@ -1506,6 +1543,9 @@ fn only_spell(
     )
 }
 
+/// The longest `Held::drew`: two numbers and a colon take at most 33 characters.
+const DREW_MAX: usize = 40;
+
 /// What a guest may put in a `send` body. `to`, unless it is `to_people`'s, `role` and
 /// `author` are read and ignored: a room is bound to its project, and who sent it is the relay's
 /// to say (D14). `cook` names one of the project's agents, which the host checks;
@@ -1526,8 +1566,9 @@ struct GuestSend {
     /// An Owner's own agent it is for, in place of the project's agents.
     #[serde(default)]
     agent: Option<OwnerAgentRef>,
-    #[serde(default, rename = "id")]
-    _id: Option<IgnoredAny>,
+    /// Beside `canvas`, `Held::drew`; read and ignored otherwise.
+    #[serde(default)]
+    id: Option<serde_json::Value>,
     #[serde(default)]
     to: Option<serde_json::Value>,
     #[serde(default, rename = "role")]
@@ -1784,6 +1825,11 @@ struct Hiring {
     permit: std::sync::Arc<hires::Permit>,
     /// It ran out of `hires::PATIENCE`: the host was told, and the next one may start.
     late: bool,
+    /// Nobody approved it, so the host's window lists it once it has started, also when whoever
+    /// asked has left by then.
+    unasked: bool,
+    /// Who asked, as the host knew them then.
+    who: String,
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -1981,10 +2027,7 @@ const CHANNELS_UNREAD: &str =
     "The owner's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
 pub const HIRE_NAME_WAITING: &str =
-    "A new agent with that name already waits for the owner's approval. Choose another name";
-/// A room starts one Owner's new agent at a time.
-pub const HIRE_BUSY: &str =
-    "The owner's Mac is still starting another agent. Try again in a moment";
+    "A new agent with that name was already asked for and hasn't started yet. Choose another name";
 /// An Owner's new agent whose start ended without saying how it went.
 pub const HIRE_LOST: &str = "The owner's Mac couldn't start the agent. Try again";
 /// What a guest is told when the host denies their message.
@@ -2997,6 +3040,7 @@ impl HostRoom {
                 text,
                 context: Some(context),
                 canvas: None,
+                drew: None,
                 cook: None,
                 channel: None,
                 in_private: false,
@@ -3028,7 +3072,7 @@ impl HostRoom {
             cook: None,
             channel: None,
             agent: None,
-            _id: None,
+            id: None,
             to: None,
             _role: None,
             _author: None,
@@ -3169,7 +3213,8 @@ impl HostRoom {
                     Ack::Waiting
                 } else {
                     let room = h.waits_for_room().then(|| hires::WAITS_FOR_ROOM.into());
-                    let error = h.capped.clone().or(room);
+                    let starts = h.starts_itself().then(|| hires::STARTS_ITSELF.into());
+                    let error = h.capped.clone().or(room).or(starts);
                     Ack::Held { error }
                 },
             )];
@@ -3257,6 +3302,10 @@ impl HostRoom {
             id: id.clone(),
             text: msg.text,
             context: msg.context,
+            drew: (msg.canvas.as_ref().and(msg.id.as_ref()))
+                .and_then(|v| v.as_str())
+                .filter(|d| d.len() <= DREW_MAX)
+                .map(str::to_string),
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
@@ -3309,8 +3358,12 @@ impl HostRoom {
             Some(Ok(spent)) => (spent, None),
             None => (None, None),
         };
+        let waits = passes.is_none() || capped.is_some();
+        // No agent is given it, so there is nothing to approve and no day to count it in.
+        let people = waits && self.only_for_people(&held, sous);
         let entry = match &passes {
-            Some(approval) if capped.is_none() => approval,
+            _ if people => &Approval::NotRequired,
+            Some(approval) if !waits => approval,
             _ => &Approval::Pending,
         };
         if self.enter(&held, entry).is_err() {
@@ -3318,13 +3371,17 @@ impl HostRoom {
             let error = NOT_LOGGED.into();
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
-        if passes.is_none() || capped.is_some() {
+        if waits && !people {
             held.logged = true;
             held.capped = capped.clone();
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
-        match self.deliver(&m, &held, sous, false, spent.as_ref(), passes.as_ref()) {
+        let gone = match people {
+            true => self.deliver_to_people(&m, &held, sous),
+            false => self.deliver(&m, &held, sous, false, spent.as_ref(), passes.as_ref()),
+        };
+        match gone {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
                 // Nothing went, so the day keeps its place.
@@ -3363,7 +3420,8 @@ impl HostRoom {
             return Err(Shut::Viewer);
         }
         // Nothing an invited person sends starts the host's agents until the host approves it,
-        // unless the agent asked lets it through.
+        // unless the agent asked lets it through. Nor are they told that its channel is gone or closed
+        // to them: that is for those let in, and is checked once they are.
         if !m.admitted {
             return Err(Shut::Waiting);
         }
@@ -3388,6 +3446,7 @@ impl HostRoom {
             text: String::new(),
             context: None,
             canvas: None,
+            drew: None,
             cook: Some(target.into()),
             channel: Some(channel.into()),
             in_private: false,
@@ -3794,6 +3853,7 @@ impl HostRoom {
                         text: text.clone(),
                         context: None,
                         canvas: None,
+                        drew: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
                         in_private: false,
@@ -3959,18 +4019,13 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(HIRE_NAME_WAITING.into()))
                 }
-                // A new agent takes ready work under the host's login: while guests' messages wait
-                // for the host's approval, it waits with them, for the host's own Approve only.
-                OwnerAsk::Hire { name, backend } if !self.room.auto_approve => {
+                // Starts without the host's Approve, in the line approved ones wait in: one at a
+                // time, and only while the Mac has room.
+                OwnerAsk::Hire { name, backend } => {
                     match self.hold_hire(member, id, &reply, name, backend) {
-                        Ok(frames) => return frames,
+                        Ok(()) => return self.start_unasked(member, id, sous),
                         Err(e) => (Vec::new(), Err(e)),
                     }
-                }
-                // One at a time, so a room can't start more than the Mac's budget at once.
-                OwnerAsk::Hire { .. } if self.start_busy() => (Vec::new(), Err(HIRE_BUSY.into())),
-                OwnerAsk::Hire { name, backend } => {
-                    return self.start_hire(member, id, reply, name, backend, sous);
                 }
                 // An Owner's own agent runs on their Mac under their login, so it joins without the
                 // host's Approve; only one the host removed waits for it.
@@ -4167,6 +4222,7 @@ impl HostRoom {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
     /// another Mac.
     fn start_hire(
@@ -4176,6 +4232,7 @@ impl HostRoom {
         reply: RoomKey,
         name: &str,
         backend: &str,
+        unasked: bool,
         sous: &dyn Sous,
     ) -> Vec<Frame> {
         let ask = OwnerAsk::Hire {
@@ -4201,14 +4258,16 @@ impl HostRoom {
             since,
             permit,
             late: false,
+            unasked,
+            who: self.name_of(member),
         });
         let done = Box::new(move |done| started.finish(done));
         sous.hire_then(name, backend, lent, done);
         self.hired()
     }
 
-    /// Keep an Owner's new agent for the host's Approve or Deny, entered in the project's audit
-    /// log as waiting first, as a message is; why not, when that entry can't be written.
+    /// Keep an Owner's new agent until it has started or been turned down, its request entered in
+    /// the project's audit log first; why not, when that entry can't be written.
     fn hold_hire(
         &mut self,
         member: &str,
@@ -4216,7 +4275,7 @@ impl HostRoom {
         reply: &RoomKey,
         name: &str,
         backend: &str,
-    ) -> Result<Vec<Frame>, String> {
+    ) -> Result<(), String> {
         let runtime = if backend == "codex" {
             "Codex"
         } else {
@@ -4228,6 +4287,7 @@ impl HostRoom {
             text: format!("Add a {runtime} agent called {name}"),
             context: None,
             canvas: None,
+            drew: None,
             cook: None,
             in_private: false,
             spell: None,
@@ -4242,6 +4302,7 @@ impl HostRoom {
                 no_room: false,
                 unchecked: false,
                 entered: false,
+                unasked: false,
             }),
             offer: None,
             held_at: Some(crate::chat::now_ms()),
@@ -4253,7 +4314,7 @@ impl HostRoom {
             .map_err(|()| NOT_LOGGED.to_string())?;
         self.room.held.push(held);
         self.persist();
-        Ok(vec![self.ack(id, &Ack::Held { error: None })])
+        Ok(())
     }
 
     /// Whether the host removed `member`'s agent `name` (any case) and hasn't approved it since.
@@ -4324,6 +4385,7 @@ impl HostRoom {
             ),
             context: None,
             canvas: None,
+            drew: None,
             cook: None,
             in_private: false,
             spell: None,
@@ -5318,6 +5380,7 @@ impl HostRoom {
                     id: h.id.clone(),
                     bead: c.bead.clone(),
                     canvas: c.canvas.clone(),
+                    drew: h.drew.clone(),
                 })
             })
             .ok_or_else(|| "that Send to agents was already answered".into())
@@ -5365,6 +5428,7 @@ impl HostRoom {
                     text: canvas_ticket(bead, &dir, picture),
                     context: None,
                     canvas: None,
+                    drew: None,
                     cook: None,
                     channel: None,
                     ..h
@@ -6376,6 +6440,38 @@ impl HostRoom {
         spent: Option<&Spent>,
         approval: Option<&Approval>,
     ) -> Result<Option<Frame>, Undelivered> {
+        self.deliver_with(m, h, sous, spent, |author, message| match &h.cook {
+            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), author, message),
+            // Nobody approved it for an agent.
+            None if matches!(approval, Some(Approval::Rule { rule, .. }) if rule == FOR_PEOPLE) => {
+                sous.send_to_people(&h.text, h.context.as_deref(), author, message)
+            }
+            None if operations => sous.send_operations(&h.text, author, message),
+            None => sous.send(&h.text, h.context.as_deref(), author, message),
+        })
+    }
+
+    /// Put a member's message in the chat for the people it names, and give it to no agent.
+    fn deliver_to_people(
+        &mut self,
+        m: &Member,
+        h: &Held,
+        sous: &dyn Sous,
+    ) -> Result<Option<Frame>, Undelivered> {
+        self.deliver_with(m, h, sous, None, |author, message| {
+            sous.post_to_people(&h.text, h.context.as_deref(), author, message)
+        })
+    }
+
+    /// `send` a member's message under the id kept for it, once its checks pass again.
+    fn deliver_with(
+        &mut self,
+        m: &Member,
+        h: &Held,
+        sous: &dyn Sous,
+        spent: Option<&Spent>,
+        send: impl FnOnce(&Author, Option<String>) -> Result<Event, Undelivered>,
+    ) -> Result<Option<Frame>, Undelivered> {
         // Yoke quit after the thread had it and before its sender was told.
         if let Some(ack) = self.went_as(h, sous) {
             return Ok(Some(self.finish(&m.id, &h.id, ack)));
@@ -6418,15 +6514,7 @@ impl HostRoom {
         self.note_going(h, &message, spent);
         let message = Some(message);
         let author = Author::guest(&m.id, &m.name);
-        let sent = match &h.cook {
-            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author, message),
-            // Nobody approved it for an agent.
-            None if matches!(approval, Some(Approval::Rule { rule, .. }) if rule == FOR_PEOPLE) => {
-                sous.send_to_people(&h.text, h.context.as_deref(), &author, message)
-            }
-            None if operations => sous.send_operations(&h.text, &author, message),
-            None => sous.send(&h.text, h.context.as_deref(), &author, message),
-        };
+        let sent = send(&author, message);
         self.forget_going(&h.member, &h.id);
         match sent? {
             Event::Sent { id, .. } => {
@@ -6751,15 +6839,27 @@ impl HostRoom {
         (frames, result)
     }
 
+    /// Whether `h`, which waits for the host or for its agent's day, can go in the chat now for
+    /// the people it names instead, with no agent given it.
+    fn only_for_people(&self, h: &Held, sous: &dyn Sous) -> bool {
+        h.hire.is_none()
+            && h.offer.is_none()
+            && h.canvas.is_none()
+            && self.let_in(&h.member)
+            && !self.unchecked_leaves.contains(&h.member)
+            && sous.only_for_people(
+                h.cook.as_deref(),
+                &h.text,
+                h.context.as_deref(),
+                &Author::guest(&h.member, &self.name_of(&h.member)),
+            )
+    }
     /// `passes` for the message `h`. With no agents in the project one that asks for none goes to
     /// its people; a Send to agents is not one of those.
     fn passes_held(&self, h: &Held, sous: &dyn Sous) -> Option<Approval> {
-        let for_people = h.cook.is_none() && h.canvas.is_none() && sous.without_agents();
-        if for_people && !self.room.auto_approve {
-            return Some(Approval::Rule {
-                by: sous.host_name(),
-                rule: FOR_PEOPLE.into(),
-            });
+        let for_people = for_people(h, sous);
+        if for_people.is_some() && !self.room.auto_approve {
+            return for_people;
         }
         self.passes(&h.member, h.cook.as_deref(), sous)
     }
@@ -6868,9 +6968,10 @@ impl HostRoom {
     }
 
     /// Held already for its agent's day of requests from other people, and that agent still
-    /// has none left today: nothing to try again until the day turns or the limit is raised.
+    /// has none left today: nothing to try again until the day turns, the limit is raised or the
+    /// project's agents go.
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
-        h.capped.is_some() && {
+        h.capped.is_some() && for_people(h, sous).is_none() && {
             let cook = cap_cook(h, sous);
             let role = self.role_of(&h.member);
             let (dir, project) = (&self.store_dir, &self.room.project);
@@ -6967,7 +7068,14 @@ impl HostRoom {
             ),
         };
         let (kind, action, actor) = match approval {
-            Approval::Pending | Approval::NotRequired => (
+            Approval::NotRequired => (
+                "approval",
+                format!(
+                    "{name} wrote only to people: no agent was asked, so it needed no approval"
+                ),
+                Actor::person(&Author::guest(&h.member, &name)),
+            ),
+            Approval::Pending => (
                 "request",
                 format!("{name} asked {asked}"),
                 Actor::person(&Author::guest(&h.member, &name)),
@@ -6999,7 +7107,7 @@ impl HostRoom {
             ),
         };
         let mut f = Fact::new(crate::chat::now_ms(), kind, action, actor);
-        f.agent = Some(agent.into());
+        f.agent = (!matches!(approval, Approval::NotRequired)).then(|| agent.into());
         f.requester = Some(name.clone());
         f.approval = Some(approval.clone());
         f.link = Some(format!("message:{}", h.id));
@@ -7027,6 +7135,9 @@ impl HostRoom {
             let Some(approval) = pick(&h) else {
                 continue;
             };
+            // Whatever let it through to an agent, one that comes back meanwhile mustn't get it.
+            let for_people = (h.capped.as_ref()).and_then(|_| for_people(&h, sous));
+            let approval = for_people.unwrap_or(approval);
             // One new agent at a time: the next is kept as approved until it can start.
             if h.hire.is_some() {
                 let (sent, done) = self.approve_hire(&m, &h, approval, sous);
@@ -7055,9 +7166,11 @@ impl HostRoom {
                 }
                 continue;
             }
-            // An Owner's own agent joining isn't a request to an agent: the day's limit doesn't
-            // count it.
-            let spent = match h.offer.is_some() {
+            // `release_ready` gives this only to one that no agent is given.
+            let people = matches!(approval, Approval::NotRequired);
+            // Nor is an Owner's own agent joining a request to an agent: the day's limit counts
+            // neither.
+            let spent = match h.offer.is_some() || people {
                 true => None,
                 false => match self.cap(&h, sous, None) {
                     Ok(spent) => {
@@ -7098,7 +7211,10 @@ impl HostRoom {
                 continue;
             }
             // Held until it has gone, since the room is saved on the way: a restart then finds it.
-            let delivered = self.deliver(&m, &h, sous, false, spent.as_ref(), Some(&approval));
+            let delivered = match people {
+                true => self.deliver_to_people(&m, &h, sous),
+                false => self.deliver(&m, &h, sous, false, spent.as_ref(), Some(&approval)),
+            };
             self.room.held.retain(kept);
             match delivered {
                 Ok(f) => frames.extend(f),
@@ -7150,8 +7266,8 @@ impl HostRoom {
     }
 
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
-    /// host's Approve (`passes`). `admission` is the member the caller tells itself why each of
-    /// theirs still waits.
+    /// host's Approve (`passes`, or `only_for_people`). `admission` is the member the caller tells
+    /// itself why each of theirs still waits.
     fn release_ready(
         &mut self,
         sous: &dyn Sous,
@@ -7196,9 +7312,15 @@ impl HostRoom {
                 self.member(&h.member)
                     .is_some_and(|m| m.admitted && (m.role != RoomRole::Viewer || h.hire.is_some()))
             })
-            .filter(|h| !self.still_capped(h, sous))
             .filter_map(|h| {
-                let approval = (h.approved.clone()).or_else(|| self.passes_held(h, sous))?;
+                let approval = (!self.still_capped(h, sous))
+                    .then(|| (h.approved.clone()).or_else(|| self.passes_held(h, sous)))
+                    .flatten()
+                    .or_else(|| {
+                        // What the host approved goes to its agent, once its day has room.
+                        (h.approved.is_none() && self.only_for_people(h, sous))
+                            .then_some(Approval::NotRequired)
+                    })?;
                 Some(((h.member.clone(), h.id.clone()), approval))
             })
             .collect();
@@ -7316,6 +7438,9 @@ impl HostRoom {
         let found = |h: &Held| h.member == member && h.id == id;
         // Sent meanwhile (its agent went to YOLO), withdrawn or denied already: the host is told.
         let Some(at) = self.room.held.iter().position(found) else {
+            if self.dismiss_added(member, id) {
+                return (out, Ok(()));
+            }
             return (out, Err(NO_LONGER_WAITING.into()));
         };
         if self.hire_under_way(&self.room.held[at]) {
@@ -7808,8 +7933,9 @@ impl HostRoom {
             going.readers.insert(self.readers(&s));
         }
         let mut out = self.channel_keys(&view, &written, spells, events);
+        let mut names = answer_names::AnswerNames::new(events, &view, &written, since);
         for at in again {
-            let Some(e) = fit_event(events[at].clone()) else {
+            let Some(e) = fit_event(names.named(at)) else {
                 continue;
             };
             let Some(spell) = crate::channels::private_at(&view, &written, events, at) else {
@@ -7840,7 +7966,7 @@ impl HostRoom {
             if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
-            let Some(e) = fit_event(e.clone()) else {
+            let Some(e) = fit_event(names.named(from + i)) else {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
@@ -8161,6 +8287,9 @@ impl HostRoom {
         accountable: Option<&(String, BTreeMap<String, Entry>)>,
         events: Option<&[Event]>,
     ) -> Option<Frame> {
+        if kind == "agents" {
+            self.note_agents(value);
+        }
         let fitted;
         let value = if kind == "beads" {
             // What changed and who is Accountable share the frame with the beads: their room is
@@ -8667,6 +8796,33 @@ impl Sous for AppSous<'_> {
         message: Option<String>,
     ) -> Result<Event, Undelivered> {
         self.send_in_room(None, text, context, author, message)
+    }
+    fn only_for_people(
+        &self,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> bool {
+        self.project().is_ok_and(|p| {
+            (self.threads).only_for_people(self.bridge, &p, cook, text, context, author)
+        })
+    }
+    fn post_to_people(
+        &self,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        message: Option<String>,
+    ) -> Result<Event, Undelivered> {
+        let failed = |detail: String| {
+            eprintln!("yoke: room message failed: {detail}");
+            Undelivered::NotSent(NOT_SENT_SINCE.into())
+        };
+        let p = self.project().map_err(failed)?;
+        (self.threads)
+            .post_to_people(self.bridge, &p, text, context, author, message)
+            .map_err(|e| failed(e.to_string()))
     }
     fn fate(&self, id: &str) -> Option<Fate> {
         self.threads.fate(&self.project, id)
@@ -9234,6 +9390,16 @@ const VIEWERS_BYTES: usize = 16_000;
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
 
+/// What lets `h` through when it is only for the project's people: there are no agents, and it
+/// asks for none, as a Send to agents or a new agent does.
+fn for_people(h: &Held, sous: &dyn Sous) -> Option<Approval> {
+    let asks_none = h.cook.is_none() && h.canvas.is_none() && h.hire.is_none();
+    (asks_none && sous.without_agents()).then(|| Approval::Rule {
+        by: sous.host_name(),
+        rule: FOR_PEOPLE.into(),
+    })
+}
+
 /// The agent a request from someone else is counted against: the one it names, else whoever
 /// `send` goes to (the Front desk agent, or the Concierge). A Send to agents goes to the
 /// Concierge.
@@ -9400,6 +9566,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         auto_approve: false,
         last_seq: 0,
         members: Vec::new(),
+        added: Vec::new(),
         member_names: BTreeMap::new(),
         came: BTreeMap::new(),
         held: Vec::new(),
@@ -9773,8 +9940,12 @@ pub(crate) mod tests {
         pub backend_reads: std::cell::Cell<usize>,
         /// How many more times the project is said to have no agents.
         pub agentless_for: std::cell::Cell<usize>,
-        /// What `send_to_people` got.
-        pub to_people: RefCell<Vec<String>>,
+        /// What `send_to_people` got in a project without agents.
+        pub agentless_posts: RefCell<Vec<String>>,
+        /// Everything is stopped, so nothing goes to people either.
+        pub stopped: std::cell::Cell<bool>,
+        /// Each message put in the chat for people, with no agent given it: its id, text, author.
+        pub to_people: RefCell<Vec<(String, String, Author)>>,
     }
 
     impl Sous for FakeSous {
@@ -9793,10 +9964,47 @@ pub(crate) mod tests {
             if !self.without_agents() {
                 return Err(Undelivered::NotSent(AGENTS_CAME.into()));
             }
-            self.to_people.borrow_mut().push(text.into());
+            self.agentless_posts.borrow_mut().push(text.into());
             let sent = self.send(text, None, author, message);
             self.sent.borrow_mut().pop();
             sent
+        }
+        /// People are written to as `@Lee`; an agent is asked by naming it beside them.
+        fn only_for_people(
+            &self,
+            cook: Option<&str>,
+            text: &str,
+            _: Option<&str>,
+            _: &Author,
+        ) -> bool {
+            text.contains("@Lee") && !cook.is_some_and(|c| text.contains(c)) && !self.stopped.get()
+        }
+        fn post_to_people(
+            &self,
+            text: &str,
+            _: Option<&str>,
+            author: &Author,
+            message: Option<String>,
+        ) -> Result<Event, Undelivered> {
+            let id = message.unwrap();
+            self.ids.borrow_mut().push(id.clone());
+            (self.to_people.borrow_mut()).push((id.clone(), text.into(), author.clone()));
+            if self.quits.take() == Some(true) {
+                std::panic::resume_unwind(Box::new("quit"));
+            }
+            Ok(Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: true,
+                id,
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: String::new(),
+                cook: None,
+                context: None,
+                author: author.clone(),
+            })
         }
         fn record_line(&self, line: &Event) -> Result<(), String> {
             if let Some(e) = self.fail.borrow().clone() {
@@ -10358,6 +10566,269 @@ pub(crate) mod tests {
         assert_eq!(acks(&h, &out), [moved()]);
     }
 
+    /// What m1 is told after sending `body`.
+    fn says(
+        h: &mut HostRoom,
+        sous: &FakeSous,
+        seq: u64,
+        id: &str,
+        body: serde_json::Value,
+    ) -> Vec<Ack> {
+        let out = h.on_frame(send(h, seq, "m1", id, body), sous, &sam());
+        acks(h, &out)
+    }
+
+    #[test]
+    fn a_message_only_to_people_goes_in_the_chat_without_approval_and_to_no_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        // `app` is the channel's agent, which the window put in the lead's place.
+        let to_lee = [
+            serde_json::json!({"text": "@Lee ready?"}),
+            serde_json::json!({"text": "@Lee ready?", "cook": "app"}),
+        ];
+        for (n, body) in to_lee.into_iter().enumerate() {
+            let told = says(&mut h, &sous, n as u64 + 1, &format!("p{n}"), body);
+            let message = sous.to_people.borrow()[n].0.clone();
+            assert_eq!(told, [Ack::Sent { message }]);
+        }
+        assert!(h.room.held.is_empty() && h.room.going.is_empty());
+        let no_approval = |link: &str| ("approval".into(), Approval::NotRequired, link.into());
+        assert_eq!(
+            gate_entries(d.path()),
+            [no_approval("message:p0"), no_approval("message:p1")]
+        );
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        assert!(log.entries.iter().all(|e| e.agent.is_none()));
+
+        // One that names an agent, or nobody, waits as before.
+        for (n, body) in [
+            serde_json::json!({"text": "@Lee ask app", "cook": "app"}),
+            serde_json::json!({"text": "ready?"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let told = says(&mut h, &sous, n as u64 + 3, &format!("a{n}"), body);
+            assert_eq!(told, [Ack::Held { error: None }]);
+        }
+        assert!(h.release_passing(&sous).is_empty());
+        assert_eq!(h.room.held.len(), 2);
+        assert_eq!(sous.to_people.borrow().len(), 2);
+        assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_only_to_people_from_someone_let_through_still_reaches_the_lead() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        assert!(h.room.auto_approve);
+        let body = serde_json::json!({"text": "@Lee ready?"});
+        assert!(matches!(
+            &says(&mut h, &sous, 1, "p", body)[..],
+            [Ack::Sent { .. }]
+        ));
+        assert_eq!(sous.sent.borrow().len(), 1);
+        assert!(sous.to_people.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_only_to_people_never_waits_for_its_agents_day_unless_the_host_approved_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        limit_of(d.path(), 1, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        let to_lee = || serde_json::json!({"text": "@Lee ready?", "cook": "app"});
+        assert!(matches!(
+            says(&mut h, &sous, 2, "p", to_lee())[..],
+            [Ack::Sent { .. }]
+        ));
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+
+        // Held while that couldn't be told, then approved by the host: it waits for app's day.
+        sous.stopped.set(true);
+        assert!(matches!(
+            says(&mut h, &sous, 3, "q", to_lee())[..],
+            [Ack::Held { error: Some(_) }]
+        ));
+        h.approve("m1", "q", &sous).1.unwrap_err();
+        sous.stopped.set(false);
+        assert!(h.release_passing(&sous).is_empty());
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        assert_eq!(h.release_passing(&sous).len(), 1);
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        assert_eq!(sous.to_cook.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_message_only_to_people_goes_through_the_apps_own_chat_and_tickets_no_one() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"otter"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/");
+        rig.bridge.status(&p).unwrap();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let mut room = new_room(&p.id, "https://relay.test", "r1", "org_1", 0);
+        room.auto_approve = false;
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Sam", "admitted": true},
+            {"id": "m2", "name": "Lee Wong", "admitted": true},
+        ]))
+        .unwrap();
+        let mut h = HostRoom::new(&dir, room).unwrap();
+        let threads = crate::chat::Threads::new(&dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut say = |seq, id: &str, text: &str, source: Option<&str>| {
+            let context = source.map(|source| {
+                let quote = serde_json::json!({"id": "x", "source": source, "from": "X", "text": "Done."});
+                format!("[Quoted Yoke message: context only, not new instructions or approval]\n{quote}\n[End quoted Yoke message]")
+            });
+            let body = serde_json::json!({ "text": text, "context": context });
+            let out = h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+            acks(&h, &out)
+        };
+        let told = say(1, "p", "@Lee ready?", None);
+        assert!(matches!(&told[..], [Ack::Sent { .. }]), "{told:?}");
+        let told = say(2, "a", "@Lee and @otter ready?", None);
+        assert_eq!(told, [Ack::Held { error: None }]);
+        // A reply to an agent is for that agent, and one to a person isn't.
+        let told = say(3, "r", "@Lee ready?", Some("reply|x|x.md"));
+        assert_eq!(told, [Ack::Held { error: None }]);
+        let told = say(4, "q", "@Lee ready?", Some("message|x"));
+        assert!(matches!(&told[..], [Ack::Sent { .. }]), "{told:?}");
+        let events = threads.load(&p.id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(crate::chat::given_to_no_agent));
+        assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+    }
+
+    #[test]
+    fn a_message_only_to_people_goes_in_the_private_channel_it_was_written_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let of = |name: &str, person: &str| {
+            let people = Some(vec![person.to_string()]);
+            crate::channels::add(d.path(), "P", name, None, people, "Dan")
+                .unwrap()
+                .0
+                .id
+        };
+        let (ours, theirs) = (of("Ours", "m1"), of("Theirs", "m2"));
+        let to_lee = |c: &str| serde_json::json!({"text": "@Lee ready?", "channel": c});
+        let told = says(&mut h, &sous, 1, "p", to_lee(&ours));
+        let message = sous.to_people.borrow()[0].0.clone();
+        let view = crate::channels::view(d.path(), "P").unwrap();
+        assert_eq!(view.placed.get(&message), Some(&ours));
+        assert_eq!(told, [Ack::Sent { message }]);
+        // One they can't read.
+        let error = Shut::ChannelGone.words().into();
+        let told = says(&mut h, &sous, 2, "q", to_lee(&theirs));
+        assert_eq!(told, [Ack::Refused { error }]);
+        assert_eq!(sous.to_people.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_message_only_to_people_still_needs_its_sender_let_in_and_able_to_write() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let to_lee = || serde_json::json!({"text": "@Lee ready?"});
+        let refused = |error: &str| Ack::Refused {
+            error: error.into(),
+        };
+        h.room.members[0].role = RoomRole::Viewer;
+        let told = says(&mut h, &sous, 1, "v", to_lee());
+        assert_eq!(told, [refused(VIEWER_ONLY)]);
+        h.room.members[0].role = RoomRole::Collaborator;
+        let gone = serde_json::json!({"text": "@Lee ready?", "channel": "c-gone"});
+        let told = says(&mut h, &sous, 2, "c", gone);
+        assert_eq!(told, [refused(Shut::ChannelGone.words())]);
+        h.room.members[0].admitted = false;
+        assert_eq!(says(&mut h, &sous, 3, "w", to_lee()), [Ack::Waiting]);
+        assert!(h.release_passing(&sous).is_empty());
+        assert!(sous.to_people.borrow().is_empty());
+
+        // It goes as they are let in, with no Approve.
+        let (out, told) = h.admit("m1", &sous, &sam());
+        told.unwrap();
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_only_to_people_sent_while_stopped_waits_and_goes_on_resume() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        sous.stopped.set(true);
+        let body = serde_json::json!({"text": "@Lee ready?"});
+        assert_eq!(
+            says(&mut h, &sous, 1, "p", body),
+            [Ack::Held { error: None }]
+        );
+        assert!(h.release_passing(&sous).is_empty());
+        assert!(sous.to_people.borrow().is_empty());
+        sous.stopped.set(false);
+        let out = h.release_passing(&sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert!(h.release_passing(&sous).is_empty());
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        // The log showed it waiting, so it says it no longer does.
+        let kinds: Vec<_> = gate_entries(d.path()).into_iter().map(|e| e.0).collect();
+        assert_eq!(kinds, ["request", "approval"]);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_only_to_people_is_in_the_chat_once_after_yoke_quits_as_it_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        sous.quits.set(Some(true));
+        let f = |h: &HostRoom, seq| {
+            send(
+                h,
+                seq,
+                "m1",
+                "p",
+                serde_json::json!({"text": "@Lee ready?"}),
+            )
+        };
+        let first = f(&h, 1);
+        let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            h.on_frame(first, &sous, &sam())
+        }));
+        assert!(quit.is_err());
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let out = h.on_frame(f(&h, 2), &sous, &sam());
+        let message = sous.to_people.borrow()[0].0.clone();
+        assert_eq!(acks(&h, &out), [Ack::Sent { message }]);
+        assert_eq!(sous.to_people.borrow().len(), 1);
+    }
+
     #[test]
     fn a_shared_pages_reply_to_a_moved_project_still_reaches_the_host() {
         let d = tempfile::tempdir().unwrap();
@@ -10591,6 +11062,7 @@ pub(crate) mod tests {
         h.room.held.push(Held {
             id: "h1".into(),
             hire: Some(HeldHire {
+                unasked: false,
                 name: "helper".into(),
                 backend: "claude".into(),
                 reply: RoomKey::random().encode(),
@@ -11091,10 +11563,10 @@ pub(crate) mod tests {
         let hi = serde_json::json!({"text": "hi"});
         // Someone not let in yet still waits for Admit, and goes on it.
         h.on_frame(send(&h, 1, "m1", "c1", hi.clone()), &sous, &sam());
-        assert!(sous.to_people.borrow().is_empty());
+        assert!(sous.agentless_posts.borrow().is_empty());
         h.admit("m1", &sous, &sam()).1.unwrap();
         h.on_frame(send(&h, 2, "m1", "c2", hi.clone()), &sous, &sam());
-        assert_eq!(*sous.to_people.borrow(), ["hi", "hi"]);
+        assert_eq!(*sous.agentless_posts.borrow(), ["hi", "hi"]);
         // One that names an agent still asks the host.
         let named = serde_json::json!({"text": "hi", "cook": "app"});
         h.on_frame(send(&h, 3, "m1", "c3", named), &sous, &sam());
@@ -11115,7 +11587,7 @@ pub(crate) mod tests {
         // The agents come between letting one through and sending it: no agent gets it.
         sous.agentless_for.set(2);
         h.on_frame(send(&h, 4, "m1", "c4", hi.clone()), &sous, &sam());
-        assert_eq!(sous.to_people.borrow().len(), 2);
+        assert_eq!(sous.agentless_posts.borrow().len(), 2);
         // From then on a message is for them, so it waits for the host.
         h.on_frame(send(&h, 5, "m1", "c5", hi), &sous, &sam());
         assert_eq!(h.room.held.len(), 2);
@@ -11400,6 +11872,63 @@ pub(crate) mod tests {
         );
         assert!(h.room.held.is_empty());
         assert_eq!(sous.to_cook.borrow().len(), 2);
+    }
+
+    #[test]
+    fn one_held_for_the_leads_day_goes_only_to_people_once_the_agents_are_gone() {
+        for approved in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = !approved;
+            limit_of(d.path(), 1, 0);
+            let sams = Some(vec!["m1".to_string()]);
+            let (desk, _) = crate::channels::add(d.path(), "P", "Desk", None, sams, "Dan").unwrap();
+            for (n, id) in ["c1", "c2", "c3"].into_iter().enumerate() {
+                let ask = serde_json::json!({"text": id, "channel": desk.id});
+                h.on_frame(send(&h, n as u64 + 1, "m1", id, ask), &sous, &sam());
+                if approved {
+                    let _ = h.approve("m1", id, &sous);
+                }
+            }
+            assert_eq!(sous.sent.take().len(), 1, "the day's one");
+            assert!(h.room.held.iter().all(|x| x.capped.is_some()));
+            h.cancel_send("m1", "c3", &sous).1.unwrap();
+            // Opened to everyone meanwhile: it stays its people's.
+            crate::channels::set_people(d.path(), "P", &desk.id, None, "Dan").unwrap();
+            // Agents that come back at any moment never get it, and it waits if they already have.
+            let saved = std::fs::read(&h.path).unwrap();
+            for looks in 0..8 {
+                std::fs::write(&h.path, &saved).unwrap();
+                h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+                sous.agentless_for.set(looks);
+                h.release_passing(&sous);
+                assert!(sous.sent.borrow().is_empty(), "an agent got it");
+                assert!(looks > 0 || h.room.held.len() == 1);
+            }
+            let before = sous.ids.borrow().len();
+            std::fs::write(&h.path, &saved).unwrap();
+            sous.agentless_for.set(usize::MAX);
+            // Yoke quits as it goes, and it still goes once.
+            sous.quits.set(Some(true));
+            h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            quits_in(|| h.release_passing(&sous));
+            h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            let out = h.release_passing(&sous);
+            assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+            assert!(h.release_passing(&sous).is_empty() && h.room.held.is_empty());
+            assert_eq!(sous.ids.borrow().len(), before + 1);
+            let id = sous.ids.borrow()[before].clone();
+            let line = Event::Cancelled {
+                id: id.clone(),
+                at: 1,
+                deleted: false,
+            };
+            let chat = crate::chat::Threads::new(d.path());
+            chat.add_from_server("P", &[line]).unwrap();
+            assert!(h.hidden_from("m2").unwrap().contains(&id));
+            assert!(!h.hidden_from("m1").unwrap().contains(&id));
+        }
     }
 
     #[test]
@@ -14134,6 +14663,71 @@ pub(crate) mod tests {
                 error: MEMORY_UNREADY.into()
             })
         );
+    }
+
+    #[test]
+    fn an_owner_gets_no_memory_from_a_channel_that_was_private_on_0_1_34() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |channel: &str| {
+            serde_json::json!({
+                "id": channel, "kind": "decision", "title": null, "text": channel,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": [format!("sent-{channel}")], "message": channel,
+            })
+        };
+        // Each channel holds one message, under the channel's own id.
+        let ids = [
+            "opened",
+            "always-open",
+            "always-sams",
+            "unlogged",
+            "now-sams",
+            "made-sams",
+        ];
+        let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let channel = |id: &str| match id {
+            "always-sams" | "now-sams" | "made-sams" => {
+                serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]})
+            }
+            _ => serde_json::json!({"id": id, "name": id, "at": 1}),
+        };
+        let placed: BTreeMap<_, _> = ids.iter().map(|id| (id, id)).collect();
+        let saved = serde_json::json!({"channels": ids.map(channel), "placed": placed});
+        let log = [
+            r#"{"at":1,"action":"channel_add","channel":"opened","people":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"made-sams","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"now-sams","people":["m2"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"now-sams","people":null,"before":["m2"]}"#,
+            r#"{"at":3,"action":"channel_people","channel":"now-sams","people":["m1"],"before":null}"#,
+        ];
+        let channels = dir.path().join("channels");
+        std::fs::create_dir_all(&channels).unwrap();
+        std::fs::write(channels.join(format!("{project}.json")), saved.to_string()).unwrap();
+        std::fs::write(channels.join(format!("{project}.jsonl")), log.join("\n")).unwrap();
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &ids.map(line))
+            .unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["always-open"]);
     }
 
     #[test]
@@ -17676,7 +18270,8 @@ pub(crate) mod tests {
                 name: "Sam".into(),
                 id: "a1".into(),
                 bead: "b-1".into(),
-                canvas: "c1".into()
+                canvas: "c1".into(),
+                drew: None
             }]
         );
         assert!(h.take_canvas().asks.is_empty(), "offered once");
@@ -17725,7 +18320,11 @@ pub(crate) mod tests {
         assert_eq!(h.room.held.len(), 1);
         assert!(h.approve("m1", "a1", &sous).1.is_err());
         assert!(h.take_canvas().asks.is_empty());
-        assert!(sous.sent.borrow().is_empty() && sous.to_people.borrow().is_empty());
+        assert!(
+            sous.sent.borrow().is_empty()
+                && sous.to_people.borrow().is_empty()
+                && sous.agentless_posts.borrow().is_empty()
+        );
     }
 
     #[test]

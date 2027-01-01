@@ -51,7 +51,7 @@ try {
   page = await open('mode=guest&revoked&relay=up&update=none');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent?.includes('removed you from'), null, { timeout: 15_000 });
   // This Yoke is a guest nowhere now, so it can take a new invite.
-  await page.getByText('Join with a link').waitFor();
+  await page.getByText('Have an invite link?').waitFor();
   await page.screenshot({ path: `${out}/3-guest-window-removed.png` });
   // Told once: not kept past the toast.
   await page.waitForFunction(() => localStorage.getItem('yoke.guest.shutOutNote') === null);
@@ -61,7 +61,7 @@ try {
   // Out of two projects while Yoke was closed: both notes show together, in a guest-only window
   // once it has started over, and on a Mac that also hosts.
   page = await open('mode=guest&joined&revoked&relay=up&update=none');
-  await page.getByText('Join with a link').waitFor();
+  await page.getByText('Have an invite link?').waitFor();
   await page.locator('.toast', { hasText: 'removed you from Shared project.' }).waitFor();
   const told = (await page.locator('.toast').innerText()).split('\n');
   assert.equal(told.length, 2, `a line for each project: ${told}`);
