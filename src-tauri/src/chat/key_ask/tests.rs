@@ -56,7 +56,7 @@ impl Desk {
     /// The refusal of a request with `more` over the usual fields, without the words all share.
     fn refused(&self, file: &str, more: serde_json::Value) -> Option<String> {
         let why = self.post(file, &request_of(more))?;
-        let why = why.strip_prefix("The owner wasn't asked for a key: ");
+        let why = why.strip_prefix("Nobody saw this post, and the owner wasn't asked for a key: ");
         let why = why.unwrap().strip_suffix(&format!(" {NEVER}.\n"));
         Some(why.unwrap().to_string())
     }
@@ -75,6 +75,7 @@ impl Desk {
             app: app.map(Into::into),
             service: "Stripe".into(),
             why: "It expired".into(),
+            file: Some("kept.md".into()),
         };
         let ask = key_asks::add(store, new, at).unwrap();
         if state != State::Open {
@@ -201,7 +202,9 @@ fn each_refusal_says_why_in_fixed_words() {
 #[test]
 fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
     let d = desk();
-    let unreadable = format!("The owner wasn't asked for a key: {UNREADABLE}. {NEVER}.\n");
+    let unreadable = format!(
+        "Nobody saw this post, and the owner wasn't asked for a key: {UNREADABLE}. {NEVER}.\n"
+    );
     let value = request_of(json!({ "value": KEY }));
     fs::create_dir_all(d.outbox()).unwrap();
     fs::write(d.outbox().join("v0.md"), &value).unwrap();
@@ -226,11 +229,13 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
         "yoke:ask key|yoke:ask.key|yoke:stripe/key|yoke:ky|yok:key|y\u{43e}ke:key|yoke:secret|key";
     let yaml = format!("key: STRIPE_KEY\nservice: Stripe\nvalue: {KEY}");
     let quoted = format!("{{'key': 'STRIPE_KEY', 'why': '{KEY}'}}");
+    let pair = format!("{{\"key\": \"STRIPE_KEY\", \"value\": \"{KEY}\"}}");
     let fenced = format!("```\n{KEY}\n```");
     let bodies = [
         body,
         &yaml,
         &quoted,
+        &pair,
         &fenced,
         KEY,
         &format!("STRIPE_KEY={KEY}"),
@@ -240,6 +245,14 @@ fn a_request_with_a_value_in_it_is_refused_and_quoted_nowhere() {
             files.push(format!("<!-- {odd} -->\n{body}"));
             files.push(format!("Use this {odd}\n{body}"));
         }
+    }
+    files.push(format!("The credential:\n{KEY}"));
+    files.extend([KEY.into(), format!("Set this:\nSTRIPE_TOKEN={KEY}")]);
+    files.push("<!-- yoke:ky -->\n{\"key\": \"A\", \"value\": \"short\"}".into());
+    // With its sender's name above it, as Yoke puts it, each is refused too.
+    for text in &files[1..] {
+        let signed = channel_post::signed(Some("Fern"), text);
+        assert!(request(&signed, Some("Fern")).is_some(), "{signed:?}");
     }
     for (i, text) in files.iter().enumerate() {
         let why = d.post(&format!("v{i}.md"), text);
@@ -271,9 +284,87 @@ fn a_post_that_only_mentions_keys_is_no_request() {
         "<!-- yoke:attention -->\nUnderstood.",
         "Merged:\nhttps://github.com/yoke-is/yoke/pull/3892",
         "Merged:\nyoke-is/yoke#3892",
+        "![After](data:image/png;base64,iVBORw0KGgoAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc=)",
+        "<!-- yoke:channel yoke-keys -->\nIt went in as\n9fceb02d0ae598e95dc970b74767f19372d61af8",
+        "Rename it:\n{\"key\": \"save\", \"value\": \"Save changes\"}",
     ] {
-        assert_eq!(request(post), None, "{post}");
+        assert_eq!(request(post, None), None, "{post}");
     }
+}
+
+/// Posts agents send every day. Some look like a key's file: an id, a picture or a file's name below
+/// a line of words, settings with `key` and `value`, and sentences without spaces.
+const EVERYDAY: [&str; 24] = [
+    "Merged #4021 to main as 9fceb02d0a. Tests pass.",
+    "Pushed the fix for the login loop.\n\nHead: 9fceb02d0ae598e95dc970b74767f19372d61af8",
+    "The fix is pushed, ready for review at\n`9fceb02d0ae598e95dc970b74767f19372d61af8`",
+    "Ready to merge at:\n```\n9fceb02d0ae598e95dc970b74767f19372d61af8\n```",
+    "The preview is up:\nhttps://shop--acme.example/pull/4021",
+    "The deploy is stuck. Its id is\n3f2b8c1e-5d47-4a90-9c36-7be1f0a2d584",
+    "Deploy 3f2b8c1e-5d47-4a90-9c36-7be1f0a2d584 failed twice with a 502, so I rolled it back. Should I try again tonight?",
+    "The flaky test is here:\n`src-tauri/src/chat/key_ask/tests.rs:203`",
+    "To check it yourself, run:\n```sh\nnpm run test:affected -- --ui\n```",
+    "The theme setting was saved twice. The fix:\n```ts\nawait db.settings.upsert({ key: 'theme', value: 'dark' });\n```\nTests pass.",
+    "Three commits went in:\n- 9fceb02d0a Fix login\n- 1b7e44c210 Add a test\n- c03d9a7f55 Update the docs",
+    "Which should I build first?\nA. Export to CSV\nB. Dark mode\nI'd start with A: two people asked for it.",
+    "The new settings page:\n![After](data:image/png;base64,iVBORw0KGgoAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc=)",
+    "The new settings page:\n![Actual after](data:image/png;base64,iVBORw0KGgoAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhc=)",
+    "I pushed my work to\n`alpha-1/settings-page`",
+    "Opened [#4021](https://github.com/acme/shop/pull/4021) for the login loop. It's small: 12 lines.",
+    "`poll_outbox` read the file twice. Now:\n```rust\nfor post in bridge.poll_outbox(project)? {\n    files.push(post.file);\n}\n```",
+    "The Worker needs STRIPE_KEY and WEBHOOK_SECRET. Both are in wrangler.toml under secrets.required.",
+    "yoke-1rygg.20 is done and reviewed. Next I'm taking yoke-x2ea4.",
+    "CI failed because the label is missing. This fixes it:\n```yaml\ntolerations:\n  - key: dedicated\n    value: builds\n    effect: NoSchedule\n```",
+    "登录问题已经修复，12个测试全部通过，请审核。",
+    "已完成：设置页面\n改动共3个文件，所有测试都通过了。",
+    "ログインの不具合を修正し、テスト12件がすべて通りました。",
+    "แก้ไขปัญหาการเข้าสู่ระบบแล้วผ่าน12การทดสอบ",
+];
+
+#[test]
+fn everyday_posts_are_shown_plain_and_signed() {
+    let d = desk();
+    fs::create_dir_all(d.outbox()).unwrap();
+    for (i, text) in EVERYDAY.iter().enumerate() {
+        let signed = json!({"from": "Fern", "text": text, "channel": "General"});
+        let signed = format!("{}\n{signed}", agent::MARKER);
+        fs::write(d.outbox().join(format!("plain{i}.md")), text).unwrap();
+        fs::write(d.outbox().join(format!("signed{i}.md")), signed).unwrap();
+    }
+    d.read(true);
+    for (i, text) in EVERYDAY.iter().enumerate() {
+        for file in [format!("plain{i}.md"), format!("signed{i}.md")] {
+            let shown = d.outbox().join(format!("sent/{file}.msg"));
+            assert!(shown.exists(), "{file}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_kept_request_is_cleared_and_a_quit_before_that_never_refuses_it() {
+    let d = desk();
+    let ask = request_of(json!({ "why": format!("It is {KEY} now") }));
+    assert_eq!(d.post("a.md", &ask), None);
+    assert!(holding(&d.outbox(), KEY).is_empty());
+    assert_eq!(
+        holding(&d.outbox(), CLEARED),
+        [d.outbox().join("sent/a.md")]
+    );
+    // Quit once it was kept, before the file was cleared, and then before it was moved. By the next
+    // read the agent has gone and the owner has answered.
+    for (i, left) in [&ask, CLEARED].into_iter().enumerate() {
+        let d = desk();
+        let kept = d.ask_by("Mary", "STRIPE_KEY", None, time(), State::Open);
+        d.settle(&kept, State::Open, [State::Declined, State::Sent][i]);
+        assert_eq!(d.post("kept.md", left), None, "{left}");
+        assert!(holding(&d.outbox(), KEY).is_empty() && d.kept().is_empty());
+        // The name is free again: the next file with it is a new request.
+        assert_eq!(d.refused("kept.md", json!({"key": "OTHER"})), None);
+        assert_eq!(d.kept().len(), 1);
+    }
+    // One that was refused keeps its one reason.
+    fs::write(d.outbox().join("claimed/b.md.why"), "The first reason.").unwrap();
+    assert_eq!(d.post("b.md", CLEARED).unwrap(), "The first reason.");
 }
 
 #[test]
@@ -285,7 +376,8 @@ fn a_session_hears_that_its_channel_post_was_shown_to_no_one() {
     let left = inbox(&d.rig, &d.p, "Dragon");
     assert_eq!(left.len(), 1, "{left:?}");
     let said = left[0].1["text"].as_str().unwrap();
-    assert!(said.contains("nobody saw it. If it was a chat post, write it again in a new file"));
+    assert!(said.starts_with("Nobody saw this post, and the owner wasn't asked for a key: "));
+    assert!(said.contains("If it was a chat post, write it again in a new file"));
     assert_eq!(why, Some(format!("{said}\n")));
     assert!(d.t.load(&d.p.id).unwrap().is_empty());
 }
@@ -488,7 +580,9 @@ fn a_session_hears_through_its_inbox() {
     assert_eq!(left[0].1["type"], "key_answer");
     assert_eq!(left[0].1["text"], "Yoke, not a person, asks: don't ask for A for P again for 24 hours. The owner chose Not now.");
     assert_eq!(left[1].1["type"], "refused");
-    let why = format!("The owner wasn't asked for a key: {UNREADABLE}. {NEVER}.");
+    let why = format!(
+        "Nobody saw this post, and the owner wasn't asked for a key: {UNREADABLE}. {NEVER}."
+    );
     assert_eq!(left[1].1["text"], why);
     let near = request_of(json!({"from": "Dragon"})).replace("yoke:key", "yoke:keys");
     d.post("near.md", &near);

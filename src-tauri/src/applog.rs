@@ -172,6 +172,11 @@ pub fn panic_text(info: &std::panic::PanicHookInfo) -> String {
 
 /// Add a line to the file, if it is open.
 pub fn write(line: &str) {
+    // For the test that looks for a key in all that is logged: no test opens the file.
+    #[cfg(test)]
+    if std::env::var_os("YOKE_SHOW_GIVEN").is_some() {
+        println!("{line}");
+    }
     if let Some(log) = LOG.get() {
         log.write(line, true);
     }

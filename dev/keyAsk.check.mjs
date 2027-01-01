@@ -17,6 +17,8 @@ async function open(browser, query, { width = 1440, height = 900 } = {}) {
   page.heard = [];
   page.on('console', (m) => page.heard.push(m.text()));
   page.on('pageerror', (e) => page.heard.push(e.message));
+  page.asked = [];
+  page.on('request', (r) => page.asked.push(r.url(), r.postData() ?? ''));
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&${query.includes('site=') ? '' : 'site=worker&'}${query}`);
   page.setDefaultTimeout(15_000);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -54,8 +56,8 @@ const holds = (text, key) => [...key].some((_, i) => text.includes(key.slice(i, 
 /** The key is in the save's arguments, and nowhere else the page keeps or says anything. */
 async function keyNowhere(page, key) {
   assert(holds(JSON.stringify(await saves(page)), key), 'the search finds the key where it belongs');
-  const rest = await page.evaluate(() => [document.documentElement.outerHTML, ...[...document.querySelectorAll('input, textarea')].map((f) => f.value), JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), ...window.__calls.filter(([c]) => c !== 'key_ask_save').flat()].join('\n'));
-  for (const [where, text] of [['the page or a command', rest], ['the console', page.heard.join('\n')]]) assert(!holds(text, key), `the key is in ${where}`);
+  const rest = await page.evaluate(() => [document.documentElement.outerHTML, document.cookie, location.href, ...[...document.querySelectorAll('input, textarea')].map((f) => f.value), JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), ...window.__calls.filter(([c]) => c !== 'key_ask_save').flat()].join('\n'));
+  for (const [where, text] of [['the page or a command', rest], ['the console', page.heard.join('\n')], ['a web request', page.asked.join('\n')]]) assert(!holds(text, key), `the key is in ${where}`);
 }
 
 const scenes = {

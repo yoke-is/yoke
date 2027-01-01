@@ -2865,7 +2865,7 @@ impl Threads {
                         continue;
                     }
                 }
-                if let Some((request, marked)) = key_ask::request(&post.text) {
+                if let Some((request, marked)) = key_ask::request(&post.text, from.as_deref()) {
                     // Checking its sender can read the roster, and a refusal is written down.
                     if !deliver() {
                         continue;

@@ -1416,6 +1416,7 @@ mod tests {
         assert!(t.contains("~/.yoke/replies/01JTEST.md"));
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
+        assert!(t.contains("If <name>.md.why is there instead, nobody saw the post"));
         // A post goes where everyone reads it unless it names a channel, so every ticket says so.
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));

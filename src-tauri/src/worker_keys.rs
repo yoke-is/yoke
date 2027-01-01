@@ -328,14 +328,17 @@ pub(crate) mod tests {
         (dir, store)
     }
 
-    /// Every file under `dir`, as one text.
+    /// Every file under `dir` and its name, as one text.
     pub(crate) fn written(dir: &std::path::Path) -> String {
         std::fs::read_dir(dir)
             .unwrap()
             .flatten()
             .map(|e| match e.path() {
-                p if p.is_dir() => written(&p),
-                p => String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned(),
+                p if p.is_dir() => format!("{p:?}\n{}", written(&p)),
+                p => format!(
+                    "{p:?}\n{}",
+                    String::from_utf8_lossy(&std::fs::read(&p).unwrap())
+                ),
             })
             .collect()
     }

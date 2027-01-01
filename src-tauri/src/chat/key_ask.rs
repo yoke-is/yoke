@@ -6,11 +6,8 @@ use super::*;
 use crate::bridge::{not_open, CHIEF_OF_STAFF};
 use crate::key_asks::{self, New, Refused, State};
 use crate::redact::is_invisible;
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::sync::LazyLock;
-
-/// The first line of an outbox file that asks for a key.
-const MARKER: &str = "<!-- yoke:key -->";
 
 /// A request, as its outbox file states it after the marker.
 #[derive(Deserialize)]
@@ -24,7 +21,9 @@ struct Request {
     why: String,
 }
 
-const UNREADABLE: &str = "Yoke took this file for a request it can't read, so nobody saw it. If it was a chat post, write it again in a new file, with yoke:key only in the middle of a sentence and not as a comment, no fields named key with service, why or value, and no line that is only a key or an id. In a request, the first line is <!-- yoke:key --> and nothing else. The JSON after it takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else";
+/// What Yoke leaves of a request it has dealt with: read again after a quit, it only has to be moved.
+const CLEARED: &str = "<!-- yoke:key cleared -->";
+const UNREADABLE: &str = "Yoke took it for a request it can't read. If it was a chat post, write it again in a new file, with yoke:key only in the middle of a sentence and not as a comment, no fields named key with service, why or value, and each id or file name inside a sentence. In a request, the first line is <!-- yoke:key --> and nothing else. The JSON after it takes \"from\", \"key\" (the key's name), \"service\" and \"why\", may take \"app\", and takes nothing else";
 /// Ends every refusal: a key can be in any field, and not every one can be told from a name.
 const NEVER: &str = "Never write a key itself in a file or a chat. Yoke clears this file in the outbox, in case it holds one: delete any copy of your own";
 const NOT_A_MEMBER: &str =
@@ -34,7 +33,8 @@ const NOT_A_MEMBER: &str =
 /// file that only looks like a request is one too, to refuse: posted to the chat instead, it would
 /// show whatever the agent put in it. It looks like one when it has the marker's two words where a
 /// marker goes or, however its marker is spelled, when it has a request's fields or is one long word.
-pub(super) fn request(text: &str) -> Option<(&str, bool)> {
+/// `from` is the agent whose name Yoke put above the text, if it did.
+pub(super) fn request<'a>(text: &'a str, from: Option<&str>) -> Option<(&'a str, bool)> {
     static MARKER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[\s\p{Cf}\p{Cc}]*<!--\s*yoke:key\s*-->").unwrap());
     // In a tag or comment, or at the start of a line. `keyboard` and `monkey` aren't the word.
@@ -42,50 +42,78 @@ pub(super) fn request(text: &str) -> Option<(&str, bool)> {
         Regex::new(r"(?im)(?:<[\W_]*yoke|^[\W_]*yoke:)[\W_]*(?:[\w-]*[_-])?keys?(?:[^a-z]|$)")
             .unwrap()
     });
+    // The comments a chat post can have.
+    static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
+        let names = "quiet|attention|urgent|needs-answer|resolved|channel|answers|thread-name|meet";
+        Regex::new(&format!(r"<!-- yoke:(?:{names})\b[^>]*-->")).unwrap()
+    });
+    if text.trim() == CLEARED {
+        return Some((CLEARED, false));
+    }
     if let Some(marker) = MARKER.find(text) {
         return Some((&text[marker.end()..], true));
     }
     let seen = |c: &char| c.is_whitespace() || !is_invisible(*c);
     let plain: String = text.chars().filter(seen).collect();
-    let near = NEAR.is_match(&plain) || has_fields(&plain) || is_one_word(&plain);
+    let by = from.map_or(String::new(), |from| format!("**{from}:**"));
+    let own = KNOWN.replace_all(&plain, "").replacen(&by, "", 1);
+    // A comment Yoke doesn't know, or talk of a `yoke:` one, can be a misspelled marker.
+    let odd = own.contains("<!--") || own.to_ascii_lowercase().contains("yoke:");
+    let near = NEAR.is_match(&plain) || has_fields(&own, odd) || is_one_word(&own, odd);
     near.then(|| (text.find('{').map_or("", |at| &text[at..]), false))
 }
 
-/// Whether `text` has a field `key` and another of a request's, in JSON, YAML or the like.
-fn has_fields(text: &str) -> bool {
+/// Whether `text` has a field `key` and another of a request's, in JSON, YAML or the like. Settings
+/// and translations have `key` and `value` too: below no `odd` marker, only a value like a key counts.
+fn has_fields(text: &str, odd: bool) -> bool {
     static FIELD: LazyLock<Regex> = LazyLock::new(|| {
-        let field = r#"(?im)(?:^|[{,])[^\w\n{,]*(?:(key)|service|why|value)["'”’`*]*\s*[:=]"#;
-        Regex::new(field).unwrap()
+        let name = r#"(?im)(?:^|[{,])[^\w\n{,]*(?:(key)|(service|why)|value)["'”’`*]*\s*[:=]"#;
+        let word = r#"(?:[ \t]*["'`]*([^\s"'`,}]{12,}))?"#;
+        Regex::new(&format!("{name}{word}")).unwrap()
     });
-    let fields = FIELD.captures_iter(text);
-    let (key, other): (Vec<_>, Vec<_>) = fields.partition(|f| f.get(1).is_some());
-    !key.is_empty() && !other.is_empty()
+    let digit = |v: &str| v.contains(|c: char| c.is_ascii_digit()) && !v.contains("://");
+    let asks = |f: &Captures| {
+        let holds = f.get(3).is_some_and(|v| digit(v.as_str()));
+        f.get(1).is_none() && (f.get(2).is_some() || holds || odd)
+    };
+    let fields: Vec<_> = FIELD.captures_iter(text).collect();
+    fields.iter().any(|f| f.get(1).is_some()) && fields.iter().any(asks)
 }
 
-/// Whether `text` is, below at most one line of words, a single word a key could be: a long one with
-/// a digit or a capital inside, and no link or `#`. A label such as `key:` may come before it.
-fn is_one_word(text: &str) -> bool {
+/// Whether `text` is a single word a key could be: a long one with a digit or a capital inside, and
+/// no link or `#`. Alone it is. Below a line of words it is only when something says it is a key: a
+/// label such as `key:` before it, an `odd` marker, or those words. Else it is an id or a name.
+fn is_one_word(text: &str, odd: bool) -> bool {
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>|```\w*").unwrap());
+    const NAMED: &str = "(?:key|value|secret|token|credential|password)s?";
     static WORD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^\W*(?:[\w-]*(?:key|value)\W*[:=]\W*)?([^\s#]{12,})\W*$").unwrap()
+        let label = format!(r"[\w-]*{NAMED}\W*[:=]\W*");
+        Regex::new(&format!(r"(?i)^\W*({label})?([^\s#]{{12,}})\W*$")).unwrap()
     });
-    let text = TAG.replace_all(text, "\n");
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let found = match lines[..] {
-        [line] | [_, line] => WORD.captures(line),
-        _ => None,
+    static SAYS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i)(?:^|[^a-z]|api){NAMED}(?:[^a-z]|$)")).unwrap());
+    let bare = TAG.replace_all(text, "\n");
+    let lines: Vec<&str> = bare.lines().filter(|l| !l.trim().is_empty()).collect();
+    let (Some(line), true) = (lines.last(), lines.len() < 3) else {
+        return false;
     };
-    found.is_some_and(|word| {
+    WORD.captures(line).is_some_and(|found| {
+        let word = &found[2];
         let capital = |p: &[u8]| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase();
-        let mixed = word[1].as_bytes().windows(2).any(capital);
-        !word[1].contains("://") && (mixed || word[1].contains(|c: char| c.is_ascii_digit()))
+        let digit = word.contains(|c: char| c.is_ascii_digit());
+        // Chinese, Japanese and Thai put no spaces between words, so a sentence of theirs is one.
+        let sentence = word.contains(|c: char| c.is_alphabetic() && !c.is_ascii());
+        let named = found.get(1).is_some() || SAYS.is_match(lines[0]) || odd;
+        (digit || word.as_bytes().windows(2).any(capital))
+            && !(sentence || word.contains("://") || line.contains("]("))
+            && (lines.len() == 1 || named)
     })
 }
 
-/// Keeps the request `body` of outbox file `file`, or leaves its sender the reason it was refused and
-/// clears the file. The sender is `known`, or else who the request says it is. Whether the file is
-/// done with: not once everything is stopped. An error is "couldn't check" or "couldn't clear", and the
-/// file waits for the next read.
+/// Keeps the request `body` of outbox file `file`, or leaves its sender the reason it was refused, and
+/// clears the file either way: one that is kept can hold a key too. The sender is `known`, or else who
+/// the request says it is. Whether the file is done with: not once everything is stopped. An error is
+/// "couldn't check" or "couldn't clear", and the file waits for the next read.
 pub(super) fn take(
     bridge: &KitchenBridge,
     project: &Project,
@@ -93,6 +121,17 @@ pub(super) fn take(
     known: Option<&str>,
     deliver: &dyn Fn() -> bool,
 ) -> Result<bool> {
+    let store = bridge.store();
+    let unkept = |_| BridgeError::Failed("a request for a key couldn't be checked or kept".into());
+    let clear = || -> Result<bool> {
+        bridge.replace_outbox(project, file, CLEARED)?;
+        key_asks::came_in(store, &project.id, file, true).map_err(unkept)?;
+        Ok(true)
+    };
+    // Kept or refused already, before Yoke quit or the file couldn't be cleared.
+    if body == CLEARED || key_asks::came_in(store, &project.id, file, false).map_err(unkept)? {
+        return clear();
+    }
     // Read by itself, so a session hears why even when the rest can't be read.
     let mut read = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
     let claimed = read.next().and_then(|v| v.ok());
@@ -111,12 +150,13 @@ pub(super) fn take(
                 app: r.app,
                 service: r.service,
                 why: r.why,
+                file: Some(file.into()),
             };
             if !deliver() {
                 return Ok(false);
             }
-            match key_asks::add(bridge.store(), new, now) {
-                Ok(_) => return Ok(true),
+            match key_asks::add(store, new, now) {
+                Ok(_) => return clear(),
                 Err(refused) => refusal(&refused, now)?,
             }
         }
@@ -124,12 +164,11 @@ pub(super) fn take(
     if !deliver() {
         return Ok(false);
     }
-    let why = format!("The owner wasn't asked for a key: {why}. {NEVER}.");
+    let why =
+        format!("Nobody saw this post, and the owner wasn't asked for a key: {why}. {NEVER}.");
     let from = known.unwrap_or(&from);
     agent::tell_session(bridge, project, from, (file, None), &why, &|| true);
-    // What is left is refused again, and never shown, if Yoke quits before the file is moved.
-    bridge.replace_outbox(project, file, MARKER)?;
-    Ok(true)
+    clear()
 }
 
 fn is_member(member: agent::Member) -> bool {

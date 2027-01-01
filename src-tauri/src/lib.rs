@@ -15314,6 +15314,7 @@ mod tests {
                 app: app.map(Into::into),
                 service: "Stripe".into(),
                 why: "It expired".into(),
+                file: None,
             };
             crate::key_asks::add(&self.store(), new, at).unwrap()
         }
@@ -15536,6 +15537,7 @@ mod tests {
                     app: None,
                     service: "Stripe".into(),
                     why: "It expired".into(),
+                    file: None,
                 };
                 crate::key_asks::add(&store, new, crate::key_asks::time()).unwrap();
                 crate::worker_keys::set(&store, &id, "API_KEY", "zqxv_second_key", None).unwrap();
@@ -15673,6 +15675,7 @@ mod tests {
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
         // Both what it logs and what it gives others are in there.
         assert!(said.contains("the owner saved API_KEY") && said.contains("Bearer test-token"));
+        assert!(said.contains("through the log") && said.contains("through a report"));
         assert_eq!(planted_in(&said), [""; 0], "{said}");
     }
 
@@ -15684,6 +15687,8 @@ mod tests {
             "400 Bad Request",
             r#"{"error":"invalid_path","path":"/zqxvJ7Kd2LmR9wTb/zqxvP4Hs8NcG3yFe.js"}"#,
         );
+        crate::applog::write("through the log");
+        crate::report::record("through a report");
         let it = AskedDeploy::new();
         std::fs::remove_file(it.store().dir().join("key-asks.json")).unwrap();
         // Everything the build is given goes in a file of the project's.

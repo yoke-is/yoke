@@ -70,6 +70,9 @@ pub struct Ask {
     /// The state the agent was last told of.
     #[serde(default)]
     told: Option<State>,
+    /// The outbox file it came in, until that is cleared. Read again before then, it is no new ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
 }
 
 /// An ask as an agent makes it. `from` is a member, as the caller checked, and kept as it is, so the
@@ -81,6 +84,7 @@ pub struct New {
     pub app: Option<String>,
     pub service: String,
     pub why: String,
+    pub file: Option<String>,
 }
 
 /// Why an ask wasn't taken. None of these depends on a saved key, or an agent could guess one.
@@ -170,10 +174,27 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
         since: now,
         saves: 0,
         told: None,
+        file: new.file,
     };
     all.push(ask.clone());
     save(store, all, now)?;
     Ok(ask)
+}
+
+/// Whether an ask of `project` is kept that came in outbox file `file`, not cleared until now. With
+/// `cleared` it is from here on, so another file with its name is a new ask.
+pub fn came_in(store: &Store, project: &str, file: &str, cleared: bool) -> io::Result<bool> {
+    let _changing = changing();
+    let mut all = load(store)?;
+    let from = |a: &&mut Ask| project_of(&a.preview) == project && a.file.as_deref() == Some(file);
+    let Some(ask) = all.iter_mut().find(from) else {
+        return Ok(false);
+    };
+    if cleared {
+        ask.file = None;
+        save(store, all, time())?;
+    }
+    Ok(true)
 }
 
 /// Whether the app in `folder` can use a key: its config names a Worker. One that can't be read may
@@ -534,6 +555,7 @@ pub(crate) mod tests {
             app: app.map(Into::into),
             service: "Stripe".into(),
             why: "Payments fail".into(),
+            file: None,
         }
     }
 
