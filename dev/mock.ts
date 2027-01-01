@@ -4506,6 +4506,8 @@ mockIPC(async (cmd, args) => {
       if (!scene) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
       return scene;
     }
+    case "dropped_paths":
+      return (a.names as unknown as string[]).map((n) => (window as unknown as { __dropped?: string[] }).__dropped?.find((path) => path.endsWith(`/${n}`)) ?? null);
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.

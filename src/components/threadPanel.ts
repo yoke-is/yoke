@@ -144,7 +144,7 @@ function make(project: string, root: string, beside: string): Drawn {
 }
 
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
- *  opened since takes the thread's place. */
+ *  opened since takes the thread's place, unless a task's link just asked for the thread (`focus`). */
 export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const open = openThread(p.id);
   const messages = open && threadMessages(p, open.root);
@@ -155,7 +155,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const key = `${p.id}|${open.root}`;
   if (drawn?.key !== key) drawn = make(p.id, open.root, beside);
   const d = drawn;
-  if (beside && beside !== d.beside) {
+  if (beside && beside !== d.beside && !open.focus) {
     drawn = null;
     dropThread();
     // The chat was drawn with its message box in the thread.

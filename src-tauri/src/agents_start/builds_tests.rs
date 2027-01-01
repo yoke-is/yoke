@@ -42,6 +42,7 @@ case "$1" in
     echo '{"code":"resumed","text":"t","attempt":"a1"}' ;;
   status) [ -n "$up" ] || { echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; }
     own; echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true}],"delivery":{"awaiting_release":null}}' ;;
+  open) [ -z "$up" ] || own; echo "$v" > "$home/up" ;;
   start-delivery) own; echo '{"code":"released"}' ;;
   suspend) own; rm -f "$home/up" ;;
   *) own ;;
@@ -206,6 +207,26 @@ fn a_kitchen_changes_to_the_newer_build_when_yoke_starts_it() {
         f.set("refuse-40", "binding_unknown");
         assert_eq!(code(&f.press()), "binding_unknown", "{host}");
         assert_eq!(f.asked("resume-only"), ["40", "40"], "{host}");
+    }
+}
+
+#[test]
+fn a_kitchen_kept_on_a_build_without_resume_only_is_opened_again_with_that_build() {
+    for host in HOSTS {
+        let f = Fake::on(host);
+        f.build("39", 8, r#""open""#);
+        // What the newer build reads can't be told, so the kitchen stays on the older one.
+        f.set("no-format", "");
+        let k = &f.project.kitchen;
+        assert_eq!(f.press(), Started::Unsupported, "{host}");
+        assert_eq!(
+            bring_back(&f.b, &f.stop, k, Some("i1")),
+            Started::Up { attempt: None },
+            "{host}"
+        );
+        assert_eq!(f.asked("open"), ["39"], "{host}");
+        assert!(f.asked("resume-only").is_empty(), "{host}");
+        assert_eq!(f.up().as_deref(), Some("39"), "{host}");
     }
 }
 
