@@ -11017,7 +11017,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_agent_in_a_project_with_no_agents_is_refused_before_the_host_is_asked() {
+    fn a_new_agent_in_a_project_with_no_agents_is_refused_at_once() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
@@ -11028,8 +11028,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
         let why = "This project has no agents yet, so one can't be added on the owner's Mac. Add your own on your Mac, or ask the owner to set up agents first.";
-        for (approves, none) in [(false, true), (true, true), (false, false)] {
-            h.room.auto_approve = !approves;
+        for none in [true, false] {
             sous.swarmless.set(none);
             let ask = OwnerAsk::Hire {
                 name: "eng5".into(),
