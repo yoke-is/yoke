@@ -1,6 +1,6 @@
 import { call, render, state } from "../app";
 import { roleIn } from "../role";
-import { chat, replaceThread } from "../chat";
+import { chat, showSaved } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { PageMedia } from "../pageMediaLogic";
@@ -81,8 +81,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         const event = await call<ChatEvent>("page_preview_share", { id: project.id, url: deployed,
           source: { id: page.id, url: page.publishedFrom ?? page.src, title: page.alt, revision: page.revision } });
         if (cancelled) return;
-        const events = chat.threads.get(project.id) ?? [];
-        if (!events.some(e => e.type === "posted" && e.id === event.id)) replaceThread(project.id, [...events, event]);
+        showSaved(project.id, event);
         render(); finish();
       } catch (error) {
         const err = error as { kind?: string; message?: string } | null;

@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { observeStop, stopped } from "../stopSignal";
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", joined: [], selected: null, mode: { kind: "view" }, status: new Map(), projects: [
   { id: "p", kitchen: { host: "local" } }, { id: "remote", kitchen: { host: "worker" } },
 ] } }));
-const chat = vi.hoisted(() => ({ chat: { threads: new Map() }, replaceThread: vi.fn() }));
 vi.mock("../app", () => app);
-vi.mock("../chat", () => chat);
+import { chat, forgetThread, replaceThread, savedThread } from "../chat";
 import { deployPage, pageDeployAccess } from "./pageDeploy";
 import { onPreviewChange } from "./sitePreview";
 const page = { kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing", revision: "r1" };
@@ -16,7 +15,7 @@ const event = { type: "posted", id: "pub", file: "yoke-preview/pub.json", at: 1,
 const site = { local: true, site: "dist", live: null as string | null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>(".page-deploy-dialog button")].find(b => b.textContent === text)!;
 beforeEach(() => {
-  observeStop(false); app.call.mockReset(); app.render.mockClear(); chat.replaceThread.mockReset(); chat.chat.threads.clear();
+  observeStop(false); app.call.mockReset(); app.render.mockClear(); forgetThread("p");
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : cmd === "site_deploy" ? { ok: true, url } : event);
 });
 afterEach(() => { stopped(); document.body.replaceChildren(); });
@@ -43,7 +42,20 @@ it("shows built-file scope, membership and price before publishing, then updates
   // Other copies of the preview (the Deploy tab's, an epic panel's) are told to read it again.
   expect(changed).toEqual(["p"]);
   expect(app.call).toHaveBeenCalledWith("page_preview_share", { id: "p", url, source: { id: "landing", url: page.src, title: page.alt, revision: "r1" } });
-  expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
+  expect(chat.threads.get("p")).toEqual([event]);
+  // One line isn't the chat: until the chat is read, nothing may take it as read.
+  expect(savedThread("p")).toBeUndefined();
+});
+
+it("adds the preview once to a chat that was read, whether or not a read brought it first", async () => {
+  const before = { type: "posted", id: "older", file: "older.json", at: 0, text: "Hi" };
+  for (const read of [[before], [before, event]]) {
+    replaceThread("p", read as never);
+    const done = deployPage(project, page);
+    await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+    button("Deploy and share").click(); await done;
+    expect(chat.threads.get("p")).toEqual([before, event]);
+  }
 });
 
 it("says a page card's project deploys as its own Worker, or why it can't deploy", async () => {
@@ -201,5 +213,5 @@ it("does not share a refused deployment or a late upload after Stop and Resume",
   stopped(); observeStop(false); finish({ ok: true, url }); await late;
   await Promise.resolve();
   expect(app.call.mock.calls.some(c => c[0] === "page_preview_share")).toBe(false);
-  expect(chat.replaceThread).not.toHaveBeenCalled();
+  expect(chat.threads.get("p")).toBeUndefined();
 });

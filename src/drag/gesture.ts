@@ -197,7 +197,8 @@ export function installDragToChat(): void {
     const project = selectedProject();
     if (!project) return "Open a project to ask about this";
     if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
-    if (selectsHostOnly(origin, text)) return chatsRead() ? HOST_ONLY_REFUSED : NOT_READ;
+    if (!chatsRead()) return NOT_READ;
+    if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
       if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;

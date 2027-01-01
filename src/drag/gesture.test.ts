@@ -511,10 +511,10 @@ it("sends no words from the window until each of this person's own chats has bee
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
   const refused = "Yoke hasn't read all your chats yet, so this can't go in a message";
-  /** What refuses each: selected words, a selected chat row that cites a message, a box, a help icon. */
+  /** What refuses each: selected words, a selected chat row that cites a message, quoting that row in a reply, a selected row that cites none, a box, a help icon. */
   const refusals = async () => {
-    document.body.innerHTML = '<p class="plain">Pack the car</p><p class="plain msg" data-msg="m1">See <a data-cites="i1">this</a></p><p>Pack the car</p>';
-    const [words, row, p] = document.querySelectorAll("p");
+    document.body.innerHTML = '<p class="plain">Pack the car</p><p class="plain msg" data-msg="m1">See <a data-cites="i1">this</a></p><p class="plain msg" data-msg="m3">Pack the car</p><p>Pack the car</p>';
+    const [words, row, uncited, p] = document.querySelectorAll("p");
     const press = (el: Element, type: string, at: number) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
     const select = (el: Element) => {
       press(el, "mousedown", 10);
@@ -522,10 +522,12 @@ it("sends no words from the window until each of this person's own chats has bee
       press(el, "mouseup", 60);
       return document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled && document.querySelector(".yk-copy")!.textContent!.includes(refused);
     };
-    const selected = [select(words!), select(row!)];
+    const selected = [select(words!), select(row!), !document.querySelector(".yk-quote-reply"), select(uncited!)];
     for (const [type, at] of [["pointerdown", 10], ["pointermove", 50], ["pointerup", 50]] as const) press(p!, type, at);
     await new Promise((r) => setTimeout(r, 5));
     const boxed = document.querySelector(".yk-box-note")?.textContent === refused;
+    // With no pill by it, the help icon is held back by the words alone.
+    row!.remove();
     ask.mockClear();
     askAbout(p!, "the Blocked lane");
     await vi.waitFor(() => expect(ask).toHaveBeenCalled(), 2000);
@@ -535,13 +537,13 @@ it("sends no words from the window until each of this person's own chats has bee
   replaceThread("p", []);
   // A message sent before the first read isn't the chat.
   chat.threads.set("q", [{ type: "sent", id: "m2", at: 1, to: "q", label: "AD", text: "Hi" }]);
-  expect(await refusals()).toEqual([true, true, true, true]);
+  expect(await refusals()).toEqual([true, true, true, true, true, true]);
   // An invited person's chats never hold a private line.
   app.state.role = "guest";
-  expect(await refusals()).toEqual([false, false, false, false]);
+  expect(await refusals()).toEqual([false, false, false, false, false, false]);
   app.state.role = "host";
   replaceThread("q", []);
-  expect(await refusals()).toEqual([false, false, false, false]);
+  expect(await refusals()).toEqual([false, false, false, false, false, false]);
   for (const id of ["p", "q"]) forgetThread(id);
 });
 
