@@ -23,6 +23,7 @@ try {
     openViewer({ name: 'Screenshot.png', picture: c.toDataURL('image/png') });
   });
   await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await page.getByRole('button', { name: 'Blog', exact: true }).click();
   const pick = page.getByLabel('Draft on Team blog');
   await pick.waitFor();
   await page.locator('.viewer-share-caption textarea').fill('Our board, from today.\n\nMore soon.');

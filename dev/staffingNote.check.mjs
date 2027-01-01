@@ -13,7 +13,8 @@ await mkdir(out, { recursive: true });
 const open = async (page, query) => {
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin&silent&update=none${query}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  await page.evaluate(async () => { window.__app = await import('/src/app.ts'); });
+  await page.waitForFunction(() => window.__app.state.loaded);
 };
 const browser = await chromium.launch({ headless: true });
 try {

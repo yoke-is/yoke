@@ -38,6 +38,16 @@ it("resolves full msg- ids while leaving malformed tokens and paths unchanged", 
   for (const text of [`xmsg-${id}`, `msg-${id}-extra`, `src/msg-${id}`, "msg-short"]) expect(messageReferences(text, show)).toEqual([text]);
 });
 
+it.each(["s-01M9R1DFEHMFYJGSZP7BT3DPGM", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"])("opens a message read from the project's server (%s)", (id) => {
+  const show = vi.fn();
+  const root = document.createElement("div");
+  root.append(...messageReferences(`From msg-${id}, and Yoke msg ${id}.`, show));
+  const pills = root.querySelectorAll<HTMLButtonElement>(".msg-pill");
+  for (const pill of pills) pill.click();
+  expect(show.mock.calls).toEqual([[id], [id]]);
+  for (const text of [`xmsg-${id}`, `msg-${id}-extra`, `src/msg-${id}`, `msg-${id.slice(0, -1)}`]) expect(messageReferences(text, show)).toEqual([text]);
+});
+
 it("names a source pill with its visible id and the full reply destination", () => {
   const id = "01M9MAJBPEPKKS6V7RJBGMYF46";
   const pill = messagePill(`${id}#2`, vi.fn());

@@ -13,6 +13,7 @@ const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
 const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
 const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 3, file: `${id}.md`, text });
+const deleted = (id: string): ChatEvent => ({ type: "cancelled", id, at: 4, deleted: true });
 const away = { looking: false, inFront: false, now: 100_000 };
 
 describe("itemsIn", () => {
@@ -20,6 +21,11 @@ describe("itemsIn", () => {
     const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("leaves out a deleted answer and a reviewer's edit of it, and keeps the other answers", () => {
+    const edit = reply("a", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->", true, "r2.md");
+    const events = [sent("a"), reply("a", "a secret", true, "r1.md"), edit, reply("a", "Done.", true, "r3.md")];
+    expect(itemsIn([...events, deleted("a/r1.md")], HOST).map((i) => i.text)).toEqual(["Done."]);
   });
   it("folds a thread with nothing quiet in it once, for the chat too, and leaves quiet posts out", () => {
     let folds = 0;
@@ -50,6 +56,12 @@ describe("itemsIn", () => {
     const note = (person?: true): ChatEvent => ({ type: "agent_chat", id: "not-delivered-r1", at: 4, from: { name: "Yoke", project: "Y" }, to: { name: "AD", project: "Y", person }, reply_to: "r1", is_final: true, text });
     expect(itemsIn([note()], HOST, "AD")).toEqual([]);
     expect(itemsIn([note(true)], HOST, "AD")).toEqual([{ key: "agent_chat|not-delivered-r1", who: "Yoke", text, message: "not-delivered-r1" }]);
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note notifies the person about their own message, never about an agent's request", (kind) => {
+    const text = "<!-- yoke:needs-answer -->\nNot picked up: Dragon is busy and hasn't started on it.";
+    const note = (to: { name: string; person?: true }): ChatEvent => ({ type: "agent_chat", id: `${kind}-r1`, at: 4, from: { name: "Yoke", project: "Y" }, to: { ...to, project: "Y" }, reply_to: "r1", is_final: false, text });
+    expect(itemsIn([note({ name: "AD" })], HOST, "AD")).toEqual([]);
+    for (const to of [{ name: "you" }, { name: "DROdio", person: true as const }]) expect(itemsIn([note(to)], HOST, "AD").map((i) => i.key)).toEqual([`agent_chat|${kind}-r1`]);
   });
 });
 
@@ -89,11 +101,22 @@ describe("what one agent asks another", () => {
 });
 
 describe("firstLine", () => {
+  it("a banner for a question with no words of its own says what it needs", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, { looking: false, inFront: false, now: 0 });
+    const ask = { type: "posted", id: "q", at: 1, file: "q.md", text: "<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->" } as ChatEvent;
+    expect(a.observe("Y", [ask], HOST, { looking: false, inFront: false, now: 1 })?.body).toBe("Needs an answer from you.");
+  });
+
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
     expect(firstLine("> ## **A. The agent** asks\nmore")).toBe("A. The agent asks");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
+    // A picture's code is never words: what is written beside it shows, else its name.
+    expect(firstLine("![Main_chat](yoke-image:p.3.0.900.40.20)\nWhich one?")).toBe("Which one?");
+    expect(firstLine("- ![Main_chat](data:image/png;base64,iVBORw0KGgo=)")).toBe("Picture: Main_chat");
+    expect(firstLine("data:image/png;base64,iVBORw0KGgo=")).toBe("Picture");
   });
   it("shows the words that start on the line after the task a message is about", () => {
     expect(firstLine("re: epic-ep1\n- check this")).toBe("check this");
@@ -109,29 +132,17 @@ describe("firstLine", () => {
   });
 });
 
-it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+it("a task's news is said in the window while Yoke is in front, and in a banner otherwise", () => {
   let front = true;
-  const main = { inert: false };
-  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front });
   const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
-  const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
-  const toasted = [...said, { lines: true, plain: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
     return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
   };
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
-  // open in its place.
-  state.view = "board";
-  expect(tell()).toEqual({ line: [said], note: [], banner: [] });
-  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
-  main.inert = true;
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  main.inert = false;
-  state.mode.kind = "settings";
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
+  // As task news, which showNotice keeps in sight on every page.
+  expect(tell()).toEqual({ line: [["Done: task-ab1 Ship it · Proj: You're on its Informed list.", true]], note: [], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
   vi.unstubAllGlobals();
@@ -184,7 +195,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   // One under another, never one run-on paragraph.
   const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true, plain: true }]]]);
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both, true]], []]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);
@@ -222,7 +233,7 @@ describe("a mention in a channel that isn't on screen", () => {
     of: (_: string, id: string) => placed[id],
     shown: vi.fn((): string | null => "general"),
     listed: vi.fn((): ((id: string) => boolean) | null => null),
-    folded: vi.fn((_project: string): ((id: string, answer: boolean) => boolean) => () => false),
+    folded: vi.fn((_project: string): ((id: string, answer: string | null) => boolean) => () => false),
     name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
     refresh: vi.fn(async () => {}),
   };
@@ -303,7 +314,7 @@ describe("a mention in a channel that isn't on screen", () => {
     const { note, see } = await open("host");
     Object.assign(placed, { a: "general", b: "general", c: "general" });
     const closed = new Set(["a"]);
-    channels.folded.mockReturnValue((id, answer) => answer && closed.has(id));
+    channels.folded.mockReturnValue((id, answer) => answer !== null && closed.has(id));
     const answered = (id: string, text: string): ChatEvent[] => [sent(id, sam), { type: "reply", id, at: 2, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text } as ChatEvent];
     // One in a closed thread, one in the open thread, and one in a message of the channel itself.
     const all = [...answered("a", "@Mark folded"), ...answered("b", "@Mark in the open thread"), said("c", "@Mark in the channel")];
@@ -322,7 +333,7 @@ describe("a mention in a channel that isn't on screen", () => {
   it("counts an answer's edit as in the answer's thread, and sorts the channel into threads once a look", async () => {
     const { note } = await open("host");
     Object.assign(placed, { a: "general", b: "general" });
-    channels.folded.mockReturnValue((_id, answer) => answer);
+    channels.folded.mockReturnValue((_id, answer) => answer !== null);
     const reply = (id: string, file: string, text: string) => ({ type: "reply", id, at: 2, file, seq: null, is_final: true, from: "Dragon", text }) as ChatEvent;
     const first = [sent("a", sam), reply("a", "a.md", "_Shown before review._\n\nReady."), sent("b", sam)];
     note(first);
@@ -473,6 +484,26 @@ describe("Attention", () => {
     // The same events again change nothing.
     expect(a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it")], HOST, away)).toBeNull();
     a.read("Y");
+    expect(a.count()).toBe(0);
+  });
+
+  it("stops counting a message once it is deleted, and keeps counting the others", () => {
+    const a = new Attention();
+    const elsewhere = { ...away, looking: true, me: ["Mark"], onScreen: () => false };
+    const said = (id: string): ChatEvent => ({ ...sent(id, sam), text: "@Mark look" }) as ChatEvent;
+    a.observe("Y", [], HOST, elsewhere);
+    a.observe("Y", [said("a"), said("b")], HOST, elsewhere);
+    expect(a.count()).toBe(2);
+    expect(a.observe("Y", [said("a"), said("b"), deleted("a")], HOST, elsewhere)).toBeNull();
+    expect(a.count()).toBe(1);
+    a.observe("Y", [said("a"), said("b"), deleted("a"), deleted("b")], HOST, elsewhere);
+    expect(a.count()).toBe(0);
+  });
+
+  it("raises no banner for an answer that came with its own delete", () => {
+    const a = new Attention();
+    a.observe("Y", [sent("a")], HOST, away);
+    expect(a.observe("Y", [sent("a"), reply("a", "a secret"), deleted("a/a.md")], HOST, away)).toBeNull();
     expect(a.count()).toBe(0);
   });
 

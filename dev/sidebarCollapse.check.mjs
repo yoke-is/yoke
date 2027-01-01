@@ -53,7 +53,7 @@ try {
   assert.equal(await page.locator('nav.side .proj .mono').count(), rows, 'every project row has its initial');
   // Each folded row keeps its words as its tooltip.
   for (const name of ['People', 'Library']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
-  assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (⌘K)');
+  assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (F or ⌘K)');
   await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
   // The open project alone has a border, which stands out from its icon in every status colour, and an outer line
   // that stands out from the sidebar.
@@ -87,7 +87,7 @@ try {
   const shot = (clip) => page.screenshot({ clip });
   for (const [what, control, picture] of [
     ['Add project', page.locator('nav.side .add-proj'), 'svg'],
-    ['Memory', page.locator('nav.side .add[data-shortcut]'), 'svg'],
+    ['Memory', page.locator('nav.side .add[data-shortcut]', { hasText: 'Memory' }), 'svg'],
     ['a project', projects.nth(1), '.mono'],
   ]) {
     // Only what the icon draws: hovering also changes the row's shade and an outline icon's own.
@@ -149,7 +149,7 @@ try {
   await scrollBy(-past);
   await level('scrolled back');
   // At the foot of the sidebar, it moves with the window's height.
-  const memory = page.locator('nav.side .add[data-shortcut]');
+  const memory = page.locator('nav.side .add[data-shortcut]', { hasText: 'Memory' });
   await memory.focus();
   await page.setViewportSize({ width: 1280, height: 700 });
   await level('after the window grew', memory, 'svg');
