@@ -16,7 +16,7 @@ const ALT = { CLERK_ALT_ISSUER: "https://clerk.next.test", CLERK_ALT_AUDIENCE: "
 
 /** The call server: it has the rooms it was asked to make and lets in whoever holds a signed pass to
  *  one of them, for as long as the pass lasts and whatever the relay thinks of them by then. */
-const server = {
+const callServer = () => ({
   rooms: new Map<string, Set<string>>(),
   /** What it was asked, in order: `make r`, `drop r`. */
   asked: [] as string[],
@@ -24,9 +24,6 @@ const server = {
   /** Methods that fail, or `lost`: done, but the answer never comes back. */
   fails: new Map<string, "refused" | "lost">(),
   hold: null as null | { method: string; until: Promise<void> },
-  reset() {
-    this.rooms.clear(); this.asked = []; this.autoCreate = false; this.fails.clear(); this.hold = null;
-  },
   async claims(token: string): Promise<Msg> {
     const [head, body, mark] = token.split(".");
     const bytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -81,18 +78,27 @@ const server = {
     if (fails === "lost") throw new TypeError("network connection lost");
     return answer;
   },
-};
+});
+/** Each test has a call server of its own, at its own address: what an earlier test's project still
+ *  asks, or is answered late, stays with that test's server. */
+const servers = new Map<string, ReturnType<typeof callServer>>();
+let server: ReturnType<typeof callServer>;
+function nextServer() {
+  server = callServer();
+  SET.LIVEKIT_URL = `wss://calls-${servers.size}.test`;
+  servers.set(SET.LIVEKIT_URL.replace("wss", "https"), server);
+}
 
 const logged: string[] = [];
 let now = 0;
 beforeEach(() => {
   mockClerk();
-  server.reset();
+  nextServer();
   logged.length = now = 0;
   const others = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    return url.origin === "https://calls.test" ? server.answer(url, init!) : others(input, init);
+    return servers.get(url.origin)?.answer(url, init!) ?? others(input, init);
   });
   for (const way of ["error", "warn", "info", "log"] as const) vi.spyOn(console, way).mockImplementation((...a) => void logged.push(a.map(String).join(" ")));
 });
@@ -120,9 +126,11 @@ const called: Project[] = [];
 /** Settings a test gives a project's room, taken back after it. */
 const undo: (() => void)[] = [];
 const set = (p: Project, settings: Record<string, string>) => runInDurableObject(p.stub, (room) => {
-  const vars = (room as unknown as { env: Record<string, unknown> }).env;
-  Object.assign(vars, settings);
-  undo.push(() => { for (const k of Object.keys(settings)) delete vars[k]; });
+  const its = room as unknown as { env: Record<string, unknown> };
+  // All rooms share the `env` they start with: in that one, an earlier test's project would find the
+  // next test's call server.
+  its.env = { ...its.env, ...settings };
+  undo.push(() => { for (const k of Object.keys(settings)) delete its.env[k]; });
 });
 const calls = (p: Project) => runInDurableObject(p.stub, (room) => (room as unknown as { calls: { now: { state: State } } }).calls.now.state);
 const keys = new Set<string>();
@@ -217,7 +225,7 @@ describe("a call", () => {
     const res = await SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${ann.token}` }, body: JSON.stringify({ op: "start", seat: "s_1" }) });
     expect(res.headers.get("cache-control")).toBe("no-store");
     const pass = readCallPass(await res.json())!;
-    expect(pass).toMatchObject({ gen: 1, server: "wss://calls.test", can: "speak", key: { from: "relay" } });
+    expect(pass).toMatchObject({ gen: 1, server: SET.LIVEKIT_URL, can: "speak", key: { from: "relay" } });
     const claims = await server.claims(pass.pass);
     expect(claims).toEqual({ iss: SET.LIVEKIT_API_KEY, sub: pass.p, nbf: expect.any(Number), exp: pass.expires_at / 1000, video: { room: (await calls(p)).call!.room, roomJoin: true, roomCreate: false, canPublish: true, canPublishData: false, canSubscribe: true } });
     expect(pass.expires_at - Date.now()).toBeLessThanOrEqual(120_000);
@@ -296,6 +304,32 @@ describe("a call", () => {
     await p.rooms("POST", `/members/${waits.user}/admit`);
     await out.until((m) => m.type === "call");
   });
+});
+
+it("what an earlier test's projects do late never reaches the next test's call server", async () => {
+  const [slow, left] = [await calling(), await calling()];
+  const bo = await slow.member("bo");
+  await slow.enter(slow.host);
+  await slow.enter(bo);
+  await left.enter(left.host);
+  const { room } = (await calls(slow)).call!;
+  const earlier = server;
+  earlier.asked = [];
+  let go = () => {}, held = false;
+  const until = new Promise<void>((r) => { go = r; });
+  earlier.hold = { method: "DeleteRoom", get until() { held = true; return until; } };
+  await slow.api(slow.host, "DELETE", `/members/${bo.user}`);
+  await vi.waitFor(() => expect(held).toBe(true));
+
+  // The next test begins.
+  nextServer();
+  await calling();
+  go();
+  const { call: next } = await slow.live(2);
+  await later(left, 61_000);
+  expect(earlier.asked).toEqual([`drop ${room}`, `make ${next!.room}`]);
+  expect(server.asked).toEqual([]);
+  expect(server.rooms.size).toBe(0);
 });
 
 /** Ada, who started the call, Bo in it too, and the ways Bo stops being someone who may speak. */

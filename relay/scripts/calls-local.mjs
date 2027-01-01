@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { dir, endAfter, freePort, localServer, run, until } from "./workerd-local.mjs";
+import { freePorts } from "./free-ports.mjs";
+import { dir, endAfter, localServer, run, until } from "./workerd-local.mjs";
 
 const bin = process.env.LIVEKIT_BIN;
 if (!bin) {
@@ -22,7 +23,7 @@ const KEY = "check", SECRET = randomBytes(32).toString("hex");
 
 /** A call server, with or without rooms made for whoever joins one. */
 async function callServer(autoCreate) {
-  const [port, tcp, udp] = [await freePort(), await freePort(), await freePort()];
+  const [port, tcp, udp] = await freePorts(3);
   const file = join(dir, `livekit-${autoCreate}.yaml`);
   await writeFile(file, `port: ${port}\nbind_addresses: ["127.0.0.1"]\nlogging: { level: warn }\nrtc:\n  tcp_port: ${tcp}\n  udp_port: ${udp}\n  use_external_ip: false\n  node_ip: 127.0.0.1\nroom:\n  auto_create: ${autoCreate}\nkeys:\n  ${KEY}: ${SECRET}\n`, { mode: 0o600 });
   run(bin, ["--config", file]);

@@ -1,5 +1,5 @@
-// Headless check: a message to a Concierge that is mid-turn says at once that it has the message
-// and where it waits; one to an idle Concierge doesn't claim that.
+// Headless check: a message to a Concierge that is mid-turn is marked Received, and one line says
+// at once what it waits behind; one to an idle Concierge doesn't say it is busy.
 //   python3 scripts/check-ui.py -- node dev/busyLeadSeen.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -24,10 +24,12 @@ try {
   };
 
   const busy = await send('&busylead', 'Is the relay up?');
-  await busy.page.waitForFunction(() => /has it, busy with 1 ticket waiting/.test(document.querySelectorAll('.working')[document.querySelectorAll('.working').length - 1]?.textContent ?? ''), null, { timeout: 5000 });
+  await busy.page.waitForFunction(() => /who is busy with 1 ticket waiting/.test(document.querySelectorAll('.working')[document.querySelectorAll('.working').length - 1]?.textContent ?? ''), null, { timeout: 5000 });
   const tookMs = Date.now() - busy.sentAt;
   assert.ok(tookMs < 3000, `the line came ${tookMs} ms after the send`);
-  assert.match(await busy.line(), /^AD has it, busy with 1 ticket waiting, \d+ s/);
+  assert.match(await busy.line(), /^Waiting for AD, who is busy with 1 ticket waiting, \d+ s/);
+  assert.equal(await busy.page.locator('.msg.me .received').count(), 1);
+  assert.equal(await busy.page.locator('.thread .working').count(), 1, 'one line on how it stands');
   await busy.page.locator('.thread').screenshot({ path: `${out}/busy-lead.png` });
 
   const idle = await send('', 'Is the relay up?');
@@ -36,7 +38,7 @@ try {
   await idle.page.locator('.thread').screenshot({ path: `${out}/idle-lead.png` });
 
   assert.deepEqual(errors, []);
-  console.log(`busy lead: line in ${tookMs} ms; idle lead: no 'has it'`);
+  console.log(`busy lead: line in ${tookMs} ms; idle lead: not busy`);
 } finally {
   await browser.close();
 }
