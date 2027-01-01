@@ -15,20 +15,24 @@
 #     and APPLE_API_KEY_PATH (or the APPLE_ID trio), as scripts/notary.sh takes them. The keychain
 #     profile can't be read while the screen is locked; a key file can. So a run with no terminal
 #     (an agent's, or a background job) uses the profile only if NOTARY_PROFILE names it;
+#   - optional: HOG_PERSONAL_API_KEY (PostHog, scope error_tracking:write) and HOG_PROJECT_ID, with
+#     PostHog's `hog` installed, to upload the build's symbol files
 #   - the updater signing key, ~/.yoke-release/updater.key unless TAURI_SIGNING_PRIVATE_KEY_PATH
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
 #
 # Steps: build and sign (Tauri), check the signature, notarize and staple the app, then
 # remake the DMG around the stapled app (Tauri's DMG holds the app as it was before
-# stapling, which a Mac offline at first launch can't check), sign, notarize and staple the
-# DMG, check Gatekeeper accepts both and the app inside the DMG carries its ticket, then make
-# the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
+# stapling, which a Mac offline at first launch can't check), give it the window that shows
+# Yoke beside Applications (scripts/dmg_window.py), sign, notarize and staple the DMG, check
+# Gatekeeper accepts both and the app inside the DMG carries its ticket, then make the
+# auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -158,7 +162,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
@@ -166,11 +170,13 @@ echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
 # script does with the notary credentials chosen above. CI=true makes Tauri's DMG script skip the
-# Finder layout step, which needs Automation permission for Finder.
+# Finder layout step, which needs Automation permission for Finder; scripts/dmg_window.py does it below.
 env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
   -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  -u HOG_PERSONAL_API_KEY \
+  CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed CARGO_PROFILE_RELEASE_STRIP=symbols \
   APPLE_SIGNING_IDENTITY="$identity" CI=true \
   npx tauri build --features voice --config src-tauri/tauri.bundle-tmux.json ${test_config:+--config "$test_config"}
 
@@ -183,6 +189,28 @@ app="${apps[0]}" dmg="${dmgs[0]}"
 
 echo "==> Checking the signature…"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
+
+# The app carries no function names, so a crash can be read only with these files, each kept under
+# its program's build id. They hold this Mac's folder paths: never put them with a release's files.
+echo "==> Keeping the symbol files…"
+build_id() { dwarfdump --uuid "$1" | awk '{ print $2 }'; }
+symbols="$HOME/.yoke-release/symbols" folders=()
+for program in yoke yoke-session yoked; do
+  dsym="src-tauri/target/release/$program.dSYM"
+  id="$(build_id "$app/Contents/MacOS/$program")" || id=""
+  [ -n "$id" ] && [ "$id" = "$(build_id "$dsym")" ] || die "$dsym isn't the symbol file of the $program in the app"
+  dsym="$(cd -P "$dsym" && pwd)" # Cargo leaves a link to it
+  (umask 077 && mkdir -p "$symbols")
+  ditto -c -k --keepParent "$dsym" "$symbols/$id.zip"
+  folders+=("$(dirname "$dsym")")
+done
+if [ -n "$test_build" ] || [ -z "${HOG_PERSONAL_API_KEY:-}" ]; then
+  echo "release-local: WARNING: symbol files not uploaded to PostHog (a test build, or no HOG_PERSONAL_API_KEY); they're only in $symbols" >&2
+else
+  for folder in "${folders[@]}"; do
+    hog error-tracking upload "$folder" || echo "release-local: WARNING: PostHog didn't get the symbol files. To try again before the next build: hog error-tracking upload $folder" >&2
+  done
+fi
 
 echo "==> Notarizing with the ${notary_desc}…"
 if ! err="$(notary history 2>&1 >/dev/null)"; then
@@ -224,6 +252,7 @@ rm -f "$dmg"
   --app-drop-link 480 170 --window-size 660 400 --hide-extension "$app_name" --volicon ../dmg/icon.icns \
   --skip-jenkins "$dmg_name" "$app_name")
 mv "$(dirname "$app")/$dmg_name" "$dmg"
+python3 -I scripts/dmg_window.py "$dmg"
 codesign --force --sign "$identity" --timestamp "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 

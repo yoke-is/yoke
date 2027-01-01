@@ -36,7 +36,7 @@ try {
   await dialog.locator(".hire-status", { hasText: "Saved." }).waitFor();
   const now = await dialog.locator(".help").first().innerText();
   console.log("after:", now);
-  if (!now.includes("without asking you")) throw new Error("YOLO wasn't saved");
+  if (!now.includes("without your Approve")) throw new Error("YOLO wasn't saved");
   await page.screenshot({ path: `${out}/autonomy-2-yolo-on.png` });
   await dialog.locator("button", { hasText: "Undo last change" }).click();
   await dialog.locator(".hire-status", { hasText: "Undone." }).waitFor();

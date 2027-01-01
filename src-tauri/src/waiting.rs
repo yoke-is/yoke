@@ -51,7 +51,10 @@ pub struct Entry {
     #[serde(default)]
     pub resent: bool,
     /// A copy of a message that is a queued ticket of its own, here only while that waits: it is
-    /// never sent again from here, and its ticket is followed as any message's is.
+    /// never sent again from here, and its ticket is followed as any message's is. Also one that
+    /// was to join `ticket` and whose file may have landed though its write failed. `ticket` isn't
+    /// its own then: while that is queued the poll may write the copy again, if the thread shows
+    /// the message (its send was unconfirmed), and the file goes once that starts.
     #[serde(default)]
     pub first: bool,
     /// Its copy in the folder, while its own ticket waits.
@@ -167,17 +170,6 @@ pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
 
-/// Forgets message `id` and returns what was kept of it.
-pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
-    if kept(dir, id).is_none() {
-        return Ok(None);
-    }
-    change(dir, |s| {
-        let at = s.entries.iter().position(|e| e.id == id)?;
-        Some(s.entries.remove(at))
-    })
-}
-
 /// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
 pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     change(dir, |s| {
@@ -272,7 +264,7 @@ pub fn ahead_in_script() -> String {
 /// What to do with a kept message, now that its ticket's state is known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
-    /// It was answered or cancelled, is a first message whose own ticket started, or may have gone
+    /// It was answered or cancelled, is a first message whose ticket started, or may have gone
     /// again and the ticket it joined is over: forget it and delete its file.
     Done,
     /// Its ticket is still queued or running: leave it.
@@ -367,7 +359,7 @@ mod tests {
         assert_eq!(ticket_of(dir.path(), "b").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "sous").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "other"), None);
-        take(dir.path(), "a").unwrap();
+        forget(dir.path(), &kept(dir.path(), "a").unwrap()).unwrap();
         assert_eq!(in_thread(dir.path(), "p").len(), 1);
         assert!(in_thread(dir.path(), "other-thread").is_empty());
     }

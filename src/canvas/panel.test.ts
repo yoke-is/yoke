@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import type { CanvasAdapter } from "./adapter";
+import { CanvasRoom } from "./canvasSync";
 import { CanvasPanel } from "./panel";
 
 /** Numbers from 0 up to `n`, the same ones for the same seed. */
@@ -45,6 +46,26 @@ async function open() {
     answer: (how: "added" | "unsure" | "refused") => answer!(how),
   };
 }
+
+// The canvas hears only that the owner can't be reached, not whose connection is down.
+it.each([["the owner is away", true], ["the guest is offline", false]])("a guest's Send while %s says the owner doesn't have the latest drawing, and blames no one", async (_, connected) => {
+  let up = true;
+  const room = new CanvasRoom({ send: async () => { if (!up) throw new Error("not connected"); } }, "guest");
+  const canvas = await room.open("t-1/c");
+  const live = { saves: false, initial: async () => null, link: {}, problems: () => () => {}, flush: () => room.flushNow("t-1/c"), close: () => {} };
+  let asked = false;
+  const options = { canvas: "c", attached: true, kind: "task", live, askHost: async () => void (asked = true) };
+  const panel = new CanvasPanel("t-1", "p", (async () => null) as never, document.createElement("div"), options as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
+  await panel.start();
+  up = connected;
+  room.setHostOnline(false);
+  canvas.edit([{ id: "a", version: 1, versionNonce: 1 }], {});
+  panel.el.querySelector<HTMLButtonElement>(".send-canvas")!.click();
+  await settle();
+  expect(panel.el.querySelector(".canvas-status")!.textContent).toBe("Couldn't send it: Yoke can't reach the owner right now, so they don't have your latest drawing yet");
+  expect(asked).toBe(false);
+  await panel.close();
+});
 
 it("never says a drawing is kept when closing would drop it, whatever is drawn, added and answered in between", async () => {
   const seen = new Set<string>();

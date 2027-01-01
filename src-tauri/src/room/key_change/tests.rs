@@ -5,6 +5,7 @@ use crate::device::numbers::OUT_OF_STEP;
 use crate::device::{Body, Claim, Counted, MemberView, Statement};
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
 use crate::room::{Frame, HostRoom, Links, Member, Sous};
+use crate::seal::Sender;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -585,6 +586,112 @@ fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
     assert_eq!(h.room.chains.as_ref().unwrap().members.len(), 3);
 }
 
+/// The link the notice `f` hands `to`, if it opens with `old_key`.
+fn link_in(h: &HostRoom, old_key: &RoomKey, to: &str, f: &Frame) -> Option<String> {
+    let old = &h.room.moved_from.as_ref().unwrap().room;
+    let body = f.body.as_deref().unwrap();
+    match crate::dm::open(old_key, Sender::Host, old, HOST_ID, to, body) {
+        Ok(crate::dm::Sealed::Moved { secret, .. }) => Some(secret),
+        _ => None,
+    }
+}
+
+#[test]
+fn people_still_in_the_old_room_are_sent_on_under_the_key_they_hold_after_the_new_one_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    let old_key = h.key.clone();
+    let there = [member(ANN, "Ann")];
+    h.room = (h.room).moved_to("https://other.test", "r2", "org_1", HOST_ID, 0);
+    let people = h.to_forward(&there, &[], 1);
+    let first = h.moved_notices(&people, &relay.links).unwrap();
+    let was = link_in(&h, &old_key, ANN, &first[0]).expect("before any change");
+    let links = h.room.links.clone();
+    h.told(&people, &links, 1);
+    assert!(h.to_forward(&there, &[], 2).is_empty());
+
+    // The change makes the links again, so the notice Ann has holds one that is over.
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert_eq!((h.key.epoch(), h.room.links.len()), (1, 1));
+    let people = h.to_forward(&there, &[], 2);
+    assert_eq!(people.len(), 1, "sent on again without waiting a day");
+    let next = h.moved_notices(&people, &relay.links).unwrap();
+    let link = link_in(&h, &old_key, ANN, &next[0]).expect("under the key Ann holds");
+    assert_eq!(link, h.room.links[0].secret);
+    assert_ne!(link, was);
+
+    // Sent just before another change, and noted only after it: it counts as not sent.
+    let links = h.room.links.clone();
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    h.told(&people, &links, 2);
+    assert_eq!(h.to_forward(&there, &[], 3).len(), 1);
+}
+
+#[test]
+fn a_project_that_moved_after_a_key_change_sends_people_on_under_the_key_it_moved_with() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let moved_with = h.key.clone();
+    h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!((moved_with.epoch(), h.key.epoch()), (1, 2));
+    let people = h.to_forward(&[member(ANN, "Ann")], &[], 1);
+    let notices = h.moved_notices(&people, &relay.links).unwrap();
+    assert!(link_in(&h, &moved_with, ANN, &notices[0]).is_some());
+}
+
+#[test]
+fn after_a_key_change_only_people_the_project_already_lists_are_sent_on() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    h.room = (h.room).moved_to(
+        "https://other.test",
+        "r2",
+        "org_1",
+        HOST_ID,
+        crate::chat::now_ms(),
+    );
+    let there = [member(ANN, "Ann"), member(CY, "Cy")];
+    let sent = |h: &HostRoom| -> Vec<String> {
+        let on = h.to_forward(&there, &[], 1);
+        on.into_iter().map(|(id, _)| id).collect()
+    };
+    // Cy came to the old room through one of its links, after the move.
+    assert_eq!(sent(&h), [ANN, CY]);
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    // The new relay lists nobody yet: Ann hasn't come.
+    h.merge_read(Vec::new(), h.changes());
+    assert_eq!((h.key.epoch(), sent(&h)), (1, vec![ANN.to_string()]));
+}
+
+#[test]
+fn nobody_is_sent_on_while_the_new_room_acts_on_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    h.room = (h.room).moved_to("https://other.test", "r2", "org_1", HOST_ID, 0);
+    let people = h.to_forward(&[member(ANN, "Ann")], &[], 1);
+    relay.no_epoch.set(true);
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert!(h.frozen());
+    assert!(h.moved_notices(&people, &relay.links).unwrap().is_empty());
+    assert!(h.room.links.is_empty(), "nor is a link made for them");
+    relay.no_epoch.set(false);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert_eq!(h.moved_notices(&people, &relay.links).unwrap().len(), 1);
+}
+
 #[test]
 fn a_key_for_the_hosts_own_other_mac_waits_until_the_relay_says_who_the_host_is() {
     let d = tempfile::tempdir().unwrap();
@@ -648,6 +755,37 @@ fn a_link_made_again_keeps_who_made_it_and_their_role() {
         Some(crate::room::Maker::Owner(ANN.into()))
     );
     assert_eq!(h.room.links[0].by_role, Some(RoomRole::Lead));
+}
+
+#[test]
+fn a_link_made_while_a_change_waits_for_its_switch_is_made_again_too() {
+    for (no_rows, no_epoch) in [(true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = migrated(d.path(), &relay, &dev, &kc);
+        let before = h.room.links[0].id.clone();
+        relay.no_rows.set(no_rows);
+        relay.no_epoch.set(no_epoch);
+        h.revoke(BO, &relay).unwrap();
+        assert!(h.room.key_change.is_some(), "the change is recorded");
+        assert_eq!(h.key.epoch(), 1, "and stopped before its switch");
+        h.link(RoomRole::Collaborator, &relay.links).unwrap();
+        let meanwhile = h.room.links.last().unwrap().id.clone();
+        assert_ne!(meanwhile, before);
+
+        relay.no_rows.set(false);
+        relay.no_epoch.set(false);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 2);
+        assert!(h.room.key_change.is_none());
+        for old in [before, meanwhile] {
+            assert!(h.room.links.iter().all(|l| l.id != old), "a new link");
+            assert!(relay.dropped.borrow().contains(&old), "the old one retired");
+        }
+        let roles: Vec<_> = h.room.links.iter().map(|l| l.role).collect();
+        assert_eq!(roles, [RoomRole::Viewer, RoomRole::Collaborator]);
+    }
 }
 
 #[test]
@@ -1238,18 +1376,22 @@ fn a_decline_a_key_change_released_reaches_the_device_that_sends_its_revocation_
             .unwrap()
             .released
     };
-    change(&|c, host| {
+    let let_in = change(&|c, host| {
         for d in [&one, &two] {
             c.admit_device(host, ANN, d.public(), "A Mac", 5).unwrap();
         }
     });
     let chain = h.room.chains.as_ref().unwrap().chain_of(ANN).unwrap();
+    let Counted::Add { admission, .. } = &let_in[0].body.counted else {
+        panic!("an admission is an addition");
+    };
     let revocation = Statement::sign(
         &one,
         Body {
             room: "r1".into(),
             member: ANN.into(),
             chain: chain.into(),
+            admission: admission.clone(),
             claim: Claim::Revoke {
                 target: two.id(),
                 keep: vec![],

@@ -91,7 +91,7 @@ try {
       const all = [...document.querySelectorAll('.owner-agents-head')];
       all.at(-1)?.scrollIntoView({ block: 'end' });
       return document.querySelector('aside.panel')?.offsetWidth === w && all.length === 4
-        && all.map((x) => [x.innerText.replace(/^\S\s+/, ''), [x, x.querySelector('h2')].every((e) => e.scrollWidth <= e.clientWidth)]);
+        && all.map((x) => [x.querySelector('h2').innerText, [x, x.querySelector('h2')].every((e) => e.scrollWidth <= e.clientWidth)]);
     }, panel).then((x) => x.jsonValue());
     console.log(`Panel ${panel}px: ${JSON.stringify(heads)}`);
     assert.deepEqual(heads, [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", true], ["Sam Ortiz's agents (…q9Xw)", true], ['Agents of someone who joined', true]]);
