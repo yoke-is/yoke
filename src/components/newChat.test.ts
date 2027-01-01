@@ -384,6 +384,22 @@ it("sends to a channel or group and opens it, counting only a message that went"
   onUsed(null);
 });
 
+it("sends the same words to the same place again as a new message, once the first went", async () => {
+  for (const sent of [1, 2]) {
+    pick("gen");
+    write("Thanks");
+    await send();
+    expect(m.showChannel).toHaveBeenCalledTimes(sent);
+    closeThreadList();
+    draw();
+    await openNewChat(p);
+  }
+  const [first, second] = m.sendMessage.mock.calls;
+  expect([first[1], first[6]]).toEqual(["Thanks", "general"]);
+  expect([second[1], second[6]]).toEqual(["Thanks", "general"]);
+  expect(second[7], "under the first one's id it would be taken for a retry, and dropped").not.toBe(first[7]);
+});
+
 it.each([true, false])("leaves someone who went elsewhere while it was sending where they are (sent: %s)", async (ok) => {
   let answer = (_: boolean) => {};
   m.sendMessage.mockImplementationOnce(() => new Promise((done) => { answer = done; }));
