@@ -159,7 +159,16 @@ export const SCENES = {
       { text: 'Combine these filters to narrow the loaded chat history.', at: '.command-filters' },
       { text: 'Search with words or use a modifier such as is:thread.', at: '.command-search input' },
     ],
+    query: 'calm&silent&update=none&relay=up&members=3',
     run: async ({ page }) => {
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: Date.now() - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('find-photo', 50, 'Which photo goes on the launch page?', PRIYA),
+        answer('find-photo', 48, 'The one from the workshop. I cropped it for phones too.'),
+        said('find-price', 40, 'What is left before the new pricing page goes out?', SAM),
+        answer('find-price', 38, 'Two things: the yearly price and the FAQ.'),
+        said('find-lunch', 30, 'Lunch order goes in at noon', PRIYA),
+      ], 'find-lunch');
       await page.keyboard.press('Meta+k');
       await page.getByRole('combobox', { name: 'Search commands' }).fill('is:thread');
       await page.locator('.command-filters button[aria-pressed="true"]').waitFor();
@@ -295,6 +304,175 @@ export const SCENES = {
       await settings(page, 'Disk space');
       await page.locator('.build-cleanup .cleanup-runs li').nth(2).waitFor();
       return { selector: '.build-cleanup', pad: 30 };
+    },
+  },
+  'pin-message': {
+    alt: 'A thread with its pin pressed, and its message listed under Pinned in the sidebar',
+    query: 'demochannels&calm&silent&update=none&relay=up&members=3',
+    steps: [
+      { text: 'Pin a thread’s first message. Only you see your pins.', at: '.thread-panel .thread-pin' },
+      { text: 'Open it again from Pinned, below Threads.', at: '.pin-list .pin-row' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, [
+        said('pin-photo', 50, 'Which photo goes on the launch page?', PRIYA),
+        { type: 'reply', id: 'pin-photo', at: Date.now() - 48 * 60_000, file: 'pin-photo.md', seq: null, is_final: true, text: 'The one from the workshop.\n\n<!-- yoke:thread-name The launch page’s photo -->' },
+        said('pin-plan', 30, 'What is left before the new pricing page goes out?', SAM),
+        { type: 'reply', id: 'pin-plan', at: Date.now() - 28 * 60_000, file: 'pin-plan.md', seq: null, is_final: true, text: 'Two things: the yearly price and the FAQ.\n\n<!-- yoke:thread-name Pricing page launch -->' },
+      ], 'pin-plan');
+      for (const id of ['pin-photo', 'pin-plan']) {
+        await page.locator(`.thread .thread-bar[data-thread="${id}"]`).click();
+        await page.locator(`.thread-panel [data-msg="${id}"]`).waitFor();
+        await page.locator('.thread-panel .thread-pin').click();
+        await page.locator('.thread-panel .thread-pin[aria-pressed="true"]').waitFor();
+      }
+      await page.locator('.pin-list .pin-row').nth(1).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'follow-thread': {
+    alt: 'A thread between other people, with Following pressed at the top of its panel',
+    query: 'calm&silent&update=none&relay=up&members=3',
+    steps: [
+      { text: 'Press Follow on a thread you haven’t written in. Press again to stop.', at: '.thread-panel .thread-follow' },
+      { text: 'Its new replies then show as unread in Threads.', at: '.threads-row' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, [
+        said('follow-photo', 40, 'Which photo goes on the launch page?', PRIYA),
+        { type: 'reply', id: 'follow-photo', at: Date.now() - 38 * 60_000, file: 'follow-photo.md', seq: null, is_final: true, text: 'The one from the workshop. I cropped it for phones too.' },
+      ], 'follow-photo');
+      await page.locator('.thread .thread-bar[data-thread="follow-photo"]').click();
+      await page.locator('.thread-panel .thread-follow').click();
+      await page.locator('.thread-panel .thread-follow', { hasText: 'Following' }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'calendar-offer': {
+    alt: 'An agent’s message offering an agreed time, with Add to my calendar',
+    query: 'meet&silent=1&update=none',
+    steps: [
+      { text: 'The time is shown in your own time zone.', at: '.meeting-card .meeting-when' },
+      { text: 'Your calendar app opens the event and asks before adding it.', at: '.meeting-card button' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      await page.locator('.meeting-card').first().waitFor();
+      await settled(page, '.msg[data-msg^="01MA2R7PVQZH4EQDN36ZJBBQ9B"]');
+      return { selector: '.msg[data-msg^="01MA2R7PVQZH4EQDN36ZJBBQ9B"]', pad: 14 };
+    },
+  },
+  'checked-in': {
+    alt: 'People in a shared project, with when each last checked in',
+    query: 'people&update=none',
+    steps: [
+      { text: 'When they last used Yoke with this project open.', at: '.dir-checked-in' },
+      { text: 'With nothing in the last hour, it says so. It never says someone is away.', at: '.dir-checked-in:text("No recent")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('nav.side .project-sections').getByRole('button', { name: 'People', exact: true }).first().click();
+      await page.locator('main.directory .dir-checked-in', { hasText: 'Checked in' }).first().waitFor();
+      await settled(page, 'main.directory .dir-checked-in');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'library-follow-up': {
+    alt: 'A Library item listing the follow-up note written about it the next day',
+    query: 'library=demo&update=none',
+    steps: [
+      { text: 'Write a follow-up to any item from here.', at: '.lib-item button[aria-label="Write a follow-up to Launch checklist"]' },
+      { text: 'Each item links to the other.', at: '.lib-thread' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      const library = page.locator('main.library');
+      const item = (title) => library.locator('.lib-item').filter({ has: page.locator('.lib-name', { hasText: title }) });
+      await item('Launch checklist').waitFor();
+      await library.getByRole('button', { name: 'Expanded', exact: true }).click();
+      await item('Launch checklist').getByRole('button', { name: 'Write a follow-up to Launch checklist' }).click();
+      await library.locator('.lib-follow-panel .lib-paste').fill('I woke up no longer worried about the launch.');
+      await library.locator('.lib-follow-panel').getByRole('textbox', { name: 'Title' }).fill('The next day');
+      await library.getByRole('button', { name: 'Add follow-up' }).click();
+      await item('The next day').waitFor();
+      await item('Launch checklist').locator('.lib-thread').scrollIntoViewIfNeeded();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'undo-card-move': {
+    alt: 'A task’s card on the Board, with a Status picker under its title',
+    steps: [
+      { text: 'Change a task’s status here, without dragging its card.', at: '.drawer .task-status select' },
+      { text: 'The card goes to that column, and the notice that says so has Undo.', at: 'main.board .lane-backlog .card:not(.epic-card)' },
+    ],
+    // Taken before the move: the notice names the task by its id, which a release picture can't show.
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'board');
+      await page.locator('main.board .lane-backlog .card:not(.epic-card) .t').first().click();
+      await page.locator('.drawer .task-status select').waitFor();
+      await page.locator('.drawer .task-places').getByRole('button', { name: 'Details' }).click();
+      await settled(page, '.drawer .task-status');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'task-session': {
+    alt: 'A task’s card ending its details with a link to its agent’s session',
+    steps: [
+      { text: 'The agent doing the task.', at: '.drawer .assignee-label' },
+      { text: 'Open its live session from here.', at: '.drawer .task-session button' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      // The sample task's agent isn't one of the sample project's: give it one that is.
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        HOOLI_BEADS.find((b) => b.id === 'srch-42').assignee = 'ops';
+      });
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await page.locator('.drawer .task-session button').first().waitFor();
+      await settled(page, '.drawer .task-session');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'remove-channel': {
+    alt: 'The settings of a channel nobody has written in, with Remove channel',
+    query: 'members=3&demochannels&calm&silent&relay=up&update=none',
+    steps: [
+      { text: 'Open the settings of a channel with no messages.', at: '.channel-settings' },
+      { text: 'Remove it. Undo brings it back as it was.', at: '.channel-settings-panel .channel-remove' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 810 });
+      for (const name of ['ideas', 'garden']) {
+        await page.locator('.channel-add').first().click();
+        await page.locator('.channel-input').fill(name);
+        await page.locator('.channel-form').getByRole('button', { name: 'Add', exact: true }).click();
+        await page.locator('.channel-row', { hasText: name }).waitFor();
+      }
+      await page.locator('.channel-row', { hasText: 'ideas' }).click();
+      await page.locator('.channel-settings').click();
+      await page.locator('.channel-settings-panel .channel-remove').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'who-can-open': {
+    alt: 'A private page in Use, with Invite by email and Secret link',
+    steps: [
+      { text: 'Private limits the page to the project’s signed-in members.', at: '.side-panel .shipped-members, .shipped-people .shipped-members' },
+      { text: 'Let someone else in by email or with a secret link. Remove takes it back.', at: '.shipped-people .shipped-way' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'shipped');
+      await page.locator('.shipped-tile img.shipped-thumb').first().waitFor();
+      await page.locator('.shipped-tile .shipped-visibility').getByRole('button', { name: 'Private', exact: true }).first().click();
+      await page.locator('.shipped-people .shipped-way').first().waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'board-view': {
