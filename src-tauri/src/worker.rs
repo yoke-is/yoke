@@ -67,6 +67,9 @@ pub struct Tool {
     /// Runs from the copy setup installed for Yoke under `~/.local/share/yoke-worker`, which
     /// isn't on the person's own PATH.
     for_yoke: bool,
+    /// Why setup leaves Yoke's own copy there as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<&'static str>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
@@ -122,14 +125,23 @@ trait Remote {
 /// Every worker script starts here. `kitchen` in it is `$yoke_kitchen`, when `with_kitchen` set
 /// one: the path the app itself lists and calls swarms with on that Mac, so setup checks and starts
 /// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
-/// missing fails the call rather than falling back to that copy. `$login_path` is the PATH the
+/// missing fails the call rather than falling back to that copy. A call that starts with
+/// `--kitchen-id` runs the build that serves that swarm (`kitchen_builds`). `$login_path` is the PATH the
 /// bridge's `login_script` left (the person's login shell's, then the usual folders), Yoke's bd last.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ if [ \"$1\" = --kitchen-id ]; then \"$(yoke_build \"$2\" \"$yoke_kitchen\")\" \"$@\"; else \"$yoke_kitchen\" \"$@\"; fi; }}\n{}\n}}\n", sh_quote(&target.folder), crate::kitchen_builds::SHELL, body)
 }
 /// `script` with the kitchen the app runs on that Mac (none yet: empty).
 fn with_kitchen(kitchen: &str, script: &str) -> String {
     format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
+}
+/// `body` with what tells the build of Yoke's own kitchen there from the one this Yoke names.
+fn with_own_kitchen(body: &str) -> String {
+    format!(
+        "kitchen_build={}\n{}{body}",
+        crate::setup::KITCHEN_VERSION,
+        include_str!("worker/kitchen-own.sh")
+    )
 }
 /// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
 /// `engine`, so an idle agent there gets work while the board has some. False when that didn't
@@ -177,7 +189,14 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     target.validate()?;
     let probe = || {
         let out = remote.run(
-            &script(target, include_str!("worker/probe.sh")),
+            &script(
+                target,
+                &with_own_kitchen(concat!(
+                    "printf 'own_kitchen=%s\\n' \"$(own_age)\"\n",
+                    "[ \"${yoke_kitchen-}\" != \"$root/shim/kitchen\" ] || printf 'runs_own=1\\n'\n",
+                    include_str!("worker/probe.sh")
+                )),
+            ),
             Duration::from_secs(30),
         )?;
         if !out.success() || out.stdout.len() > 65536 {
@@ -215,6 +234,13 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         id,
         ready: yes(key),
         for_yoke: yes(key) && yes(&format!("{key}_for_yoke")),
+        kept: match fields.get("own_kitchen") {
+            Some(&"newer") if key == "kitchen" => Some("newer than this Yoke's, so left as it is"),
+            Some(&"unread") if key == "kitchen" => {
+                Some("its version can't be read, so left as it is")
+            }
+            _ => None,
+        },
     })
     .collect();
     let folder = fields
@@ -247,6 +273,8 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
     } else if yes("kitchen_stale") {
         ("blocked", "This Mac's swarm engine (kitchen) moved or was removed while Yoke was checking. Check again.")
+    } else if yes("kitchen_failed") && yes("runs_own") && tools.iter().any(|t| t.kept.is_some()) {
+        ("blocked", KEPT_CANT_LIST)
     } else if yes("kitchen_failed") {
         ("missing", KITCHEN_CANT_LIST)
     } else if tools.iter().any(|t| !t.ready) {
@@ -328,9 +356,29 @@ fn any_swarm_runs(listed: Result<Vec<crate::bridge::KitchenInfo>>) -> bool {
         Err(e) => !matches!(e, BridgeError::MissingTool(_)),
     }
 }
+/// `check`, after closing in Yoke's own kitchen there (`close_own`) when nothing needs installing.
+/// Checking a Mac changes nothing on it, so this is for Install and Start. A copy that couldn't be
+/// closed in works as it did, so that stops neither.
+fn close_when_usable(remote: &impl Remote, target: &Target, check: Check) -> Check {
+    if matches!(check.phase, "ready" | "signin") {
+        let _ = remote.run(
+            &script(target, &with_own_kitchen("set -eu\nclose_own\n")),
+            Duration::from_secs(30),
+        );
+    }
+    check
+}
+/// What Start goes by: the check, with Yoke's own kitchen there closed in.
+fn check_to_start(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Check> {
+    Ok(close_when_usable(
+        remote,
+        target,
+        inspect_with(remote, target, mac)?,
+    ))
+}
 /// Puts the latest of Yoke's tools in Yoke's own folder, whatever else that Mac has.
 fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Check> {
-    let before = inspect_with(remote, target, mac)?;
+    let before = close_when_usable(remote, target, inspect_with(remote, target, mac)?);
     if before.phase != "missing" {
         return Ok(before);
     }
@@ -350,11 +398,12 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     let out = remote.run(
         &script(
             target,
-            &format!(
-                "bd_version={}\n{}",
+            // Here, not with the kitchen's own step: that is skipped for one swarms run on.
+            &with_own_kitchen(&format!(
+                "set -eu\nclose_own\nbd_version={}\n{}",
                 crate::setup::BD_VERSION,
                 include_str!("worker/install.sh")
-            ),
+            )),
         ),
         Duration::from_secs(900),
     )?;
@@ -382,11 +431,14 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
 const LATEST_TOOLS: &str = "Yoke can install the latest of its tools here, in its own folder. The copies already on this Mac stay as they are, and a swarm engine with swarms running isn't replaced.";
 /// The probe's word for a kitchen that ran but couldn't list its swarms.
 const KITCHEN_CANT_LIST: &str = "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Yoke can install its own beside it and leave the old one as it is.";
+/// The same of Yoke's own copy there, when setup leaves it alone (`Tool::kept`).
+const KEPT_CANT_LIST: &str = "Yoke's own swarm engine (kitchen) on this Mac can't list its swarms, and setup left it as it is, because it is newer than this Yoke's or its version can't be read. Update Yoke if there is an update. Or, on that Mac, rename ~/.local/share/yoke-worker/bin/kitchen and set up this Mac again to get this Yoke's.";
 
 /// Install a verified `kitchen` or `tmux` in Yoke's worker folder, over an older one of Yoke's.
 /// For the kitchen, the path of Yoke's own shim for it, which the app then runs instead of any
-/// other kitchen the Mac has. With `keep` (swarms may run there), Yoke's own kitchen stays when it
-/// lists its swarms now, even if it didn't when it was checked.
+/// other kitchen the Mac has. Yoke's own kitchen stays when it is newer than this one or doesn't
+/// say its version, and with `keep` (swarms may run there) when it lists its swarms now, even if
+/// it didn't when it was checked.
 fn install_artifact(
     remote: &impl Remote,
     target: &Target,
@@ -400,36 +452,22 @@ fn install_artifact(
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
     let kitchen = name == "kitchen";
-    // Only this very build counts as there already, or one to keep.
-    let mut present = format!(
-        r#"{{ [ -x "$root/bin/{name}" ] && printf '%s  %s\n' {hash} "$root/bin/{name}" | shasum -a 256 -c - >/dev/null 2>&1; }}"#
-    );
-    if keep && kitchen {
-        present =
-            format!(r#"{{ {present} || "$root/bin/kitchen" ls >/dev/null 2>&1 </dev/null; }}"#);
-    }
-    // An older one is renamed over, so its path is never missing between.
-    let replace = format!(
-        r#"if [ -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
-  rm -f "$root/bin/{name}.new.$$"
-  ln "$scratch/{name}" "$root/bin/{name}.new.$$"
-  mv -f "$root/bin/{name}.new.$$" "$root/bin/{name}"
-fi
-"#
-    );
     // The shim gives Yoke's kitchen the worker folder's tools, as install.sh's shims do. It is
     // written beside and renamed over, so a call running it never reads half a file.
     let after = if kitchen {
-        r#"mkdir -p "$root/shim"
+        format!(
+            r#"mkdir -p "$root/shim"
 [ ! -L "$root/shim" ] || exit 22
 shim=$(mktemp "$root/shim/kitchen.XXXXXX")
-printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/bin:$HOME/.local/share/yoke-worker/bd/bin"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="{}"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
 chmod 700 "$shim"
 mv -f "$shim" "$root/shim/kitchen"
 printf 'kitchen_path=%s\n' "$root/shim/kitchen"
-"#
+"#,
+            crate::kitchen_builds::WORKER_PATH
+        )
     } else {
-        ""
+        String::new()
     };
     let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
@@ -438,12 +476,36 @@ printf 'kitchen_path=%s\n' "$root/shim/kitchen"
         encoded.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
         encoded.push('\n');
     }
+    // Only Yoke's own copy is looked at: one found elsewhere is the person's, and stays.
+    let put = if kitchen {
+        with_own_kitchen(&format!(
+            "hash={hash}\nkeep={}\n{}",
+            if keep { "1" } else { "" },
+            include_str!("worker/kitchen-install.sh")
+        ))
+    } else {
+        // An older one is renamed over, so its path is never missing between. A hard link publishes
+        // completely written bytes without replacing an existing file.
+        format!(
+            r#"if ! {{ [ -x "$root/bin/{name}" ] && printf '%s  %s\n' {hash} "$root/bin/{name}" | shasum -a 256 -c - >/dev/null 2>&1; }}; then
+fetch_artifact
+if [ -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
+  rm -f "$root/bin/{name}.new.$$"
+  ln "$scratch/{name}" "$root/bin/{name}.new.$$"
+  mv -f "$root/bin/{name}.new.$$" "$root/bin/{name}"
+fi
+if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
+  ln "$scratch/{name}" "$root/bin/{name}"
+fi
+fi
+"#
+        )
+    };
     let body = format!(
         r#"set -eu
 [ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
 mkdir -p "$root/bin"
-# Only Yoke's own copy is looked at: one found elsewhere is the person's, and stays.
-if ! {present}; then
+fetch_artifact() {{
 scratch=$(mktemp -d "$root/download.XXXXXX")
 printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
@@ -452,12 +514,8 @@ base64 -D > "$scratch/{name}" <<'YOKE_ARTIFACT'
 YOKE_ARTIFACT
 printf '%s  %s\n' {hash} "$scratch/{name}" | shasum -a 256 -c - >/dev/null
 chmod 700 "$scratch/{name}"
-# A hard link publishes completely written bytes without replacing an existing file.
-{replace}if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
-  ln "$scratch/{name}" "$root/bin/{name}"
-fi
-fi
-{after}"#
+}}
+{put}{after}"#
     );
     let out = remote.run(
         &script(target, &body),
@@ -1237,13 +1295,14 @@ fn wait_for_supervisor(
                 .and_then(|v| v["agents"].as_array())
                 .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
             {
-                let held = if a.get("paused").is_some_and(|v| !v.is_null()) {
-                    Some("paused. Resolve its pause")
-                } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
-                    Some("waiting for attention. Answer its prompt")
-                } else {
-                    None
-                };
+                let held =
+                    if a.get("paused").is_some_and(|v| !v.is_null()) || a["state"] == "paused" {
+                        Some("paused. Resolve its pause")
+                    } else if a.get("blocked").is_some_and(|v| !v.is_null()) {
+                        Some("waiting for attention. Answer its prompt")
+                    } else {
+                        None
+                    };
                 if let Some(held) = held {
                     return Err(BridgeError::Refused(format!("The swarm supervisor is running but {held} by adding its folder as a project and using Start agents, then retry connecting the worker.")));
                 }
@@ -1257,7 +1316,7 @@ fn wait_for_supervisor(
                         && a.get("paused").is_none_or(serde_json::Value::is_null)
                         && !matches!(
                             a.get("state").and_then(|v| v.as_str()),
-                            Some("starting" | "exited")
+                            Some("starting" | "paused" | "exited")
                         )
                 })
             })
@@ -1690,7 +1749,7 @@ pub fn act(
             let step = std::cell::Cell::new("checking your worker Mac");
             let started = (|| -> Result<Check> {
                 let _connection = CONNECTION_LOCK.lock().unwrap();
-                let mut check = inspect_with(&remote, &target, &mac)?;
+                let mut check = check_to_start(&remote, &target, &mac)?;
                 if check.phase != "ready" {
                     return Ok(check);
                 }
@@ -2579,6 +2638,38 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_plain_paused_supervisor_is_refused_without_a_pause_reason() {
+        let status = r#"{"agents":[{"name":"sous","role":"sous","state":"paused","ready":true}]}"#;
+        let error = wait_for_supervisor(
+            || Ok(status.into()),
+            || false,
+            SupervisorStart::Existing,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(matches!(&error, BridgeError::Refused(_)), "{error}");
+        assert!(error.to_string().contains("paused"), "{error}");
+    }
+
+    #[test]
+    fn a_new_supervisor_waits_until_a_reasonless_pause_clears() {
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                let state = if reads == 1 { "paused" } else { "idle" };
+                Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"{state}","ready":true}}]}}"#))
+            },
+            || false,
+            SupervisorStart::Opened(None),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        ).unwrap();
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
     fn a_stopped_setup_stops_waiting_for_the_supervisor() {
         let mut reads = 0;
         let err = wait_for_supervisor(
@@ -2655,7 +2746,7 @@ mod tests {
             let scripts = f.scripts.lock().unwrap();
             for body in &scripts[1..3] {
                 assert!(body.contains("shasum -a 256 -c"));
-                assert!(body.contains("ln \"$scratch/"));
+                assert!(body.contains("ln \"$scratch/") || body.contains("ln \"$1\" \"$dir/new\""));
                 // The verified file is published by a hard link, never moved over another.
                 assert!(!body.contains("mv \"$scratch") && !body.contains("mv -f \"$scratch"));
             }
@@ -2718,16 +2809,10 @@ mod tests {
         assert_eq!(*f.pinned.lock().unwrap(), [own]);
         // Yoke's copy goes in its own folder even though another kitchen is found.
         let install = &f.scripts.lock().unwrap()[1];
-        assert!(
-            install.contains(r#"[ -x "$root/bin/kitchen" ] && printf"#),
-            "{install}"
-        );
+        assert!(install.contains(r#"own="$root/bin/kitchen""#), "{install}");
         assert!(!install.contains("command -v kitchen"), "{install}");
         // Swarms may run there, so one of Yoke's that lists them after all is left alone.
-        assert!(
-            install.contains(r#"|| "$root/bin/kitchen" ls"#),
-            "{install}"
-        );
+        assert!(install.contains("\nkeep=1\n"), "{install}");
     }
     #[test]
     fn yokes_own_kitchen_that_still_cant_list_says_so_instead_of_offering_install_again() {
@@ -2760,6 +2845,25 @@ mod tests {
             check.detail
         );
     }
+    /// A stand-in kitchen that names its build as the real one does, then runs `body`.
+    fn kitchen_saying(version: &str, body: &str) -> Vec<u8> {
+        format!(
+            "#!/bin/sh\n[ \"$1\" != --version ] || {{ echo 'kitchen {version}'; exit; }}\n{body}\n"
+        )
+        .into_bytes()
+    }
+    /// The build this Yoke names, as its kitchen says it: `0.1.0 (39)`.
+    fn named_build() -> String {
+        let (version, build) = crate::setup::KITCHEN_VERSION.split_once('-').unwrap();
+        format!("{version} ({build})")
+    }
+    /// Lets the closed folders under `dir` be deleted, or written to by someone.
+    fn open_up(dir: &std::path::Path) {
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(dir)
+            .status();
+    }
     /// The Mac mini of yoke-e26bf.11: an old kitchen on the login path, which can't list swarms.
     /// Yoke's copy goes in its own folder anyway, and the shim the app is told to run is Yoke's.
     #[test]
@@ -2790,8 +2894,9 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sh = Sh(dir.path().to_path_buf());
-        let new = b"#!/bin/sh\necho yoke-kitchen \"$1\"\n";
-        let path = with_kitchen_run(&sh, &old, new).expect("a shim path");
+        let named = |body: &str| kitchen_saying(&named_build(), body);
+        let path =
+            with_kitchen_run(&sh, &old, &named("echo yoke-kitchen \"$1\"")).expect("a shim path");
         let shim = dir.path().join(".local/share/yoke-worker/shim/kitchen");
         assert_eq!(std::path::Path::new(&path), shim);
         let ran = std::process::Command::new(&shim)
@@ -2802,8 +2907,7 @@ mod tests {
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
         // Its agents find Yoke's bd, and the person's before it, even one only in ~/bin.
         let finds_bd = || {
-            let probe = b"#!/bin/sh\ncommand -v bd\n";
-            with_kitchen_run(&sh, &old, probe).unwrap();
+            with_kitchen_run(&sh, &old, &named("command -v bd")).unwrap();
             let ran = std::process::Command::new(&shim)
                 .env_clear()
                 .env("HOME", dir.path())
@@ -2823,9 +2927,9 @@ mod tests {
         assert!(std::fs::read_to_string(&old)
             .unwrap()
             .contains("old-kitchen"));
-        // Run again with a newer one: it takes the place of Yoke's copy, behind the same shim.
+        // Run again with another build: it takes the place of Yoke's copy, behind the same shim.
         assert_eq!(
-            with_kitchen_run(&sh, &old, b"#!/bin/sh\necho newer \"$1\"\n").as_deref(),
+            with_kitchen_run(&sh, &old, &named("echo newer \"$1\"")).as_deref(),
             Some(path.as_str())
         );
         let ran = std::process::Command::new(&shim)
@@ -2834,6 +2938,7 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "newer ls\n");
+        open_up(dir.path());
     }
     /// `install_artifact` for the kitchen, with `old` as the kitchen the app runs there.
     fn with_kitchen_run(sh: &impl Remote, old: &std::path::Path, bytes: &[u8]) -> Option<String> {
@@ -2857,6 +2962,7 @@ mod tests {
         let f = fake(vec![
             out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_stale=1")),
             out(facts(true, true)),
+            out(String::new()),
         ]);
         assert_eq!(prepare(&f, &target()).unwrap().phase, "ready");
         assert_eq!(*f.forgot.lock().unwrap(), 1);
@@ -3045,16 +3151,20 @@ mod tests {
                 let install = |bytes: &[u8], keep| {
                     install_artifact(&remote, &target(), "kitchen", bytes, keep).unwrap()
                 };
-                install(b"#!/bin/sh\nexit 0\n", false);
+                let [works, broken, other] = ["exit 0", "exit 1", "echo other"]
+                    .map(|body| kitchen_saying(&named_build(), body));
+                std::fs::remove_file(&dest).unwrap();
+                install(&works, false);
                 // Another build takes the place of Yoke's own copy, but not of one that lists its
                 // swarms while some may run.
-                install(b"replacement", true);
-                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\nexit 0\n");
-                install(b"#!/bin/sh\nexit 1\n", false);
-                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\nexit 1\n");
-                install(b"replacement", true);
-                assert_eq!(std::fs::read(&dest).unwrap(), b"replacement");
+                install(&other, true);
+                assert_eq!(std::fs::read(&dest).unwrap(), works);
+                install(&broken, false);
+                assert_eq!(std::fs::read(&dest).unwrap(), broken);
+                install(&other, true);
+                assert_eq!(std::fs::read(&dest).unwrap(), other);
             }
+            open_up(dir.path());
             let root = dest.parent().unwrap().parent().unwrap();
             assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
                 .unwrap()
@@ -4108,6 +4218,8 @@ printf '%s\n' "$!" > "$1/helper""#,
         use std::process::{Command, Stdio};
         for body in [
             include_str!("worker/probe.sh"),
+            include_str!("worker/kitchen-own.sh"),
+            include_str!("worker/kitchen-install.sh"),
             include_str!("worker/install.sh"),
             include_str!("worker/login.sh"),
             SUPERVISOR_LOGIN,
@@ -5096,7 +5208,7 @@ esac
         assert!(!actions.lines().any(|l| l == "open"), "{actions}");
     }
     /// Start hires with the kitchen the app lists swarms with, even when the worker's own copy,
-    /// first on the scripts' PATH, is another one.
+    /// first on the scripts' PATH, is another one. That copy is only asked its version.
     #[test]
     fn start_hires_through_the_kitchen_the_app_lists_with() {
         use std::os::unix::fs::PermissionsExt;
@@ -5105,7 +5217,7 @@ esac
         std::fs::create_dir_all(&own).unwrap();
         let wrong = format!(
             "#!/bin/sh
-echo wrong-kitchen >> {}
+[ \"$1\" = --version ] || echo wrong-kitchen >> {}
 ",
             sh_quote(&log.display().to_string())
         );
@@ -5978,7 +6090,10 @@ chmod 755 "$root/bin/$t""#,
         }
         /// Runs `body` as setup does, but with only this Mac's own tools beside Yoke's.
         fn run(&self, body: &str) -> (Option<i32>, String) {
-            let body = script(&target(), body).replace(
+            self.run_script(&script(&target(), body))
+        }
+        fn run_script(&self, script: &str) -> (Option<i32>, String) {
+            let body = script.replace(
                 "/opt/homebrew/bin:/usr/local/bin:",
                 &format!("{}:", self.0.path().join("own-bin").display()),
             );
@@ -6042,6 +6157,259 @@ chmod 755 "$root/bin/$t""#,
     /// found itself on PATH would run forever.
     const DEADLINE: &str = "$p = fork; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill 'KILL', -$p }; alarm 20; waitpid $p, 0; exit($? & 127 ? 99 : $? >> 8)";
     const EVERY_TOOL: &[&str] = &["node", "rustc", "codex", "claude", "kitchen", "tmux", "bd"];
+    impl Drop for FakeMac {
+        fn drop(&mut self) {
+            open_up(self.0.path());
+        }
+    }
+    /// A fake Mac set up as a person sets one up, and the kitchen the app runs there.
+    struct Added {
+        mac: FakeMac,
+        runs: Mutex<String>,
+        /// The kitchen this Yoke names.
+        ours: Vec<u8>,
+    }
+    impl Added {
+        /// With an earlier setup's copy of Yoke's kitchen there: a plain file in a folder anyone
+        /// can write to.
+        fn with(there: Option<&[u8]>, ours: &[u8]) -> Added {
+            use std::os::unix::fs::PermissionsExt;
+            let mac = FakeMac::new(EVERY_TOOL);
+            let mut runs = mac.0.path().join("own-bin/kitchen");
+            if let Some(there) = there {
+                runs = mac.root().join("shim/kitchen");
+                mac.put(
+                    &format!("{ROOT}/shim/kitchen"),
+                    &format!("exec \"$HOME/{ROOT}/bin/kitchen\" \"$@\""),
+                );
+                let own = mac.root().join("bin/kitchen");
+                std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+                std::fs::write(&own, there).unwrap();
+                std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            Added {
+                mac,
+                runs: Mutex::new(runs.display().to_string()),
+                ours: ours.to_vec(),
+            }
+        }
+        /// **Set up this Mac**, as if the last time was days ago.
+        fn set_up(&self, swarms_run: bool) -> Check {
+            let _ = std::fs::remove_file(self.mac.root().join("latest"));
+            let mac = Mac {
+                swarms_run: &|| swarms_run,
+                ..Mac::default()
+            };
+            prepare_with(self, &self.target(), &mac).unwrap()
+        }
+        fn target(&self) -> Target {
+            let mut target = target();
+            target.folder = self.mac.0.path().display().to_string();
+            target
+        }
+        /// Yoke's kitchen there.
+        fn own(&self) -> Vec<u8> {
+            std::fs::read(self.mac.root().join("bin/kitchen")).unwrap()
+        }
+        /// Whether `kitchen update` works from Yoke's copy, called by `path`.
+        fn update(&self, path: &str) -> bool {
+            self.mac.run(&format!("\"$root/{path}\" update 2>&1")).0 == Some(0)
+        }
+    }
+    impl Remote for Added {
+        fn run(&self, script: &str, _: Duration) -> Result<Output> {
+            let runs = self.runs.lock().unwrap().clone();
+            let (code, stdout) = self.mac.run_script(&with_kitchen(&runs, script));
+            Ok(Output {
+                code,
+                stdout,
+                stderr: String::new(),
+            })
+        }
+        fn use_kitchen(&self, path: &str) -> Result<()> {
+            *self.runs.lock().unwrap() = path.into();
+            Ok(())
+        }
+        fn artifact(&self, name: &str, _: &str) -> Result<Vec<u8>> {
+            Ok(if name == "kitchen" {
+                self.ours.clone()
+            } else {
+                b"#!/bin/sh\necho tmux\n".to_vec()
+            })
+        }
+    }
+    /// What setup says beside the swarm engine.
+    fn kept(check: &Check) -> Option<&'static str> {
+        assert!(check
+            .tools
+            .iter()
+            .all(|t| t.id == "Swarm engine" || t.kept.is_none()));
+        check
+            .tools
+            .iter()
+            .find(|t| t.id == "Swarm engine")
+            .unwrap()
+            .kept
+    }
+    const NEWER: Option<&str> = Some("newer than this Yoke's, so left as it is");
+    const UNREAD: Option<&str> = Some("its version can't be read, so left as it is");
+    #[test]
+    fn setup_leaves_yokes_kitchen_there_alone_when_it_is_newer_or_doesnt_say_and_says_so() {
+        let ours = kitchen_saying(&named_build(), "echo ours");
+        for (version, says) in [
+            ("0.1.0 (100)", NEWER),
+            ("0.1.1 (1)", NEWER),
+            ("0.10.0 (1)", NEWER),
+            ("1.0.0 (1)", NEWER),
+            ("0.1.0 (local)", UNREAD),
+            ("next", UNREAD),
+        ] {
+            let there = kitchen_saying(version, "");
+            for swarms_run in [false, true] {
+                let mac = Added::with(Some(&there), &ours);
+                // Again, from where the first time left it.
+                for _ in 0..2 {
+                    let check = mac.set_up(swarms_run);
+                    assert_eq!((check.phase, kept(&check)), ("signin", says), "{version}");
+                    assert_eq!(mac.own(), there, "{version}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_kept_kitchen_that_cant_list_says_how_to_get_this_yokes_and_offers_no_install() {
+        for version in ["0.1.0 (100)", "0.1.0 (local)"] {
+            let there = kitchen_saying(version, "exit 2");
+            let mac = Added::with(Some(&there), &kitchen_saying(&named_build(), ""));
+            let check = mac.set_up(false);
+            assert_eq!(
+                (check.phase, check.detail.as_str()),
+                ("blocked", KEPT_CANT_LIST),
+                "{version}"
+            );
+            assert_eq!(mac.own(), there);
+            // As it says to.
+            let own = mac.mac.root().join("bin/kitchen");
+            std::fs::rename(&own, own.with_extension("old")).unwrap();
+            *mac.runs.lock().unwrap() = mac
+                .mac
+                .0
+                .path()
+                .join("own-bin/kitchen")
+                .display()
+                .to_string();
+            let check = mac.set_up(false);
+            assert_eq!((check.phase, kept(&check)), ("signin", None));
+            assert_eq!(mac.own(), mac.ours);
+        }
+        // While the app runs the person's own, which can't list, Yoke's copy can take over.
+        let there = kitchen_saying("0.1.0 (100)", "");
+        let mac = Added::with(Some(&there), &kitchen_saying(&named_build(), ""));
+        mac.mac
+            .tool("kitchen", "[ \"$1\" != ls ] || exit 2; echo old");
+        *mac.runs.lock().unwrap() = mac
+            .mac
+            .0
+            .path()
+            .join("own-bin/kitchen")
+            .display()
+            .to_string();
+        let check = mac.set_up(false);
+        assert_eq!((check.phase, kept(&check)), ("signin", NEWER));
+    }
+    #[test]
+    fn setup_replaces_an_older_or_broken_kitchen_of_yokes() {
+        let ours = kitchen_saying(&named_build(), "echo ours");
+        for version in ["0.1.0 (9)", "0.1.0 (38)", "0.0.9 (100)"] {
+            let older = kitchen_saying(version, "");
+            let mac = Added::with(Some(&older), &ours);
+            // Not while a swarm runs, unless it can't list them.
+            assert_eq!(kept(&mac.set_up(true)), None);
+            assert_eq!(mac.own(), older, "{version}");
+            assert_eq!(mac.set_up(false).phase, "signin");
+            assert_eq!(mac.own(), ours, "{version}");
+            let mac = Added::with(Some(&kitchen_saying(version, "exit 2")), &ours);
+            mac.set_up(true);
+            assert_eq!(mac.own(), ours, "{version}");
+        }
+        // One that can't run at all says nothing about its version, and is no use to anybody.
+        for broken in [&b"#!/bin/sh\nexit 1\n"[..], b"cut off", b""] {
+            let mac = Added::with(Some(broken), &ours);
+            assert_eq!(mac.set_up(false).phase, "signin");
+            assert_eq!(mac.own(), ours);
+        }
+        // Nor is a link whose file is gone.
+        let mac = Added::with(Some(b""), &ours);
+        let own = mac.mac.root().join("bin/kitchen");
+        std::fs::remove_file(&own).unwrap();
+        std::os::unix::fs::symlink("../kitchen/gone/kitchen", &own).unwrap();
+        mac.set_up(false);
+        assert_eq!(mac.own(), ours);
+    }
+    /// `kitchen update` finds the file it runs from, links followed, and makes its lock beside it
+    /// before it replaces that file and restarts every supervisor on the Mac.
+    #[test]
+    fn kitchen_update_from_yokes_copy_there_changes_nothing_and_restarts_nothing() {
+        const UPDATE: &str = "[ \"$1\" = update ] || exit 0\nself=$(/usr/bin/perl -MCwd=realpath -e 'print realpath shift' \"$0\")\n: > \"$(dirname \"$self\")/.kitchen.update.lock\" || exit 1\nrm -f \"$self\"\necho newest > \"$self\"\necho restarted > \"$HOME/restarted\"";
+        let ours = kitchen_saying(&named_build(), UPDATE);
+        let open = Added::with(Some(&ours), &ours);
+        assert!(open.update("shim/kitchen"));
+        assert_eq!(open.mac.read("restarted"), "restarted\n");
+        let older = kitchen_saying("0.1.0 (38)", UPDATE);
+        let newer = kitchen_saying("0.1.0 (100)", UPDATE);
+        for (there, swarms_run, after) in [
+            (None, false, &ours),
+            (Some(&ours), false, &ours),
+            // The same file as before while swarms run on it, now where it can't be replaced.
+            (Some(&ours), true, &ours),
+            (Some(&older), false, &ours),
+            (Some(&older), true, &older),
+            (Some(&newer), true, &newer),
+        ] {
+            let mac = Added::with(there.map(Vec::as_slice), &ours);
+            for _ in 0..2 {
+                mac.set_up(swarms_run);
+                assert!(!mac.update("bin/kitchen") && !mac.update("shim/kitchen"));
+                assert_eq!(&mac.own(), after);
+                assert_eq!(mac.mac.read("restarted"), "");
+                // Someone opened the folder: the next setup closes it again.
+                open_up(&mac.mac.root());
+            }
+        }
+    }
+    /// Setup has nothing to install on a Mac in use, and goes straight to Start.
+    #[test]
+    fn a_mac_that_needs_no_install_gets_yokes_kitchen_closed_in_by_install_and_by_start() {
+        let ours = kitchen_saying(&named_build(), "");
+        let engine = Mac {
+            running_engine: &|_| true,
+            ..Mac::default()
+        };
+        let connected = Mac {
+            connected: true,
+            ..Mac::default()
+        };
+        // A running engine needs no Claude sign-in for its supervisor.
+        for (mac, phase) in [(&engine, "ready"), (&connected, "signin")] {
+            for start in [false, true] {
+                let there = Added::with(Some(&ours), &ours);
+                let own = there.mac.root().join("bin/kitchen");
+                // Checking alone changes nothing there.
+                inspect_with(&there, &there.target(), mac).unwrap();
+                assert!(!own.is_symlink());
+                let check = if start {
+                    check_to_start(&there, &there.target(), mac)
+                } else {
+                    prepare_with(&there, &there.target(), mac)
+                };
+                assert_eq!(check.unwrap().phase, phase);
+                assert_eq!(there.mac.read("npm-ran"), "", "installed something");
+                assert_eq!(there.own(), ours);
+                let folder = std::fs::canonicalize(&own).unwrap();
+                assert!(std::fs::write(folder.with_file_name(".kitchen.update.lock"), "").is_err());
+            }
+        }
+    }
     #[test]
     fn the_latest_tools_go_beside_older_ones_which_stay_and_only_bd_stays_the_persons() {
         let mac = FakeMac::new(EVERY_TOOL);

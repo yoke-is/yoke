@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
-import { ID, openReplies, record } from './threadFixture.mjs';
+import { ID, inApp, openReplies, record } from './threadFixture.mjs';
 
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
@@ -34,21 +34,30 @@ async function run(engine) {
       const list = panel.querySelector('.thread-list');
       return { top: Math.round(list.scrollTop), fromEnd: Math.round(list.scrollHeight - list.clientHeight - list.scrollTop) };
     });
+    // The app moves the list only once it is still, which on a busy machine is a second or two after a reply.
+    const reachesEnd = (what) => page.waitForFunction(() => { const l = document.querySelector('.thread-list'); return l.scrollHeight - l.clientHeight - l.scrollTop <= 1; }, null, { timeout: 5_000 })
+      .catch(async () => assert.fail(at(`${what} (${JSON.stringify(await look())})`)));
+    // The same wait as the app's, begun after it: a move the app was going to make has been made.
+    const settled = async () => {
+      await inApp(page, '/src/scrollStill.ts', ({ whenStill }) => {
+        window.__still = false;
+        whenStill(document.querySelector('.thread-list'), () => false, () => { window.__still = true; });
+      });
+      await page.waitForFunction(() => window.__still);
+    };
     const arrive = async (id, text) => {
       await record(page, { type: 'posted', id, at: Date.now(), file: `${id}.md`, text, answers: 'b' });
       await panel.locator(`[data-msg="${id}#0"]`).waitFor({ state: 'attached' });
-      await page.waitForTimeout(200);
+      await settled();
     };
     const shot = (name) => out && page.screenshot({ path: `${out}/thread-new-replies-${engine.name()}-${name}.png` });
     const at = (what) => `${engine.name()}: ${what}`;
 
     await panel.locator('.working').waitFor();
-    await page.waitForTimeout(300);
-    assert.ok((await look()).fromEnd <= 1, at('the thread opens at its end'));
+    await reachesEnd('the thread opens at its end');
     await record(page, { type: 'reply', id: 'b', at: Date.now(), file: 'b-1.md', seq: null, is_final: true, text: 'The FAQ is nearly there.\n\nTwo answers are left.\n\nThen it ships.' });
     await panel.locator('[data-msg="b#0"]').waitFor({ state: 'attached' });
-    await page.waitForTimeout(200);
-    assert.ok((await look()).fromEnd <= 1, at(`the answer that takes its waiting line's place is followed (${JSON.stringify(await look())})`));
+    await reachesEnd("the answer that takes its waiting line's place is followed");
     assert.equal(await button.isVisible(), false, at('no button at the end'));
 
     await panel.locator('.thread-list').hover();
@@ -94,8 +103,7 @@ async function run(engine) {
     await arrive('n3', 'And it is live.');
     const short = await page.evaluate(() => window.__shortAt);
     assert.ok(short > 24, at(`the reply is drawn before the scroll is near the end (${short}px)`));
-    await page.waitForFunction(() => { const l = document.querySelector('.thread-list'); return l.scrollHeight - l.clientHeight - l.scrollTop <= 1; }, null, { timeout: 5_000 })
-      .catch(() => assert.fail(at('back at the end, it follows again')));
+    await reachesEnd('back at the end, it follows again');
     assert.equal(await button.isVisible(), false, at('and offers nothing'));
 
     // Small wheel steps up from the end, with a reply drawn while the list is still near enough to it
@@ -113,16 +121,18 @@ async function run(engine) {
       tick();
     });
     await panel.locator('.thread-list').hover();
-    const STEPS = 60, STEP = 3;
+    const STEPS = 180, STEP = 1;
+    // Not waited for one by one: on a busy machine each takes so long that the app sees a reader who has stopped.
+    const turns = [];
     let coming;
     for (let i = 0; i < STEPS; i++) {
-      await page.mouse.wheel(0, -STEP);
+      turns.push(page.mouse.wheel(0, -STEP));
       if (i === 0) await page.waitForFunction((from) => document.querySelector('.thread-list').scrollTop < from, from);
       // Not waited for: the wheel goes on turning while it is drawn.
       if (i === 1) coming = record(page, { type: 'posted', id: 'n4', at: Date.now(), file: 'n4.md', text: 'One more thing.', answers: 'b' });
       await page.waitForTimeout(16);
     }
-    await coming;
+    await Promise.all([coming, ...turns]);
     await page.waitForTimeout(600);
     const tops = await page.evaluate(() => { cancelAnimationFrame(window.__frame); return window.__tops; });
     const left = from - await page.evaluate(() => window.__drawnAt);
@@ -132,6 +142,13 @@ async function run(engine) {
     assert.equal(downs, 0, at('no frame of the scroll goes back down'));
     assert.ok(Math.abs(from - tops.at(-1) - STEPS * STEP) <= 2, at('the scroll runs its full length'));
     assert.equal(await button.innerText(), '1 new reply', at('the one that came meanwhile'));
+
+    // Steer is refused in a thread at once, and its words go back in the box.
+    await page.locator('.composer-wrap .vc-text').fill(lines(8, 'Step'));
+    await page.keyboard.press('Alt+Enter');
+    await page.getByText('Steer works from the channel').waitFor();
+    await page.waitForTimeout(300);
+    assert.ok((await look()).fromEnd <= 1, at(`a send that is refused goes to the end too (${JSON.stringify(await look())})`));
     assert.deepEqual(errors, []);
     console.log(at('ok'));
   } finally {

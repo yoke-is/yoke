@@ -169,8 +169,10 @@ export function checkCommand(check, text, ci = "") {
   if (!/YOKE_MOCK_URL|check-ui\.py/.test(text) || /build:web|_FIXTURE=|env\.VOICE_SHOTS;/.test(text)) return `see the top of ${check} for how to run it`;
   const inCi = ci.split("\n").filter((l) => l.includes(check)).join("\n");
   const timeout = Math.max(0, ...[text, inCi].map((t) => Number(t.match(/check-ui\.py.* --timeout (\d+)/)?.[1] ?? 0)));
+  // Its Run line says that its first argument is something else: the scenes to run, or the browser.
+  const takesOther = /\.check\.mjs \[(ID\.\.\.|chromium\|webkit)\]/.test(text);
   const folder = /path:\s*process\.argv\[2\]/.test(text) ? ' "$(mktemp -d)/shot.png"' : ' "$(mktemp -d)"';
-  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? folder : ""}`;
+  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") && !takesOther ? folder : ""}`;
 }
 
 /** The tests that use the files in `changed` or, for browser checks, share names with `diff`, and the changed files no test was found for. */
@@ -252,6 +254,18 @@ export function onlyWorkerTimedOut(output) {
   const errors = Number(text.match(/^ +Errors +(\d+) errors?$/m)?.[1] ?? 0);
   const timeouts = text.match(/^Error: \[vitest-worker\]: Timeout calling "/gm)?.length ?? 0;
   return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
+}
+
+/** What to say about the tests in changed files that passed here but may take longer than CI allows (`slowTests`
+ *  in scripts/vitest-slot.mjs lists them), or null. A hint, since this Mac's load alone can slow a test. */
+export function slowAdvice(slow, changed) {
+  const seen = slow.filter((t) => changed.includes(t.file));
+  if (!seen.length) return null;
+  const lines = [...new Set(seen.map((t) => t.file))].flatMap((file) => [
+    ...seen.filter((t) => t.file === file).map((t) => `  ${file}: ${t.name} (${(t.ms / 1000).toFixed(1)} s)`),
+    `    npx vitest run ${file} --testTimeout=5000`,
+  ]);
+  return `\nThese passed here but took over 5 s, setup and teardown included, and CI stops a test at 5 s. This Mac's load may be all that slowed them; the command under each file runs it with CI's limit:\n${lines.join("\n")}`;
 }
 
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
@@ -435,8 +449,10 @@ function main() {
     const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
     const command = ["npm", "--silent", "test", ...args];
     console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
-    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1", ...process.env } : process.env });
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: { ...(process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1" } : {}), ...process.env, YOKE_SLOW_TESTS: join(kept, "slow") } });
     const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    const slow = r.status === 0 && existsSync(join(kept, "slow")) && slowAdvice(JSON.parse(readFileSync(join(kept, "slow"), "utf8")), changed);
+    if (slow) advice.push(slow);
     rmSync(kept, { recursive: true, force: true });
     if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
     failed.push("UI tests (every test passed, but Vitest's worker timed out)");

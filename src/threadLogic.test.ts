@@ -111,8 +111,10 @@ describe("a thread's name", () => {
 
   it("is one plain line, cut after a whole word when it is long", () => {
     expect(name(sent("a", 1), named("a", 2, mark("  **Card**   `payments`\u202e ")))).toBe("Card payments");
-    expect(name(sent("a", 1), named("a", 2, mark("Why the checkout page crashes for people who pay with an old card")))).toBe("Why the checkout page crashes for people who pay with an…");
-    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(80))))]).toHaveLength(60);
+    const sentence = "The checkout page crashes for people who pay with an old card, and the fix goes out today";
+    expect(name(sent("a", 1), named("a", 2, mark(sentence)))).toBe(sentence);
+    expect(name(sent("a", 1), named("a", 2, mark(`${sentence} once the last two tests on the payment form have passed`)))).toBe(`${sentence} once the last two tests on the payment form have…`);
+    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(200))))]).toHaveLength(140);
   });
 
   it("is the first words of the first message until there is one", () => {
@@ -140,6 +142,17 @@ describe("a thread's line", () => {
     expect(sum.who, "the Concierge once, though it answered and posted").toHaveLength(1);
     expect("agent" in sum.who[0]).toBe(true);
     expect(line(posted("p", 1), posted("q", 3, "p"))).toMatchObject({ count: 1, last: 3 });
+  });
+
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const room = (id: string, at: number, text = "<!-- yoke:room-conversation -->", final = true) => ({ ...said(id, at, final), text });
+    expect(line(sent("a", 1), room("a", 2))).toBeNull();
+    expect(line(sent("a", 1), room("a", 2, "<!-- yoke:quiet -->\n<!-- yoke:room-conversation -->\n"))).toBeNull();
+    expect(line(sent("a", 1), room("a", 2, undefined, false))).toBeNull();
+    const sum = line(sent("a", 1), sent("b", 3, { ...of("a"), author: sam }), room("b", 9))!;
+    expect([sum.count, sum.who.length, sum.last, sum.lastOther, sum.newest!.text]).toEqual([1, 1, 3, 3, "b"]);
+    // With words of its own there is something to read.
+    expect(line(sent("a", 1), room("a", 2, "<!-- yoke:room-conversation -->\nI left that one."))).toMatchObject({ count: 1, lastOther: 2 });
   });
 
   it("is there while an agent only says how it goes, and not under a message nobody answered", () => {

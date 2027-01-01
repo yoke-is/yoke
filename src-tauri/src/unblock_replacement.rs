@@ -63,7 +63,8 @@ fn ticket_text(task: &str, replacement: &str) -> String {
 }
 
 /// Pass on a rejected review's `replacement` for `task`, once per review `hash`: to the author of
-/// the latest Unblock, or the chief of staff when that author isn't an agent or can't be sent to.
+/// the latest Unblock, or the chief of staff when that author isn't an agent, is reserved for one
+/// person or can't be sent to.
 /// Under Stop nothing is read, sent or remembered. `Ok(true)` once the review needs nothing more
 /// (passed on, or maybe passed on); `Ok(false)` when a later sweep should try again.
 #[allow(clippy::too_many_arguments)]
@@ -85,7 +86,7 @@ pub(crate) fn pass_on(
     if stopped() {
         return Ok(false);
     }
-    let agents: Vec<String> = (bridge.status(project)?.agents.into_iter())
+    let agents: Vec<String> = (crate::reserved::others(bridge, project)?.agents.into_iter())
         .map(|a| a.name)
         .collect();
     let mut cooks = vec![CHIEF_OF_STAFF];
@@ -279,6 +280,44 @@ mod tests {
             3,
             "a send that may have gone isn't sent again"
         );
+    }
+
+    #[test]
+    fn an_author_reserved_for_one_person_is_not_asked_to_correct_a_shared_task() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"atlas","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let project = rig.project("box", "chef", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let comments = [comment("Atlas", "Unblock: old.")];
+        let pass = |hash: &str| {
+            pass_on(
+                &rig.bridge,
+                &threads,
+                &project,
+                "yoke-ab12",
+                hash,
+                &comments,
+                "Unblock: new.",
+                &|| false,
+            )
+        };
+        let to = || -> Vec<String> { asks(&rig).into_iter().map(|(to, _)| to).collect() };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(pass("h1").unwrap());
+        assert_eq!(to(), ["atlas"]);
+        std::fs::write(dir.join("i1.atlas"), "m1").unwrap();
+        assert!(pass("h2").unwrap());
+        assert_eq!(to(), ["atlas", CHIEF_OF_STAFF]);
+        // While who is reserved can't be read, it waits, and goes once it can.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert!(pass("h3").is_err());
+        assert_eq!(to().len(), 2);
+        std::fs::remove_file(&dir).unwrap();
+        assert!(pass("h3").unwrap());
+        assert_eq!(to(), ["atlas", CHIEF_OF_STAFF, "atlas"]);
     }
 
     #[test]

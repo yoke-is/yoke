@@ -276,6 +276,9 @@ describe("the browser checks a change may break", () => {
     const ci = "run: python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs\nrun: python3 scripts/check-ui.py --timeout 900 -- node dev/b.check.mjs";
     expect(checkCommand("dev/a.check.mjs", opens, ci)).toBe("python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 400 -- node dev/a.check.mjs\n${opens}`, ci)).toContain("--timeout 400 ");
+    // Its first argument isn't a folder, so it gets none.
+    for (const takes of ["[ID...]", "[chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
+    for (const takes of ["OUT_DIR [chromium|webkit]", "[OUT_DIR] [chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)"');
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
@@ -495,6 +498,23 @@ describe("on a real checkout", () => {
     expect(both.stdout).toContain("\nThe Rust and script tests picked passed; --rust --scripts run no others");
     // The command it gives to go on without the UI tests keeps to the parts asked for.
     expect(run(["--ui", "--rust"]).stdout).toContain("npm run test:affected -- --ui --rust --anyway --base main\n");
+  }, 60_000);
+
+  it("names the slow tests of the changed files after a run that passed, without failing it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cp slow.json $YOKE_SLOW_TESTS; exit ${UI_STATUS:-0} #"}}' });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main", "--ui"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    const slow = [{ file: "src/price.test.ts", name: "price > waits", ms: 8240 }, { file: "src/cart.test.ts", name: "cart", ms: 7000 }];
+    write(dir, { "src/price.test.ts": 'import { price } from "./price"; //', "slow.json": JSON.stringify(slow) });
+    mkdirSync(join(dir, "node_modules"));
+    const good = run();
+    expect(good.stdout).toContain("\n  src/price.test.ts: price > waits (8.2 s)\n    npx vitest run src/price.test.ts --testTimeout=5000\n");
+    expect(good.stdout.indexOf("8.2 s")).toBeGreaterThan(good.stdout.indexOf("The UI tests picked passed"));
+    expect(good.stdout).not.toContain("--testTimeout=5000\n  src/cart");
+    expect(good.stdout).not.toContain("(7.0 s)");
+    expect(good.status).toBe(0);
+    const bad = run({ UI_STATUS: "1" });
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).not.toContain("8.2 s");
   }, 60_000);
 
   it("doesn't take a node_modules link to a file for installed packages", () => {

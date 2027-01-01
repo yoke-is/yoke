@@ -9,6 +9,8 @@ const app = {
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
+const web = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => web);
 
 const { libraryView, leaveLibrary } = await import("./libraryView");
 const { observeStop } = await import("../stopSignal");
@@ -85,6 +87,37 @@ describe("the Library list while it's on screen", () => {
     app.render.mockClear();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(app.render).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Library list in the web app, which has no Stop", () => {
+  it("shows a teammate's item, says once that the owner is offline, and rests while hidden or closed", async () => {
+    observeStop(true);
+    web.browserGuest = true;
+    try {
+      listed = [note("b", "Teammate's note", 2), ...listed];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(titles()).toEqual(["Teammate's note", "First note"]);
+
+      app.render.mockClear();
+      for (let i = 0; i < 3; i++) app.call.mockRejectedValueOnce({ message: "The owner is offline." });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.render).toHaveBeenCalledTimes(1);
+      expect(show().textContent).toContain("The owner is offline.");
+      expect(titles()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(show().textContent).not.toContain("offline");
+
+      const before = lists();
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      hidden.mockRestore();
+      leaveLibrary();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(lists()).toBe(before);
+    } finally {
+      web.browserGuest = false;
+    }
   });
 });
 

@@ -17,6 +17,7 @@ async function check(name, engine, stage, line) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&mode=guest&held`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    line = line.replace('HOST', await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('app_mode')).rooms[0].host.name));
     // The mock's host holds the message at once; while sending, nothing has answered for it yet.
     if (stage === 'sending') await page.evaluate(() => {
       const t = window.__TAURI_INTERNALS__;
@@ -67,7 +68,7 @@ async function check(name, engine, stage, line) {
 
 const results = await Promise.allSettled([['chromium', chromium], ['webkit', webkit]].flatMap(([name, engine]) => [
   check(name, engine, 'sending', 'Sending…'),
-  check(name, engine, 'held', "Waiting for DROdio's approval"),
+  check(name, engine, 'held', "Waiting for HOST's approval"),
 ]));
 for (const r of results) if (r.status === 'rejected') console.error(r.reason);
 if (results.some((r) => r.status === 'rejected')) process.exit(1);
