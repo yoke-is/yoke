@@ -4639,11 +4639,15 @@ fn own_line(out: &Output, marks: &[&str]) -> String {
         })
 }
 
-/// How Kitchen's own errors start, then those of the script that starts agents on another Mac
-/// (`remote_resume_script`) and a call whose command never ran.
-const KITCHEN_SAYS: [&str; 5] = [
+/// How Kitchen's own errors start, then an older Kitchen's when it doesn't know a command or an
+/// option, which tell that it is too old, then those of the script that starts agents on another
+/// Mac (`remote_resume_script`) and a call whose command never ran.
+const KITCHEN_SAYS: [&str; 8] = [
     "ERR_KITCHEN ",
     "ERR_USAGE ",
+    "error: unrecognized subcommand '",
+    "error: unexpected argument '",
+    "kitchen: error: ",
     "Starting agents ",
     "Bootstrap failed",
     SCRIPT_NEVER_STARTED,
@@ -6884,6 +6888,10 @@ exec /bin/sh -s
             ("ERR_KITCHEN disk full", "ERR_KITCHEN disk full"),
             ("ERR_USAGE error: bad", "ERR_USAGE error: bad"),
             (
+                "kitchen: error: invalid choice",
+                "kitchen: error: invalid choice",
+            ),
+            (
                 "nothing of its own",
                 "it failed without saying why (exit 3)",
             ),
@@ -7550,7 +7558,7 @@ case "$1" in
     if [ -e {dir}/clock-out-refused ]; then cat {dir}/clock-out-refused >&2; exit 1; fi ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
-      *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+      *failhire*) echo "ERR_KITCHEN no running kitchen" >&2; exit 1 ;;
     esac ;;
   # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
   move) case "$*" in
@@ -7564,11 +7572,11 @@ case "$1" in
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
-      *failpeek*) echo "no running kitchen" >&2; exit 1 ;;
+      *failpeek*) echo "ERR_KITCHEN no running kitchen" >&2; exit 1 ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
   type|press) case "$1:$*" in
-      type:*FAILTYPE*|press:*FAILPRESS*) echo "expected text not found" >&2; exit 1 ;;
+      type:*FAILTYPE*|press:*FAILPRESS*) echo "ERR_KITCHEN expected text not found" >&2; exit 1 ;;
     esac
     echo '{{"ok":true}}' ;;
   fail255) echo boom >&2; exit 255 ;;
@@ -7806,7 +7814,7 @@ if action == 'print':
     sys.exit(1 if (root / 'no-gui').exists() else 0)
 if action == 'bootstrap':
     if (root / 'deny-bootstrap').exists():
-        print('bootstrap denied', file=sys.stderr)
+        print('Bootstrap failed: 5: bootstrap denied', file=sys.stderr)
         sys.exit(5)
     with open(sys.argv[3], 'rb') as file:
         job = plistlib.load(file)
@@ -7828,7 +7836,7 @@ printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
   open|resume-only)
-    if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
+    if [ "$GUI_SESSION" != yes ]; then echo 'ERR_KITCHEN Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
     echo 'desktop diagnostic' >&2
