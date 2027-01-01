@@ -14544,6 +14544,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_owner_gets_no_memory_from_a_channel_that_was_private_on_0_1_34() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |channel: &str| {
+            serde_json::json!({
+                "id": channel, "kind": "decision", "title": null, "text": channel,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": [format!("sent-{channel}")], "message": channel,
+            })
+        };
+        // Each channel holds one message, under the channel's own id.
+        let ids = [
+            "opened",
+            "always-open",
+            "always-sams",
+            "unlogged",
+            "now-sams",
+            "made-sams",
+        ];
+        let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let channel = |id: &str| match id {
+            "always-sams" | "now-sams" | "made-sams" => {
+                serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]})
+            }
+            _ => serde_json::json!({"id": id, "name": id, "at": 1}),
+        };
+        let placed: BTreeMap<_, _> = ids.iter().map(|id| (id, id)).collect();
+        let saved = serde_json::json!({"channels": ids.map(channel), "placed": placed});
+        let log = [
+            r#"{"at":1,"action":"channel_add","channel":"opened","people":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"made-sams","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"now-sams","people":["m2"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"now-sams","people":null,"before":["m2"]}"#,
+            r#"{"at":3,"action":"channel_people","channel":"now-sams","people":["m1"],"before":null}"#,
+        ];
+        let channels = dir.path().join("channels");
+        std::fs::create_dir_all(&channels).unwrap();
+        std::fs::write(channels.join(format!("{project}.json")), saved.to_string()).unwrap();
+        std::fs::write(channels.join(format!("{project}.jsonl")), log.join("\n")).unwrap();
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &ids.map(line))
+            .unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["always-open"]);
+    }
+
+    #[test]
     fn an_owner_gets_no_memory_from_a_message_deleted_after_it_was_read() {
         use crate::library_room::Reply;
         let dir = tempfile::tempdir().unwrap();

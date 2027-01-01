@@ -33,6 +33,7 @@ import { openNewChat } from "./newChat";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
@@ -172,9 +173,9 @@ interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus:
 /** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
  *  message to go to, if one was asked for. `first`: the oldest turn it draws. */
 interface Next { show: () => string | null; refocus: boolean; first: string | null }
-/** Where the reader was reading when New messages took the view to the end: its place
- *  (`anchor`, or `top` when that message is gone) and when it was left. */
-interface Back { anchor: Anchor; top: number; at: number }
+/** Where the reader was reading when New messages or Send took the view to the end: its place
+ *  (`anchor`, or `top` when that message is gone), what was on screen and when it was left. */
+interface Back { anchor: Anchor; top: number; seen: Set<string>; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
@@ -193,7 +194,7 @@ const SETTLED_MS = 150;
  *  WebKit's moves the reader by the height of what is added below them. */
 const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.now() - s.inputAt < READER_MS;
 
-/** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
+/** How long the rail marks the place a reader left by pressing New messages or Send, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
 export const BACK_FADE_MS = 4_000;
 
@@ -540,7 +541,7 @@ export function chatView(p: Project): HTMLElement {
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   // Nor is a message Yoke has stopped asking about unanswered, which stays so however old it gets.
   const unanswered = unansweredMarks(p, turns);
-  // The place New messages left stays drawn while its mark can take the reader back there.
+  // The place New messages or Send left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
   const ids = groups.map(([first]) => first.id);
@@ -569,7 +570,7 @@ export function chatView(p: Project): HTMLElement {
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   const historyLine = start ? null : historyStart(p);
-  s.pill ??= newMessagesPill(p.id, s);
+  s.pill ??= newMessagesPill(p.id);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
@@ -903,19 +904,35 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
 
 /** Shown while messages that came in wait below a reader further up: it goes to the end, and the
  *  rail's gray dot marks where they were. */
-function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
+function newMessagesPill(project: string): HTMLButtonElement {
   const pill = button([icon(ArrowDown, 14), "New messages"], () => {
-    const place = topVisible(s.el, true);
-    if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
-    s.unseen = false;
-    s.anchor = null;
-    s.top = s.el.scrollTop;
-    s.win.atBottom = true;
-    pressing(s);
+    chatToEnd(project);
     render();
   }, "chat-new-messages");
   pill.hidden = true;
   return pill;
+}
+
+/** The person pressed Send or New messages: `project`'s chat goes to its end, and follows it from
+ *  there. The rail's gray dot marks where they were, if that was further up. */
+export function chatToEnd(project: string) {
+  const s = scrollers.get(project);
+  if (!s) return;
+  rememberScroll(s);
+  const place = s.win.atBottom ? null : topVisible(s.el, true);
+  if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, seen: onScreen(s), at: Date.now() });
+  s.unseen = false;
+  if (s.pill) s.pill.hidden = true;
+  s.anchor = s.below = null;
+  s.win.atBottom = true;
+  pressing(s);
+  pin(s);
+  // Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  requestAnimationFrame(() => {
+    if (s.inputAt !== undefined || !s.el.isConnected) return;
+    s.win.atBottom = true;
+    pin(s);
+  });
 }
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
@@ -992,20 +1009,27 @@ export function focusKept(el: HTMLElement, place: string): HTMLElement {
 /** The post each of its nodes is of, as last drawn. */
 const posts = new WeakMap<Node, { id: string; key: string; name: string; agent: AgentState | undefined; folds: boolean }>();
 
-/** `nodes` with each run of messages agents posted unasked folded under one line, but the newest.
- *  It moves messages that are on the page, so only the step that puts a redraw there calls it. One
- *  the reader has on screen isn't folded: it would go while they read it. Nor is the one they come
- *  back to (`back`) in a channel or thread that was off the page, unless in a line they opened. */
-function withPostsFolded(s: Scroller, nodes: Node[], back: Anchor | null): Node[] {
+/** The messages the reader has on screen, but for those in a fold. */
+function onScreen(s: Scroller): Set<string> {
   // Off the page nothing is on screen, and its layout isn't the one it comes back in.
   const view = s.el.isConnected ? s.el.getBoundingClientRect() : null;
   // By key, since a post whose note or reactions changed is drawn anew and isn't on the page yet.
-  const reading = new Set([...s.el.querySelectorAll<HTMLElement>("[data-anchor]")].filter((m) => {
+  return new Set([...s.el.querySelectorAll<HTMLElement>("[data-anchor]")].filter((m) => {
     if (!view || m.closest(".chat-fold")) return false;
     // The note that it was settled, below it, is part of it.
     const note = m.nextElementSibling?.classList.contains("settled") ? m.nextElementSibling : m;
     return note.getBoundingClientRect().bottom > view.top && m.getBoundingClientRect().top < view.bottom;
-  }).map((m) => m.dataset.anchor));
+  }).map((m) => m.dataset.anchor!));
+}
+
+/** `nodes` with each run of messages agents posted unasked folded under one line, but the newest.
+ *  It moves messages that are on the page, so only the step that puts a redraw there calls it. One
+ *  the reader has on screen isn't folded: it would go while they read it. Nor is one that was there
+ *  when New messages or Send took them to the end, while the rail's gray dot can take them back, nor
+ *  the one they come back to (`back`) in a channel or thread that was off the page, unless in a line
+ *  they opened. */
+function withPostsFolded(s: Scroller, nodes: Node[], back: Anchor | null): Node[] {
+  const reading = new Set([...onScreen(s), ...(s.back?.seen ?? [])]);
   // A post is one row, whatever is drawn with it (the note that its question was settled).
   const rows: Node[][] = [];
   for (const node of nodes) {
@@ -1395,6 +1419,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).host_only,
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1771,7 +1796,7 @@ function regrow(s: Scroller) {
 }
 
 /** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
- *  whatever arrives, their own message too, leaves them where they are. */
+ *  whatever arrives leaves them where they are. Only pressing Send takes them there (`chatToEnd`). */
 function noteUnseen(s: Scroller, seen: NonNullable<Scroller["seen"]>) {
   if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
   if (s.pill) s.pill.hidden = !s.unseen || s.win.atBottom;
@@ -2163,6 +2188,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
+    const hostOnly = r.isFinal ? hostOnlyLine(channelsOf(p.id), t.id, r.at) : null;
+    if (hostOnly) out.push(h("div", { class: "working note host-only" }, hostOnly));
     const settledBy = r.isFinal && needsAnswer(r.text) ? read(() => settledAsks(chat.threads.get(p.id) ?? []).get(r.key)) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
