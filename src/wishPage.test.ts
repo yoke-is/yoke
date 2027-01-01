@@ -65,15 +65,26 @@ it("keeps the words in this tab while someone signs in", () => {
   expect(box().value).toBe("");
 });
 
+it("keeps the words when the sign-in ended before Send", async () => {
+  ask.mockResolvedValue(Response.json({ error: "sign_in_required" }, { status: 403 }));
+  open([]);
+  await send("a darker map");
+  open(null);
+  open([]);
+  expect(box().value).toBe("a darker map");
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
 it("lists earlier wishes as text, without a box when none can be sent", () => {
-  const wishes = [{ id: "a".repeat(16), at: 1798502400000, state: "kept", wish: "<b>bigger</b>" }, { id: "b".repeat(16), at: 1798498800000, state: "taken" }];
+  const wishes = [{ id: "a".repeat(16), at: 1798502400000, state: "kept", wish: "<b>bigger</b>" }, { id: "b".repeat(16), at: 1798498800000, state: "taken" }, { id: "c".repeat(16), at: 1795820400000, state: "expired" }];
   for (const how of [{ takes: false }, { blocked: true }]) {
     open(wishes, how);
     expect(document.querySelector("textarea")).toBeNull();
     const items = [...document.querySelectorAll("li")];
-    expect(items.map((i) => i.querySelector("button")!.textContent)).toEqual(["Take it back", "Take it back"]);
+    expect(items.map((i) => i.querySelector("button")!.textContent)).toEqual(["Take it back", "Take it back", "Take it back"]);
     expect(items[0].querySelector("p")!.textContent).toBe("<b>bigger</b>");
     expect(items[1].querySelector("p")).toBeNull();
+    expect(items[2].querySelector("p")!.textContent).toBe("Nobody collected this one in time, so its words are gone.");
   }
 });
 

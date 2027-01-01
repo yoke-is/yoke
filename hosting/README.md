@@ -92,7 +92,7 @@ Yoke's page calls these, and the app's own server code never sees them:
 | Request | Answer |
 | --- | --- |
 | `POST /__yoke/wishes` with `{"id", "wish"}` | 201 `{"status": "kept"}`, or 200 for one this person sent before |
-| `GET /__yoke/wishes` | 200 `{"open", "blocked", "wishes": [{"id", "at", "state", "wish"}]}`: this person's own. `state` is `kept`, or `taken` once the words are no longer on the relay, and then there is no `wish` |
+| `GET /__yoke/wishes` | 200 `{"open", "blocked", "wishes": [{"id", "at", "state", "wish"}]}`: this person's own. `state` is `kept`, `taken` once the owner's app has it, or `expired` when that didn't come for it in 30 days. The last two have no `wish`, as the relay no longer has the words |
 | `DELETE /__yoke/wishes/<id>` | 204, or 404 `not_found`, also for someone else's |
 
 - **Ids** are 16 to 32 lowercase hex characters, made by the page.

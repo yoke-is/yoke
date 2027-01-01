@@ -118,7 +118,8 @@ Wishes don't go into the chat, tasks, the Library or Memory, because agents read
   {"id": "9a7be0142c6d5f31", "at": 1798498800000, "state": "taken"}]}
 ```
 
-`taken` means the Owner's app has it. The page then shows its date and "Sent", since the relay no longer has the words.
+`taken` means the Owner's app has it. The page then shows its date and "Sent", since the relay no longer has the words. `expired` means the app didn't come for it in 30 days: the
+page says the words are gone.
 
 Refusals are `{"error": "…"}`: `400 invalid_wish`, `403 own_page_only`, `403 sign_in_required`, `403 private_only`, `403 blocked`, `404 wishes_off`, `409 id_used`, `409 full`, `429 too_many`, `503 paused` or `503 unavailable`. Of these, `403 blocked`, `404 wishes_off`, `409` and `429 too_many` refuse only a new wish, never a read or a delete. When the relay can't check who someone is, it refuses.
 

@@ -8,7 +8,6 @@ export const MAX_WAITING = 1000;
 export const WISH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
 export const WISH_ID = /^[0-9a-f]{16,32}$/;
-export const WISH_PERSON = /^p_[0-9a-f]{16}$/;
 
 /** The words as they are kept, or null when they aren't a wish. */
 export function wishWords(value: unknown): string | null {
@@ -17,7 +16,7 @@ export function wishWords(value: unknown): string | null {
   return words && [...words].length <= MAX_WISH && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(words) ? words : null;
 }
 
-export type OwnWish = { id: string; at: number; state: "kept"; wish: string } | { id: string; at: number; state: "taken" };
+export type OwnWish = { id: string; at: number; state: "kept"; wish: string } | { id: string; at: number; state: "taken" | "expired" };
 export type WishAsk = { op: "list" } | { op: "send"; id: string; wish: string } | { op: "take_back"; id: string };
 export type WishAnswer =
   | { ok: true; fresh?: boolean; mine?: { open: boolean; blocked: boolean; wishes: OwnWish[] } }
@@ -36,8 +35,8 @@ export class Wishes {
     return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'wishes'").toArray().length > 0;
   }
   private make(): void {
-    // `wish` is null once the owner's app has the words, or nobody came for them in time.
-    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, user TEXT NOT NULL, at INTEGER NOT NULL, wish TEXT)");
+    // `wish` is null once the owner's app has the words, and then `taken` is 1, or nobody came for them in time.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, user TEXT NOT NULL, at INTEGER NOT NULL, wish TEXT, taken INTEGER NOT NULL DEFAULT 0)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS wishes_user ON wishes (user, at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS wishes_waiting ON wishes (at) WHERE wish IS NOT NULL");
     // Ids taken back, until the owner's app says it dropped them too.
@@ -81,8 +80,8 @@ export class Wishes {
     await this.expire(now);
     const person = await this.code(user);
     if (ask.op === "list") {
-      const rows = this.sql.exec<{ id: string; at: number; wish: string | null }>("SELECT id, at, wish FROM wishes WHERE user = ? ORDER BY at DESC, id", user).toArray();
-      return { ok: true, mine: { open, blocked: this.isBlocked(person), wishes: rows.map(({ id, at, wish }) => wish === null ? { id, at, state: "taken" } : { id, at, state: "kept", wish }) } };
+      const rows = this.sql.exec<{ id: string; at: number; wish: string | null; taken: number }>("SELECT id, at, wish, taken FROM wishes WHERE user = ? ORDER BY at DESC, id", user).toArray();
+      return { ok: true, mine: { open, blocked: this.isBlocked(person), wishes: rows.map(({ id, at, wish, taken }) => wish === null ? { id, at, state: taken ? "taken" : "expired" } : { id, at, state: "kept", wish }) } };
     }
     const had = this.row(ask.id);
     if (ask.op === "take_back") {
@@ -99,7 +98,7 @@ export class Wishes {
     if (count("SELECT count(*) AS n FROM wishes_sent WHERE person = ? AND at > ?", person, now - DAY) >= MAX_WISHES_A_DAY) return { ok: false, error: "too_many" };
     if (count("SELECT count(*) AS n FROM wishes WHERE wish IS NOT NULL") >= MAX_WAITING) return { ok: false, error: "full" };
     if (!await begin(now + WISH_KEEP_MS)) return { ok: false, error: "sign_in_required" };
-    this.sql.exec("INSERT INTO wishes VALUES (?, ?, ?, ?)", ask.id, user, now, ask.wish);
+    this.sql.exec("INSERT INTO wishes (id, user, at, wish) VALUES (?, ?, ?, ?)", ask.id, user, now, ask.wish);
     this.sql.exec("INSERT INTO wishes_sent VALUES (?, ?)", person, now);
     return { ok: true, fresh: true };
   }
@@ -127,7 +126,7 @@ export class Wishes {
    *  `wishes_deleted` by now, so it is listed the next time. */
   taken(ids: string[], deleted: string[]): void {
     if (!this.made()) return;
-    for (const id of ids) this.sql.exec("UPDATE wishes SET wish = NULL WHERE id = ?", id);
+    for (const id of ids) this.sql.exec("UPDATE wishes SET wish = NULL, taken = 1 WHERE id = ?", id);
     for (const id of deleted) this.sql.exec("DELETE FROM wishes_deleted WHERE id = ?", id);
   }
   block(person: string, blocked: boolean): void {

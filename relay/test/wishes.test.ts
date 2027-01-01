@@ -165,7 +165,7 @@ describe("sending a wish", () => {
     expect((await send(b, 51)).status).toBe(201);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + DAY + 1000 });
     expect((await send(await browser(guest), 52)).status).toBe(201);
-    await runInDurableObject(meter(), (_, state) => { for (let n = 100; n < 100 + MAX_WAITING; n++) state.storage.sql.exec("INSERT INTO wishes VALUES (?, 'user_x', ?, 'w')", id(n), Date.now()); });
+    await runInDurableObject(meter(), (_, state) => { for (let n = 100; n < 100 + MAX_WAITING; n++) state.storage.sql.exec("INSERT INTO wishes (id, user, at, wish) VALUES (?, 'user_x', ?, 'w')", id(n), Date.now()); });
     const late = await browser(other);
     expect(await said(await send(late, 53))).toEqual([409, "full"]);
     expect((await late("DELETE", `/__yoke/wishes/${id(51)}`)).status).toBe(204);
@@ -278,6 +278,27 @@ describe("how long the relay keeps a wish", () => {
     expect(await runDurableObjectAlarm(meter())).toBe(true);
     expect(await words()).toEqual([{ wish: null }]);
     expect(await alarm()).toBeNull();
+    // Not "taken": nobody had it.
+    await put({ meter: { user: owner, project: "site", name, period: 1, paid_until: Date.now() + DAY, state: "live" } });
+    expect((await mine(await browser(guest))).wishes).toEqual([{ id: id(1), at: expect.any(Number), state: "expired" }]);
+  });
+
+  it("still drops them in time when a renewal pauses the product, and at once when it finds it taken down", async () => {
+    const paid = Date.now() + DAY;
+    await put({ meter: { user: owner, project: "site", name, period: 1, paid_until: paid, state: "live" } });
+    await send(await browser(guest), 1);
+    vi.useFakeTimers({ toFake: ["Date"], now: paid + 1000 });
+    await runDurableObjectAlarm(meter());
+    expect((await meter().status()).state).toBe("paused");
+    const due = (await alarm())!;
+    expect(due).toBeGreaterThan(paid);
+    expect(due).toBeLessThanOrEqual(paid - DAY + WISH_KEEP_MS + 60_000);
+
+    await put({ meter: { user: owner, project: "site", name, period: 1, paid_until: paid, state: "live" } });
+    await ledger(owner).setDeployLive("site", false);
+    await runDurableObjectAlarm(meter());
+    expect((await meter().status()).state).toBe("down");
+    expect(await runInDurableObject(meter(), (_, state) => state.storage.sql.exec("SELECT id FROM wishes").toArray())).toEqual([]);
   });
 
   it("keeps the time to drop words when a renewal comes first", async () => {

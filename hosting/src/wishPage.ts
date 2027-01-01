@@ -72,6 +72,7 @@ export const WISH_SCRIPT = String.raw`
       (box || document.querySelector("main a")).focus();
     });
     if (wish.wish) item.append(made("p", wish.wish));
+    if (wish.state === "expired") item.append(made("p", "Nobody collected this one in time, so its words are gone."));
     line.append(when, back); item.append(line);
     first ? list.prepend(item) : list.append(item);
     list.parentElement.hidden = false;
@@ -90,6 +91,8 @@ export const WISH_SCRIPT = String.raw`
     button.disabled = true; say("Sending…");
     const error = await ask("POST", "", tried);
     button.disabled = false;
+    // The words wait in this tab, as the ones an app puts in the address do.
+    if (error === "sign_in_required") store(box.value);
     if (error) { say(WHY[error] || "That couldn't be sent. Try again."); return; }
     add({ id: tried.id, at: Date.now(), wish }, true);
     tried = null; box.value = ""; say("Sent.");
