@@ -71,7 +71,7 @@ only when all of this holds:
 A tracker that a swarm on that Mac is set to claim its tasks from, on the second line of
 `~/.yoke/claims/SWARM`, counts like one beside the project, wherever it is. If that file or that tracker
 can't be read, or the path there is relative, starts with `~` or holds `..`, nothing goes on that Mac, for
-any project.
+any project. Nor does anything while a swarm there has a `/` in its name, which `kitchen` gives none.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
