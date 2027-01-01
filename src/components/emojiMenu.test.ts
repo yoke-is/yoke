@@ -54,8 +54,8 @@ async function load() {
     box.dispatchEvent(new Event("input"));
     await flush();
   };
-  const key = (k: string) => {
-    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+  const key = (k: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
     box.dispatchEvent(e);
     return e;
   };
@@ -106,6 +106,20 @@ describe("emoji in the message box", () => {
     await flush();
     // The next Enter is the message's.
     key("Enter");
+    await flush();
+    expect(sends()).toBe(1);
+  });
+
+  it("where ⌘↩ sends, ⌘↩ takes the suggestion first and sends on the next press", async () => {
+    const { box, key, type } = await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    setCmdReturnSends(true);
+    await type(":hap");
+    expect(key("Enter", { metaKey: true }).defaultPrevented).toBe(true);
+    expect(box.value).toContain("😀");
+    await flush();
+    expect(sends()).toBe(0);
+    key("Enter", { metaKey: true });
     await flush();
     expect(sends()).toBe(1);
   });
@@ -166,6 +180,18 @@ describe("emoji in the message box", () => {
     off.mockClear();
     key("Escape");
     expect(heard(off)).toEqual(heard(on));
+  });
+
+  it("points the box at the chosen row, and lets go when the draft is sent with no input event", async () => {
+    const { box, type } = await load();
+    const row = () => document.getElementById(box.getAttribute("aria-activedescendant") ?? "");
+    await type(":hap");
+    expect(row()?.getAttribute("aria-selected")).toBe("true");
+    // Voice sends by itself, the box still focused.
+    box.value = "";
+    box.dispatchEvent(new Event("yoke:draft-replaced"));
+    expect(document.querySelector<HTMLElement>(".emoji-suggestions")!.hidden).toBe(true);
+    expect(["role", "aria-multiline", "aria-expanded", "aria-controls", "aria-activedescendant"].map((a) => box.getAttribute(a))).toEqual(["textbox", "true", null, null, null]);
   });
 
   it("stays open for a press on its own edge", async () => {

@@ -43,7 +43,7 @@ try {
   await panel.getByRole('button', { name: 'Create ticket' }).click();
   const pill = panel.locator('button.ticket-number');
   await pill.waitFor();
-  assert.equal((await panel.locator('.ticket-created').innerText()).replace(/\s+/g, ' '), 'Created ticket #42');
+  assert.equal((await panel.locator('.ticket-created').innerText()).replace(/\s+/g, ' '), 'Created ticket #42 Copy link');
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'I need support for my agents, which stopped after the update');
   assert.equal(await box.inputValue(), '', 'the words that went are cleared');
   assert.deepEqual(await panel.locator('.ticket-who').allInnerTexts().then((w) => w.map((x) => x.split(',')[0])), ['You']);
@@ -59,7 +59,8 @@ try {
   assert.ok(opened);
   await pill.click();
   assert.deepEqual(await page.evaluate(() => window.__urls), [LINK], 'the number opens the ticket page');
-  await panel.locator('button.ticket-copy').click();
+  await panel.getByRole('button', { name: 'Copy link' }).click();
+  await panel.getByRole('button', { name: 'Copied' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), LINK);
 
   // Support's answer arrives on the next read; an answer of yours goes into the same ticket.
@@ -204,17 +205,26 @@ try {
     await panel.getByRole('button', { name: 'Create ticket' }).click();
     await pill.waitFor();
     assert.equal(await panel.locator('.ticket-error').isVisible(), false);
+    assert.equal(await panel.locator('.ticket-copy').count(), 1);
+    assert.equal(await panel.locator('.ticket-link-note').count(), 1);
+  };
+  const linkNotOffered = async () => {
+    assert.equal(await panel.locator('.ticket-copy').count(), 0, 'a dead link is not offered to copy');
+    assert.equal(await panel.locator('.ticket-link-note').count(), 0, 'nor said to open the ticket');
+    assert.equal(await pill.innerText(), '#42');
   };
   const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
   await replaced();
   await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
   await dead.waitFor();
   assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  await linkNotOffered();
   await replaced();
   await box.fill('Any news?');
   await box.press('Enter');
   await dead.waitFor();
   assert.equal(await box.inputValue(), 'Any news?');
+  await linkNotOffered();
   await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

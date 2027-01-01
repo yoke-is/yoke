@@ -70,6 +70,31 @@ it("reads the thread once at launch: the first poll goes on from where the histo
   expect(polls[0]!.since).toBe(1);
 });
 
+it("a thread asked for again while it is being read is read once, and one that couldn't be read is read again", async () => {
+  const chat = await import("./chat");
+  const p = [{ id: "p" } as never], reads = (of = "chat_history") => app.call.mock.calls.filter(([cmd]) => cmd === of).length;
+  let refusal = "preparing", broken = true;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "chat_outbox") throw { kind: refusal, message: "Refused." };
+    if (cmd !== "chat_history") return null;
+    if (broken) throw { kind: "io", message: "Unreadable." };
+    return { events: [asked], errors: [], cursor: 1, full: true };
+  });
+  await Promise.all([chat.loadThreads(p, true), chat.loadThreads(p)]);
+  expect([reads(), reads("get_settings"), chat.chat.sendError.get("p")]).toEqual([1, 1, "couldn't load this thread: Unreadable."]);
+  chat.startPolling();
+  broken = false;
+  // Its Mac's check still runs, and reads it when it ends.
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(reads()).toBe(1);
+  refusal = "swarm_unresolved";
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect([reads(), chat.savedThread("p"), chat.chat.sendError.get("p")]).toEqual([2, [asked], undefined]);
+  app.render.mockClear();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect([reads(), app.render.mock.calls.length]).toEqual([2, 0]);
+});
+
 it("a backend without the cursor still loads, and its first poll reads the whole thread", async () => {
   const chat = await import("./chat");
   const since: unknown[] = [];
@@ -130,6 +155,30 @@ it("a reaction shows at once, and leaves the question waiting", async () => {
   await arrive({ type: "reaction", id: "x1", at: 2, target: "posted|o1", emoji: "👍", on: true, author: { name: "Sam", role: "guest", id: "u_sam" } });
   expect(answers().reactions).toEqual([["👍", ["Sam"]]]);
   expect(answers().waiting).toHaveLength(1);
+  expect(answers()).toEqual(answers([...events()]));
+});
+
+it("an undelivered note that arrives waits on the person only when they sent the request", async () => {
+  const { answers, arrive, events } = await launched();
+  const { itemsIn } = await import("./attention");
+  const { HOST, pickupDoubted } = await import("./thread");
+  const before = answers().waiting;
+  const yoke = { name: "Yoke", project: "p" };
+  const note = (request: string, at: number, to: { name: string; project: string; person?: true }) =>
+    ({ type: "agent_chat", id: `not-delivered-${request}`, at, from: yoke, to, reply_to: request, is_final: true, text: `${MARK}\nAgent message was not delivered.` });
+  const notified = () => itemsIn(events(), HOST, "AD").map((i) => i.key).filter((k) => k.includes("not-delivered-"));
+  const dragon = { name: "Dragon", project: "p" };
+  await arrive({ type: "agent_chat", id: "r1", at: 2, from: dragon, to: { name: "AP", project: "q" }, text: "@AP run the relay check" });
+  await arrive(note("r1", 3, dragon));
+  expect(events().map((e) => e.id)).toContain("not-delivered-r1");
+  expect(answers().waiting).toEqual(before);
+  expect(notified()).toEqual([]);
+  expect(pickupDoubted(events(), "r1")).toBe(false);
+  const person = { name: "DROdio", project: "p", person: true as const };
+  await arrive({ type: "agent_chat", id: "r2", at: 4, from: person, to: { name: "AP", project: "q" }, text: "@AP deploy it" }, note("r2", 5, person));
+  // Their own request also settles the older question, as anything they send does.
+  expect(answers().waiting).toEqual([`${MARK}\nAgent message was not delivered.`]);
+  expect(notified()).toEqual(["agent_chat|not-delivered-r2"]);
   expect(answers()).toEqual(answers([...events()]));
 });
 

@@ -1,18 +1,20 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
+import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
 import { cachedForm } from "./forms";
-import { icon, iconButton, MemoryIcon } from "./icons";
+import { ChatIcon, icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { openHelp } from "./helpCard";
@@ -23,7 +25,9 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
+import { projectView, showChat } from "./projectView";
 
 type Navigate = (go: () => void) => void;
 
@@ -118,12 +122,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   }
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
-  const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [chatRow(navigate), catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
+    h("div", { class: "side-top" }, rail ? null : homeButton(navigate), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -141,8 +145,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -233,9 +237,17 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
           setProjectMenu(false);
           setMode({ kind: "add" });
         }))),
-        list)
+        list,
+        p ? renameRow(p) : null)
     : null;
   return h("div", { class: "project-switcher" }, trigger, menu);
+}
+
+/** Rename in words at the foot of the menu, for the project on screen: double-click and F2 on a row
+ *  don't show. A joined project is its host's to rename. */
+function renameRow(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id) || state.mode.kind === "rename") return null;
+  return h("div", { class: "menu-foot" }, withContext(button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => setMode({ kind: "rename", id: p.id }), "add rename-proj"), controlContext("Change this project's name and subtitle", p)));
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */
@@ -248,18 +260,48 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return focusKeyed(iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
     // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    // WebKit doesn't focus a clicked button, so the redraw had no focus to give back.
     document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
-  }, "side-toggle");
+  }, "side-toggle"), "side-toggle");
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
 function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
+}
+
+/** The Yoke logo, which goes home: to the current project's chat, or to the first page with no project.
+ *  A project still on its owner's Mac has no chat in the web app, only a page saying so. */
+function homeButton(navigate: Navigate): HTMLElement {
+  const p = selectedProject();
+  const says = !p ? "Go to the start page" : p.on_mac ? `Show ${p.name}` : `Open ${p.name}'s chat`;
+  const home = button([img(logoUrl, "lockup lockup-line")], () => navigate(() => (p ? showChat(p) : setMode({ kind: "view" }))), "side-home");
+  home.setAttribute("aria-label", `Yoke: ${says}`);
+  home.title = says;
+  return withContext(focusKeyed(home, "side-home"), controlContext(says, p));
+}
+
+/** Opens the selected project's chat, from any page. */
+function chatRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p) return null;
+  const row = button([icon(ChatIcon), label("Chat")], () => navigate(() => showChat(p)), "add");
+  if (state.mode.kind === "view" && projectView() === "chat") row.setAttribute("aria-current", "page");
+  return withContext(withShortcut(focusKeyed(row, "side-chat"), "chat"), controlContext("Show this project's chat", p));
+}
+
+/** Opens what waits on the person in the selected project, what they wait for and what is new there. */
+function catchUpRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || !catchUpShown(p)) return null;
+  const row = button([icon(History), label("Catch up")], () => navigate(openCatchUp), "add");
+  if (state.mode.kind === "view" && state.view === "catchup") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you in this project, and what is new", p));
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
@@ -359,7 +401,7 @@ function subtitle(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);

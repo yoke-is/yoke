@@ -16,13 +16,6 @@ it("keeps a blank line between the 'What leaves the Mac' bullets, so edits to ne
   expect(touching).toEqual([]);
 });
 
-it("keeps every line short enough for edits to different sentences to merge cleanly", () => {
-  // Git merges by line, so two edits to one long line conflict. Put the next sentence on its own
-  // line, indented like the text above it, so it stays in the same bullet or paragraph.
-  const long = text.split("\n").filter((l) => l.length > 2000).map((l) => `${l.length} characters: ${l.slice(0, 60)}`);
-  expect(long).toEqual([]);
-});
-
 // These run here and not in the Rust tests, which would have to embed AGENTS.md: a change to it alone
 // would then run the merge queue's macOS legs (scripts/ci/needs-macos.sh).
 it("gives the agent-chat command the Rust test runs against a stand-in remote", () => {
@@ -64,9 +57,7 @@ it("asks about a deletion or a migration only when it can't be undone, and leave
 });
 
 it("describes an Owner's own agent once, joining with no approval by the host", () => {
-  // An entry's sentences sit on lines of their own, indented under its first.
-  const entries = text.replace(/\n {2,}(?=\S)/g, " ").split("\n");
-  const about = (words: string) => entries.filter((l) => l.includes(words)).map((l) => l.split(":**")[0]);
+  const about = (words: string) => text.split("\n").filter((l) => l.includes(words)).map((l) => l.split(":**")[0]);
   for (const words of ["`OfferAgent`", "`WithdrawAgent`", "`remove_agent`", "Owner's own login"]) expect(about(words), words).toEqual(["- **Owners' own agents"]);
   expect(prose).toContain("joins at once, with a line in the project's audit log, and nobody approves it");
   for (const old of ["records that agent as approved for that member", "Approve of its first join"]) expect(prose).not.toContain(old);

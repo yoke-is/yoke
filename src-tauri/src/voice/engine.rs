@@ -68,14 +68,15 @@ pub type Checker = Arc<dyn Fn(&[f32]) -> Option<VoiceMatch> + Send + Sync>;
 /// files while ONNX Runtime is opening them.
 static MODEL_LOCK: Mutex<()> = Mutex::new(());
 
-/// Make sure the models are on disk and the decoder is loaded (once per process).
+/// Make sure the models are on disk and the decoder is loaded (once per process). An error is
+/// worded for the person.
 pub fn prepare(
     root: &Path,
     progress: &dyn Fn(Progress),
 ) -> Result<(ModelPaths, Arc<Decoder>), String> {
     let _guard = MODEL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let paths = model::ensure(root, progress)?;
-    let decoder = transcribe::shared_decoder(&paths)?;
+    let decoder = transcribe::shared_decoder(&paths).map_err(model::cant_open)?;
     Ok((paths, decoder))
 }
 

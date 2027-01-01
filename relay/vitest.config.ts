@@ -17,7 +17,7 @@ export default defineConfig({
   // In its default place, node_modules/.vite, every worktree that links one shared copy of
   // node_modules would overwrite the same record of the last run's failures and timings.
   cacheDir: ".vite",
-  test: { testTimeout: timeout, hookTimeout: timeout },
+  test: { globalSetup: "./scripts/redact-built.mjs", testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
@@ -25,6 +25,7 @@ export default defineConfig({
         // Not in wrangler.toml until its bucket exists.
         r2Buckets: ["VIDEOS"],
         bindings: {
+          CREDIT_PURCHASES_MODE: "test",
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",
           // A shorter auth deadline so the timeout test doesn't wait the real 5 s, but long

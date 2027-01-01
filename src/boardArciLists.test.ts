@@ -16,14 +16,14 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }, { id: "w", name: "Wren", admitted: false, role: "viewer" }];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(guest = false, fail = false, informed: ArciEntry[] = [], issue_type = "task", people: typeof members = members) {
+async function setup(guest = false, fail = false, informed: ArciEntry[] = [], issue_type = "task", people: typeof members = members, host = "DROdio") {
   let lists: Record<string, { consulted?: ArciEntry[]; informed?: ArciEntry[] }> = { "demo-1": { consulted: ["fern"], informed } };
   let roomMembers = people;
   const member_names: Record<string, string[]> = {};
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task, issue_type }];
     if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return host;
     if (cmd === "room_view") return { online: true, members: roomMembers, member_names, held: [] };
     if (cmd === "accountable_list") return { "demo-1": "Ana" };
     if (cmd === "arci_lists") return structuredClone(lists);
@@ -92,7 +92,14 @@ it("names someone on the Informed list whom the host hasn't let in, as they aren
 
 it("doesn't say anyone is told of an epic, as no one is", async () => {
   const { list } = await setup(false, false, ["DROdio", "Cy"], "epic");
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells people about tasks, not epics, for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke doesn't tell anyone when an epic is blocked or done, for now.");
+});
+
+it("says who was added as they spell their name, and saves the name the project has", async () => {
+  const { call, consulted, el } = await setup(false, false, [], "task", [{ id: "d", name: "drodio", admitted: true, role: "owner" }], "Kim");
+  addPerson(consulted, "DROdio");
+  await vi.waitFor(() => expect(el.textContent).toContain("DROdio is Consulted now."));
+  expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "d", name: "drodio" }] });
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {

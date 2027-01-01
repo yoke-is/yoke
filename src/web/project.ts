@@ -1,12 +1,13 @@
 // A project on the server, as the web app works in it. The server holds the one copy of its tasks,
 // chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
 // and its numbered events keep that current (relay/README.md, "Project server").
-import type { Bead, BeadDetail, Comment } from '../boardLogic';
+import { NEEDS_YOU, type Bead, type BeadDetail, type Comment } from '../boardLogic';
 import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
+import { spelled } from '../spelledName';
 import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -25,6 +26,8 @@ export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
 type Task = Bead & { seq: number };
+/** `former`: who has left, by the names the server still has. An older server doesn't say. */
+interface People { host: string; seq: number; members: Person[]; former?: { id: string; name: string }[] }
 /** A task a Mac took, as the server lists it (relay/README.md, "Leases, takeover and Stop"). */
 interface Lease { task: string; state: TaskLease['state']; user: string; agent: string; requester: string; outcome: StopOutcome | null; takeover?: { at: number; from: { user: string; agent: string } } }
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
@@ -32,7 +35,7 @@ interface Sending { id: string; text: string; at: number; channel: string; cook?
 export const UNNAMED = 'Untitled project';
 export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
 /** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
-export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
+export const onMacOf = (host: string) => host ? `${spelled(host)}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   project_erased: 'This project was erased from the server when the person who made it deleted their account.',
@@ -48,10 +51,11 @@ const REFUSED: Record<string, string> = {
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
-/** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
+/** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. `lost`: no answer
+ *  that says either way, so a write may have been done. */
 export class ApiError extends Error {
   readonly kind = 'project';
-  constructor(readonly code: string, readonly refused: boolean) {
+  constructor(readonly code: string, readonly refused: boolean, readonly lost = false) {
     super(REFUSED[code] ?? (code === 'unreachable' ? "Yoke couldn't reach the server. Try again." : "Yoke couldn't do that just now. Try again."));
   }
 }
@@ -64,9 +68,9 @@ export class ProjectApi {
     const token = await this.env.token();
     try {
       r = await this.env.fetch(`${this.relay}/api/projects${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }) });
-    } catch { throw new ApiError('unreachable', false); }
+    } catch { throw new ApiError('unreachable', false, true); }
     const said = r.status === 204 ? {} : await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429);
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429, r.status >= 500);
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
@@ -83,11 +87,12 @@ export class ProjectApi {
   }
   /** A new project on the server, made by this person, named `name`: a room in their own org whose
    *  tasks are the log's from the start (an import with nothing in it, as a moved project's ends).
+   *  `guest_scope`: whoever they invite can join, not only people on their own team.
    *  `room` carries on one a failed try already made, so trying again doesn't make a second. */
   async create(name: string, room?: string, made?: (room: string) => void): Promise<string> {
     if (!room) {
       const { org } = await this.post<{ org: string }>('/api/orgs/own', {});
-      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project' })).room;
+      room = (await this.post<{ room: string }>('/api/rooms', { org, kind: 'project', guest_scope: 'project' })).room;
       made?.(room);
     }
     try {
@@ -139,13 +144,13 @@ export class ServerProject {
   private read(): Promise<void> {
     return (this.reading ??= (async () => {
       const [c, t, m, r, leasesFrom] = await Promise.all([
-        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
+        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call<People>('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
       ]);
       const from = Math.min(c.seq, t.seq, m.seq, r.seq, leasesFrom);
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
       for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
       this.host = m.host;
-      this.takePeople(m.members);
+      this.takePeople(m.members, m.former);
       await this.takeChannels(c.channels);
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
@@ -164,9 +169,11 @@ export class ServerProject {
     this.leases = new Map(leases.map(l => [l.task, l])); this.leasesAt = seq;
     return seq;
   }
-  private takePeople(members: Person[]) {
+  /** Without `former`, as from a server that doesn't say who has left, the names heard while this was open stay. */
+  private takePeople(members: Person[], former?: People['former']) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
     this.people = new Map(named.map(p => [p.id, p]));
+    if (former) this.names = new Map(former.map(p => [p.id, p.name]));
     for (const p of named) this.names.set(p.id, p.name);
   }
   /** The channels this person can read now. What was said in one they can't any more goes at once. */
@@ -272,12 +279,14 @@ export class ServerProject {
         return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
-      case 'member':
+      case 'member': {
         if (e.data.name) this.names.set(e.ref, e.data.name);
-        this.takePeople((await this.call('GET', '/members')).members);
+        const { members, former } = await this.call<People>('GET', '/members');
+        this.takePeople(members, former);
         // Someone who leaves takes their Macs with them, which can change a lease without an event of its own.
         if (e.seq > this.leasesAt) await this.readLeases();
         return;
+      }
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
       case 'lease.taken': case 'lease.takeover': case 'lease.ended': case 'lease.done': case 'stop': case 'stop.lifted':
         if (e.kind === 'lease.done') this.finished.set(e.ref, { user: e.by, agent: e.data.agent, late: false });
@@ -354,10 +363,13 @@ export class ServerProject {
   status() {
     return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
   }
-  async create(title: string): Promise<string> {
-    const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title });
+  async create(title: string, kind: 'task' | 'epic'): Promise<string> {
+    const maybe = { kind: 'unconfirmed', message: "the server didn't say whether it was added" };
+    const { id, seq } = await this.write<{ id?: string; seq: number }>('POST', '/tasks', { title, issue_type: kind })
+      .catch((e) => { throw e instanceof ApiError && e.lost ? maybe : e; });
+    if (!id) throw maybe;
     // Its own event, with every field, may have come first.
-    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
+    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: kind, priority: 2, labels: [] } } as unknown as LogEvent);
     return id;
   }
   /** Changes fields, and shows them at once rather than when their event comes back. */
@@ -368,16 +380,26 @@ export class ServerProject {
     // It keeps the seq it had: someone else's change from just before this one may still be on its way.
     if (had && had.seq < seq) this.tasks.set(id, { ...had, ...data } as Task);
   }
+  /** Changes fields worked out from the task's labels, only while those are still its labels: if someone changed
+   *  the task first, it is read again. `next` answers null when there is nothing to change. */
+  private async relabel(id: string, next: (labels: string[]) => Json | null) {
+    let task = this.tasks.get(id);
+    for (let tries = 3; ; tries--) {
+      const fields = next(task?.labels ?? []);
+      if (!fields) return;
+      try { return await this.patch(id, { ...fields, if_seq: task?.seq }); }
+      catch (e) { if (tries === 1 || !(e instanceof ApiError && e.code === 'changed')) throw e; }
+      task = (await this.call<{ task: Task }>('GET', `/tasks/${encodeURIComponent(id)}`)).task;
+    }
+  }
   /** A Board change, as the Mac app's `bead_write` names them. Answers the name it is recorded under. */
   async change(id: string, w: { kind: string; [field: string]: unknown }): Promise<string> {
     const task = `/tasks/${encodeURIComponent(id)}`;
     if (w.kind === 'comment') await this.write('POST', `${task}/comments`, { text: w.text });
-    else if (w.kind === 'label') {
-      const had = this.tasks.get(id);
-      const labels = had?.labels ?? [];
-      // Only while the labels are still those read, so a label someone adds meanwhile stays.
-      if (!labels.includes(String(w.label))) await this.patch(id, { labels: [...labels, w.label], if_seq: had?.seq });
-    } else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.patch(id, { [w.kind]: w[w.kind] ?? null });
+    else if (w.kind === 'label') await this.relabel(id, labels => labels.includes(String(w.label)) ? null : { labels: [...labels, w.label] });
+    // Any status but blocked settles what the task asked of a person, as the Mac app's write does.
+    else if (w.kind === 'status' && w.status !== 'blocked') await this.relabel(id, labels => ({ status: w.status, ...(labels.includes(NEEDS_YOU) && { labels: labels.filter(l => l !== NEEDS_YOU) }) }));
+    else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.patch(id, { [w.kind]: w[w.kind] ?? null });
     else if (w.kind === 'assignee') await this.patch(id, { assignee: w.assignee || null });
     else throw new ApiError('not_found', true);
     return this.name(this.sub);

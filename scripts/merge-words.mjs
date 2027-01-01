@@ -4,7 +4,7 @@
 // conflict even when they are in different sentences, and so does an edit to a line the other side
 // has split up. Here a line break is only the space before a word: words merge, and the space
 // before each comes from the side that changed it, the other side's where both did. A line that comes out
-// over 1,000 characters, and longer than the other side's longest, is broken after its sentences.
+// over 1,000 characters is broken after its sentences, unless the other side has lines that long.
 //
 // For each FILE it reads the merge base (stage 1), this branch (stage 2) and the other side (stage 3).
 // Changes with fewer than three unchanged words between them, and no sentence end, count as one place.
@@ -244,7 +244,8 @@ function merge(baseText, oursText, theirsText) {
   }
   keep(base.words.length);
   add(theirs.tail);
-  const longest = Math.max(LONG, ...theirsText.split("\n").map((l) => l.length));
+  // Where theirs keeps such lines whole, splitting one would make every other edit to it conflict.
+  const longest = theirsText.split("\n").some((l) => l.length > LONG) ? Infinity : LONG;
 
   // Sentences of the base that each side changed on its own.
   const starts = base.words.map((_, i) => i).filter((i) => endsBefore(base, i));

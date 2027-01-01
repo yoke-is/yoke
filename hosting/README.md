@@ -24,7 +24,7 @@ Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /p
 
 ## Production configuration
 
-User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+User content uses the founder's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
 
 | Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
 | --- | --- | --- | --- | --- |
@@ -53,6 +53,37 @@ Each page a person opens sends one `hosted_page_viewed` event with the preview's
 The event leaves out the page's address, path and project name, the referrer, the country and who is signed in. It isn't sent for a page's files, a frame (Safari before 16.4 doesn't say it is loading one, so there it is), a prefetch (nor when the person then opens that page without it loading again), a refused or failed visit, a bot or headless browser that says it is one, or for a visitor who sends Do Not Track or Global Privacy Control. A page that changes view without loading again counts once.
 
 In a minute and Cloudflare location, about 60 views from one address count, 300 of one page, and 1,000 in all; the rest go uncounted. An office behind one address shares its 60. The shared limits hold down PostHog's bill, but a few addresses can use one up, and real views there then go uncounted: treat the counts as approximate. The limits are per location, so set a spending limit in PostHog as well.
+
+## An app's own data
+
+A Private app can keep data for each person who uses it, so it shows the same thing on a Mac and a phone. The person's Yoke sign-in, which already opens the page, says whose data it is: the app has no sign-in code and never names anyone. [examples/word-list](examples/word-list/index.html) is a whole app in one file.
+
+The app's page calls these with `fetch`, on its own address:
+
+| Request | Answer |
+| --- | --- |
+| `GET /__yoke/data/<key>` | 200 with the JSON value, or 404 `no_value` |
+| `PUT /__yoke/data/<key>` with a JSON body | 200 `{ok: true}`; replaces the value |
+| `DELETE /__yoke/data/<key>` | 200 `{ok: true}`, or 404 `no_value` |
+| `GET /__yoke/data` | 200 `{entries: [{key, bytes, version, updated}]}` |
+| `DELETE /__yoke/data` | 200 `{ok: true}`; deletes everything the app keeps for this person |
+
+- **Keys** are 1 to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+- **Limits, per person and app:** 64 KB a value (413 `value_too_large`), 200 keys and 1 MB in all (409 `full`), and about 600 requests a minute from one browser session (429 `rate_limited`).
+- **Two devices at once:** a `GET` or `PUT` of a key answers its version in `ETag`. Send it back as `If-Match` with a `PUT` or `DELETE`, or send `If-None-Match: *` with a `PUT` for a key that has no value yet. If another device changed it first the answer is 412 `changed`: read it again, redo the change and retry. Without either header the last write wins. Nothing is pushed to an open page, so read again when it comes back into view (`visibilitychange`).
+- **Other refusals** are `{error}` too: 403 `sign_in_required` (link to `/__yoke/sign-in?return=<path>`, as below), 403 `private_only` while the app is Public, 403 `own_page_only`, 400 `invalid_key`, `invalid_json` or `invalid_version`, and 503 `paused` or `unavailable`.
+
+**Signing in.** On `sign_in_required`, show a link to `/__yoke/sign-in?return=<path>` on the app's own address; don't go there by itself. It is needed when the 8-hour session ends, when the person has lost access, and when the app was opened with a link made elsewhere, such as Yoke's own Open button. Such a link opens the app as whoever made it. If that were enough to save data, someone could send a member their own link and read what the member then typed. So data needs a session this browser signed in for: `/__yoke/sign-in` leaves a random mark in the browser's cookie, and the relay is told only its hash, once with the sign-in and once when the browser comes back.
+
+**Who can read it.** Yoke gives a person's data only to that person's own session, and gives the app's owner no way to list or read anyone else's. The app's code runs in that person's browser though, so it can send what it reads anywhere: people trust an app's owner with what they put in it. The relay keeps the data as plain text that Yoke could read, so it isn't a place for passwords or keys. A Worker app's server code can't call this; only its pages can. Previews on `workers.dev` don't have it.
+
+**Neighbouring apps.** All hosted apps share one domain, and browsers send the session cookie with a request another hosted app's page makes. So the dispatcher refuses a request whose `Sec-Fetch-Site` is anything but `same-origin`, or whose `Origin` isn't the app's own, and a `PUT` or `DELETE` with no `Origin`. An older browser that sends neither header with a `GET` is answered; the browser itself keeps another page from reading that answer. It sends no CORS headers. The screenshot Yoke takes for a card can't read data, since other people may see the picture.
+
+**When it goes.** Data stays through a new deploy, Roll back, a pause and a switch to Public and back. Someone who loses access can't reach theirs, and finds it again if they are let back in. After Take down it is kept 30 days, in case the app is deployed again, then deleted. Deleting a Yoke account deletes that person's data in every app at once. Cloudflare's own backups of the storage last longer.
+
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. Nor is what a page asks of its app's own data (above), unless the app is paused (a refusal) or the call fails with 500 and up (an error). It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
 
 ## Isolation, versions and cleanup
 

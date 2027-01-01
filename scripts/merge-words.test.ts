@@ -101,6 +101,13 @@ it("breaks a line that comes out very long after its sentences, never inside cod
   expect(file).toContain("here.\n  Mine sends one.\n  Another (see A. B) stays whole.\n  `x. Y` is code.\n  The last one ends here.\n");
 });
 
+it("leaves a long line whole when the other side has lines that long, so nobody else's edit to it conflicts", () => {
+  const long = one.replace("Guests read them later.", "Guests read them later. ".repeat(60).trim());
+  const { run, file } = merged(long, long.replace("sends records", "sends sealed records"), long.replace("keeps members", "keeps no members"));
+  expect(run.status, run.stdout + run.stderr).toBe(0);
+  expect(file).toBe(long.replace("sends records", "sends sealed records").replace("keeps members", "keeps no members"));
+});
+
 it("leaves the closing marker alone on its line when text was added right after the clash", () => {
   const { run, file } = merged(one,
     one.replace("The host sends records.", "The host sends sealed records. Mine is new."),
