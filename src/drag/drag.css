@@ -1,5 +1,7 @@
 /* Drag to chat: the dotted box that spotlights the selection, and the popover anchored to it. */
 .yk-dragging, .yk-dragging * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
+/* With drag to capture off, a drag from empty space selects nothing on its way either. */
+.yk-still, .yk-still * { user-select: none !important; -webkit-user-select: none !important; }
 /* The box is a spotlight: clear inside, and its spread shadow dims the rest of the window
    (100vmax reaches every edge from anywhere). The popover's z-index puts it above the dim. */
 .yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--on-colour); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgb(var(--shade) / 0.5); }
@@ -56,3 +58,15 @@ button.help-ask:hover { background: var(--side); }
 .yk-box-help { transform-origin: top left; animation: yk-help-draw var(--yk-help-ms, 500ms) ease-out; }
 @keyframes yk-help-draw { from { transform: scale(0.08); } to { transform: none; } }
 @media (prefers-reduced-motion: reduce) { .yk-box-help { animation: none; } .help-ask { transition: none; } }
+
+/* Under a dragged picture, the first few times: why it opened, and the way to stop it. */
+.capture-note { flex: none; align-self: center; width: min(480px, 100%); padding: 14px; border-radius: 6px; background: var(--white); color: var(--ink); font-size: 13px; }
+.capture-note p { margin: 0; }
+.capture-note-tag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: var(--side); color: var(--muted); font-size: 12px; }
+.capture-note .capture-note-more { margin-top: 4px; color: var(--muted); }
+.capture-note-actions { display: flex; gap: 8px; margin-top: 10px; }
+.capture-note .capture-note-off { background: var(--white); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); }
+.capture-note .capture-note-off:hover { background: var(--side-hover); }
+.image-dialog:has(> .capture-note) > img { min-height: 0; }
+/* The drawing tools and the Share options need the room in a small window. */
+.image-dialog:has(> .viewer-annotation, > .viewer-share-options:not([hidden])) > .capture-note { display: none; }

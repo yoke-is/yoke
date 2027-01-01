@@ -281,7 +281,8 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
       h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), h("span", {}, t.id,
         // Setup's own copy isn't on the Mac's PATH, so say where it is rather than leave it to be looked for.
-        t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null)))),
+        t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null,
+        t.kept ? h("span", { class: "worker-private", title: `${WORKER_FOLDER}/bin` }, ` · ${t.kept}`) : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn danger") : null,

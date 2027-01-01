@@ -163,6 +163,10 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// Its last Stop failed and left something of it, perhaps suspended. Its `life` stays `running`,
+    /// which an older node or app can read: a word it doesn't know would cost it the whole roster.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstopped: bool,
     /// The model and effort it was started with, for a message that wakes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -447,6 +451,7 @@ impl Agents {
                 && !a.leader_may_run()
             {
                 a.life = Life::Exited;
+                a.unstopped = false;
             }
         }
         let a = Agents { dir, by_id, listed };
@@ -700,6 +705,7 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                unstopped: false,
                 model: s.model.clone(),
                 effort: s.effort.clone(),
                 session: from.and_then(|from| from.session.clone()),
@@ -759,6 +765,18 @@ impl Agents {
         self.save()
     }
 
+    /// Mark that a Stop of agent `id` left something of it; the caller's [`Agents::set`] saves it.
+    /// Whether the Stop before it hadn't.
+    pub fn mark_unstopped(&mut self, id: &str) -> bool {
+        (self.by_id.get_mut(id)).is_some_and(|a| !std::mem::replace(&mut a.unstopped, true))
+    }
+
+    /// Whether what a failed Stop left of agent `id` may still run, now that its own process ended.
+    pub fn left_by_stop(&self, id: &str) -> bool {
+        (self.by_id.get(id))
+            .is_some_and(|a| a.unstopped && (self.listed)().is_none_or(|procs| a.runs(&procs)))
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -771,6 +789,7 @@ impl Agents {
             if a.life == Life::Stopped && life == Life::Exited {
                 a.code = code;
             } else {
+                a.unstopped &= matches!(life, Life::Running | Life::Unconfirmed);
                 a.life = life;
                 if let Some(p) = pid {
                     a.pid = Some(p);
@@ -1325,6 +1344,11 @@ pub const UNLISTED: &str =
 pub const UNREAD: &str =
     "Stop ended nothing: the node couldn't tell whether the agent's own process is still running. Try Stop again.";
 
+/// Why a Stop fails when a running agent's own process has ended, and some process that runs can't
+/// be read for its tag.
+pub const UNREAD_LEFT: &str =
+    "Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
@@ -1344,7 +1368,8 @@ pub(super) fn stop_listing(
 
 /// [`stop_listing`], with what the listing skipped read from `info`: the agent's own process, or
 /// any, for one that may not have started. Errs too, ending nothing, when nothing of the agent is
-/// found but its own process may still run ([`UNREAD`]).
+/// found but its own process may still run ([`UNREAD`]), or something a running one started may
+/// ([`UNREAD_LEFT`]).
 pub(super) fn stop_reading(
     a: Option<&Agent>,
     grace: Duration,
@@ -1388,6 +1413,17 @@ pub(super) fn stop_reading(
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
+    // The listing may have skipped what the agent left. With no start saved, a session with the old
+    // pid read only now may be another program's, so only the tag tells then.
+    let mut all_read = true;
+    let root = root.or_else(|| {
+        all_read = tree::fill_in(&mut procs, &info);
+        if a.started.is_some() && a.session_runs(&procs) {
+            Some(pid)
+        } else {
+            tagged_root(&procs, a.tag()).map(|p| p.pid)
+        }
+    });
     // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
     // signalled, and the agent isn't said to have ended.
     let unsure =
@@ -1395,6 +1431,8 @@ pub(super) fn stop_reading(
     let Some(root) = root else {
         return if unsure {
             Err(UNREAD)
+        } else if a.life == Life::Running && !all_read {
+            Err(UNREAD_LEFT)
         } else {
             Ok((Outcome::AlreadyFinished, true))
         };
