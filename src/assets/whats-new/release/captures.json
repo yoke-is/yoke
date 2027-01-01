@@ -1,5 +1,91 @@
 {
   "version": "0.1.57",
-  "source": "1e04e03a16dfe1ae6647de5a615e30960a748995",
-  "images": []
+  "source": "79b52048e18d894411633fd57cbdf312947cd2d1",
+  "images": [
+    {
+      "id": "format-message",
+      "file": "format-message.png",
+      "alt": "A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons",
+      "steps": [
+        {
+          "text": "Words show formatted while you write, as they will in the chat.",
+          "x": 30.1,
+          "y": 39.2
+        },
+        {
+          "text": "Press a button, or its key, to format the words you selected.",
+          "x": 18,
+          "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "admin-agent-started",
+      "file": "admin-agent-started.png",
+      "alt": "The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss",
+      "steps": [
+        {
+          "text": "Who asked for the agent, and when it started.",
+          "x": 62,
+          "y": 49.9
+        },
+        {
+          "text": "Dismiss takes the row away. The agent keeps running.",
+          "x": 91.6,
+          "y": 48.3
+        }
+      ]
+    },
+    {
+      "id": "own-agent-codex",
+      "file": "own-agent-codex.png",
+      "alt": "Add agents in a shared project, with Codex picked for an agent that runs on your own Mac",
+      "steps": [
+        {
+          "text": "Pick Claude or Codex for your own agent.",
+          "x": 50,
+          "y": 57.2
+        },
+        {
+          "text": "It starts on your Mac, with the login you use there.",
+          "x": 63.2,
+          "y": 86.8
+        }
+      ]
+    },
+    {
+      "id": "first-screen",
+      "file": "first-screen.png",
+      "alt": "The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs",
+      "steps": [
+        {
+          "text": "Start a project, or paste an invite link to join one.",
+          "x": 16.1,
+          "y": 62.5
+        },
+        {
+          "text": "Something to read, whenever you like.",
+          "x": 63.4,
+          "y": 74.4
+        }
+      ]
+    },
+    {
+      "id": "share-social",
+      "file": "share-social.png",
+      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
+      "steps": [
+        {
+          "text": "Write a caption to go with the picture.",
+          "x": 50,
+          "y": 68.3
+        },
+        {
+          "text": "Pick a site; Yoke copies the picture and opens a new post.",
+          "x": 29.3,
+          "y": 39.1
+        }
+      ]
+    }
+  ]
 }

@@ -135,7 +135,7 @@ export const SCENES = {
     alt: 'A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons',
     query: 'silent=1&update=none',
     steps: [
-      { text: 'Words show formatted while you write, as they will in the chat.', at: '.composer-wrap .vc-text .vc-is-heading:not(.vc-is-mark)' },
+      { text: 'Words show formatted while you write, as they will in the chat.', at: '.composer-wrap .vc-text [class="vc-is-heading"]' },
       { text: 'Press a button, or its key, to format the words you selected.', at: '.composer-wrap .vc-format button[aria-label="Bold"]' },
     ],
     run: async ({ page }) => {
