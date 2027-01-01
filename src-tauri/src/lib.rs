@@ -275,6 +275,7 @@ const HOST_ONLY: &[&str] = &[
     "node_agents",
     "node_macs",
     "node_pair",
+    "node_revoke",
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
@@ -401,6 +402,7 @@ const HOST_ONLY: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -694,6 +696,8 @@ const GUEST_SAFE: &[&str] = &[
     "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
+    // Saves pictures a message shows to the person's own Downloads.
+    "picture_download",
     // Reads pixels already visible in the person's own Yoke window.
     "screen_video_prepare",
     "screen_video_recording",
@@ -5156,6 +5160,12 @@ async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
 }
 
+/// The newest entries of project `id`'s audit log, or the newest before the position `before`.
+#[tauri::command]
+async fn audit_page(b: State<'_, Bridge>, id: String, before: Option<usize>) -> R<audit::Page> {
+    blocking(&b, move |b| Ok(audit::page(b.store().dir(), &id, before)?)).await
+}
+
 /// The words of the message `entry` of project `id`'s audit log is about.
 #[tauri::command]
 async fn audit_message(
@@ -6869,6 +6879,42 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default())
+    })
+    .await
+}
+
+/// Save pictures from project `id`'s messages in ~/Downloads and show the first in Finder.
+/// Returns the files' names. Only the host's window saves from the file a picture was attached
+/// from, in a project on this Mac: anyone else's saves what the message holds.
+#[tauri::command]
+async fn picture_download(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    pictures: Vec<library::Picture>,
+) -> R<Vec<String>> {
+    let host = g.mode_in(&id) == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        let events = if host
+            && pictures.iter().any(|p| p.path.is_some())
+            && b.store().get_project(&id)?.kitchen.host == store::LOCAL
+        {
+            t.load(&id)?
+        } else {
+            Vec::new()
+        };
+        let saved = library::save_pictures(&store::home().join("Downloads"), &pictures, &events)?;
+        // The copies are made either way; Finder not coming forward isn't worth an error.
+        if let Some(first) = saved.first() {
+            let _ = links::reveal(first);
+        }
+        Ok(saved
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect())
     })
     .await
 }
@@ -10059,6 +10105,39 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Removes another of the signed-in person's Macs from Yoke's server after they confirm in
+/// Settings: the server revokes that node's key, and only if their account paired it. `account`
+/// is who the row was listed for and confirmed by; a sign-in to anyone else since removes
+/// nothing. Logged in `node-pairing.jsonl`; there is no undo on the server, so that Mac comes
+/// back by pairing again.
+#[tauri::command]
+async fn node_revoke(b: State<'_, Bridge>, id: String, account: Option<String>) -> R<()> {
+    blocking(&b, move |b| {
+        // One at a time with Pair and Unpair, which change this Mac's key and pairing.
+        let _held = node_pairing_held()?;
+        let base = relay::base();
+        let token = auth::access_token_for(&base).map_err(node_sign_in)?;
+        // The account the server acts for is the one this token names.
+        let user = auth::sub_claim(&token)
+            .ok_or_else(|| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        if account.as_deref() != Some(user.as_str()) {
+            return Err(BridgeError::Refused(node_server::ACCOUNT_CHANGED.into()).into());
+        }
+        let home = store::home();
+        let this_key =
+            node_local::this_key(&yoked::contract::dir(&home), || node_local::ensure(&home))
+                .map_err(BridgeError::Refused)?;
+        node_server::revoke(&base, &token, &id, &this_key).map_err(BridgeError::Refused)?;
+        if let Err(e) = node_server::record(b.store().dir(), "revoked", &user, &id) {
+            applog::write(&format!(
+                "a removed Mac not noted in node-pairing.jsonl: {e}"
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Whether this Mac's node keeps a pairing with a server, for Sign out and Remove this Mac to say
 /// so: None when that can't be read. Read from the node's file, so the node needn't run.
 #[tauri::command]
@@ -12174,6 +12253,7 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_image,
+            picture_download,
             chat_send,
             chat_interrupt,
             hands_list,
@@ -12240,6 +12320,7 @@ pub fn run() {
             audit_download,
             audit_log,
             audit_message,
+            audit_page,
             bead_field_changes,
             host_name,
             canvas_load,
@@ -12405,6 +12486,7 @@ pub fn run() {
             node_macs,
             node_pair,
             node_paired,
+            node_revoke,
             node_unpair,
             node_agent_stop,
             node_agents,
@@ -13049,6 +13131,62 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    /// Stop as an agent's link is made leaves the agent and the audit log nothing. After Resume the
+    /// agent gets that link, or, if its request was cancelled meanwhile, a reason that is true
+    /// though the link is live.
+    #[test]
+    fn a_link_made_as_stop_comes_is_given_and_logged_only_after_resume() {
+        use crate::item_shares::{Kind, Target};
+        for cancelled in [false, true] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Make me a link to that");
+            let target = Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            };
+            let live = || d.shares.get(&d.p.id, &target, &d.room).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = r#"{"from":"AD","asked":"msg-m2","message":"msg-m1"}"#;
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join("a.md"), text).unwrap();
+            let left = |file: &str| std::fs::read_to_string(outbox.join(file)).ok();
+            let log = d.bridge.store().dir().join("audit");
+            let log = log.join(format!("{}.jsonl", d.p.id));
+            let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+
+            // Everything is stopped from the moment the link is there.
+            let running = || live().is_none();
+            (d.threads.outbox_while(&d.bridge, &d.p.id, &running)).unwrap();
+            let url = live().expect("the link was made").url;
+            assert!(left("claimed/a.md").is_some());
+            assert!(left("claimed/a.md.link").is_none() && left("sent/a.md.link").is_none());
+            assert!(!logged().contains("secret link"));
+
+            if cancelled {
+                let event = serde_json::json!({ "type": "cancelled", "id": "m2", "at": 1 });
+                let event = serde_json::from_value(event).unwrap();
+                d.threads.append(&d.p.id, &[event]).unwrap();
+            }
+            d.threads.outbox(&d.bridge, &d.p.id).unwrap();
+            let (link, why) = (left("sent/a.md.link"), left("sent/a.md.why"));
+            let given = logged().matches("the secret link to msg-m1").count();
+            if cancelled {
+                let said =
+                    "No link was given: the owner cancelled the message that asked for it.\n";
+                assert_eq!((link, why.as_deref(), given), (None, Some(said), 0));
+            } else {
+                assert_eq!(link.unwrap().lines().next(), Some(url.as_str()));
+                assert_eq!((why, given), (None, 1));
+            }
+            assert_eq!(live().unwrap().url, url);
+            d.request();
+            assert!(d.requests.try_recv().is_err(), "one link in all");
+            assert!(!logged().contains("#k="));
+        }
+    }
+
     /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
     /// button shows. A link already where another answer stood is never handed out for this one.
     #[test]
@@ -13243,7 +13381,7 @@ mod tests {
             assert_eq!(link, None, "{what}");
             assert_eq!(
                 why.unwrap(),
-                format!("No link was made: {said}.\n"),
+                format!("No link was given: {said}.\n"),
                 "{what}"
             );
         }

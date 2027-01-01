@@ -1066,7 +1066,7 @@ impl KitchenBridge {
         }
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
-        next.natural_speech = on;
+        next.natural_speech = Some(on);
         self.save_config(&next)?;
         *c = next;
         Ok(on)

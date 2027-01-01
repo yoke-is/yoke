@@ -950,7 +950,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 @container agent-log (max-width: 460px) { .agent-chat > summary > .agent-activity-label { display: none; } }
 .agent-chat-body:not(:empty) { margin: 2px 12px 10px 18px; }
 .agent-chat-body > .who { float: right; margin: 0 0 0 8px; }
-.agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
+.agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .download-all, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
 .agent-chat-log .msg :is(p, ul, ol) { font-size: inherit; line-height: inherit; }
 /* Two people's asks side by side, above the Concierge's proposed reading. Red while it waits on a person. */
 .reading-card { margin: 6px 0 8px; padding: 10px 12px; border: 1px solid var(--bad, #a61b1b); border-radius: var(--radius-control); }
@@ -985,8 +985,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
-.msg .copy, .msg .message-reply, .msg .message-secret-link { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .copy:hover, .msg .message-reply:hover, .msg .message-secret-link:hover { color: var(--ink); background: var(--side); }
+.msg .copy, .msg .download-all, .msg .message-reply, .msg .message-secret-link { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover, .msg .download-all:hover, .msg .message-reply:hover, .msg .message-secret-link:hover { color: var(--ink); background: var(--side); }
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
 .secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
@@ -1003,7 +1003,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
-.msg:hover > .who .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover > .who .copy, .msg .copy:focus-visible, .msg:hover > .who .download-all, .msg .download-all:focus-visible, .msg:hover > .who .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg:hover .message-secret-link, .msg .message-secret-link:focus-visible, .msg .message-secret-link.copied { opacity: 1; }
 .msg .copy.copied { color: var(--ok-text); }
 /* The link is on the clipboard: a green check, for a few seconds, in place of the link icon. */
@@ -1029,6 +1029,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
   :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
   .thread-panel .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
   :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who:has(> .who-tools > .download-all) > .who-at { max-width: calc(100% - 182px); }
 }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
@@ -1048,7 +1049,9 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
-.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .troubleshoot .copy:is(:hover, .copied, .failed)::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+/* Being saved: dimmed under the pointer too. */
+.msg .who .download-all[data-saves][aria-disabled="true"], .attach-tile .attach-action[data-saves][aria-disabled="true"] { cursor: default; opacity: 0.5; }
+.msg .copy:hover::after, .msg .download-all:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .troubleshoot .copy:is(:hover, .copied, .failed)::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
 /* One box, so the icon never wraps away from its code; long code still wraps inside it. */
@@ -1366,6 +1369,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form .add-without-agents p { margin: 0; }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
+/* Kept in the page while empty, so a screen reader hears it fill; it takes up no gap then. */
+.add-form .add-mac-asks { margin: 0; }
+.add-form .add-mac-asks:empty { margin-top: -12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
@@ -1417,6 +1423,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .copy-logs h3 { margin: 12px 0 0; font-size: 13px; }
 .copy-logs .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report textarea.diagnostics { box-sizing: border-box; width: 100%; font: 11px ui-monospace, monospace; }
+.report .diagnostics[hidden] { display: none; }
 .troubleshoot-text { position: relative; }
 .troubleshoot .diagnostics { max-height: 320px; padding-right: 40px; }
 .troubleshoot .copy { position: absolute; top: 12px; right: 14px; display: inline-flex; padding: 5px; border-radius: 5px; background: var(--white); color: var(--ink); }
@@ -1495,6 +1503,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-actions-slot:empty { display: none; }
 .attach-action { display: inline-flex; padding: 4px; border: 0; border-radius: 6px; background: rgb(var(--paper-rgb) / 0.92); color: var(--ink); box-shadow: 0 0 0 1px var(--rule); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .attach-tile:hover .attach-action, .attach-chip:hover .attach-action, .attach-action:focus-visible { opacity: 1; }
+@media (hover: none) { .attach-action { opacity: 1; } }
+/* A picture that couldn't load can't be copied or saved. */
+.attach-tile.missing .picture-action { display: none; }
 .attach-chip > .attach-action { padding: 2px; margin-left: 2px; box-shadow: none; background: none; }
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
@@ -1636,6 +1647,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
    under it, so a click on the picture only opens it. Shown on hover or keyboard focus, and always where nothing can hover. */
 .message-media:has(> .image-feedback) { display: flow-root; position: relative; width: fit-content; max-width: 100%; }
 .message-media:has(> .image-feedback) > .media-caption { display: block; padding-top: 10px; }
+/* In a grid the toolbar can leave too little room beside it: the caption then goes under it whole. */
+.image-choices .message-media:has(> .image-feedback) > .media-caption { display: flow-root; min-width: min(112px, 100%); }
 .image-feedback { float: right; display: flex; align-items: center; gap: 6px; margin: 6px 0 0 12px; }
 .image-feedback > .image-reactions { margin-top: 0; }
 .taken-back { color: var(--muted); font-size: 12px; }
