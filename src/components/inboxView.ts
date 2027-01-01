@@ -1,7 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
@@ -357,7 +357,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openInboxTask(n.project, n.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     opensInboxTask(row, n.project, n.id);
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:news:${n.project}:${n.id}`));
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
@@ -372,7 +372,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openInboxTask(t.project, t.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     opensInboxTask(row, t.project, t.id);
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:task:${t.project}:${t.id}`));
   };
   return h(
     "section",
@@ -861,6 +861,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
+      focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`);
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
       return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row, messagePictures(i.text, i.project, `inbox ${i.project} ${i.key}`));
     }));

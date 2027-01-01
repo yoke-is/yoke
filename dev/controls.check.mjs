@@ -11,6 +11,7 @@ const only = process.argv[4];
 const BASE = 'relay=up&signedin=1&silent=1&update=none';
 const enter = (sel) => async (p) => { await p.locator(sel).first().focus(); await p.keyboard.press('Enter'); };
 const MESSAGE = '.composer-wrap .vc-text';
+const INBOX_ITEM = "section[aria-label='Needs you'] .inbox-item";
 const palette = (words) => async (p) => {
   await p.locator(MESSAGE).first().focus();
   await p.keyboard.press('Meta+k');
@@ -29,13 +30,19 @@ const board = async (p) => {
   await p.locator('.board-view [data-bead]').first().waitFor();
 };
 
+// src/components/controlsListed.test.ts reads these three lists.
 // [name, query, how it opens, the window, where focus goes back to (null: it opened by itself)]
 const windows = [
-  ['invite', BASE, enter('.side button.people-invite'), '[role=dialog][aria-label^="Share the"]', '.side button.people-invite'],
-  ['add-agents', BASE, enter('.panel-add-agent'), '[role=dialog][aria-label^="Add agents"]', '.panel-add-agent'],
+  ['invite', BASE, enter('.side button.people-invite'), '.dialog[aria-label^="Share the"]', '.side button.people-invite'],
+  ['add-agents', BASE, enter('.panel-add-agent'), '.dialog[aria-label^="Add agents"]', '.panel-add-agent'],
   ['shortcuts', BASE, async (p) => { await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],
   // The Update ready prompt, which has an X of its own, is up too.
   ['shortcuts-over-update', 'relay=up&signedin=1&silent=1&update=ready', async (p) => { await p.locator('.update-prompt').waitFor(); await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],
+  ['report', BASE, palette('Report a problem'), '.report', MESSAGE],
+  ['inbox-card', 'asks&signedin=1&update=none', async (p) => {
+    await p.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+    await enter(INBOX_ITEM)(p);
+  }, '.inbox-card', INBOX_ITEM],
   ['edit-profile', BASE, accountItem('Edit profile'), '.edit-profile', '.side .account-row'],
   // Only a window that just joined projects has it, in place of Settings.
   ['anonymous-usage', 'mode=guest&usage=on&silent=1&update=none', async (p) => {
@@ -79,6 +86,14 @@ const menus = [
     await p.locator('.drawer .prio[role=button]:visible').first().waitFor();
   }, '.drawer .prio[role=button]:visible', '.prio-menu']),
   ['rank', `${BASE}&epics=1`, board, '.board-view .rank[role=button]', '.rank-menu'],
+];
+// [name, query, how at least two tabs show, the tab list]
+const twoTerminals = async (p) => {
+  await p.getByRole('button', { name: 'Terminal', exact: true }).first().click();
+  await p.locator('.term-new').click();
+};
+const tabLists = [
+  ['terminal', BASE, twoTerminals, '.term-tabs'],
 ];
 
 const browser = await (kind === 'webkit' ? webkit : chromium).launch({ headless: true });
@@ -176,7 +191,7 @@ try {
     const url = `${new URL(process.env.YOKE_MOCK_URL).origin}/dev/live-page-fixture`;
     await page.route(url, (r) => r.fulfill({ contentType: 'text/html', body: '<input aria-label="Title">' }));
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-    await page.locator("section[aria-label='Needs you'] .inbox-item").first().click();
+    await page.locator(INBOX_ITEM).first().click();
     await page.locator('.inbox-card').getByRole('button', { name: 'Discuss', exact: true }).click();
     const box = page.locator('.card-chat textarea');
     await box.fill('Show me the page');
@@ -226,16 +241,17 @@ try {
     await page.locator(root).waitFor({ state: 'detached' });
   });
 
-  await scene('tabs', 'terminal', BASE, async (page) => {
-    await page.getByRole('button', { name: 'Terminal', exact: true }).first().click();
-    await page.locator('.term-new').click();
-    const tabs = page.locator('.term-tabs').getByRole('tab');
+  for (const [name, query, open, list] of tabLists) await scene('tabs', name, query, async (page) => {
+    await open(page);
+    const tabs = page.locator(list).getByRole('tab');
     await tabs.nth(1).waitFor();
     await page.waitForTimeout(300);
-    assert.deepEqual(await tabs.evaluateAll((all) => all.map((t) => t.tabIndex)), [-1, 0], 'one Tab stop, the tab shown');
-    await tabs.nth(1).focus();
+    const last = (await tabs.count()) - 1;
+    const shown = await tabs.evaluateAll((all) => all.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+    assert.deepEqual(await tabs.evaluateAll((all) => all.flatMap((t, i) => (t.tabIndex < 0 ? [] : [i]))), [shown], 'one Tab stop, the tab shown');
+    await tabs.nth(last).focus();
     const on = (i) => tabs.nth(i).evaluate((el) => el === document.activeElement);
-    for (const [key, at] of [['ArrowLeft', 0], ['ArrowLeft', 1], ['ArrowRight', 0], ['End', 1], ['Home', 0]]) {
+    for (const [key, at] of [['ArrowLeft', last - 1], ['Home', 0], ['ArrowLeft', last], ['ArrowRight', 0], ['End', last], ['Home', 0]]) {
       await page.keyboard.press(key);
       assert.ok(await on(at), `${key} goes to tab ${at + 1}`);
     }
@@ -248,6 +264,18 @@ try {
     const panel = page.locator(`#${await tabs.nth(0).getAttribute('aria-controls')}`);
     assert.equal(await panel.getAttribute('role'), 'tabpanel');
     assert.ok(await panel.isVisible());
+  });
+
+  await scene('tabs', 'terminal-buttons', BASE, async (page) => {
+    await twoTerminals(page);
+    const tabs = page.locator('.term-tabs').getByRole('tab');
+    await tabs.nth(1).waitFor();
+    await page.waitForTimeout(300);
+    // The first is shown, so closing it below shows the other.
+    await tabs.nth(0).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    assert.equal(await tabs.nth(0).getAttribute('aria-selected'), 'true');
     await page.locator('.term-new').focus();
     await redraw(page);
     await page.waitForTimeout(100);
