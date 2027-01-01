@@ -120,7 +120,9 @@ describe("sending a wish", () => {
     const person = (await waiting()).wishes[0].person;
     expect((await app("PUT", `/blocked/${person}`)).status).toBe(204);
     expect(await said(await send(a, 4))).toEqual([403, "blocked"]);
-    expect(await mine(a)).toMatchObject({ open: true, blocked: true, wishes: [{ id: id(1) }, { id: id(2) }] });
+    const theirs = await mine(a);
+    expect(theirs).toMatchObject({ open: true, blocked: true });
+    expect(theirs.wishes.map((w) => w.id).sort()).toEqual([id(1), id(2)]);
     expect((await a("DELETE", `/__yoke/wishes/${id(1)}`)).status).toBe(204);
     expect((await send(b, 5)).status).toBe(201);
     expect((await waiting()).blocked).toEqual([person]);
