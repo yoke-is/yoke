@@ -27,5 +27,6 @@ export function showTaskMessage(p: Project, key: string, leave?: () => void) {
   // The task can be open over the chat it links to, or over another project's.
   clearChatTask();
   if (state.selected !== p.id) select(p.id);
-  showInChat(p.id, key, missing, true, true);
+  // The task drew `key` from the chat as it is now, so its place is its answer's own.
+  showInChat(p.id, key, missing, true, true, false);
 }

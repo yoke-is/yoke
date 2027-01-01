@@ -678,8 +678,8 @@ fn an_answer_is_linked_by_its_reply_file_and_the_log_finds_its_words() {
         .map(|a| (a.target.id, a.author, a.text))
         .collect();
     let want = [
-        ("guest#1", "AD", "Both are fixed."),
-        ("guest#0", "ash", "Two builds failed."),
+        ("guest#1001830201122", "AD", "Both are fixed."),
+        ("guest#1000188504457", "ash", "Two builds failed."),
     ];
     assert_eq!(asked, want.map(|(a, b, c)| (a.into(), b.into(), c.into())));
     let left = d.beside("a.md.link").unwrap();
@@ -788,6 +788,7 @@ fn an_answers_place_is_the_one_the_chat_draws() {
     struct Shared {
         events: Vec<Event>,
         places: std::collections::BTreeMap<String, String>,
+        ids: std::collections::BTreeMap<String, String>,
         deleted: Vec<String>,
     }
     let shared: Shared =
@@ -797,6 +798,7 @@ fn an_answers_place_is_the_one_the_chat_draws() {
         let id = key.split('#').next().unwrap();
         let (n, _) = place(&shared.events, id, file).unwrap();
         assert_eq!(&format!("{id}#{n}"), key, "{file}");
+        assert_eq!(link_id(id, file), shared.ids[file], "{file}");
     }
     for file in &shared.deleted {
         assert_eq!(place(&shared.events, "a", file), None, "{file}");
@@ -810,6 +812,14 @@ fn an_answers_place_is_the_one_the_chat_draws() {
     );
     assert!(moved("b", "b.1.md"), "the final answer was first before it");
     assert!(!moved("b", "b.md"));
+    // A deletion whose answer the thread no longer holds: it may have stood anywhere.
+    let gone = Event::Cancelled {
+        id: "c/c.1.md".into(),
+        at: 2,
+        deleted: true,
+    };
+    let kept = [reply("c", "c.md", "Done."), gone];
+    assert_eq!(place(&kept, "c", "c.md"), Some((0, true)));
 }
 
 #[test]

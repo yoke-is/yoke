@@ -188,6 +188,10 @@ pub struct MadeBefore {
     /// Hidden but for task and epic ids and PR numbers (`LinkView::ids_shown`), not unhidden.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ids_shown: bool,
+    /// Listed only because it names a reply by its place, shows nothing it should hide, and is for
+    /// the window to leave out unless the reply may have moved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_place: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -386,6 +390,14 @@ impl Saved {
             && !matches!(self.publication, Publication::Pending { .. })
     }
 
+    /// A link someone may hold to a reply named by its place under its message, a few digits,
+    /// rather than by an id of its own, 13 (`answerLinkId` in src/thread.ts).
+    fn by_place(&self) -> bool {
+        self.target.kind == Kind::Message
+            && (self.target.id.split_once('#')).is_some_and(|(_, place)| place.len() < 13)
+            && (self.given().is_some() || !matches!(self.publication, Publication::Pending { .. }))
+    }
+
     /// The redaction this link's snapshot is sealed with, from its saved audience and Hide.
     fn redaction(&self) -> Redaction {
         redaction(
@@ -498,6 +510,36 @@ impl Shares {
         fs::create_dir_all(&self.dir).map_err(|_| LOCAL_WRITE.to_string())?;
         crate::setup::write_private(&self.dir.join(FILE), &value)
             .map_err(|_| LOCAL_WRITE.to_string())
+    }
+
+    /// Files the links saved for message `was` under `target`: an answer's, from when links knew
+    /// it by its place under its message. The window asks only when that place was always this
+    /// answer's. A link `target` already has in the same room stays, and so does the other.
+    pub fn carry(&self, project: &str, was: &str, target: &Target) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let was = Target {
+            kind: Kind::Message,
+            id: was.into(),
+        };
+        let held: Vec<(String, String)> = (shares.iter())
+            .filter(|s| s.project == project && s.target == *target)
+            .map(|s| (s.room.clone(), s.relay.clone()))
+            .collect();
+        let mut carried = false;
+        for share in &mut shares {
+            if share.project == project
+                && share.target == was
+                && !held.contains(&(share.room.clone(), share.relay.clone()))
+            {
+                share.target = target.clone();
+                carried = true;
+            }
+        }
+        if carried {
+            self.save(&shares)?;
+        }
+        Ok(())
     }
 
     pub fn get(
@@ -1298,9 +1340,10 @@ impl Shares {
         Ok(self
             .load()?
             .into_iter()
-            .filter(|share| share.made_before() || share.ids_shown())
+            .filter(|share| share.made_before() || share.ids_shown() || share.by_place())
             .map(|share| MadeBefore {
                 ids_shown: share.ids_shown(),
+                by_place: !share.made_before() && !share.ids_shown(),
                 project: share.project,
                 target: share.target,
             })
@@ -3577,6 +3620,38 @@ mod tests {
         fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     }
 
+    #[test]
+    fn an_answers_link_saved_by_its_place_is_carried_to_its_own_id_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _, _requests) = serve(0, |_, _| unreachable!());
+        let answer = |id: &str| Target {
+            kind: Kind::Message,
+            id: id.into(),
+        };
+        let saved: Vec<_> = ["ask#0", "ask#1", "other#1"]
+            .map(|id| (answer(id), Visibility::Members))
+            .into();
+        older_links(dir.path(), &room, &saved);
+        let shares = Shares::new(dir.path().into());
+        let url =
+            |id: &str| (shares.get(PROJECT, &answer(id), &room).unwrap()).map(|link| link.url);
+        let (note, old, other) = (url("ask#0"), url("ask#1"), url("other#1"));
+        assert!(old.is_some());
+
+        let own = answer("ask#1000000000007");
+        shares.carry("another project", "ask#1", &own).unwrap();
+        assert_eq!(url("ask#1"), old);
+        shares.carry(PROJECT, "ask#1", &own).unwrap();
+        assert_eq!(url("ask#1000000000007"), old);
+        assert_eq!(url("ask#1"), None);
+        assert_eq!((url("ask#0"), url("other#1")), (note.clone(), other));
+
+        // A link the answer has already isn't replaced, and the other isn't lost.
+        shares.carry(PROJECT, "ask#0", &own).unwrap();
+        assert_eq!(url("ask#1000000000007"), old);
+        assert_eq!(url("ask#0"), note);
+    }
+
     /// The relay takes a link for anyone only with the level it was redacted at, which a Mac
     /// from before Hide sensitive data never sent: it kept the refused link as pending.
     #[test]
@@ -3684,6 +3759,36 @@ mod tests {
         // Listing and reading send nothing and keep every link.
         assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
         assert_eq!(store.made_before().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_link_that_names_an_answer_by_its_place_is_listed_whoever_it_is_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _api, _requests) = serve(0, |_, _| reply("204 No Content", ""));
+        let links: Vec<_> = [
+            ("ask", Visibility::Members),
+            ("ask#0", Visibility::Members),
+            ("ask#1", Visibility::Anyone),
+            ("ask#1000000000007", Visibility::Members),
+        ]
+        .map(|(id, visibility)| {
+            let kind = Kind::Message;
+            (
+                Target {
+                    kind,
+                    id: id.into(),
+                },
+                visibility,
+            )
+        })
+        .into();
+        older_links(dir.path(), &room, &links);
+        let listed = Shares::new(dir.path().into()).made_before().unwrap();
+        let listed: Vec<_> = (listed.iter())
+            .map(|l| (l.target.id.as_str(), l.by_place))
+            .collect();
+        // The one for anyone is listed for showing its original text, as before.
+        assert_eq!(listed, [("ask#0", true), ("ask#1", false)]);
     }
 
     #[test]

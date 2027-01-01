@@ -16,6 +16,13 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
   if (!id || !target?.id || !["message", "task", "epic"].includes(target.kind))
     throw new Error("mock: invalid share target");
   const key = JSON.stringify([id, target.kind, target.id]);
+  // An answer's link saved by its place, as the Mac carries it over.
+  const was = (raw as { was?: string }).was;
+  const old = was && JSON.stringify([id, target.kind, was]);
+  if (old && links.has(old) && !links.has(key)) {
+    links.set(key, links.get(old)!);
+    links.delete(old);
+  }
   const current = links.get(key);
   switch (command) {
     case "item_share_get":

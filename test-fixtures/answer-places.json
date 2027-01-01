@@ -1,5 +1,5 @@
 {
-  "about": "Where the chat draws each answer to a message, by its reply file: the n of the id#n its Secret link uses.",
+  "about": "Where the chat draws each answer to a message, by its reply file (places), and the id its Secret link uses (ids), which stays its own when it moves.",
   "events": [
     { "type": "sent", "id": "a", "at": 1, "text": "How did it go?", "to": "P", "label": "AD", "author": { "name": "Pat", "role": "host" } },
     { "type": "sent", "id": "b", "at": 1, "text": "And the docs?", "to": "P", "label": "AD", "author": { "name": "Pat", "role": "host" } },
@@ -18,6 +18,13 @@
     "a.md": "a#2",
     "b.1.md": "b#0",
     "b.md": "b#1"
+  },
+  "ids": {
+    "a.1.md": "a#1002089504497",
+    "a.3.md": "a#1003589525907",
+    "a.md": "a#1000374031386",
+    "b.1.md": "b#1003973177545",
+    "b.md": "b#1000089577570"
   },
   "deleted": ["a.2.md"]
 }

@@ -8677,15 +8677,21 @@ async fn room_old_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<
 
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
+/// The link to an item, if it has one. `was`: the id an answer's link may be saved under from
+/// before answers had link ids of their own (`answerLinkId` in src/thread.ts).
 #[tauri::command]
 async fn item_share_get(
     r: RoomsState<'_>,
     shares: ItemSharesState<'_>,
     id: String,
     target: item_shares::Target,
+    was: Option<String>,
 ) -> R<Option<item_shares::LinkView>> {
     let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
+        if let Some(was) = &was {
+            shares.carry(&id, was, &target)?;
+        }
         let Some((room, _)) = r.item_share_room(&id, false, &|| false)? else {
             return Ok(None);
         };
@@ -9184,10 +9190,6 @@ struct AgentLinks {
 /// link is the host's to do.
 const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
 
-/// Said to an agent whose answer stands where another answer to the same message once did, at a
-/// place that has a link.
-const OTHER_ANSWER: &str = "another answer to that message was shown in this one's place, and the link there may open that one. The owner can check it, and revoke it, from the answer's Secret link button";
-
 impl AgentLinks {
     /// What the window would send for the item: who the project's names are now.
     fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
@@ -9240,14 +9242,13 @@ impl AgentLinks {
         let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
         let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
         let (mut existing, mut hide) = (false, ask.hide);
+        if let Some(was) = ask.answer.as_ref().and_then(|a| a.was.as_ref()) {
+            self.shares.carry(id, was, target)?;
+        }
         if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
             if let Some(link) = self.shares.get(id, target, &room)? {
                 if !as_asked(&link) {
                     return Err(OTHER_LINK.into());
-                }
-                // Links are kept by place, and this one may have been made for the earlier answer.
-                if ask.answer.as_ref().is_some_and(|a| a.moved) {
-                    return Err(OTHER_ANSWER.into());
                 }
                 existing = true;
                 // It changes nothing for members, but another one would replace an address the
@@ -13198,7 +13199,8 @@ mod tests {
     }
 
     /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
-    /// button shows. A link already where another answer stood is never handed out for this one.
+    /// button shows, wherever the answer moves. One saved by the answer's place is handed out only
+    /// while no other answer has stood there.
     #[test]
     fn an_agents_link_to_its_answer_opens_that_answer_alone() {
         use crate::item_shares::{Kind, Target};
@@ -13223,26 +13225,44 @@ mod tests {
         assert_eq!(plain["title"], "Message from AD");
         let target = Target {
             kind: Kind::Message,
-            id: "m1#0".into(),
+            id: "m1#1002970479170".into(),
         };
         let shown = d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
         assert_eq!(shown.url, url);
         let (again, _) = d.ask("b.md", r#""answer":"m1.md""#);
         assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
 
-        // A late progress note is drawn first, so it takes the place that link was made for.
+        // As if saved by its place, before answers had ids of their own.
+        let by_place = || {
+            let file = d.bridge.store().dir().join("item-shares.json");
+            let saved = std::fs::read_to_string(&file).unwrap();
+            assert!(saved.contains(&target.id));
+            std::fs::write(&file, saved.replace(&target.id, "m1#0")).unwrap();
+        };
+        by_place();
+        let (kept, _) = d.ask("c.md", r#""answer":"m1.md""#);
+        assert_eq!(kept.unwrap().lines().next(), Some(url.as_str()));
+
+        // A late progress note is drawn first, and each keeps a link of its own.
         reply(now + 1, "m1.1.md", false, "Counting the sign-ups.");
-        let (note, why) = d.ask("c.md", r#""answer":"m1.1.md""#);
-        assert_eq!(note, None);
-        assert!(why.unwrap().contains("may open that one"));
-        assert!(
-            d.requests.try_recv().is_err(),
-            "nothing more went to the relay"
-        );
-        let (moved, _) = d.ask("d.md", r#""answer":"m1.md""#);
-        let moved = moved.unwrap().lines().next().unwrap().to_string();
-        let plain = opened_with(&moved, &sent_to_relay(&d.request()));
-        assert_eq!(plain["text"], "The launch went well.");
+        let (note, why) = d.ask("d.md", r#""answer":"m1.1.md""#);
+        assert_eq!(why, None);
+        let note = note.unwrap().lines().next().unwrap().to_string();
+        let plain = opened_with(&note, &sent_to_relay(&d.request()));
+        assert_eq!(plain["text"], "Counting the sign-ups.");
+        let (same, _) = d.ask("e.md", r#""answer":"m1.md""#);
+        assert_eq!(same.unwrap().lines().next(), Some(url.as_str()));
+
+        // The note stands where the answer did, so a link saved by that place goes to neither.
+        by_place();
+        let (again, _) = d.ask("f.md", r#""answer":"m1.1.md""#);
+        assert_eq!(again.unwrap().lines().next(), Some(note.as_str()));
+        let old = Target {
+            kind: Kind::Message,
+            id: "m1#0".into(),
+        };
+        let left = d.shares.get(&d.p.id, &old, &d.room).unwrap().unwrap();
+        assert_eq!(left.url, url);
     }
 
     /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,

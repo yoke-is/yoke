@@ -55,7 +55,7 @@ pub struct LinkAsk {
     pub answer: Option<Answer>,
 }
 
-/// Which answer a link is to. Its target is its place among its message's answers, `id#n`.
+/// Which answer a link is to. Its target is the answer's own id (`link_id`).
 #[derive(Clone, PartialEq)]
 pub struct Answer {
     /// The message it answers.
@@ -64,8 +64,9 @@ pub struct Answer {
     file: String,
     /// The hash of its words as recorded, by which the log finds them.
     output: String,
-    /// Another answer once stood in its place, so a link already there may open that one.
-    pub moved: bool,
+    /// The id an earlier link to it may be saved under: its place among its message's answers,
+    /// `id#n`. None when another answer may have stood there, since that link may open that one.
+    pub was: Option<String>,
 }
 
 /// The link, as the app made it or found it.
@@ -361,8 +362,18 @@ fn drawn<'a>(about: &[&'a Event], id: &str) -> Vec<&'a str> {
     files.into_iter().map(|(_, _, file)| file).collect()
 }
 
+/// The id a secret link knows the answer `file` to message `id` by, as the answer's own button
+/// does (`answerLinkId` in src/thread.ts): `id#` and 13 digits, from the 32-bit FNV-1a of its key.
+fn link_id(id: &str, file: &str) -> String {
+    let hash = (format!("reply|{id}|{file}").bytes()).fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    format!("{id}#{}", 1_000_000_000_000 + u64::from(hash))
+}
+
 /// Where the chat draws the answer `file` to message `id`, the `n` of its `id#n`, and whether
-/// another answer was ever drawn there: a late progress note or a deletion moves the ones after it.
+/// another answer may ever have been drawn there: a late progress note or a deletion moves the
+/// ones after it, and a deletion can outlast the answer it names.
 fn place(events: &[Event], id: &str, file: &str) -> Option<(usize, bool)> {
     let about: Vec<&Event> = (events.iter())
         .filter(|e| match e {
@@ -374,10 +385,18 @@ fn place(events: &[Event], id: &str, file: &str) -> Option<(usize, bool)> {
         })
         .collect();
     let n = drawn(&about, id).iter().position(|f| *f == file)?;
-    let moved = (1..about.len()).any(|upto| {
-        let then = drawn(&about[..upto], id);
-        then.get(n).is_some_and(|f| *f != file)
+    let lost = about.iter().any(|e| {
+        let Event::Cancelled { id: gone, .. } = e else {
+            return false;
+        };
+        let named = &gone[id.len() + 1..];
+        !(about.iter()).any(|e| matches!(e, Event::Reply { file, .. } if file == named))
     });
+    let moved = lost
+        || (1..about.len()).any(|upto| {
+            let then = drawn(&about[..upto], id);
+            then.get(n).is_some_and(|f| *f != file)
+        });
     Some((n, moved))
 }
 
@@ -473,13 +492,13 @@ fn answer(
     };
     let target = Target {
         kind: Kind::Message,
-        id: format!("{id}#{n}"),
+        id: link_id(id, named),
     };
     let which = Answer {
         message: id.to_string(),
         file: named.to_string(),
         output: crate::audit::hash(text),
-        moved,
+        was: (!moved).then(|| format!("{id}#{n}")),
     };
     Ok(Ok((target, author, words.to_string(), which)))
 }

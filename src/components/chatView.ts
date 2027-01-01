@@ -130,7 +130,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryCard, libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { deliveryDetail, deliveryUnconfirmed, FROM_LIST, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
+import { answerLinkId, answerRow, deliveryDetail, deliveryUnconfirmed, FROM_LIST, lookedFor, neverMoved, noAnswerYet, placeUnsure, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -204,7 +204,7 @@ export const CHAT_PAGE = 100;
 export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number; thread?: boolean; focus?: boolean } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean; linked?: boolean; focus?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -212,8 +212,9 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too, and `focus` puts the keyboard there. */
-export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false) {
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too, and `focus` puts the keyboard there.
+ *  `saved`: `key` was saved earlier, as a shared link's is, so its place may be one its answer has since left. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false, saved = !!onMissing) {
   // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
   if (key.startsWith(AGENT_LINE)) {
     setView("chat");
@@ -221,7 +222,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     return;
   }
   closeThreadList();
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, focus };
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, linked: saved, focus };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -507,7 +508,16 @@ export function chatView(p: Project): HTMLElement {
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
   if (jump && Date.now() >= jump.until) jump = null;
-  if (jump?.project === p.id) {
+  // An older link's place may be another answer's now: it opens the message's thread, at no answer.
+  const linkedTo = jump?.project === p.id && jump.linked ? turns.find((t) => t.id === jump!.key.split("#")[0]) : undefined;
+  if (jump && linkedTo) {
+    if (placeUnsure(linkedTo, jump.key)) [jump.key, jump.thread] = [linkedTo.id, true];
+    jump.linked = false;
+  }
+  // A link names an answer by an id of its own. One not in the chat is waited for, like a message.
+  const row = jump?.project === p.id ? answerRow(turns, jump.key) : null;
+  if (jump && row !== null) {
+    jump.key = row;
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
@@ -1927,16 +1937,19 @@ const hostOnlyRow = (project: string, key: string): boolean => read(() => hostOn
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
-function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+/** The secret link button of message `id`. `was`: the id its link may be saved under from before. */
+function messageSecretLink(p: Project, id: string, author: string, read: () => string, was?: string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
     id,
+    ...(was ? { was } : {}),
     title: `Message from ${author}`,
     author,
     text: stripMarkers(read()),
   }), "secret-link-button message-secret-link", "styled");
+  if (share && was) share.dataset.linkWas = `message-secret-link:${p.id}:${was}`;
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
@@ -2150,7 +2163,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           ...downloadAll(p.id, replyKey, messagePictures(display, [], undefined, sourceOfPart(r)), drawing?.panel ? "thread" : "chat"),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
-            share: messageSecretLink(p, replyKey, who, () => display),
+            share: messageSecretLink(p, answerLinkId(t, r), who, () => display, neverMoved(t) ? replyKey : undefined),
             addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
