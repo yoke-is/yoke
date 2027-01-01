@@ -43,7 +43,7 @@ try {
   await crumb.getByRole('button', { name: 'Yoke', exact: true }).click();
   const mention = page.locator('.msg button.person-mention').first();
   await mention.waitFor();
-  const mentioned = await mention.getAttribute('title');
+  const mentioned = await mention.getAttribute('aria-description');
   await page.screenshot({ path: `${out}/3-chat-mention.png` });
   await mention.click();
   const panel = page.locator('aside.person-panel');
