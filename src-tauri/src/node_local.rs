@@ -770,30 +770,9 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Start an agent `name` on `runtime` in `folder` through this Mac's node: its agent id. It is
+/// Start an agent through this Mac's node with `params` ([`start_params`]): its agent id. It is
 /// asked for, and asked for again ([`resend`]), only while `go_on` says so.
-#[allow(clippy::too_many_arguments)]
-pub fn start_agent(
-    home: &Path,
-    project: &str,
-    name: &str,
-    folder: &str,
-    runtime: &str,
-    prompt: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-    account: Option<&str>,
-    autonomy: crate::risk::Autonomy,
-    go_on: &dyn Fn() -> bool,
-) -> Result<String, String> {
-    let agent = json!({
-        "name": name,
-        "project": project,
-        "folder": folder,
-        "prompt": prompt,
-        "autonomy": autonomy,
-    });
-    let params = start_params(agent, runtime, model, effort, account)?;
+pub fn start_agent(home: &Path, params: Value, go_on: &dyn Fn() -> bool) -> Result<String, String> {
     let launchctl = Path::new("/bin/launchctl");
     let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
@@ -804,7 +783,7 @@ pub fn start_agent(
 
 /// What `agent.start` is sent for `agent` on `runtime`, one the node has an adapter for. With no
 /// saved `account` named, it runs on the login this Mac's own command line is signed in to.
-fn start_params(
+pub fn start_params(
     mut agent: Value,
     runtime: &str,
     model: Option<&str>,

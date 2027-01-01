@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "../app";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
@@ -43,6 +43,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return started;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "accounts_list" && accounts instanceof Error) throw { kind: "failed", message: accounts.message };
   if (cmd === "accounts_list") return accounts;
   if (cmd === "codex_accounts") return codexAccounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
@@ -2006,7 +2007,7 @@ describe("toolbar", () => {
       await vi.waitFor(() => expect(start.disabled).toBe(false));
       expect(form.querySelector<HTMLSelectElement>('[name="account"]')!.selectedOptions[0].textContent).toBe("zqxv@example.com");
       expect(help().hidden).toBe(true);
-      expect(form.querySelector(".signin")!.textContent).toBe("Saved zqxv@example.com. Press Start on this Mac to start your agent on it.");
+      expect(form.querySelector(".signin")!.textContent).toBe("Saved zqxv@example.com. Press Start on this Mac to start your agent.");
       expect(calls("guest_own_agent_start")).toEqual([]);
       form.querySelector<HTMLInputElement>('[name="own-agent"]')!.value = "scout";
       press();
@@ -2018,6 +2019,112 @@ describe("toolbar", () => {
       accounts = [];
       signinNext = { state: "idle" };
     }
+  });
+
+  describe("the account of an invited Admin's own agent", () => {
+    const saved = (id: string, email: string, used: number, more = {}) => ({ id, provider: "claude", label: email, dir: id.endsWith("-default") ? "" : `/a/${id}`, email, logged_in: true, meter: { windows: [{ used_percent: used, resets_at: Date.now() / 1000 + 9999 }] }, ...more });
+    const mac = (used: number, more = {}) => saved("claude-default", "sam@example.com", used, { label: "This Mac's Claude login", ...more });
+    const twins = [mac(60, { same_login_as: "sam@example.com" }), saved("acc-sam", "sam@example.com", 60, { mac_login: true })];
+    const other = saved("acc-other", "other@example.com", 5);
+    let adding: HTMLElement;
+    const open = async () => {
+      app.state.role = "guest";
+      app.state.projects = [p];
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana" }, hires: [], offers: [] }];
+      call.mockClear();
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      adding = dialogOverlay()!;
+      document.body.append(adding);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      await flush();
+      const [start, pick] = [form.querySelector<HTMLButtonElement>('[type="submit"]')!, form.querySelector<HTMLSelectElement>('[name="account"]')!];
+      return {
+        form, start, pick,
+        help: form.querySelector<HTMLElement>(".account-pick > .help")!,
+        another: () => { withText(form, "Sign in to another Claude account…")!.click(); return flush(); },
+        poll: async () => { await flush(); vi.advanceTimersByTime(1000); await flush(); },
+        /** The account a press on Start names. */
+        starts: async () => {
+          form.dispatchEvent(new Event("submit", { cancelable: true }));
+          await vi.waitFor(() => expect(call.mock.calls.map(([c]) => c)).toContain("guest_own_agent_start"));
+          return (call.mock.calls.find(([c]) => c === "guest_own_agent_start")![1] as { account?: string }).account;
+        },
+      };
+    };
+    beforeEach(() => void vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }));
+    afterEach(() => {
+      adding.remove();
+      vi.useRealTimers();
+      accounts = [];
+      signinNext = { state: "idle" };
+    });
+
+    it.each([["this Mac's own login", [mac(5)], undefined], ["a saved account", [mac(5, { logged_in: false }), other], "acc-other"]] as const)("can still start on %s after a sign-in was cancelled or timed out", async (_, list, account) => {
+      accounts = list;
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      await f.another();
+      expect(f.start.disabled).toBe(true);
+      withText(f.form.querySelector(".signin")!, "Cancel")!.click();
+      expect(f.start.disabled).toBe(false);
+      await f.another();
+      signinNext = { state: "failed", provider: "claude", message: "It timed out." };
+      await f.poll();
+      expect(f.form.querySelector(".signin")!.textContent).toBe("It timed out.Try again");
+      expect([f.start.disabled, f.help.hidden]).toEqual([false, true]);
+      expect(await f.starts()).toBe(account);
+    });
+
+    it("starts on the saved account it names, when this Mac's login is signed in to it too", async () => {
+      accounts = twins;
+      const f = await open();
+      expect([...f.pick.options].map((o) => o.textContent)).toEqual(["sam@example.com · 60% used"]);
+      expect(await f.starts()).toBe("acc-sam");
+    });
+
+    it("picks the account just signed in to, not the one with more room, and waits until it is listed", async () => {
+      accounts = [mac(60), other];
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      expect(f.pick.value).toBe("acc-other");
+      await f.another();
+      let listed!: (all: unknown) => void;
+      accounts = new Promise((done) => (listed = done));
+      signinNext = { state: "saved", account: { id: "acc-sam", provider: "claude", label: "sam@example.com" } };
+      await f.poll();
+      expect(f.form.querySelector(".signin")!.textContent).toContain("Saved sam@example.com.");
+      expect(f.start.disabled).toBe(true);
+      listed([...twins, other]);
+      await flush();
+      expect([f.pick.value, f.pick.selectedOptions[0].textContent, f.start.disabled]).toEqual(["acc-sam", "sam@example.com · 60% used", false]);
+      expect(await f.starts()).toBe("acc-sam");
+    });
+
+    it("never puts another account in place of one just signed in to that can't be used", async () => {
+      accounts = [mac(60), other];
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      await f.another();
+      accounts = [mac(60), other, saved("acc-new", "new@example.com", 1, { logged_in: false })];
+      signinNext = { state: "saved", account: { id: "acc-new", provider: "claude", label: "new@example.com" } };
+      await f.poll();
+      expect([f.pick.value, f.start.disabled, f.help.hidden]).toEqual(["acc-new", true, false]);
+      // Theirs to change.
+      f.pick.value = "acc-other";
+      f.pick.dispatchEvent(new Event("change"));
+      expect([f.start.disabled, f.help.hidden]).toEqual([false, true]);
+      expect(await f.starts()).toBe("acc-other");
+    });
+
+    it("starts nothing and says why when this Mac's accounts can't be read", async () => {
+      accounts = new Error("accounts.json is damaged");
+      const f = await open();
+      expect([f.start.disabled, f.help.hidden]).toEqual([true, false]);
+      expect(f.help.textContent).toBe("Couldn't read the accounts on this Mac, so your agent can't start. Close Add agents and open it again to retry. What went wrong: accounts.json is damaged");
+      f.form.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(call.mock.calls.map(([c]) => c)).not.toContain("guest_own_agent_start");
+    });
   });
 
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {

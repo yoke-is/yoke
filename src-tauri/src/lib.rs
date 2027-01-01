@@ -9821,36 +9821,41 @@ type NodeChoice<'a> = (
     Option<&'a str>,
 );
 
-/// Start `name` through this Mac's node for project `id`, in `folder`, with the default
-/// instructions, on `backend` (Claude Code when none is named), and log it: the agent's id.
-fn start_on_node(
+/// What this Mac's node is asked, to start `name` for project `id` in `folder` with the default
+/// instructions, on `backend` (Claude Code when none is named).
+fn node_start(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
     (backend, model, effort, account): NodeChoice,
-    by: audit::Actor,
-    unstopped: &dyn Fn() -> bool,
-) -> R<String> {
+) -> R<serde_json::Value> {
     let prompt = instructions::default_text(b.store())?;
     // What the agent may do without asking follows its level here, never its runtime's
     // own settings; risk levels that can't be read start nothing.
     let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
     let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
-    let started = node_local::start_agent(
-        &store::home(),
-        id,
-        name,
-        folder,
-        backend.unwrap_or("claude"),
-        &prompt,
-        model,
-        effort,
-        accounts::saved_id(account),
-        level,
-        unstopped,
+    let agent = serde_json::json!({"name": name, "project": id, "folder": folder, "prompt": prompt, "autonomy": level});
+    let (runtime, account) = (backend.unwrap_or("claude"), accounts::saved_id(account));
+    Ok(
+        node_local::start_params(agent, runtime, model, effort, account)
+            .map_err(BridgeError::Failed)?,
     )
-    .map_err(BridgeError::Failed)?;
+}
+
+/// Start `name` through this Mac's node, as [`node_start`] asks, and log it: the agent's id.
+fn start_on_node(
+    b: &KitchenBridge,
+    id: &str,
+    name: &str,
+    folder: &str,
+    on: NodeChoice,
+    by: audit::Actor,
+    unstopped: &dyn Fn() -> bool,
+) -> R<String> {
+    let params = node_start(b, id, name, folder, on)?;
+    let started =
+        node_local::start_agent(&store::home(), params, unstopped).map_err(BridgeError::Failed)?;
     let mut fact = audit::Fact::now(
         "start",
         format!("Started {name} on this Mac's node; Stop it ends it"),
@@ -12532,6 +12537,22 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_start_on_this_macs_node_names_the_saved_account_it_was_given() {
+        let rig = crate::bridge::tests::Rig::new();
+        let sent = |account| {
+            let on = (Some("codex"), None, Some("high"), account);
+            super::node_start(&rig.bridge, "p1", "scout", "/garden", on).unwrap()
+        };
+        let params = sent(Some("acc-9"));
+        let got = ["account", "runtime", "effort", "project"].map(|k| params[k].as_str().unwrap());
+        assert_eq!(got, ["acc-9", "codex", "high", "p1"]);
+        // This Mac's own login is what a start that names no account runs on.
+        for own in [None, Some("codex-default")] {
+            assert!(sent(own).get("account").is_none(), "{own:?}");
+        }
+    }
+
     #[test]
     fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
         use super::{kitchen_revive::Down, BridgeError};

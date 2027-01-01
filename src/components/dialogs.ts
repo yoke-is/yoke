@@ -873,12 +873,24 @@ function accountPicker(p: Project, backend: HireBackend, own?: { changed: () => 
   const nowSec = () => Math.floor(Date.now() / 1000);
   // A pick the person made stays picked when the list refreshes.
   let touched = false;
-  select.addEventListener("change", () => (touched = true));
+  select.addEventListener("change", () => {
+    touched = true;
+    told();
+  });
   let codex: CodexAccounts | undefined;
   const vendor = backend === "claude" ? "Claude" : "ChatGPT";
-  const nobody = h("p", { class: "help" }, `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.`);
+  const nobody = h("p", { class: "help" });
   let loaded = false;
-  const out = () => loaded && !!own && !!select.selectedOptions[0]?.disabled;
+  /** Why the accounts couldn't be read, or null. */
+  let unread: string | null = null;
+  const out = () => loaded && !!own && unread === null && (select.options[select.selectedIndex]?.disabled ?? true);
+  /** Say whether the account shown can be used. */
+  const told = () => {
+    nobody.hidden = !own || (unread === null && !out());
+    nobody.textContent = unread === null ? `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.` : `Couldn't read the accounts on this Mac, so your agent can't start. Close Add agents and open it again to retry. What went wrong: ${unread}`;
+    signIn.textContent = out() ? `Sign in to ${vendor}…` : `Sign in to another ${vendor} account…`;
+    if (loaded) own?.changed();
+  };
   const show = (accounts: PickableAccount[], pick?: string) => {
     const keep = touched ? select.value : undefined;
     const choices = accountChoices(accounts, backend, nowSec(), codex, !!own);
@@ -890,22 +902,34 @@ function accountPicker(p: Project, backend: HireBackend, own?: { changed: () => 
       }),
     );
     const usable = (id?: string) => id !== undefined && choices.some((c) => c.id === id && !c.disabled);
-    select.value = usable(pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec(), busyOnThisMac());
-    nobody.hidden = !out();
-    signIn.textContent = out() ? `Sign in to ${vendor}…` : `Sign in to another ${vendor} account…`;
-    if (loaded) own?.changed();
+    // The account just signed in to, even one that can't be used: never another in its place.
+    select.value = usable(pick) || (own && pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec(), busyOnThisMac());
+    told();
   };
+  let fills = 0;
   const fill = async (pick?: string) => {
+    const mine = ++fills;
     let accounts: PickableAccount[] = [];
+    // Until the list is read again, what it shows isn't the account just signed in to.
+    if (loaded) {
+      loaded = false;
+      own?.changed();
+    }
+    let failed: string | null = null;
     // A swarm that can't be asked is taken as one that can't run them.
     const asked = backend === "codex" && !own ? call<CodexAccounts | null>("codex_accounts", { id: p.id }).catch(() => null) : null;
     try {
       const listed = await call<PickableAccount[] | null>("accounts_list");
       if (Array.isArray(listed)) accounts = listed;
-    } catch {
-      // This Mac's own login is still offered.
+    } catch (e) {
+      // A swarm's agent can still run on this Mac's own login. The person's own waits for its name.
+      failed = message(e);
     }
-    codex = own ? { supported: true, sign_in_again: [] } : (await asked) ?? undefined;
+    const can = own ? { supported: true, sign_in_again: [] } : (await asked) ?? undefined;
+    // A newer read, of the account signed in to meanwhile, says it instead.
+    if (mine !== fills) return;
+    unread = failed;
+    codex = can;
     loaded = true;
     show(accounts, pick);
   };
@@ -931,7 +955,7 @@ function accountPicker(p: Project, backend: HireBackend, own?: { changed: () => 
   return {
     el,
     start: begin,
-    ready: () => loaded && !out() && !signin.active(),
+    ready: () => loaded && unread === null && !out() && !signin.active(),
     // Once the accounts have loaded, unless another kind was picked meanwhile.
     signInIfOut: () => void filled.then(() => { if (out() && el.isConnected) begin(); }),
     chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),

@@ -283,7 +283,8 @@ export interface CodexAccounts {
 
 /** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones.
  * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account.
- * With `onNode`, this Mac's login can't be picked while it is signed out. */
+ * With `onNode`, this Mac's login can't be picked while it is signed out, says its email, and is its
+ * saved account's id where it is signed in to one: the agent keeps that account if the login changes. */
 export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts, onNode = false): AccountChoice[] {
   const mine = accounts.filter((a) => a.provider === backend);
   const own = mine.find((a) => !a.dir);
@@ -296,8 +297,8 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   // Settings shows one card. It keeps this Mac's login, the folder its agents already run in,
   // and its usage, which Accounts gives both names alike.
   const twin = own ? savedTwin(own, mine) : undefined;
-  const ownText = twin ? `${twin.label}${who(twin)}` : (own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`);
-  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: onNode && own && own.sign_in !== "unchecked" && (!own.logged_in || own.sign_in === "out") ? "signed out" : null }];
+  const ownText = twin ? `${twin.label}${who(twin)}` : own ? `${own.label}${onNode ? who(own) : ""}` : `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`;
+  const choices: AccountChoice[] = [{ id: (onNode ? twin?.id : undefined) ?? own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: onNode && own && own.sign_in !== "unchecked" && (!own.logged_in || own.sign_in === "out") ? "signed out" : null }];
   for (const a of mine) {
     if (!a.dir || a === twin) continue;
     // A check that couldn't run says nothing about the account, so it stays the person's to pick.
@@ -371,7 +372,7 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
 
 /** The words for a sign-in made to start the person's own agent, which a press on Start does. */
 export function ownSigninText(s: Signin): string {
-  return s.state === "saved" ? `Saved ${s.account.label}. Press Start on this Mac to start your agent on it.` : signinText(s);
+  return s.state === "saved" ? `Saved ${s.account.label}. Press Start on this Mac to start your agent.` : signinText(s);
 }
 
 /** The words for a sign-in in progress. `codexUsable`: agents can run on a saved Codex account. */
