@@ -141,8 +141,7 @@ impl Ids {
     /// place of `yoke-site` would leave the `#4` of `acme/yoke-site#4` with no repo before it, and
     /// one in place of the number of `pr-482.5`, an id where `pr` is a prefix, would leave the `.5`.
     fn hidden(&self, text: &str, masked: bool) -> String {
-        let mut spans = self.ids(text, masked);
-        spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        let mut spans = self.spans(text, masked);
         // A stable sort: an id comes before the number it starts with, which it hides too.
         spans.sort_by_key(|(span, _)| span.start);
         let mut out = String::with_capacity(text.len());
@@ -158,6 +157,13 @@ impl Ids {
         out.push_str(&text[at..]);
         // Again, for a number that only follows a mask: the `#34` of `PR #12#34`.
         chained(&numbers(&out))
+    }
+
+    /// Each id `text` spells, then each PR or issue number, with what it becomes.
+    pub fn spans(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
+        let mut spans = self.ids(text, masked);
+        spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        spans
     }
 
     /// Each id `text` spells, in order, with what it becomes.

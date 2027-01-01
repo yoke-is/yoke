@@ -98,10 +98,7 @@ pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectActio
             p.name, o.name
         )));
     }
-    let after = KitchenRef {
-        host: p.kitchen.host.clone(),
-        name: k.name.clone(),
-    };
+    let after = crate::setup::attached_route(b, &p.kitchen.host, &k)?;
     let after_ref = after.clone();
     let moved = b
         .store()
@@ -139,6 +136,8 @@ pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectActio
             eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
         }
     })
+    // After the move's own entry, so its Undo is the one shown first.
+    .inspect(|_| crate::codex_hooks::clean(b, &moved))
 }
 
 /// Separate old shared projects before the window loads agents and threads.
@@ -423,15 +422,17 @@ fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<Strin
     let actions = b.store().actions()?;
     Ok(projects
         .iter()
-        .filter(|p| {
-            actions
-                .iter()
-                .rev()
-                .find(|a| a.project == p.id)
-                .is_some_and(|a| chose_to_share(a, p))
-        })
+        .filter(|p| latest_routing(&actions, &p.id).is_some_and(|a| chose_to_share(a, p)))
         .map(|p| p.id.clone())
         .collect())
+}
+
+/// The latest action on project `id` that added it or changed its swarm.
+fn latest_routing<'a>(actions: &'a [ProjectAction], id: &str) -> Option<&'a ProjectAction> {
+    actions
+        .iter()
+        .rev()
+        .find(|a| a.project == id && !a.kind.one_file())
 }
 
 /// Whether `a`, the latest action on `p`, is a separation the person undid and `p` still
@@ -447,12 +448,9 @@ pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(None);
     };
-    Ok(b.store()
-        .actions()?
-        .into_iter()
-        .rev()
-        .find(|a| a.project == id && a.kind != ActionKind::ClaudePointer)
-        .filter(|a| chose_to_share(a, p)))
+    Ok(latest_routing(&b.store().actions()?, id)
+        .filter(|a| chose_to_share(a, p))
+        .cloned())
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -487,6 +485,9 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     if a.kind == ActionKind::ClaudePointer {
         return crate::claude_pointer::undo(a);
     }
+    if a.kind == ActionKind::CodexHooks {
+        return crate::codex_hooks::undo(b, a, now.as_ref());
+    }
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
         return Err(BridgeError::Invalid(
@@ -512,25 +513,25 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             }
             crate::project_forget::remove_unasked(b, &a.project)?
         }
-        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
+        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer | ActionKind::CodexHooks, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
     Ok(())
 }
 
-/// The latest action on project `id`, while it can be undone and its Undo wasn't
-/// closed. Only the latest: an earlier action is never offered in its place.
-/// A CLAUDE.md pointer only holds the slot while it's open, so one undone or closed gives the
-/// earlier action back its Undo.
+/// The newest action on project `id` whose Undo is open. Of those that added it or changed its
+/// swarm only the latest counts: an earlier one is never offered in its place. One that changed
+/// a file is offered until it is undone or closed, whatever was done to the swarm since.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
-    Ok(b.store()
-        .actions()?
-        .into_iter()
+    let actions = b.store().actions()?;
+    let routing = latest_routing(&actions, id).map(|a| &a.id);
+    Ok(actions
+        .iter()
         .rev()
-        .filter(|a| a.project == id)
-        .find(|a| a.kind != ActionKind::ClaudePointer || !(a.undone || a.dismissed))
-        .filter(|a| !a.undone && !a.dismissed))
+        .filter(|a| a.project == id && !a.undone && !a.dismissed)
+        .find(|a| a.kind.one_file() || Some(&a.id) == routing)
+        .cloned())
 }
 
 /// Close an action's Undo for good. The action stays in the log.
@@ -1031,13 +1032,26 @@ mod automatic_tests {
         undo(&rig.bridge, &action.id).unwrap();
         let back = rig.bridge.store().get_project("first").unwrap();
         assert_eq!(back.kitchen, projects[0].kitchen);
-        // The next launch keeps the person's choice: not blocked, not separated again.
+        // The next launch keeps the person's choice: not blocked, not separated again. A file Yoke
+        // changed in the folder since says nothing about the swarm.
+        for kind in [ActionKind::ClaudePointer, ActionKind::CodexHooks] {
+            let kitchen = action.after.clone();
+            log(
+                &rig.bridge,
+                &action.project,
+                kind,
+                "One file.".into(),
+                None,
+                kitchen,
+            )
+            .unwrap();
+        }
         let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.message.is_none(), "{:?}", report.message);
         assert!(report.ready.contains(&back));
         assert!(!report.blocked.contains(&back.id));
         assert_eq!(rig.bridge.kitchen_of(&back).unwrap(), back.kitchen);
-        assert_eq!(rig.bridge.store().actions().unwrap().len(), 1);
+        assert_eq!(rig.bridge.store().actions().unwrap().len(), 3);
         // Giving it its own swarm again by hand ends the choice.
         give_own_team(&rig.bridge, "first").unwrap();
         assert_eq!(

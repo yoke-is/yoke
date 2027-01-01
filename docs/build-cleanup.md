@@ -8,8 +8,9 @@ whether it is on and what the last run on each Mac did.
 
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower, and at any other level
-where that is set to Very high. It never runs on a Mac that has joined someone else's project as a guest,
-or in a checkout that holds the folder of a project whose tasks aren't in bd, which Settings says.
+where that is set to Very high. It never runs from a Mac that hosts no project, and never for a project that
+Mac joined as a guest: a Mac that hosts projects and has joined others clears up for its own. Nor does it run
+in a checkout that holds the folder of a project whose tasks aren't in bd, which Settings says.
 Several projects can work in one checkout. So on each Mac every swarm that is open there counts,
 whichever project it is of. A suspended swarm can't be asked, so the checkout its folder is in waits
 until it is open again or removed with `kitchen close`. For all of these a folder around the checkout, such
@@ -36,6 +37,8 @@ Settings names the worktree. The next run after Resume checks that folder again 
 that can't be reached can't be told, so the removal there goes on until it can: Yoke keeps trying for up
 to an hour. When Yoke loses touch with a removal, it tells it to end whether or not Stop was pressed.
 It does the same at launch for one that was going when Yoke quit or crashed within the last day.
+However long ago that was, Settings names its worktree from that launch until a later run of the
+same folder.
 
 ## What goes
 
@@ -47,7 +50,8 @@ only when all of this holds:
   found by that name;
 - its folder is still that worktree, not one another clone has put in its place since, and no rebase is
   under way in it;
-- its latest commit is exactly the head of a merged GitHub PR;
+- its latest commit is exactly the head of a merged GitHub PR, and when it is the head of several, from
+  whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
   goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
@@ -64,6 +68,10 @@ only when all of this holds:
   checkout or mounted disk inside the build folder;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
+A tracker that a swarm on that Mac is set to claim its tasks from, on the second line of
+`~/.yoke/claims/SWARM`, counts like one beside the project, wherever it is. If that file or that tracker
+can't be read, nothing goes.
+
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
 aside; if anything in it changed meanwhile, it goes back. One run takes at most 20
@@ -77,7 +85,10 @@ folders. Source files, branches and the worktrees themselves stay.
   files elsewhere.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
-- A task whose tracker isn't in the project's folder or beside it isn't recognised.
+- An agent that Yoke's node runs is in no swarm's list, so it is seen only while its process runs. Between its
+  runs its worktree can lose its build output like any other.
+- A task whose tracker isn't in the project's folder or beside it, and that no swarm on the Mac is set to
+  claim from, isn't recognised.
   Neither is one written another way than Yoke or bd writes it, such as `app_a1`.
 - A link deeper in another worktree than the places above, deeper in its own build folders or in its `.git`
   included, or in one that was moved by hand and that git no longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
@@ -97,7 +108,8 @@ take, which are the only ones it does take, with the command that brings each
 back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
 before and after. The difference is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. One more line marks a removal, by its id, as
-over or told to end; one whose Mac couldn't be reached in time has none. If that log can't be written, nothing is
+over or told to end; one whose Mac couldn't be reached in time has none. A run that Yoke quit during gets its line at the next
+launch. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
 gives the folder that list names its own name back, notes that there, and checks it again like any other.
 

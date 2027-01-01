@@ -245,9 +245,9 @@ def recent(mark, seconds):
 def every_slot(wait):
     """Hold all the cargo slots, the one this build has included."""
     pool, count = Path(os.environ["YOKE_SLOT_DIR"]), int(os.environ["YOKE_SLOTS"])
-    # Builds queue for slots too, trying every few seconds. This tries more often, or on a busy Mac it
-    # would seldom get one. It needs them all, and past the load limit slot.sh gives out only one.
-    env = {**os.environ, "YOKE_SLOT_RETRY": "0.1", "YOKE_SLOT_MAX_LOAD": "0"}
+    # Builds queue for slots too, so this goes ahead of them, or on a busy Mac it would seldom get
+    # one. It needs them all, and past the load limit slot.sh gives out only one.
+    env = {**os.environ, "YOKE_SLOT_RETRY": "0.1", "YOKE_SLOT_MAX_LOAD": "0", "YOKE_SLOT_FIRST": "1"}
     deadline = time.monotonic() + wait
     mine = {int(env.pop("YOKE_SLOT_HELD", None) or 0)}
     holders = []
