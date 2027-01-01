@@ -218,3 +218,22 @@ it("opens both folds again when saving the note fails after they were closed", a
   await vi.waitFor(() => expect(draw().map((f) => f.open)).toEqual([true, true]));
   expect(document.querySelector(".deploy-note-write [role=alert]")!.textContent).toContain("couldn't save the note");
 });
+
+it("keeps the note's form open in its fold until the saved note is read back", async () => {
+  await reads({});
+  typed("Ships from CI");
+  const s = state();
+  let readBack!: () => void;
+  const again = vi.fn(() => new Promise<void>((done) => (readBack = done)));
+  const draw = () => { const v = discoveryView(project, s as never, again); document.body.replaceChildren(v); return [".deploy-already", ".deploy-note-write"].map((c) => v.querySelector<HTMLDetailsElement>(c)!); };
+  const form = draw()[1];
+  app.call.mockResolvedValue(null);
+  form.querySelector<HTMLButtonElement>("button")!.click();
+  await vi.waitFor(() => expect(again).toHaveBeenCalled());
+  const folds = draw();
+  expect(folds.map((f) => f.open)).toEqual([true, true]);
+  expect(folds[1].querySelector("button")!.textContent).toBe("Saved");
+  expect(folds[1].querySelector("textarea")!.value).toBe("Ships from CI");
+  readBack();
+  await vi.waitFor(() => expect(draw()[1].querySelector("textarea")!.value).toBe(""));
+});

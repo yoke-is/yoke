@@ -27,9 +27,14 @@ export function setCmdReturnSends(on: boolean): void {
   try { localStorage.setItem(SEND_KEY, on ? CMD : "return"); } catch { /* kept until the window closes */ }
 }
 
+/** Whether an input method (Japanese, Chinese) has this key press, say the Return that takes its word.
+ *  WebKit on a Mac sends that one after the word is in, with `isComposing` already false: only its
+ *  key code still tells it from a Return for the page. */
+export const composing = (e: KeyboardEvent): boolean => e.isComposing || e.keyCode === 229;
+
 /** Whether this key press sends the words in a message box. Any other Return is the box's own: a new line. */
 export function sendsNow(e: KeyboardEvent): boolean {
-  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return false;
+  if (e.key !== "Enter" || e.shiftKey || composing(e)) return false;
   return !cmd || e.metaKey || e.ctrlKey;
 }
 

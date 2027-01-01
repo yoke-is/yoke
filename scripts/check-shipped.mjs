@@ -73,8 +73,27 @@ try {
     await page.screenshot({path: `${out}/5-public-${width}.png`});
     await panel.getByRole('button', {name: 'Private'}).click();
     await access('Signed-in project members');
+    assert.deepEqual(await panel.locator('.shipped-members, .shipped-way').allTextContents(), ['Project members, signed in', 'Invite by email', 'Secret link']);
+    await fits('the choice of who can open it');
+    await page.screenshot({path: `${out}/11-choice-${width}.png`});
 
-    await panel.getByRole('button', {name: 'Add people'}).click();
+    // Private on a tile goes to the same choice, with the panel closed or open.
+    await panel.locator('.side-panel-close').click();
+    await metrics.getByRole('button', {name: 'Private'}).click();
+    await panel.getByRole('button', {name: 'Invite by email'}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), 'Their email address');
+    await fits('the form that writes an email');
+    await page.screenshot({path: `${out}/12-email-${width}.png`});
+    await page.keyboard.type('sam@example.com');
+    await page.keyboard.press('Enter');
+    await panel.getByText('The message to sam@example.com is open in your mail app.').waitFor();
+    assert.equal(await page.evaluate(() => window.__opened.at(-1)), 'mail to sam@example.com about Metrics dashboard');
+    await fits('the note about the email');
+    await page.screenshot({path: `${out}/13-emailed-${width}.png`});
+    await panel.getByRole('button', {name: 'Remove the link for sam@example.com'}).click();
+    await access('Signed-in project members');
+
+    await panel.getByRole('button', {name: 'Secret link'}).click();
     assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), 'Who is it for?');
     await fits('the form that adds someone');
     await page.screenshot({path: `${out}/8-add-${width}.png`});
@@ -84,7 +103,7 @@ try {
     const link = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(link, /^https:\/\/relay-staging\.yoke\.is\/preview\/ydp-metrics#link=[0-9a-f]{32}$/);
     assert(!(await page.content()).includes(link.split('#link=')[1]), 'the link is in the page');
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Add people');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Secret link');
     await access('Signed-in project members, and anyone who used a link below');
     assert.deepEqual(await panel.locator('.shipped-people li span').allTextContents(), ['For Sam · not used yet']);
     await page.screenshot({path: `${out}/9-added-${width}.png`});
