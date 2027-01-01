@@ -1,5 +1,5 @@
-//! Clocked PCM output. Levels are measured before mute gain; UI callbacks never run on the
-//! audio callback, and completion waits until the final samples reach the output device.
+//! Clocked PCM output. UI callbacks never run on the audio callback, and completion waits until
+//! the final samples reach the output device.
 use super::{Sink, SynthEvent};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -45,13 +45,12 @@ struct Render {
     fraction: f64,
     input_end: InputEnd,
     done: bool,
-    gain: f32,
     square: f64,
     count: usize,
 }
 
 impl Render {
-    fn new(gain: f32) -> Self {
+    fn new() -> Self {
         Self {
             samples: VecDeque::new(),
             words: VecDeque::new(),
@@ -61,7 +60,6 @@ impl Render {
             fraction: 0.0,
             input_end: InputEnd::Synthesizing,
             done: false,
-            gain,
             square: 0.0,
             count: 0,
         }
@@ -136,14 +134,14 @@ impl Render {
             self.square = 0.0;
             self.count = 0;
         }
-        sample * self.gain
+        sample
     }
 }
 
 impl Output {
-    pub fn start(gain: f32, sink: Sink) -> Result<Self, String> {
+    pub fn start(sink: Sink) -> Result<Self, String> {
         let output = Self {
-            state: Arc::new(Mutex::new(Render::new(gain))),
+            state: Arc::new(Mutex::new(Render::new())),
             stopped: Arc::new(AtomicBool::new(false)),
         };
         let worker = output.clone();
@@ -350,8 +348,8 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn render(gain: f32) -> (Vec<f32>, Vec<SynthEvent>) {
-        let mut r = Render::new(gain);
+    fn render() -> (Vec<f32>, Vec<SynthEvent>) {
+        let mut r = Render::new();
         r.source_rate = 1000.0;
         r.bytes_per_frame = 4;
         r.samples.extend([0.5; 40]);
@@ -366,12 +364,9 @@ mod tests {
         (samples, events)
     }
     #[test]
-    fn mute_silences_audio_but_retains_the_measured_pre_gain_levels_and_completion() {
-        let (audible, levels) = render(1.0);
-        let (silent, muted_levels) = render(0.0);
-        assert_eq!(levels, muted_levels);
+    fn a_finished_utterance_plays_with_its_measured_levels_and_completes() {
+        let (audible, levels) = render();
         assert!(audible.contains(&0.5));
-        assert!(silent.iter().all(|s| *s == 0.0));
         assert_eq!(
             levels
                 .iter()
@@ -390,7 +385,7 @@ mod tests {
     }
     #[test]
     fn resampling_keeps_its_cursor_when_a_buffer_runs_out() {
-        let mut r = Render::new(1.0);
+        let mut r = Render::new();
         r.source_rate = 6000.0;
         r.bytes_per_frame = 4;
         r.samples.extend([0.0, 0.1]);
@@ -402,7 +397,7 @@ mod tests {
 
     #[test]
     fn markers_and_done_follow_the_audio_cursor_not_synthesis_speed() {
-        let mut r = Render::new(1.0);
+        let mut r = Render::new();
         r.source_rate = 1000.0;
         r.bytes_per_frame = 4;
         r.samples.extend([0.2; 30]);
@@ -432,7 +427,7 @@ mod tests {
     #[test]
     fn a_synthesis_delegate_notice_does_not_end_on_an_empty_buffer_gap() {
         let output = Output {
-            state: Arc::new(Mutex::new(Render::new(1.0))),
+            state: Arc::new(Mutex::new(Render::new())),
             stopped: Arc::new(AtomicBool::new(false)),
         };
         let read = |events: &mut Vec<_>| output.state.lock().unwrap().sample(1000, events);
@@ -454,7 +449,7 @@ mod tests {
     #[test]
     fn late_pcm_extends_the_fallback_and_drains_if_the_final_buffer_never_arrives() {
         let output = Output {
-            state: Arc::new(Mutex::new(Render::new(1.0))),
+            state: Arc::new(Mutex::new(Render::new())),
             stopped: Arc::new(AtomicBool::new(false)),
         };
         output.push(vec![0.25], 1000.0, 4);
@@ -487,7 +482,7 @@ mod tests {
     /// each replaced stream report its loss again after the next one opens.
     fn device_changes(losses: usize, missing: bool, stale: bool) -> (Vec<String>, usize) {
         let output = Output {
-            state: Arc::new(Mutex::new(Render::new(1.0))),
+            state: Arc::new(Mutex::new(Render::new())),
             stopped: Arc::new(AtomicBool::new(false)),
         };
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -561,7 +556,7 @@ mod tests {
     #[test]
     fn stop_while_the_output_is_lost_ends_quietly() {
         let output = Output {
-            state: Arc::new(Mutex::new(Render::new(1.0))),
+            state: Arc::new(Mutex::new(Render::new())),
             stopped: Arc::new(AtomicBool::new(false)),
         };
         let seen = Arc::new(Mutex::new(Vec::new()));
