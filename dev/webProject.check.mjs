@@ -211,6 +211,16 @@ async function check(name, type, viewport, host, visitor) {
     await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
     await fits(); await shot('5-task');
+    // A task someone else adds redraws the panel: a title half typed there isn't saved until it is done.
+    const title = page.locator('.drawer .title-edit'), saves = [];
+    page.on('request', r => r.method() === 'PATCH' && saves.push(r.postDataJSON().title));
+    await title.evaluate(e => { e.focus(); e.setSelectionRange(e.value.length, e.value.length); window.typedIn = e; });
+    await page.keyboard.type(' whi');
+    await api(host, 'POST', `${p.at}/tasks`, { title: 'Rake the leaves' });
+    await until('the redraw', () => page.evaluate(() => !window.typedIn.isConnected));
+    await page.keyboard.type('te'); await page.keyboard.press('Enter');
+    await until('the whole title', async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.some(t => t.title === 'Paint the fence white'));
+    assert.deepEqual(saves, ['Paint the fence white']);
 
     // Agents on two Macs: one takes a task, its Mac goes, the other takes it over, and it is stopped and allowed again.
     await page.locator('.drawer button.close').click();
@@ -306,104 +316,6 @@ async function creator(name, type, viewport, host, visitor) {
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the creator's own project, invite, withdraw and remove passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
-}
-
-/** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
-async function landing(name, type, viewport, host, gus) {
-  const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
-  const { close, page, problems } = await browserFor(type, viewport, gus);
-  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
-  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
-  const menu = page.locator('.project-menu');
-  const openMenu = async () => {
-    if (phone) await page.getByRole('button', { name: 'Projects', exact: true }).click();
-    await page.locator('nav.side .project-switch').click();
-    await menu.waitFor();
-  };
-  const made = [];
-  try {
-    await page.goto(app);
-    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
-    await page.getByRole('button', { name: 'Log in', exact: true }).click();
-    await page.locator('.app-bar').waitFor({ timeout: 20_000 });
-    await page.locator('main .web-no-projects').getByText('No projects yet').waitFor();
-    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
-    if (!phone) await page.locator('nav.side').waitFor();
-    await fits(); await shot('8-landing-none');
-
-    const p = await project(host, 'collaborator', 'gus@example.com');
-    await api(gus, 'POST', `${p.at}/join`, {});
-    made.push([host, `${p.at}/members/user_guest`]);
-    const { room: mac } = await api(gus, 'POST', 'rooms', { org: gus.org });
-    made.push([gus, `rooms/${mac}`]);
-    await api(gus, 'PATCH', `projects/${mac}/name`, { name: 'Flower shop' });
-    // Their Mac connects once, as Yoke for Mac does: until then the relay lists the project nowhere.
-    await new Promise((up, down) => {
-      const ws = new WebSocket(`${local.replace('http', 'ws')}/api/rooms/${mac}/ws`);
-      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: gus.token, since: 0 }));
-      ws.onmessage = e => { if (JSON.parse(e.data).type === 'hello') { ws.close(); up(); } };
-      ws.onclose = e => down(new Error(`the Mac's connection closed: ${e.code} ${e.reason}`));
-    });
-
-    await page.reload();
-    await page.locator('main').getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
-    assert.equal(await page.locator('.web-welcome').count(), 0, 'no page before the app');
-    await openMenu();
-    await menu.getByText('Garden').waitFor(); await menu.getByText('Flower shop').waitFor();
-    await fits(); await shot('9-landing-projects');
-
-    await menu.getByText('Flower shop').click();
-    const later = page.locator('main').getByText("This project is still on Gus Guest's Mac. It opens fully here once it moves to Yoke's server.");
-    await later.waitFor();
-    assert.equal(await page.locator('.vc-box').count(), 0, 'nowhere to write in a project that is not open');
-    await page.waitForTimeout(5_000);
-    assert.ok(await later.isVisible(), 'the line stays');
-    await fits(); await shot('10-landing-mac');
-
-    await openMenu();
-    await menu.getByText('Garden').click();
-    const composer = page.locator('.vc-box [contenteditable]').first();
-    await composer.fill(`Gus says hello from ${name}`); await composer.press('Enter');
-    await page.locator('.msg.me:not(.pending)').getByText(`Gus says hello from ${name}`).waitFor({ timeout: 20_000 });
-    await api(host, 'POST', `${p.at}/messages`, { text: 'Hello Gus.', channel: 'general' });
-    await page.locator('main').getByText('Hello Gus.').waitFor();
-
-    // Create and Join from the sidebar, and back to the project.
-    await openMenu();
-    await page.getByRole('button', { name: 'Add project' }).first().click();
-    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
-    await fits(); await shot('11-landing-add');
-    await openMenu();
-    await menu.getByText('Garden').click();
-    await page.locator('main').getByText('Hello Gus.').waitFor();
-
-    // Leaving to sign in for a new project comes back to naming it, with a project of theirs and an invite waiting.
-    const waiting = await project(host, 'collaborator', 'gus@example.com');
-    const other = await browserFor(type, viewport, gus);
-    try {
-      const start = other.page.locator('main.web-welcome');
-      await other.page.goto(app);
-      for (const word of ['Create project', 'Hosted', 'On yoke.is']) await start.locator('button', { hasText: word }).first().click();
-      await start.locator('.web-start-yoke').getByRole('button', { name: 'Sign up or log in' }).click();
-      await other.page.getByRole('button', { name: 'Log in', exact: true }).click();
-      await other.page.locator('.app-bar').waitFor({ timeout: 20_000 });
-      await other.page.locator('.web-invites').getByText('Hana Host invited you to Garden').waitFor({ timeout: 20_000 });
-      await other.page.locator('main input[name=project-name]').waitFor().catch(() => assert.fail('the name form is lost through sign-in'));
-      assert.equal(await other.page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), null, 'taken from the tab once used');
-      await other.page.screenshot({ path: `${out}/${name}-${size}-12-create-after-sign-in.png` });
-      await other.page.reload();
-      await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
-      assert.deepEqual(other.problems, []);
-    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.close(); }
-    await api(gus, 'POST', `${waiting.at}/join`, {});
-    made.push([host, `${waiting.at}/members/user_guest`]);
-    assert.deepEqual(problems, []);
-    console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
-  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
-    await close();
-    // The next round starts with no project again.
-    for (const [who, path] of made) await api(who, 'DELETE', path);
-  }
 }
 
 
@@ -512,6 +424,105 @@ async function waitingLeave(name, type, viewport, host, visitor) {
     console.log(`${name} ${viewport.width}x${viewport.height}: after reload, a waiting project's first Leave kept the newer join; the second left it.`);
   } catch (e) { await shot('failed').catch(() => {}); throw e; }
   finally { release?.(); await close(); }
+}
+
+
+/** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
+async function landing(name, type, viewport, host, gus) {
+  const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
+  const { close, page, problems } = await browserFor(type, viewport, gus);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+  const menu = page.locator('.project-menu');
+  const openMenu = async () => {
+    if (phone) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side .project-switch').click();
+    await menu.waitFor();
+  };
+  const made = [];
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.app-bar').waitFor({ timeout: 20_000 });
+    await page.locator('main .web-no-projects').getByText('No projects yet').waitFor();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    if (!phone) await page.locator('nav.side').waitFor();
+    await fits(); await shot('8-landing-none');
+
+    const p = await project(host, 'collaborator', 'gus@example.com');
+    await api(gus, 'POST', `${p.at}/join`, {});
+    made.push([host, `${p.at}/members/user_guest`]);
+    const { room: mac } = await api(gus, 'POST', 'rooms', { org: gus.org });
+    made.push([gus, `rooms/${mac}`]);
+    await api(gus, 'PATCH', `projects/${mac}/name`, { name: 'Flower shop' });
+    // Their Mac connects once, as Yoke for Mac does: until then the relay lists the project nowhere.
+    await new Promise((up, down) => {
+      const ws = new WebSocket(`${local.replace('http', 'ws')}/api/rooms/${mac}/ws`);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: gus.token, since: 0 }));
+      ws.onmessage = e => { if (JSON.parse(e.data).type === 'hello') { ws.close(); up(); } };
+      ws.onclose = e => down(new Error(`the Mac's connection closed: ${e.code} ${e.reason}`));
+    });
+
+    await page.reload();
+    await page.locator('main').getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
+    assert.equal(await page.locator('.web-welcome').count(), 0, 'no page before the app');
+    await openMenu();
+    await menu.getByText('Garden').waitFor(); await menu.getByText('Flower shop').waitFor();
+    await fits(); await shot('9-landing-projects');
+
+    await menu.getByText('Flower shop').click();
+    const later = page.locator('main').getByText("This project is still on Gus Guest's Mac. It opens fully here once it moves to Yoke's server.");
+    await later.waitFor();
+    assert.equal(await page.locator('.vc-box').count(), 0, 'nowhere to write in a project that is not open');
+    await page.waitForTimeout(5_000);
+    assert.ok(await later.isVisible(), 'the line stays');
+    await fits(); await shot('10-landing-mac');
+
+    await openMenu();
+    await menu.getByText('Garden').click();
+    const composer = page.locator('.vc-box [contenteditable]').first();
+    await composer.fill(`Gus says hello from ${name}`); await composer.press('Enter');
+    await page.locator('.msg.me:not(.pending)').getByText(`Gus says hello from ${name}`).waitFor({ timeout: 20_000 });
+    await api(host, 'POST', `${p.at}/messages`, { text: 'Hello Gus.', channel: 'general' });
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Create and Join from the sidebar, and back to the project.
+    await openMenu();
+    await page.getByRole('button', { name: 'Add project' }).first().click();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    await fits(); await shot('11-landing-add');
+    await openMenu();
+    await menu.getByText('Garden').click();
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Leaving to sign in for a new project comes back to naming it, with a project of theirs and an invite waiting.
+    const waiting = await project(host, 'collaborator', 'gus@example.com');
+    const other = await browserFor(type, viewport, gus);
+    try {
+      const start = other.page.locator('main.web-welcome');
+      await other.page.goto(app);
+      for (const word of ['Create project', 'Hosted', 'On yoke.is']) await start.locator('button', { hasText: word }).first().click();
+      await start.locator('.web-start-yoke').getByRole('button', { name: 'Sign up or log in' }).click();
+      await other.page.getByRole('button', { name: 'Log in', exact: true }).click();
+      await other.page.locator('.app-bar').waitFor({ timeout: 20_000 });
+      await other.page.locator('.web-invites').getByText('Hana Host invited you to Garden').waitFor({ timeout: 20_000 });
+      await other.page.locator('main input[name=project-name]').waitFor().catch(() => assert.fail('the name form is lost through sign-in'));
+      assert.equal(await other.page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), null, 'taken from the tab once used');
+      await other.page.screenshot({ path: `${out}/${name}-${size}-12-create-after-sign-in.png` });
+      await other.page.reload();
+      await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
+      assert.deepEqual(other.problems, []);
+    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.close(); }
+    await api(gus, 'POST', `${waiting.at}/join`, {});
+    made.push([host, `${waiting.at}/members/user_guest`]);
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
+    await close();
+    // The next round starts with no project again.
+    for (const [who, path] of made) await api(who, 'DELETE', path);
+  }
 }
 
 await mkdir(out, { recursive: true });

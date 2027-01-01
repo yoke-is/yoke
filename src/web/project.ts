@@ -1,7 +1,7 @@
 // A project on the server, as the web app works in it. The server holds the one copy of its tasks,
 // chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
 // and its numbered events keep that current (relay/README.md, "Project server").
-import type { Bead, BeadDetail, Comment } from '../boardLogic';
+import { NEEDS_YOU, type Bead, type BeadDetail, type Comment } from '../boardLogic';
 import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
@@ -26,6 +26,8 @@ export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
 type Task = Bead & { seq: number };
+/** `former`: who has left, by the names the server still has. An older server doesn't say. */
+interface People { host: string; seq: number; members: Person[]; former?: { id: string; name: string }[] }
 /** A task a Mac took, as the server lists it (relay/README.md, "Leases, takeover and Stop"). */
 interface Lease { task: string; state: TaskLease['state']; user: string; agent: string; requester: string; outcome: StopOutcome | null; takeover?: { at: number; from: { user: string; agent: string } } }
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
@@ -139,7 +141,7 @@ export class ServerProject {
   membership() { return this.ownMembership; }
   private takeMembers(read: Json, epoch = this.membershipEpoch) {
     if (epoch === this.membershipEpoch) this.ownMembership = typeof read.membership === 'string' ? read.membership : undefined;
-    this.takePeople(read.members);
+    this.takePeople(read.members, read.former);
   }
   async refreshMembership(saved?: string) { if (this.listed.admitted) await this.readPeople(); else this.ownMembership = saved; }
   async leave(membership: string | undefined, beforeSend: () => Promise<void>) {
@@ -164,7 +166,7 @@ export class ServerProject {
     return (this.reading ??= (async () => {
       const epoch = this.membershipEpoch;
       const [c, t, m, r, leasesFrom] = await Promise.all([
-        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
+        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call<People>('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
       ]);
       const from = Math.min(c.seq, t.seq, m.seq, r.seq, leasesFrom);
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
@@ -189,9 +191,11 @@ export class ServerProject {
     this.leases = new Map(leases.map(l => [l.task, l])); this.leasesAt = seq;
     return seq;
   }
-  private takePeople(members: Person[]) {
+  /** Without `former`, as from a server that doesn't say who has left, the names heard while this was open stay. */
+  private takePeople(members: Person[], former?: People['former']) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
     this.people = new Map(named.map(p => [p.id, p]));
+    if (former) this.names = new Map(former.map(p => [p.id, p.name]));
     for (const p of named) this.names.set(p.id, p.name);
   }
   /** The channels this person can read now. What was said in one they can't any more goes at once. */
@@ -398,16 +402,26 @@ export class ServerProject {
     // It keeps the seq it had: someone else's change from just before this one may still be on its way.
     if (had && had.seq < seq) this.tasks.set(id, { ...had, ...data } as Task);
   }
+  /** Changes fields worked out from the task's labels, only while those are still its labels: if someone changed
+   *  the task first, it is read again. `next` answers null when there is nothing to change. */
+  private async relabel(id: string, next: (labels: string[]) => Json | null) {
+    let task = this.tasks.get(id);
+    for (let tries = 3; ; tries--) {
+      const fields = next(task?.labels ?? []);
+      if (!fields) return;
+      try { return await this.patch(id, { ...fields, if_seq: task?.seq }); }
+      catch (e) { if (tries === 1 || !(e instanceof ApiError && e.code === 'changed')) throw e; }
+      task = (await this.call<{ task: Task }>('GET', `/tasks/${encodeURIComponent(id)}`)).task;
+    }
+  }
   /** A Board change, as the Mac app's `bead_write` names them. Answers the name it is recorded under. */
   async change(id: string, w: { kind: string; [field: string]: unknown }): Promise<string> {
     const task = `/tasks/${encodeURIComponent(id)}`;
     if (w.kind === 'comment') await this.write('POST', `${task}/comments`, { text: w.text });
-    else if (w.kind === 'label') {
-      const had = this.tasks.get(id);
-      const labels = had?.labels ?? [];
-      // Only while the labels are still those read, so a label someone adds meanwhile stays.
-      if (!labels.includes(String(w.label))) await this.patch(id, { labels: [...labels, w.label], if_seq: had?.seq });
-    } else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.patch(id, { [w.kind]: w[w.kind] ?? null });
+    else if (w.kind === 'label') await this.relabel(id, labels => labels.includes(String(w.label)) ? null : { labels: [...labels, w.label] });
+    // Any status but blocked settles what the task asked of a person, as the Mac app's write does.
+    else if (w.kind === 'status' && w.status !== 'blocked') await this.relabel(id, labels => ({ status: w.status, ...(labels.includes(NEEDS_YOU) && { labels: labels.filter(l => l !== NEEDS_YOU) }) }));
+    else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.patch(id, { [w.kind]: w[w.kind] ?? null });
     else if (w.kind === 'assignee') await this.patch(id, { assignee: w.assignee || null });
     else throw new ApiError('not_found', true);
     return this.name(this.sub);

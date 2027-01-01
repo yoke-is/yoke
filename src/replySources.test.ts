@@ -73,3 +73,11 @@ it("finds an agent's own line, which no message holds, but not a person's words 
   expect(sourceAnchor([sent], ref)).toBeNull();
   expect(sourceAt([sent, { ...line, from: { ...line.from, person: true } } as ChatEvent], "L")).toBeNull();
 });
+it("quotes a researcher's findings, apart from the lead's answer in the same words", () => {
+  const findings: ChatEvent = { ...final, at: 2, file: "f1.md", is_final: false, from: "researcher-1" };
+  const events = [sent, findings, final];
+  const ref = sourceAt(events, "A#0")!;
+  expect(ref).toEqual({ id: "A", source: "reply|A|f1.md", from: "researcher-1", text: "Answer" });
+  expect(sourceAnchor(events, ref)).toBe("A#0");
+  expect(sourceAt(events, "A#1")).toMatchObject({ source: "reply|A|A.md", from: "AD" });
+});

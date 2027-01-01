@@ -562,6 +562,22 @@ describe("marked words in the draft", () => {
   });
 });
 
+it("the Return that takes an input method's word leaves the message in the box, and the next one sends it", async () => {
+  const { vc, sent } = await mount();
+  try {
+    const text = vc.el.querySelector<HTMLTextAreaElement>(".vc-text")!;
+    text.value = "会議";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const press = async (keyCode: number) => {
+      const key = new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true, cancelable: true });
+      text.dispatchEvent(key); await flush();
+      return key.defaultPrevented;
+    };
+    expect(await press(229)).toBe(false); expect(sent).toEqual([]);
+    expect(await press(13)).toBe(true); expect(sent).toEqual(["会議"]);
+  } finally { vc.destroy(); }
+});
+
 it("Return on the voice-mode control sends a counting draft immediately", async () => {
   const { vc, sent, emit } = await mount();
   try {

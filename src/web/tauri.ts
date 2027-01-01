@@ -1,7 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
-import { itemContent, latestPictures, listedItems, picturesProblem } from './library';
+import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, JOINED_AGAIN, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 import { namesHelp } from '../help';
@@ -158,13 +158,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!matchesRoom(id)) throw { kind: 'room_changed', message: 'The project changed. Open the intended project and try again.' };
     return room;
   };
+  let unheard: { room: string } | null = null;
   const forgotten = (id: string, joinId?: string) => {
     const open = room?.record.room === id ? room : recoveries.get(id);
     if (open && open.record.join_id !== joinId) return;
     if (open === room) room = null;
     open?.stop();
     recoveries.delete(id);
-    emit('guest-forgotten', { room: id });
+    // A saved join can be refused while the page still starts, so the reason waits for its listener.
+    const gone = { room: id, ...(open?.refused && { why: open.refused }) };
+    if ('why' in gone && !listeners.get('guest-forgotten')?.size) unheard = gone; else emit('guest-forgotten', gone);
     emit('guest-changed');
   };
   /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
@@ -234,7 +237,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       const named = event.author?.role === 'host' && name ? { ...event, author: { ...event.author, name } } : event;
       return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
-  const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); referred.clear(); emit('guest-changed'); };
+  const drop = () => { unheard = null; server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); referred.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
     if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the owner for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
@@ -380,6 +383,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
+        // A saved join finishes by itself on the next load, so none is saved until the sign-in works.
+        if (!records.some(saved => saved.room === link.room && saved.member && !saved.secret)) await env.token();
+        if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
@@ -504,6 +510,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         try { result = latestPictures(await asked.askLibrary({ op: 'pictures', have: args.have as Record<string, string> })); } catch (error) { throw picturesProblem(error); }
         break;
       }
+      case 'check_in': case 'check_ins': {
+        const told = commandRoom(args.id);
+        if (!told) throw new Error('Open a project first.');
+        const answer = await told.askLibrary({ op: cmd });
+        result = cmd === 'check_ins' ? checkInAges(answer) : null;
+        break;
+      }
       case 'chat_history': result = thread(requested); break;
       case 'chat_image': result = picture(requested, String(args.reference)); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(requested), errors: [], agent_requests: [], cursor: null, full: true }; break;
@@ -511,7 +524,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'list of agents'); break;
+      case 'kitchen_status': {
+        const sent = need(requested?.agents, 'list of agents') as { closed?: boolean; owner_agents?: unknown };
+        // Views read an empty list as every agent having left, so none running is said by its kind.
+        result = sent.closed ? { kind: 'agents_closed', message: "This project's agents aren't running right now.", owner_agents: sent.owner_agents ?? [] } : sent;
+        break;
+      }
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);
@@ -530,7 +548,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     }
     return result as T;
   }
-  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); channel?.close(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
+  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn);
+    if (name === 'guest-forgotten' && unheard) { fn({ payload: unheard }); unheard = null; }
+    return () => { set.delete(fn); }; }, dispose: () => { drop(); channel?.close(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
 }
 
 type Bridge = ReturnType<typeof createGuestBridge>;
