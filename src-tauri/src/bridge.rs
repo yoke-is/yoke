@@ -30,7 +30,6 @@ pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.";
 /// How long a message waits for the look at whether its agent has the standing instructions
 /// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1885,6 +1884,14 @@ impl KitchenBridge {
             crate::stop::SUSPEND_TIMEOUT,
         )
         .map(drop)
+    }
+
+    /// `kitchen open --resume` on `k`, by `id` when known, with its sous in the kitchen's own host
+    /// rather than a terminal. Only for a Kitchen without `resume-only` (`agents_start::bring_back`).
+    pub(crate) fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+        let (flag, which) = id.map_or(("--kitchen", k.name.as_str()), |id| ("--kitchen-id", id));
+        let args = ["open", flag, which, "--resume", "--detach", "--no-wait"];
+        self.kitchen_call(&k.host, "", &args).map(drop)
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
@@ -4022,16 +4029,13 @@ impl crate::stop::Kitchens for KitchenBridge {
         self.suspend_kitchen(host, id)
     }
 
-    fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
-        Err(BridgeError::Refused(CANNOT_RESUME.into()))
+    fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+        self.reopen_kitchen(k, id)
     }
 
+    /// Always, once that Mac answers: `bring_back` opens it the older way where it must.
     fn brings_back(&self, host: &str) -> Result<bool> {
-        if crate::agents_start::can_bring_back(self, host)? {
-            Ok(true)
-        } else {
-            Err(BridgeError::Refused(CANNOT_RESUME.into()))
-        }
+        crate::agents_start::can_bring_back(self, host).map(|_| true)
     }
 
     fn bring_back(
@@ -4062,7 +4066,7 @@ impl crate::stop::Kitchens for KitchenBridge {
             | Started::Unreachable { problem }
             | Started::Unknown { problem }
             | Started::Failed { problem } => Err(problem),
-            Started::Unsupported => Err("its agents can't be started safely there".into()),
+            Started::Unsupported => Err("Kitchen on that Mac can't bring its agents back".into()),
         })
     }
 }
