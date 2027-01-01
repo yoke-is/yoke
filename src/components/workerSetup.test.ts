@@ -106,6 +106,14 @@ describe('a Cancel pressed while Start runs',()=>{
   click(other.view,'Choose another Mac');other.start.no(stopped);await flush();
   expect(other.view.textContent).not.toContain('Worker setup stopped.');expect(actions()).toEqual(['check','start','cancel']);
  });
+ it("keeps Cancel's own answer once Start's failure has been shown",async()=>{
+  const view=await form();app.call.mockResolvedValueOnce(check('ready','Ready'));click(view,'Check this Mac');await flush();
+  app.call.mockRejectedValueOnce({kind:'refused',message:"The worker hasn't confirmed it is running."});app.call.mockResolvedValueOnce(check('ready','Ready'));
+  click(view,'Start worker agents');await flush();expect(view.textContent).toContain("hasn't confirmed");
+  app.call.mockResolvedValueOnce(requested);click(view,'Cancel setup');await flush();
+  expect(view.textContent).toContain('Cancellation requested');expect(view.textContent).not.toContain("hasn't confirmed");
+  expect(actions()).toEqual(['check','start','status','cancel']);
+ });
  it("keeps one Mac's Start out of a Cancel on the next Mac",async()=>{
   const {view,start,cancel}=await pressed();cancel.yes(requested);await flush();click(view,'Choose another Mac');
   app.call.mockReturnValueOnce(new Promise(()=>{}));click(view,'Check this Mac');await flush();

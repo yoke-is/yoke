@@ -157,7 +157,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
   const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; paint(); }, () => { noBrowser = true; paint(); });
   let mac = "";
   let attemptedStart = false;
-  /** What the last Start answers, kept so that a Cancel can still show it; null once another step is taken. */
+  /** What a Start still running will answer, for a Cancel to show; null once it has been shown or another step is taken. */
   let starting: Promise<WorkerCheck> | null = null;
   // Made once, so a redraw while Yoke checks for the sign-in never swaps them out from under a click.
   const reopen = button("Open the sign-in page again", () => { if (current?.url) void openSignin(current.url); }, "link");
@@ -411,7 +411,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
       // A worker refusal is a complete sentence; the account hint belongs to the generic failure.
       fix.replaceChildren(...fixFor(refusal(e), target.host));
       error.textContent = refusal(e) ?? ("This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : "")); }
-    finally { if (mine === generation) { busy = false; checking = false; paint(); } }
+    finally { if (mine === generation) { busy = false; checking = false; if (command === "worker_start") starting = null; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
     if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";
