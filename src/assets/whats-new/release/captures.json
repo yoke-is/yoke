@@ -1,6 +1,6 @@
 {
   "version": "0.1.57",
-  "source": "f4d74d50a30921884aa3c2fc51d5fd842e680143",
+  "source": "3cff9b1b20c9222693665b2495f4afd65e625ec1",
   "images": [
     {
       "id": "format-message",
@@ -84,6 +84,23 @@
           "text": "Pick a site; Yoke copies the picture and opens a new post.",
           "x": 29.3,
           "y": 39.1
+        }
+      ]
+    },
+    {
+      "id": "usage-note",
+      "file": "usage-note.png",
+      "alt": "The note that says what anonymous usage Yoke shares, with Turn off and OK",
+      "steps": [
+        {
+          "text": "What is sent, and what never is.",
+          "x": 63.5,
+          "y": 16.1
+        },
+        {
+          "text": "Turn off stops it. Settings has the same switch.",
+          "x": 81.9,
+          "y": 82.3
         }
       ]
     }
