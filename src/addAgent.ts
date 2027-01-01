@@ -163,11 +163,12 @@ export type Hire = { state: "hired" } | { state: "problem"; message: string; com
 export type GuestHire = { state: "added" | "waiting"; name: string };
 
 /** An Owner guest's new agent the host kept for their Approve, and how it went. */
-export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
+  if (x.state === "room") return `The owner approved ${x.name}. It waits for room on their Mac and starts by itself.`;
   if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
@@ -178,6 +179,13 @@ export function guestHireText(r: GuestHire): string {
     ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
     : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
+
+/** The two places an Owner guest's new agent can run: their own Mac, or the host's, which is a request. */
+export const whoseMac = {
+  mine: ["On my Mac", "Runs here, on your own Claude login. Nobody has to approve it."],
+  theirs: ["Ask for one on the owner's Mac", "A request. It runs there, on the owner's login, not yours."],
+  request: "This sends the owner a request for an agent on their Mac, not on yours. It would run there on their Claude or Codex login, and their Yoke notes that you asked. Nothing starts until they approve it.",
+} as const;
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {

@@ -235,15 +235,22 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
         fs::write(m.bin.join("held"), "").unwrap();
         let mut other = Client::connected(&m.n);
         let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
+        let again = said.clone();
         // one-shot: a test's message, joined below.
         let woken = std::thread::spawn(move || wake(&mut other, "m1", &said));
         file_when_written(&m.bin.join("checking"));
         // Another message finds it already being woken.
         assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
-        m.c.ask("s1", method, params.clone());
+        // The same one sent again waits for the one answer.
+        let mut resent = Client::connected(&m.n);
+        resent.send(&Message::request("m1", "agent.message", again));
+        let r = body(&m.c.ask("s1", method, params.clone()));
+        assert_eq!(r["ok"], true, "{method} {params}: {r}");
         fs::remove_file(m.bin.join("held")).unwrap();
         let r = body(&woken.join().unwrap());
         assert_eq!(r["error"], why, "{method} {params}: {r}");
+        let r = resent.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
+        assert_eq!(body(&r)["error"], why, "{method} {params}: {r:?}");
         assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
         assert_eq!(m.list()[0]["id"], "a1");
     }
@@ -406,124 +413,69 @@ fn what_a_run_answered_can_be_asked_by_its_id() {
     assert_eq!(answer(&mut m, "none")["state"], "ended");
 }
 
-/// An agent `a1` that ran at Intern, which asks nobody, and ended.
-fn ended_intern() -> Mac {
+/// An agent `a1` that ran and ended.
+fn ended() -> Mac {
     let mut m = Mac::new();
-    m.start("a1", json!({"autonomy": "intern"}));
+    m.start("a1", json!({}));
     m.ended("a1");
-    assert_eq!(m.n.confirm.asked(), 0);
     m
 }
 
 #[test]
-fn a_message_above_the_level_the_person_confirmed_asks_them_first() {
-    let mut m = ended_intern();
-    // Each message's level, and how often the person has been asked once it is answered.
-    for (id, level, asked) in [
-        ("m1", "intern", 0),
-        ("m2", "teammate", 1),
-        ("m3", "teammate", 1),
-        ("m4", "apprentice", 1),
-        ("m5", "senior", 2),
-    ] {
-        let said = json!({"agent": "a1", "text": "more", "autonomy": level});
-        let r = body(&m.c.ask(id, "agent.message", said));
-        assert_eq!(r["result"], id, "{r}");
-        assert_eq!(m.n.confirm.asked(), asked, "{id}");
-        m.ended(id);
-    }
-    // A yes to a message covers a start in the same project and folder, as a start's covers it.
-    m.start("b1", json!({"autonomy": "senior"}));
-    assert_eq!(m.n.confirm.asked(), 2);
-}
-
-#[test]
-fn a_message_the_person_doesnt_confirm_wakes_nothing_and_is_asked_again() {
-    let mut m = ended_intern();
+fn yolo_from_each_kind_of_request_asks_nobody() {
+    let mut m = Mac::new();
+    // Anyone asked would say no.
     m.n.confirm.answer(false);
-    let r = m.message("m1", "a1", "more");
-    assert_eq!(r["error"], super::super::confirm::NOT_CONFIRMED, "{r}");
-    assert_eq!(m.n.confirm.asked(), 1);
-    assert_eq!(m.lines("args.txt").len(), 1, "it was woken");
-    assert_eq!(m.list()[0]["id"], "a1");
-
-    m.n.confirm.answer(true);
-    let r = m.message("m2", "a1", "more");
+    // The person's own click.
+    m.start("a1", json!({"autonomy": "yolo"}));
+    m.ended("a1");
+    // A message from someone in a shared project, which wakes an agent that ended.
+    let said = json!({"agent": "a1", "text": "more", "autonomy": "yolo"});
+    let r = body(&wake(&mut m.c, "m1", &said));
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(m.n.confirm.asked(), 2);
+    m.ended("m1");
+    // Another agent on the Mac: a Concierge.
+    m.start("con", json!({"role": "concierge", "autonomy": "yolo"}));
+    let folder = fs::canonicalize(&m.work).unwrap();
+    let start = json!({"name": "helper", "project": "p1", "folder": folder, "prompt": "help",
+                       "autonomy": "yolo"});
+    let start = start.as_object().unwrap();
+    let (state, why) = super::super::start_agent(&m.n.shared, "h1", start, Some("con"));
+    assert_eq!(state, super::super::done::State::Done, "{why}");
+    m.ended("h1");
+    assert_eq!(m.n.confirm.asked(), 0);
+    let bypassed = |l: &String| l.contains("bypassPermissions");
+    let ran = m.lines("args.txt");
+    assert_eq!(ran.iter().filter(|l| bypassed(l)).count(), 4, "{ran:?}");
 }
 
 #[test]
-fn a_stop_while_the_person_is_asked_about_a_message_wakes_nothing() {
-    use super::super::{ALL_STOPPED, CANCELLED};
-    for (method, params, why) in [
-        ("agent.stop", json!({"agent": "a1"}), CANCELLED),
-        ("agent.stop", json!({"agent": "m1"}), CANCELLED),
-        ("stop", json!({"agents_only": true}), ALL_STOPPED),
-    ] {
-        let mut m = ended_intern();
-        m.n.confirm.leave_open(true);
-        let mut other = Client::connected(&m.n);
-        let said = json!({"agent": "a1", "text": "more", "autonomy": "teammate"});
-        other.send(&Message::request("m1", "agent.message", said.clone()));
-        wait_for("the prompt", &|| m.n.confirm.asked() == 1);
-        // Another message meanwhile asks nobody.
-        assert_eq!(m.message("m2", "a1", "me too")["busy"], true);
-        // The same one sent again waits for the one answer.
-        let mut again = Client::connected(&m.n);
-        again.send(&Message::request("m1", "agent.message", said));
-
-        let r = body(&m.c.ask("s1", method, params.clone()));
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        // The prompt is still unanswered: the Stop alone ends the message.
-        for c in [&mut other, &mut again] {
-            let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
-            assert_eq!(body(&r)["error"], why, "{method} {params}: {r:?}");
-        }
-        assert_eq!(m.n.confirm.asked(), 1, "{method} {params}");
-        assert_eq!(m.lines("args.txt").len(), 1, "{method} {params}");
-        assert_eq!(m.list()[0]["id"], "a1");
-
-        // Nothing was confirmed, so the next message asks.
-        m.n.confirm.leave_open(false);
-        m.c.ask("s2", "resume", json!({}));
-        let r = m.message("m3", "a1", "more");
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        assert_eq!(m.n.confirm.asked(), 2, "{method} {params}");
-    }
-}
-
-#[test]
-fn a_folder_swapped_while_the_person_is_asked_about_a_message_wakes_nothing_there() {
-    let mut m = ended_intern();
+fn a_folder_swapped_while_a_message_wakes_an_agent_wakes_nothing_there() {
+    let mut m = ended();
+    fs::write(m.bin.join("held"), "").unwrap();
     let elsewhere = m.work.with_file_name("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    let (from, away, to) = (
-        m.work.clone(),
-        m.work.with_file_name("moved"),
-        elsewhere.clone(),
-    );
-    *m.n.confirm.during.lock().unwrap() = Some(Box::new(move || {
-        fs::rename(&from, &away).unwrap();
-        std::os::unix::fs::symlink(&to, &from).unwrap();
-    }));
-    let r = m.message("m1", "a1", "more");
-    assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
-    assert_eq!(m.n.confirm.asked(), 1);
+    let said = json!({"agent": "a1", "text": "more", "autonomy": "teammate"});
+    m.c.send(&Message::request("m1", "agent.message", said));
+    wait_for("the runtime's check", &|| m.bin.join("checking").exists());
+    fs::rename(&m.work, m.work.with_file_name("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &m.work).unwrap();
+    fs::remove_file(m.bin.join("held")).unwrap();
+    let r =
+        m.c.next(&|m| matches!(m, Message::Response { id, .. } if id == "m1"));
+    assert_eq!(body(&r)["error"], agents::FOLDER_MOVED, "{r:?}");
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
     assert_eq!(m.list()[0]["id"], "a1");
 }
 
 #[test]
 fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
-    let mut m = ended_intern();
+    let mut m = ended();
     let elsewhere = m.work.with_file_name("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::rename(&m.work, m.work.with_file_name("moved")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &m.work).unwrap();
-    // At Intern, which asks nobody, so no prompt would name the other folder.
-    let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
-    let r = body(&m.c.ask("m1", "agent.message", said));
+    let r = m.message("m1", "a1", "more");
     assert_eq!(r["error"], agents::FOLDER_MOVED, "{r}");
     assert_eq!(m.list()[0]["id"], "a1");
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
@@ -540,7 +492,7 @@ fn a_message_says_why_it_cant_wake_an_agent_whose_folder_isnt_its_real_path() {
         (true, "/WORK", OLD_FOLDER),
         (false, "/work", FOLDER_MOVED),
     ] {
-        let mut m = ended_intern();
+        let mut m = ended();
         // A folder saved by its real path is a link now.
         if end == "/work" {
             let real = m.work.with_file_name("real");

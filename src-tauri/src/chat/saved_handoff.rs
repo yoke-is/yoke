@@ -794,6 +794,7 @@ impl<'a> Reach<'a> {
             );
             return front_desk::handed_on(
                 self.bridge,
+                self.thread,
                 self.project,
                 self.id,
                 slot,
@@ -1294,6 +1295,11 @@ impl Hands for Reach<'_> {
         if self.stopped() {
             return Sent::NotDelivered;
         }
+        // Its work can have moved since the cancel was saved, and it can have left the swarm.
+        let helper = (n == GIVEN_ON)
+            .then(|| front_desk::helper_now(self.bridge, &self.project.id, id).ok()?)
+            .flatten();
+        let to = helper.as_deref().unwrap_or(to);
         let Some(roster) = self.roster() else {
             return Sent::NotDelivered;
         };
@@ -1301,6 +1307,11 @@ impl Hands for Reach<'_> {
         if n == GIVEN_ON && !roster.agents.iter().any(|a| a.name == to) {
             return Sent::Refused;
         }
+        // A move off a usage limit can have given its work to another agent since.
+        let its =
+            (self.last.as_ref().and_then(|r| r.handoff.as_ref())).is_some_and(|a| a.to.name == to);
+        let moved = self.ticket().1.filter(|_| its);
+        let to = moved.as_deref().unwrap_or(to);
         let why = match self.last.as_ref().and_then(|r| r.handoff.as_ref()?.why) {
             Some(Why::Denied) => "The project's owner turned down",
             _ => "The person cancelled",
@@ -1572,6 +1583,17 @@ mod tests {
                 .threads
                 .front_line(&self.rig.bridge, &self.project.id, &self.id, word);
             assert_eq!(done.unwrap(), Some(()));
+        }
+
+        /// A usage limit moves ticket `from` to `cook`, as its ticket `to`.
+        fn moves(&self, from: &str, to: &str, cook: &str) {
+            let route = crate::limit_move::TicketRoute {
+                ticket: to.into(),
+                cook: cook.into(),
+                at: now_ms(),
+            };
+            let store = self.rig.bridge.store();
+            crate::limit_move::record_ticket_move(store, &self.project.id, from, route).unwrap();
         }
 
         fn ask_again(&self) -> Result<Event> {
@@ -1943,13 +1965,7 @@ mod tests {
         w.hand_to("eng1");
         w.agents_run();
         w.later(LOOK_MS);
-        let route = crate::limit_move::TicketRoute {
-            ticket: "m1".into(),
-            cook: "eng1-moved".into(),
-            at: now_ms(),
-        };
-        let store = w.rig.bridge.store();
-        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        w.moves("t1", "m1", "eng1-moved");
         let on_it = |ticket| {
             w.says(
                 &["sous", "eng1-moved"],
@@ -2609,6 +2625,39 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_reaches_whoever_has_the_researcher_s_work_now() {
+        // `late`: the work moves again before the notice could go.
+        for late in [false, true] {
+            let mut w = given_on_by_the_lead();
+            let store = w.rig.bridge.store();
+            let moves = |from: &str, to: &str, cook: &str| {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: to.into(),
+                    cook: cook.into(),
+                    at: now_ms(),
+                };
+                crate::limit_move::record_ticket_move(store, &w.project.id, from, route).unwrap();
+            };
+            moves("t9", "t10", "researcher-2");
+            // The one it moved off has left.
+            w.says(&["sous", "researcher-2", "researcher-3"], &[]);
+            if late {
+                w.flag("down", true);
+            }
+            w.cancel().unwrap();
+            if late {
+                assert!(w.told().is_empty());
+                moves("t10", "t11", "researcher-3");
+                w.flag("down", false);
+                w.later(AGAIN_MS);
+            }
+            let now = if late { "researcher-3" } else { "researcher-2" };
+            assert_eq!(w.told(), ["sous", now]);
+            assert!(w.record().unwrap().is_settled());
+        }
+    }
+
+    #[test]
     fn a_cancel_is_saved_before_the_lead_s_researcher_hears_of_it() {
         // It may have been told: it isn't told again, and the message is cancelled all the same.
         let mut w = given_on_by_the_lead();
@@ -2736,6 +2785,45 @@ mod tests {
                 assert!(!w.replies()[0].1.contains(mark), "{:?}", w.replies());
                 assert_eq!(w.record().unwrap().handoff.unwrap().to.name, LEAD);
             }
+        }
+    }
+
+    #[test]
+    fn a_front_line_reply_can_t_settle_an_agent_s_question() {
+        let w = World::on(LOCAL);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Answer, h).map(|_| ()));
+        // The lead asks while the reply is being written.
+        let asks = serde_json::json!({"type": "posted", "id": "q1", "at": 1, "file": "q1.md",
+            "by_concierge": true, "text": "<!-- yoke:needs-answer -->\nMerge it now?"});
+        let asks = serde_json::from_value(asks).unwrap();
+        w.threads.note(&w.project.id, &[asks]).unwrap();
+        let said = "Three agents are busy.\n<!-- yoke:resolved msg-q1 -->";
+        w.word(|r, h| r.finish(FL, said, h));
+        let open = crate::hands::open_questions(&w.events());
+        assert_eq!(open.len(), 1, "{:?}", w.replies());
+        assert_eq!(open[0].id, "q1");
+        assert_eq!(w.record().unwrap().handoff.unwrap().to.name, LEAD);
+    }
+
+    #[test]
+    fn a_front_line_reply_that_is_only_a_mark_goes_to_the_lead() {
+        for mark in [
+            "<!-- yoke:needs-answer -->",
+            "<!-- yoke:room-conversation -->",
+            "<!-- yoke:resolved msg-q1 -->",
+            "<!--yoke:needs-answer-->",
+            "<!--  yoke:room-conversation -->",
+        ] {
+            let mut w = World::on(LOCAL);
+            w.answers_first(Line::Answer, mark);
+            let handoff = w.record().unwrap().handoff;
+            assert_eq!(handoff.map(|a| a.to.name).as_deref(), Some(LEAD), "{mark}");
+            let replies = w.replies();
+            assert!(
+                !replies[0].1.contains("<!--") && !replies[0].2,
+                "{replies:?}"
+            );
         }
     }
 
@@ -2906,6 +2994,46 @@ mod tests {
             w.later(LOOK_MS);
             assert_eq!(w.replies().len(), 1, "a late answer isn't shown");
         }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_agent_a_usage_limit_moved_it_to() {
+        // `R` is a reminder, whose ticket is t2; the others are moves.
+        for (steps, has_it) in [
+            (&["t1 m1 eng2"][..], "eng2"),
+            (&["t1 m1 eng2", "R"], "eng2"),
+            (&["t1 m1 eng2", "m1 m2 eng3"], "eng3"),
+            (&["t1 m1 eng2", "R", "t2 m2 eng3"], "eng3"),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.says(&["sous", "eng2", "eng3"], &[]);
+            for step in steps {
+                match step.split(' ').collect::<Vec<_>>()[..] {
+                    [from, to, cook] => w.moves(from, to, cook),
+                    _ => drop(w.ask_again().unwrap()),
+                }
+            }
+            w.cancel().unwrap();
+            assert_eq!(w.told(), [has_it], "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_lead_asked_to_answer_from_a_moved_researcher_s_findings() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.moves("t1", "m1", "researcher-2");
+        w.writes(&slot, "The badge redraws.");
+        w.later(LOOK_MS);
+        assert_eq!(w.progress(), Some(Progress::FindingsIn));
+        w.cancel().unwrap();
+        assert_eq!(w.told(), ["sous"]);
     }
 
     #[test]
