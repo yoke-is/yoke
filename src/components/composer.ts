@@ -2,31 +2,35 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
-import { sendsNow } from "../sendKey";
+import { composing, sendsNow } from "../sendKey";
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
-import { botSuggestions } from "../bots";
+import { botSuggestions, routeBot } from "../bots";
 import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
+import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
+import { pastedAt, pastedWords } from "../richPasteLogic";
+import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, peopleOnly, type Project } from "../logic";
 import { listedOwnerAgents } from "./ownerAgents";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
-import type { Run, TextBox } from "../voice/textBox";
+import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
+import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
-import { isBareHelp } from "../help";
+import { isBareHelp, leadsWithHelp } from "../help";
+import { addressedCook } from "../thread";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
@@ -35,8 +39,9 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
-import { answersAgent } from "../chat";
-import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { answersAgent, answersFindings } from "../chat";
+import { chatToEnd, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
@@ -56,7 +61,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, shutOutWhy } from "../role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -236,6 +241,8 @@ interface Built {
   text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
+  /** Shows + while the project on screen may link others; null in the web app. */
+  plus: ((p: Project) => void) | null;
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
   ref: HTMLElement;
   /** Holds what's attached to the shown project's next message, inside the message box. */
@@ -327,22 +334,23 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
-/** Files, pastes and task mentions not already going out can be sent without words. */
-function canSendEmpty(id: string | undefined): boolean {
+/** Files, pastes and task mentions not already going out can be sent without words. `placed` leaves
+ *  out a sketch whose channel nobody knows. */
+function canSendEmpty(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
     || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x) && !(placed && isUnplaced(x)));
 }
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
- *  way carries isn't the next one's. */
-function carries(id: string | undefined): boolean {
+ *  way carries isn't the next one's. `placed` is canSendEmpty's. */
+function carries(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return canSendEmpty(id)
+  return canSendEmpty(id, placed)
     || (refs.has(id) && refs.get(id) !== g?.about)
     || (!!reply && reply !== g?.reply);
 }
@@ -375,12 +383,13 @@ onOpened((id) => {
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
- *  empty, and the channel on screen for anything that came without saying. */
+ *  empty, and the channel on screen for anything that came without saying. A sketch whose channel
+ *  nobody knows, alone in the box, is noted nowhere: Send asks about it wherever the chat is. */
 function noteBox() {
   const p = current;
   if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
   if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
-  else if (!isWritten(p.id)) wroteIn(p.id);
+  else if (!isWritten(p.id) && (built.text.value.trim() || carries(p.id, true))) wroteIn(p.id);
 }
 
 /** What the box's place asks when the channel on screen, or the one written for, is gone. */
@@ -424,6 +433,7 @@ export function composer(p: Project, place = ""): HTMLElement {
   shownPlace = place;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
+  built.plus?.(p);
   showRef(built);
   built.vc.refresh();
   if (!current) take(built, p, landing(p.id, place));
@@ -608,6 +618,25 @@ const answering = (p: Project): ReplyReference | null => {
     ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
 };
 
+/** Who `text` would reach from the box, as its "Goes to" line works it out. */
+function reaches(p: Project, text: string): string[] {
+  const reply = answering(p);
+  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id));
+}
+
+/** Everyone a draft is to: who it reaches, and those its "Goes to" line leaves out, the people it
+ *  names and Help or a Plow bot it starts with. A name alone counts too, which reaches no one until
+ *  words follow it. */
+function addressees(p: Project, text: string): string[] {
+  const bot = routeBot(text, chat.bots);
+  const first = bot ? bot.alias : leadsWithHelp(text) ? "help" : "";
+  const to = reaches(p, text);
+  const said = splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
+  // Apart from its label: an agent spoken to can also be the one the words would go to anyway.
+  const spoken = addressedCook(text, projectCooks(p));
+  return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(said), ...(spoken && to.includes(spoken.label) ? [`named ${spoken.name}`] : [])];
+}
+
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
@@ -626,18 +655,16 @@ function label(b: Built, p: Project) {
   // Here, what the message answers goes by who gets it.
   const answering = answeringWhom;
   const guest = isGuestIn(p.id);
-  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
-  const canSteer = roleIn(p.id) === "host";
   const alone = peopleOnly(p, state.status.get(p.id));
-  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
+  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}`;
   // With no agent named, a message in a project on the server, or in one without agents, is to
   // its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
-  // be refused.
+  // Words that answer an agent and name none can go to the Concierge instead, or be refused: an
+  // invited person's, or anyone's to a researcher's findings.
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
-  const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
+  const name = (guest ? answersAgent : answersFindings)(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
   b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
@@ -913,8 +940,8 @@ sendsWith((id, thread, words) => {
   return true;
 });
 
-/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
- *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, its
+ *  quotes and its formats. `agentKind` says what runs the agent a mention names ("" when not known), or
  *  undefined when it names no agent. */
 export function draftMarks(draft: string, mentions: { text: string; mention: boolean }[], agentKind: (written: string) => string | undefined = () => undefined): Run[] {
   const ranges: { start: number; end: number; mark: "pill" | "code" | "tick"; agent?: string }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
@@ -936,7 +963,44 @@ export function draftMarks(draft: string, mentions: { text: string; mention: boo
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
-  return quoted(out, quoteRanges(draft));
+  return formatted(quoted(out, quoteRanges(draft)), formatSpans(draft));
+}
+
+/** `runs` cut where a format or its markers start or end, each piece with the looks it shows in. A
+ *  pill stays whole and keeps its own. */
+export function formatted(runs: Run[], spans: readonly FormatSpan[]): Run[] {
+  const looks: { start: number; end: number; look: Look }[] = [];
+  for (const s of spans) {
+    if (s.kind === "strong" || s.kind === "em" || s.kind === "del" || s.kind === "heading") {
+      looks.push({ start: s.start, end: s.end, look: s.kind });
+      looks.push({ start: s.start, end: s.start + s.open, look: "mark" }, { start: s.end - s.close, end: s.end, look: "mark" });
+    } else if (s.kind === "ul") looks.push({ start: s.start, end: s.start + 1, look: "bullet" });
+  }
+  if (!looks.length) return runs;
+  const cuts = [...new Set(looks.flatMap((l) => [l.start, l.end]))].sort((a, b) => a - b);
+  looks.sort((a, b) => a.start - b.start);
+  const out: Run[] = [];
+  let at = 0;
+  let cut = 0;
+  let next = 0;
+  let open: typeof looks = [];
+  for (const r of runs) {
+    const end = at + r.text.length;
+    const whole = !!r.mark && r.mark !== "code";
+    for (let from = at; from < end; ) {
+      while (cut < cuts.length && cuts[cut] <= from) cut++;
+      const to = whole ? end : Math.min(cuts[cut] ?? end, end);
+      while (next < looks.length && looks[next].start <= from) open.push(looks[next++]);
+      open = open.filter((l) => l.end > from);
+      const piece: Run = { ...r, text: r.text.slice(from - at, to - at) };
+      const on = whole ? [] : [...new Set(open.map((l) => l.look))];
+      if (on.length) piece.looks = on;
+      out.push(piece);
+      from = to;
+    }
+    at = end;
+  }
+  return out;
 }
 
 /** `runs` cut where a quote or its `>` marker starts or ends: those in a quote say so, and a marker
@@ -968,6 +1032,7 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  const plus = attach.length ? plusMenu(attach[0]) : null;
   const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
@@ -981,6 +1046,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSend: () => void (current && (placeOf(current.id) ? threadToEnd : chatToEnd)(current.id)),
     onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
@@ -1007,6 +1073,8 @@ function build(): Built {
       const k = kindOf(kind);
       return k ? kindIcon(k) : null;
     },
+    format: true,
+    goesTo: (draft) => (current ? addressees(current, draft).join("\n") : ""),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
@@ -1197,7 +1265,14 @@ function build(): Built {
   /** The project the open menu was drawn for. */
   let menuFor = "";
 
+  /** A name is typed at a caret: with words selected, Return does what it does in the box instead of putting one over them. */
+  const wordsPicked = () => text.selectionStart !== text.selectionEnd;
+  // Listened for only while the list is open, so a box taken apart leaves nothing on the page.
+  const reselected = () => {
+    if (wordsPicked()) hide();
+  };
   function hide() {
+    document.removeEventListener("selectionchange", reselected);
     // The next @ reads again, showing what was kept until then.
     const kept = list.hidden ? undefined : menuData.get(menuFor);
     if (kept) kept.at = 0;
@@ -1214,7 +1289,7 @@ function build(): Built {
   /** `keep` is the row to highlight: its place, or what it is. */
   function suggest(keep?: number | string) {
     selected = typeof keep === "number" ? keep : 0;
-    const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
+    const at = !wordsPicked() && mentionAt(text.value, text.selectionStart ?? text.value.length);
     if (!at || !current) {
       hide();
       return;
@@ -1261,6 +1336,7 @@ function build(): Built {
       }),
     );
     list.hidden = rows.length === 0;
+    if (rows.length) document.addEventListener("selectionchange", reselected);
     markChoice();
   }
   function markChoice() {
@@ -1314,6 +1390,16 @@ function build(): Built {
     text.focus();
   }
 
+  /** While a paste this puts in itself is going in: new words, though the box calls it a replacement. */
+  let pasting = false;
+  const putIn = (put: () => void) => {
+    pasting = true;
+    try {
+      put();
+    } finally {
+      pasting = false;
+    }
+  };
   text.addEventListener("input", () => suggest());
   // Sent or replaced with the box still focused: the @ the menu was for is gone.
   text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
@@ -1325,7 +1411,7 @@ function build(): Built {
       const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
       const kept = keptOf(before, now);
       // An emoji for its name, or a tool's rewrite: made from what was there, whatever letters stay.
-      const rewritten = kind === "insertReplacementText" && !!before.trim() && !!now.trim();
+      const rewritten = kind === "insertReplacementText" && !pasting && !!before.trim() && !!now.trim();
       wroteAs.set(before, channelsWritten(p.id));
       // Nothing of what was there is left.
       if ((back || !(kept || rewritten)) && !carries(p.id)) boxEmptied(p.id);
@@ -1366,8 +1452,29 @@ function build(): Built {
       return;
     }
     // Windows and old Mac line endings, as a textarea would store them.
-    const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
-    if (!current || !isLongPaste(words)) return;
+    const plain = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    const from = text.selectionStart;
+    const to = text.selectionEnd;
+    // The chat draws no words on a code block's fences, so they get a line of their own.
+    const rest = text.value.slice(0, from) + text.value.slice(to);
+    const gone = text.value.slice(from, to);
+    const off = offFence(rest, from, plain, gone);
+    const words = off?.beside === null ? plain : pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", off ? rest : text.value, off?.beside ?? from);
+    if (!current) return;
+    if (!isLongPaste(words)) {
+      const put = off && offFence(rest, from, words, gone);
+      if (put) {
+        e.preventDefault();
+        putIn(() => text.setRangeText(put.insert, put.start, put.end + to - from, "end"));
+        text.setSelectionRange(put.from, put.to);
+        return;
+      }
+      // The box puts plain words in itself.
+      if (words === plain) return;
+      e.preventDefault();
+      putIn(() => text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end"));
+      return;
+    }
     e.preventDefault();
     wroteIn(current.id);
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
@@ -1397,8 +1504,16 @@ function build(): Built {
   vc.el.addEventListener(
     "keydown",
     (e) => {
-      if (e.target !== text || e.isComposing) return;
+      if (e.target !== text) return;
+      if (composing(e)) {
+        // The handlers above and in the box know such a key by `isComposing`; the one that ends a word,
+        // which WebKit sends without it, would close the thread or take the pill away.
+        if (!e.isComposing) e.stopPropagation();
+        return;
+      }
       if (emoji.key(e)) return;
+      // A key can come ahead of the selection's own event. Escape closes the list below.
+      if (rows.length && e.key !== "Escape" && wordsPicked()) hide();
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       const enter = e.key === "Enter" && !e.shiftKey;
       if (!browserGuest && enter) steerNext = e.altKey && !rows.length && !!text.value.trim();
@@ -1438,6 +1553,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, plus, ref, strip, pasted, attachNote, sketch };
   return b;
 }

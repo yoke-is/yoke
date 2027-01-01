@@ -389,6 +389,20 @@ it("tells the host of a new request once, with a banner that opens the Inbox", a
   expect(banners().map((b) => b.title)).toEqual(["Andi asks to add a Claude agent builder-andi · Yoke", "Andi asks to add a Claude agent scout · Yoke"]);
 });
 
+it("tells the host nothing of a new agent that starts by itself, until its start fails", async () => {
+  const p = project();
+  const asked = hire("h1", "builder-andi") as { hire: object };
+  const now = (more: object, approved?: object) => answers((cmd) => (cmd === "room_view" ? room({ ...asked, approved, hire: { ...asked.hire, unasked: true, ...more } } as never) : []));
+  now({}, { state: "rule" });
+  await changed(p.id);
+  now({ start: { state: "starting" } }, { state: "rule" });
+  await changed(p.id);
+  expect(banners()).toEqual([]);
+  now({ start: { state: "failed", error: "No answer" } });
+  await changed(p.id);
+  expect(banners()).toHaveLength(1);
+});
+
 it("with Yoke in front, says it in the window instead, and says nothing when the Inbox is on screen", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const p = project();

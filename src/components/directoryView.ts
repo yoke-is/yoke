@@ -4,6 +4,8 @@ import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
 import { isRemoteAgent } from "../logic";
+import { checkIns } from "../checkIns";
+import { checkedIn } from "../checkInsLogic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
@@ -114,6 +116,20 @@ function agentLine(a: PersonAgent): HTMLElement {
   return h("li", {}, row);
 }
 
+/** When someone else in the project last checked in to it, or that it isn't known; null for you, for
+ *  someone who isn't a member, and before the first answer. */
+function checkInLine(p: Person): HTMLElement | null {
+  const role = p.roles[0];
+  if (p.you || !role) return null;
+  const read = checkIns(role.project);
+  const who = role.role === "host" ? "host" : p.key.startsWith("id:") ? { member: p.key.slice(3) } : null;
+  if (read === undefined || !who) return null;
+  const said = checkedIn(read, who, Date.now());
+  const line = h("span", { class: `dir-checked-in${said.recent ? " recent" : ""}` }, said.words);
+  line.title = `When ${p.name} last used Yoke with this project open on a Mac or the web, if that was in the last hour. It doesn't mean they read a message or are free.`;
+  return line;
+}
+
 /** Their face, name and Here or Away; on People the name opens their page. */
 function personHeading(p: Person, project: string | null): HTMLElement {
   const here = p.you && availability.value ? (availability.value.mode === "here" ? "Here" : "Away") : null;
@@ -123,6 +139,14 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name.setAttribute("title", `About ${p.name}`);
   }
   return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${callOwner(p.mac)})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+}
+
+/** `personHeading`, and when they checked in. */
+function headingWithCheckIn(p: Person, project: string | null): HTMLElement {
+  const el = personHeading(p, project);
+  const line = checkInLine(p);
+  if (line) el.append(line);
+  return el;
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */
@@ -159,7 +183,7 @@ function personCard(p: Person, project: string): HTMLElement {
   return h(
     "section",
     { class: "dir-person", "aria-label": p.name },
-    personHeading(p, project),
+    headingWithCheckIn(p, project),
     personFacts(p)[0],
     needing.length ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents that need a person` }, ...needing.map(agentLine)) : null,
     h("p", { class: "dir-links" }, inboxLink(p, project), count),
@@ -175,7 +199,7 @@ function inboxPage(project: Project, p: Person, people: readonly Person[]): HTML
   return h(
     "main",
     { class: "form-view directory person-inbox", "aria-label": `${p.you ? "Your" : `${p.name}'s`} inbox in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null)),
+    h("section", { class: "dir-person", "aria-label": p.name }, headingWithCheckIn(p, null)),
     who
       ? h("section", { class: "person-details", "aria-label": `${p.name}'s inbox` }, ...personDetails(project, who))
       : h("p", { class: "muted" }, "A Mac's account has no inbox: nothing in the chat is its own."),
@@ -194,7 +218,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, headingWithCheckIn(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
   );

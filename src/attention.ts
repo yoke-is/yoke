@@ -14,7 +14,7 @@ import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
 import { spelled } from "./spelledName";
 import { askKey, forgetAnswered, told } from "./waitingAsks";
-import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { asksPerson, authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -52,7 +52,8 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. `known`: the names that tell a question for another agent, marked `forAgent`. */
+ *  viewer. `known`: the names that tell a question for another agent, marked `forAgent`.
+ *  Nothing deleted is one. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], known: AgentNames = NO_AGENTS): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
@@ -87,7 +88,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", asks) || readPart(t.replies[0], names, namesMe)))))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)), ...(t.replies[0] && !readPart(t.replies[0], names, namesMe) && readPart(t.replies[0], forAgent, asksAgent) ? { forAgent: true as const } : {}) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
+  const gone = goneFrom(events);
   for (const e of events) {
+    if (gone(e)) continue;
     if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(asksPerson(e) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
@@ -156,6 +159,10 @@ export class Attention {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
       return null;
     }
+    // One deleted since has nothing left to read.
+    const unread = this.unread.get(thread) ?? new Map<string, Item>();
+    const here = new Set(items.map((i) => i.key));
+    for (const key of unread.keys()) if (!here.has(key)) unread.delete(key);
     const fresh: Item[] = [];
     for (const i of items) {
       if (seen.has(i.key)) continue;
@@ -170,7 +177,6 @@ export class Attention {
       if (!shown) fresh.push(i);
     }
     if (!fresh.length) return null;
-    const unread = this.unread.get(thread) ?? new Map<string, Item>();
     for (const i of fresh) unread.set(i.key, i);
     this.unread.set(thread, unread);
     const mentions = fresh.filter((i) => i.mentionsYou);
@@ -395,10 +401,7 @@ export function saidNews(): string | null {
 
 function say(line: string) {
   said = line;
-  showNotice(line);
-  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
-  // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
+  showNotice(line, true);
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */

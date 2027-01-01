@@ -113,6 +113,8 @@ try {
     return page;
   };
   const save = async (page, name, words, height = 800) => {
+    // The Inbox count and the project's status colour come in after the view.
+    await page.locator('.inbox-badge').waitFor();
     await page.waitForFunction((w) => w.every((x) => document.body.innerText.includes(x)), words);
     await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
     const png = join(out, `${name}.png`);
@@ -130,7 +132,7 @@ try {
   await save(await open('deploy'), 'deploy', ['ydp-trailhead', 'Permissioned: only signed-in', 'Marcus Webb'], 480);
   const share = await open('chat');
   await share.getByRole('button', { name: /invite people/i }).first().click();
-  await save(share, 'multiplayer', ['Share a secret link', 'Dev Okafor']);
+  await save(share, 'multiplayer', ['Copy secret link', 'Dev Okafor']);
 } finally {
   await browser.close();
 }
