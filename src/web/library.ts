@@ -1,5 +1,5 @@
-// A browser guest's reads of the project's Library, over the room: the read half of
-// src-tauri/src/library_room.rs. An ask is one sealed `presence` frame, which the relay passes
+// A browser guest's reads of the project's Library, and a Viewer's joins and leaves of channels,
+// over the room: part of src-tauri/src/library_room.rs. An ask is one sealed `presence` frame, which the relay passes
 // only to the host. The answer is a JSON header line and then any bytes, base64'd and cut into
 // parts, each sealed for this member.
 import { MAX_BYTES } from '../libraryLogic';
@@ -18,11 +18,13 @@ const QUIET = 30_000;
 export const LIBRARY_OFFLINE = "The owner's Yoke has to be open and online to show its Library; try again.";
 const PICTURES_OFFLINE = "The owner's Yoke has to be open and online to share the agents' pictures.";
 const PICTURES_UPDATE = "The owner's Yoke needs an update before it can share the agents' pictures.";
-const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
-const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
-const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
+export const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
+export const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
+/** How a host that predates an ask starts its answer (`NOT_AN_ASK` in library_room.rs). */
+export const NOT_AN_ASK = /^not a library ask/i;
+export const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
-export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string }
+export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string } | { op: 'channel'; channel: string; join: boolean }
   | { op: 'pictures'; have: Record<string, string> };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
@@ -78,7 +80,7 @@ export class LibraryAsks {
     if (!this.delivers) throw new Error(HOST_UPDATE);
   }
 
-  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk, send: (body: string) => void): Promise<LibraryReply> {
+  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk | CheckInAsk, send: (body: string) => void): Promise<LibraryReply> {
     const req = crypto.randomUUID().replace(/-/g, '');
     const line = new TextEncoder().encode(`${JSON.stringify(ask)}\n`);
     const part = { req, recipient: member, private_reply: true, part: 0, parts: 1, data: btoa(String.fromCharCode(...line)) };
@@ -154,5 +156,13 @@ export function latestPictures({ header, bytes }: LibraryReply) {
 export function picturesProblem(error: unknown): Error {
   const said = error instanceof Error ? error.message : String(error);
   if (said === LIBRARY_OFFLINE) return new Error(PICTURES_OFFLINE);
-  return /^not a library ask/i.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
+  return NOT_AN_ASK.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
+}
+
+export type CheckInAsk = { op: 'check_in' } | { op: 'check_ins' };
+
+/** The ages of a `check_ins` answer; src/checkInsLogic.ts reads them. */
+export function checkInAges({ header }: LibraryReply) {
+  if (header.op !== 'check_ins') throw new Error(OTHER_REPLY);
+  return header.ages;
 }

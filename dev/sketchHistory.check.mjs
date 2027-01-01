@@ -37,7 +37,7 @@ try {
   assert.equal(await sketch.locator('.sketch-history').isHidden(), true, 'no strip before anything is kept');
   await drawBox(0);
   await sketch.locator('input[aria-label="Sketch note"]').fill('Bigger logo');
-  await sketch.getByRole('button', { name: 'Attach sketch' }).click();
+  await sketch.getByRole('button', { name: 'Send to chat' }).click();
   await sketch.waitFor({ state: 'detached', timeout: 10000 });
 
   await open();
@@ -61,9 +61,9 @@ try {
   await sketch.getByRole('button', { name: 'Open attached sketch Bigger logo' }).click();
   await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Bigger logo');
   await page.waitForTimeout(1200);
-  await page.waitForFunction(() => document.querySelector('.inline-sketch [role="status"]')?.textContent === 'Draft kept on this Mac · not attached.');
+  await page.waitForFunction(() => document.querySelector('.inline-sketch [role="status"]')?.textContent === 'Draft kept on this Mac · not sent.');
   assert.deepEqual(await names(), ['Open draft sketch Red button', 'Open attached sketch Bigger logo'], 'the draft open before is kept, not doubled');
-  assert.equal(await sketch.getByRole('button', { name: 'Attach sketch' }).isEnabled(), true, 'the reopened drawing has strokes');
+  assert.equal(await sketch.getByRole('button', { name: 'Send to chat' }).isEnabled(), true, 'the reopened drawing has strokes');
   await sketch.screenshot({ path: `${out}/2-reopened.png` });
 
   // Remove one: it leaves the row, Undo is offered, and still is after a reload.

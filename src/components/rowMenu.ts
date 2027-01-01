@@ -4,7 +4,7 @@
 
 import { render } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { Ellipsis } from "lucide";
 import { icon } from "./icons";
@@ -60,6 +60,7 @@ export function rowMenu(key: string, shown: string, items: (HTMLElement | null)[
     button(icon(Ellipsis, 15), () => {
       openKey = isOpen ? null : key;
       render();
+      if (!isOpen) document.querySelector<HTMLElement>('.agent-menu [role="menuitem"]')?.focus();
     }, "more-btn"),
     controlContext(`More for ${shown}`, p),
   );
@@ -67,6 +68,10 @@ export function rowMenu(key: string, shown: string, items: (HTMLElement | null)[
   b.setAttribute("title", "More");
   b.setAttribute("aria-haspopup", "menu");
   b.setAttribute("aria-expanded", String(isOpen));
+  // A redraw hands focus to the same item, or back to the button once the menu closes.
+  const from = `row-menu:${key}`;
+  focusKeyed(b, from);
+  for (const i of items) if (i?.getAttribute("role") === "menuitem") focusKeyed(i, `${from}:${i.getAttribute("aria-label") ?? i.textContent}`, from);
   const menu = isOpen ? h("div", { class: "agent-menu", role: "menu", "aria-label": `More for ${shown}` }, ...items) : null;
   return { button: b, menu };
 }

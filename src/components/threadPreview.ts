@@ -1,14 +1,16 @@
 // Resting on the line under a message ("3 replies") shows the newest of its thread, which scroll where
 // they don't all fit. It lies over the window, outside the chat, so the chat doesn't move for it, and
 // looking at it doesn't mark the thread read.
+// The same line on a thread in the Threads list does the same.
 import { h, type Child } from "../dom";
+import { pointer } from "../pointerMoved";
 import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
 import "./threadPreview.css";
 
-export interface PreviewRow { who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
+export interface PreviewRow { /** The reply's own, the same in every read. */ key: string; who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
 export interface PreviewSource {
-  /** The line's `data-focus-key`, which the one that replaces it in a redraw has too. */
+  /** The `data-focus-key` of the line's `button`, which the one that replaces it in a redraw has too. */
   key: string;
   /** What the rows are read from: another object once it has changed. */
   version: () => unknown;
@@ -38,6 +40,10 @@ export const PREVIEW_ID = "thread-preview";
  *  `from`: how far down its replies it was put, which says whether the person has scrolled them. */
 interface Open { source: PreviewSource; line: HTMLElement; card: HTMLElement; by: "pointer" | "focus"; onLine: boolean; version: unknown; replies: ReturnType<PreviewSource["read"]>; at: number; from: number; end: AbortController }
 let open: Open | null = null;
+const LINES = ".thread .thread-bar, .threads-list .threads-count";
+const VIEWS = ".thread, .threads-list";
+/** What has `line`'s focus and presses: itself in a channel, its whole row in the Threads list. */
+const button = (line: HTMLElement) => line.closest("button")!;
 let resting: ReturnType<typeof setTimeout> | undefined;
 let leaving: ReturnType<typeof setTimeout> | undefined;
 /** The line whose preview Escape closed, until what opened it, the pointer or focus, leaves the line. */
@@ -49,38 +55,36 @@ document.addEventListener("pointerdown", () => {
   tabbing = false;
   clearTimeout(resting);
 }, true);
-/** Where the pointer was last seen. */
-let pointer = { x: 0, y: 0 };
 for (const type of ["pointermove", "pointerover"] as const) document.addEventListener(type, (e) => {
-  pointer = { x: e.clientX, y: e.clientY };
   // Not by the line's own pointerleave: one that a redraw put under the pointer may not get it.
-  const on = e.target instanceof Element ? e.target.closest<HTMLElement>(".thread-bar") : null;
-  if (dismissed?.by === "pointer" && on?.dataset.focusKey !== dismissed.key) dismissed = null;
+  const on = e.target instanceof Element ? e.target.closest<HTMLElement>(LINES) : null;
+  if (dismissed?.by === "pointer" && (on && button(on).dataset.focusKey) !== dismissed.key) dismissed = null;
 }, { capture: true, passive: true });
 
 const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])');
 
 /** The line on the page now for `key`. */
-const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === key);
+const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(LINES)].find((line) => button(line).dataset.focusKey === key);
 
-/** Whether any of `line` is in the chat's view, not scrolled out of it. */
+/** Whether any of `line` is in view, not scrolled out of the chat or the list. */
 function inView(line: HTMLElement): boolean {
   const at = line.getBoundingClientRect();
-  const view = line.closest(".thread")?.getBoundingClientRect();
+  const view = line.closest(VIEWS)?.getBoundingClientRect();
   return !!view && at.bottom >= view.top && at.top <= view.bottom;
 }
 
 /** Whether the pointer or focus is on `line`. A browser may not say that the pointer is on a line that
  *  a redraw put under it. */
 function restsOn(line: HTMLElement, by: Open["by"]): boolean {
-  if (by === "focus") return document.activeElement === line;
+  if (by === "focus") return document.activeElement === button(line);
   const r = line.getBoundingClientRect();
   return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
 }
 
-/** Give `line` its preview. */
+/** Give `line`, which is in its `button` already, its preview. */
 export function previewOn(line: HTMLElement, source: PreviewSource) {
-  line.setAttribute("aria-describedby", PREVIEW_ID);
+  const pressed = button(line);
+  pressed.setAttribute("aria-describedby", PREVIEW_ID);
   const rest = (by: Open["by"]) => {
     if (open?.source.key === source.key || (dismissed?.key === source.key && dismissed.by === by)) return;
     clearTimeout(resting);
@@ -90,7 +94,7 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
       if (now && restsOn(now, by) && inView(now) && !source.shown() && !covered(now)) show(now, source, by);
     }, REST_MS);
   };
-  const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons) rest("pointer"); };
+  const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons && pointer.moved) rest("pointer"); };
   line.addEventListener("pointerenter", pointed);
   line.addEventListener("pointermove", pointed);
   line.addEventListener("pointerleave", () => {
@@ -98,17 +102,16 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
     // Straight out of the window, it is seen nowhere else. One taken off the page wasn't left.
     if (line.isConnected && dismissed?.key === source.key && dismissed.by === "pointer") dismissed = null;
   });
-  line.addEventListener("focus", () => { if (tabbing) rest("focus"); });
+  pressed.addEventListener("focus", () => { if (tabbing) rest("focus"); });
   // A redraw that replaces the line hands its focus to the new one, a moment later.
-  line.addEventListener("blur", () => setTimeout(() => {
+  pressed.addEventListener("blur", () => setTimeout(() => {
     const on = document.activeElement;
     if (on instanceof HTMLElement && on.dataset.focusKey === source.key) return;
-    clearTimeout(resting);
     if (dismissed?.key === source.key && dismissed.by === "focus") dismissed = null;
     if (open?.source.key === source.key && open.by === "focus") close();
   }));
   // Before the press opens the thread.
-  line.addEventListener("click", () => { clearTimeout(resting); close(); }, true);
+  pressed.addEventListener("click", () => { clearTimeout(resting); close(); }, true);
 }
 
 function close() {
@@ -185,7 +188,7 @@ function update(o: Open) {
     o.line = now;
   }
   // Taken off the page with its focus, a line may not say that it lost it.
-  if (covered(o.line) || o.source.shown() || (o.by === "focus" && document.activeElement !== o.line)) return close();
+  if (covered(o.line) || o.source.shown() || (o.by === "focus" && document.activeElement !== button(o.line))) return close();
   const changed = o.version !== o.source.version() && read(o);
   if (!o.replies.rows.length) return close();
   follow(o, changed);
@@ -227,7 +230,7 @@ function draw(o: Open) {
   const reading = top === null ? null : rowsOf(was!).find((row) => row.offsetTop - was!.offsetTop + row.offsetHeight > top) ?? null;
   const into = reading ? top! - (reading.offsetTop - was!.offsetTop) : 0;
   const list = h("div", { class: "thread-preview-list" }, ...rows.map((r) =>
-    h("div", { class: "thread-preview-row", "data-row": JSON.stringify(r) }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, ...o.source.words(r.text)))));
+    h("div", { class: "thread-preview-row", "data-row": r.key }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, ...o.source.words(r.text)))));
   // Tab goes on from the line, not into what lies over it: the thread has the same pills.
   for (const pill of list.querySelectorAll("button")) pill.tabIndex = -1;
   const replies = rows.filter((r) => !r.progress).length;
@@ -271,8 +274,8 @@ function place(o: Open) {
   const above = o.card.dataset.side === "above";
   style.top = above ? "" : `${at.bottom + GAP_PX}px`;
   style.bottom = above ? `${window.innerHeight - at.top + GAP_PX}px` : "";
-  // Where the chat is too narrow for it, it ends at the chat's right edge.
+  // Where the chat or the list is too narrow for it, it ends at the right edge of that.
   const width = o.card.offsetWidth;
-  const left = Math.min(at.left, (o.line.closest(".thread")?.getBoundingClientRect().right ?? 0) - width);
+  const left = Math.min(at.left, (o.line.closest(VIEWS)?.getBoundingClientRect().right ?? 0) - width);
   style.left = `${Math.max(EDGE_PX, Math.min(left, window.innerWidth - width - EDGE_PX))}px`;
 }

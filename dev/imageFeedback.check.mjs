@@ -1,4 +1,5 @@
-// Headless check of an image's feedback toolbar in the mock: hover, react, keyboard, sketch, choose an option.
+// Headless check of an image's feedback toolbar in the mock: clicks that open the
+// picture, hover, react, take back, keyboard, sketch, choose an option.
 //   python3 scripts/check-ui.py -- node dev/imageFeedback.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -18,16 +19,37 @@ try {
   await media.scrollIntoViewIfNeeded();
   const bar = media.locator('[role="toolbar"]');
   assert.equal(await bar.evaluate((el) => getComputedStyle(el).opacity), '0', 'toolbar hidden at rest');
+  if (process.env.SHOT_TAG) {
+    await media.locator('img').hover();
+    await page.screenshot({ path: `${out}/${process.env.SHOT_TAG}-hover.png` });
+  }
+  // Pressed anywhere, its corners included, the picture opens and nothing is sent.
+  const sentBefore = await panel.locator('.msg.me').count();
+  const box = await media.locator('img').boundingBox();
+  for (const [x, y] of [[0.5, 0.5], [0.08, 0.08], [0.92, 0.08], [0.72, 0.08], [0.6, 0.08], [0.92, 0.92], [0.08, 0.92]]) {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+    await page.locator('.image-dialog').waitFor({ timeout: 2000 }).catch(() => { throw new Error(`a click at ${x}, ${y} of the picture didn't open it`); });
+    await page.keyboard.press('Escape');
+    await page.locator('.image-dialog').waitFor({ state: 'detached' });
+  }
+  assert.equal(await panel.locator('.msg.me').count(), sentBefore, 'opening the picture sends nothing');
+  assert.equal(await media.locator('.image-reactions').count(), 0);
+  await page.mouse.move(5, 5);
+  await page.locator('body').evaluate(() => document.activeElement?.blur());
   await media.locator('img').hover();
   await page.waitForTimeout(150);
   assert.equal(await bar.evaluate((el) => getComputedStyle(el).opacity), '1', 'toolbar shown on hover');
   await page.screenshot({ path: `${out}/1-hover-toolbar.png` });
 
-  await bar.getByRole('button', { name: 'Thumbs up' }).click();
+  // By keyboard: the button pressed keeps the focus once the chat has drawn the reaction.
+  await bar.getByRole('button', { name: 'Thumbs up' }).focus();
+  await page.keyboard.press('Enter');
   const fresh = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await fresh.locator('.image-reactions').waitFor({ timeout: 5000 });
   assert.equal(await fresh.locator('.image-reactions').getAttribute('aria-label'), '1 thumbs up');
   assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).evaluate((b) => b === document.activeElement), true, 'focus stays on the pressed button');
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });
@@ -39,6 +61,22 @@ try {
   assert.equal(after, '', `nothing waits on a reaction, got: ${after}`);
   await reaction.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/5-reaction-no-waiting.png` });
+
+  // Taken back by keyboard once the agent has answered it: gone from the picture, and the agent is told.
+  await panel.locator('.msg.me').last().scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => { const me = [...document.querySelectorAll('.thread-panel .msg.me')].at(-1); let n = me?.nextElementSibling; while (n && !n.hasAttribute('data-msg')) n = n.nextElementSibling; return !!n; }, null, { timeout: 30000 });
+  await fresh.getByRole('button', { name: 'Thumbs up' }).focus();
+  const reacted = await fresh.locator('.image-feedback').ariaSnapshot();
+  console.log('reacted toolbar:', reacted.replace(/\n\s*/g, ' | '));
+  assert.match(reacted, /button "Thumbs up" \[pressed\]/);
+  await page.keyboard.press('Enter');
+  await fresh.locator('.image-reactions').waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'false');
+  const told = panel.locator('.msg.me', { hasText: 'Took back my 👍' });
+  await told.waitFor({ timeout: 5000 });
+  assert.equal(await panel.locator('.msg.me .taken-back').count(), 1, 'the reaction says it was taken back');
+  await told.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/2b-taken-back.png` });
 
   // Keyboard: focus reaches the toolbar and shows it without a pointer.
   await fresh.getByRole('button', { name: 'Thumbs down' }).focus();
@@ -66,8 +104,9 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const replies = await openReplies(page, 'Option A');
   const b = replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-  // It came in a progress update, which folds into one line once the answer is in.
-  await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+  // It came in a progress update, which stays in view once the answer is in, since it holds an option.
+  await b.waitFor();
+  assert.equal(await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).count(), 0, 'an option never folds away');
   await b.scrollIntoViewIfNeeded();
   const bBar = b.locator('[role="toolbar"]');
   console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));

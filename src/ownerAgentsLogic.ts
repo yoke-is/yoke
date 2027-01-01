@@ -1,9 +1,12 @@
 // Owners' own agents, which run on their Macs, as the agents panel lists them under each person.
+import { countMarks, type MarkCounts } from "./agentCountsLogic";
 import { spelled } from "./spelledName";
 import { mentionKey, type Mentionable } from "./thread";
 
 /** One Owner's agent, as the host's app shares it (`SharedOwnerAgent` in src-tauri/src/room.rs). */
 export interface SharedOwnerAgent {
+  /** Project-scoped device identity; never the Mac's hardware id. Absent on older clients. */
+  mac?: { id: string; name: string };
   /** Its person's member id. */
   member: string;
   /** Its person's name; empty when the room has none for them. */
@@ -39,6 +42,12 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
   return all.sort((x, y) => x.name.localeCompare(y.name));
 }
 
+/** The counts over `list`: every agent in the project, so not one waiting for Approve. Its person's
+ *  Yoke doesn't say yet what it is doing, so each counts as unknown, never as idle. */
+export function ownerAgentCounts(list: readonly SharedOwnerAgent[]): MarkCounts {
+  return { ...countMarks([]), unknown: list.filter((a) => !a.waiting).length };
+}
+
 /** The line under an Owner's agent. Its person's Yoke doesn't say yet what it is doing, so the
  *  line never claims it is working or idle. */
 export function ownerAgentLine(a: SharedOwnerAgent): string {
@@ -54,6 +63,11 @@ export const isOwnerAgentMention = (m: Mentionable): m is OwnerAgentMention => "
 
 /** Who an Owner's agent is, beside its name. */
 export const whoseAgent = (a: SharedOwnerAgent): string => `${spelled(a.owner) || NO_NAME}'s agent`;
+
+/** Whether `from` is how the thread names an Owner's agent called `alias`: "finch (Dana's agent)",
+ *  as `say` in src-tauri/src/room/owner_asks.rs writes it. A Plow chat's line is stored the same
+ *  way, and nothing else tells the two apart. */
+export const fromOwnerAgent = (from: string | undefined, alias: string): boolean => !!from?.startsWith(`${alias} (`) && from.endsWith("'s agent)");
 
 /** The @name of each agent in `list` that takes messages. Its person picked its name, so one that
  *  is `taken` (the project's own agents, its people and its groups) or that another Owner's agent
@@ -85,6 +99,7 @@ export interface AgentAsk {
 /** One of this Mac's own agents offered to a joined project, and how it stands
  *  (`OfferView` in src-tauri/src/guest.rs). */
 export interface OwnerOffer {
+  mac?: { id: string; name: string };
   name: string;
   /** Which kind of agent it is: claude, codex, gemini, antigravity or grok. */
   runtime: string;
