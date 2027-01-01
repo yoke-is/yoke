@@ -443,22 +443,23 @@ fn rarer_codes(text: &str, doubt: Doubt) -> (Option<Coded>, bool) {
         let title = open.take();
         if found.name("open").is_some() {
             let bells = match doubt {
-                // A bell written out can look like a word in it, so its end is the last that doesn't, or
-                // else the last. One right before a small letter, with a path after the title on its
-                // line, is taken for a word: a key it splits can show.
+                // A bell written out can look like a word or a folder in it, so its end is taken to be
+                // the last that doesn't, or else the last. Where that is wrong, as with a path after
+                // the title that ends in `\a`, a key the title splits can show.
                 Doubt::Words => {
                     let (mut last, mut sure) = (0, None);
                     for found in BELL_OR_STOP.captures_iter(&text[code.end..]) {
                         let at = found.get(0).map_or(0..0, |m| m.range());
                         let (start, after) = (code.end + at.start, &text[code.end + at.end..]);
-                        if found.name("bell").is_some() {
+                        if found.name("bell").is_some() && !text[start..].starts_with('\u{7}') {
                             last = start;
-                            if !after.starts_with(|c: char| c.is_ascii_lowercase()) {
+                            let word = |c: char| c.is_ascii_lowercase() || matches!(c, '\\' | '/');
+                            if !after.starts_with(word) {
                                 sure = Some(start);
                             }
                             continue;
                         }
-                        if found.name("end").is_some() {
+                        if found.name("end").or(found.name("bell")).is_some() {
                             sure = Some(start);
                         }
                         break;
@@ -2427,18 +2428,23 @@ pub(crate) mod tests {
         for said in [
             format!("{a}\u{1b}]0;arr[K]\u{7}{b} C:\\apps"),
             format!(r"{a}\e]0;C:\apps - vim\a{b} C:\apps"),
+            format!(r"{a}\e]0;C:\apps - vim\a{b} D:\a\repo"),
             format!("{a}\\e]0;arr[K] - vim\\a{b}\u{9b}31m C:\\7 \\a"),
         ] {
             let out = redact(&said, Level::Floor, &People::default());
             assert!(!out.contains(a) && !out.contains(b), "{said:?}: {out:?}");
         }
         // The key itself goes on with a small letter, as a word would.
-        let said = r"ghp_abcdef\e]0;C:\apps - vim\aghijklmnopqrstuvwx done";
-        let out = redact(said, Level::Floor, &People::default());
-        assert!(
-            !out.contains("abcdef") && !out.contains("ghijkl"),
-            "{out:?}"
-        );
+        for title in [
+            r"\e]0;C:\apps - vim\a",
+            r"\e]0;D:\a\repo - vim\a",
+            "\u{1b}]0;D:\\a\\repo - vim\u{7}",
+        ] {
+            let said = format!("ghp_abcdef{title}ghijklmnopqrstuvwx done");
+            let out = redact(&said, Level::Floor, &People::default());
+            let hidden = !out.contains("abcdef") && !out.contains("ghijkl");
+            assert!(hidden, "{said:?}: {out:?}");
+        }
         // One line's title doesn't end on the next, and with none open that character ends nothing.
         let said = format!("{a}\u{1b}]0;arr[K]\nand\u{9c}{b}");
         assert_eq!(redact(&said, Level::Floor, &People::default()), said);
