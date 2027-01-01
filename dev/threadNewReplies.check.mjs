@@ -142,6 +142,13 @@ async function run(engine) {
     assert.equal(downs, 0, at('no frame of the scroll goes back down'));
     assert.ok(Math.abs(from - tops.at(-1) - STEPS * STEP) <= 2, at('the scroll runs its full length'));
     assert.equal(await button.innerText(), '1 new reply', at('the one that came meanwhile'));
+
+    // Steer is refused in a thread at once, and its words go back in the box.
+    await page.locator('.composer-wrap .vc-text').fill(lines(8, 'Step'));
+    await page.keyboard.press('Alt+Enter');
+    await page.getByText('Steer works from the channel').waitFor();
+    await page.waitForTimeout(300);
+    assert.ok((await look()).fromEnd <= 1, at(`a send that is refused goes to the end too (${JSON.stringify(await look())})`));
     assert.deepEqual(errors, []);
     console.log(at('ok'));
   } finally {

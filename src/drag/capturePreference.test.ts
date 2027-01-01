@@ -54,10 +54,10 @@ it("Turn off closes the picture, stays off after a restart, and says where to tu
 it("in a guest's window, which has no Settings, the note and the toast name the account menu", () => {
   role.guest = true;
   const note = m.captureNote(() => {})!;
-  expect(note.textContent).toContain("in the account menu.");
+  expect(note.textContent).toContain("You can change this any time with Drag to capture in the account menu.");
   expect(note.textContent).not.toContain("Settings");
   press(note, "Turn off");
-  expect(document.querySelector(".toast")?.textContent).toBe("Drag to capture is off. You can turn it back on in the account menu.");
+  expect(document.querySelector(".toast")?.textContent).toBe("Drag to capture is off. You can tick it again in the account menu.");
 });
 
 it("follows the choice in this window when storage can't be written, and reads damaged storage as on", () => {

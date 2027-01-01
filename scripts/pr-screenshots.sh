@@ -1,5 +1,7 @@
 #!/bin/bash
-# Publish screenshots for a PR body: scripts/pr-screenshots.sh PR_NUMBER IMAGE...
+# Publish screenshots for a PR body: scripts/pr-screenshots.sh [PR_NUMBER] IMAGE...
+# With no number it takes the open PR of the branch you are on, and says which. That is safer than a
+# number read from what `gh pr create` prints: gh can print hints after the link.
 # Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
 # Markdown image line per file to paste into the PR. Given a bead id (yoke-abc12.3) instead of a
 # number, it adds them under bead-<id>/, for evidence a bead keeps that no PR carries, such as an
@@ -15,10 +17,27 @@ repo=${PR_SCREENSHOTS_REPO:-yoke-is/yoke}
 branch=pr-screenshots
 
 pr=${1:-}
+# An image comes first: no number was given.
+if ! [[ $pr =~ ^[1-9][0-9]*$ ]] && [ -f "$pr" ]; then
+  head=$(git symbolic-ref -q --short HEAD) || { echo "you aren't on a branch: give the PR's number" >&2; exit 2; }
+  # A fork's branch can have the same name, so those are left out.
+  if ! found=$(gh pr list --repo "$repo" --head "$head" --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number'); then
+    echo "couldn't ask gh for the PR of $head" >&2
+    exit 1
+  fi
+  if ! [[ $found =~ ^[1-9][0-9]*$ ]]; then
+    if [ -z "$found" ]; then found="no open PR"; else found="several open PRs ("${found//$'\n'/, }")"; fi
+    echo "$repo has $found from $head: give the PR's number" >&2
+    exit 2
+  fi
+  echo "PR #$found, from $head" >&2
+  set -- "$found" "$@"
+  pr=$found
+fi
 bead=
 if [[ $pr =~ ^[a-z][a-z0-9]*-[a-z0-9]+(\.[0-9]+)*$ ]]; then bead=$pr; fi
 if { [ -z "$bead" ] && ! [[ $pr =~ ^[1-9][0-9]*$ ]]; } || [ $# -lt 2 ]; then
-  echo "usage: $0 PR_NUMBER|BEAD_ID IMAGE..." >&2
+  echo "usage: $0 [PR_NUMBER|BEAD_ID] IMAGE..." >&2
   exit 2
 fi
 shift
