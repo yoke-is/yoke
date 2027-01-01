@@ -150,7 +150,10 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         ("keep.sh", keep_sh),
         // Not a schedule: what an agent asks before a merge (`presence::merge_read`).
         ("../may-merge", crate::presence::merge_script()),
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::preamble::GUIDES.map(|(file, text)| (file, text.to_string())))
+    {
         out.push_str(&format!(
             "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY' || exit 1\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
         ));
@@ -311,6 +314,15 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             std::fs::read_to_string(file).unwrap(),
             format!("{command}\n")
         );
+    }
+
+    #[test]
+    fn install_writes_each_guide_the_preamble_names() {
+        let home = home();
+        for (file, text) in crate::preamble::GUIDES {
+            let written = std::fs::read_to_string(home.path().join(".yoke/keep-busy").join(file));
+            assert_eq!(written.unwrap(), text, "{file}");
+        }
     }
 
     /// The short line claims the first task, queues it to the agent that ran it through the

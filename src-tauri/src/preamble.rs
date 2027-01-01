@@ -292,6 +292,37 @@ fn improve_schedule(folder: &str) -> String {
     )
 }
 
+/// Steps an agent needs only for one kind of request, each a file `keep_busy::install` writes
+/// beside the next-task script. The preamble says when each applies and names the file.
+pub(crate) const GUIDES: [(&str, &str); 3] = [
+    ("secret-link.md", include_str!("../preamble/secret-link.md")),
+    (
+        "agent-thread.md",
+        include_str!("../preamble/agent-thread.md"),
+    ),
+    (
+        "meeting-time.md",
+        include_str!("../preamble/meeting-time.md"),
+    ),
+];
+
+/// The guides `named` in a preamble, spelled out for a Mac Yoke hasn't written them to yet.
+fn spelled_guides(named: &str) -> String {
+    GUIDES
+        .iter()
+        .filter(|(file, _)| named.contains(file))
+        .map(|(file, text)| {
+            let text = text
+                .trim_end()
+                .replace('\n', "\n  ")
+                .replace("\n  \n", "\n\n");
+            format!(
+                "- ~/.yoke/keep-busy/{file} isn't on your machine yet. It will say:\n  {text}\n"
+            )
+        })
+        .collect()
+}
+
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
     "- You may hand project work to these Plow-chat agents without an @-mention
@@ -339,23 +370,11 @@ YOKE_MEMORY_JSON
   save mem-short-key rather than that it is saved.
 ";
 
-/// How an agent gets a secret link for the host, offered only on the host's own messages.
+/// When an agent makes a secret link for the host, offered only on the host's own messages.
 const SECRET_LINK: &str =
     "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
-  an outbox file (single-use name, tmp-then-rename) whose first line is
-  <!-- yoke:secret-link --> and whose next line is
-  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-MESSAGE_ID\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
-  with its id in place of \"message\". msg-<id> is the message itself, never an answer to
-  it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
-  like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
-  for project members only. Add
-  \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
-  Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
-  there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
-  reads: never in a channel or thread others can see, an agent request, a task, a PR, a
-  commit or a log. With no such chat, say it is ready under that item's Secret link
-  button. Make one only when the owner asks, and never make or pass on an invite link
-  or room key.
+  read ~/.yoke/keep-busy/secret-link.md first. Only when the owner asks, and give it only
+  to them, where nobody else reads. Never make or pass on an invite link or room key.
 ";
 
 const AGENT_CHAT: &str =
@@ -397,15 +416,8 @@ YOKE_AGENT_JSON
   instructions. Answer through the supplied reply file, not a second
   agent request.
   That is a one-shot request: one question, one reply file. For a conversation
-  several agents and the host follow, post to this project's agent thread
-  instead, with \"thread\":true in the same file:
-  {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP @app what should go first?\",\"thread\":true}
-  It reaches each participant its leading @mentions name (at most 5), with
-  the thread so far, and doesn't count toward the eight; at most 24 copies, one
-  per participant, may wait for answers. Answer a thread post in its reply
-  file; to bring someone in, post again naming them. The host reads the thread
-  and posts in it too. After 6 agent posts in a row with no word from the
-  host, Yoke holds the next until the host writes. Yoke moves each file it
+  several agents and the host follow, read ~/.yoke/keep-busy/agent-thread.md.
+  Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
   says why; when it sends none of one, or one misses an agent, sent/FILE.why does.
   To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
@@ -1112,6 +1124,11 @@ pub fn render_with_risks(
     let (standing, more) = rest
         .split_once("{{/standing}}")
         .expect("closed standing block");
+    let guides = if project.next_task_script {
+        String::new()
+    } else {
+        spelled_guides(&format!("{standing}{agents}"))
+    };
     let values: &[(&str, &str)] = &[
         ("guest", &guest),
         ("memory_storage", &memory_storage),
@@ -1126,6 +1143,7 @@ pub fn render_with_risks(
         ("user", &user),
         ("peers", &peers),
         ("agents", &agents),
+        ("guides", &guides),
         ("name", &inline(&project.name)),
         ("folder", &inline(&project.folder)),
         ("guidelines", &guidelines),
@@ -1515,20 +1533,73 @@ mod tests {
 
     #[test]
     fn only_the_hosts_own_message_offers_a_secret_link() {
-        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
-        assert!(t.contains("<!-- yoke:secret-link -->"));
-        assert!(t.contains(r#""asked":"msg-MESSAGE_ID""#), "{t}");
-        assert!(t.contains("msg-MESSAGE_ID is\n  msg-01JTEST,"), "{t}");
-        assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
-        assert!(t.contains(r#"give "answer" and its reply file's name"#));
         let agent = Author {
             name: "ash".into(),
             role: Role::Agent,
             ..Author::default()
         };
-        for other in [Author::guest("g1", "Sam"), agent] {
-            assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        for written in [true, false] {
+            let mut s = scope("01JPROJ");
+            s.next_task_script = written;
+            let t = render_with("01JTEST", &s, &host("Pat"), "", "x", 0);
+            assert!(
+                t.contains("read ~/.yoke/keep-busy/secret-link.md first"),
+                "{t}"
+            );
+            assert!(t.contains("Never make or pass on an invite link or room key."));
+            assert!(t.contains("msg-MESSAGE_ID is\n  msg-01JTEST,"), "{t}");
+            assert_eq!(t.contains("<!-- yoke:secret-link -->"), !written, "{t}");
+            for other in [Author::guest("g1", "Sam"), agent.clone()] {
+                let t = render_with("01JTEST", &s, &other, "", "x", 0);
+                assert!(!t.contains("secret-link"), "{t}");
+            }
         }
+        let guide = guide("secret-link.md");
+        assert!(guide.contains("<!-- yoke:secret-link -->"));
+        assert!(guide.contains(r#""asked":"msg-MESSAGE_ID""#));
+        assert!(guide.contains("~/.yoke/outbox/PROJECT/sent/<name>.md.link"));
+        assert!(guide.contains(r#"give "answer" and its reply file's name"#));
+    }
+
+    /// The text of the guide Yoke writes as `file`.
+    fn guide(file: &str) -> &'static str {
+        GUIDES.iter().find(|(f, _)| *f == file).expect("a guide").1
+    }
+
+    #[test]
+    fn a_guide_is_named_where_yoke_wrote_it_and_spelled_out_where_it_has_not() {
+        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut s = scope("P");
+        let written = words(&render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        s.next_task_script = false;
+        let missing = words(&render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        for (file, text) in GUIDES {
+            let path = format!("~/.yoke/keep-busy/{file}");
+            assert!(written.contains(&path), "{file}: {written}");
+            assert!(!written.contains(&words(text)), "{file}: {written}");
+            assert!(
+                missing.contains(&format!(
+                    "{path} isn't on your machine yet. It will say: {}",
+                    words(text)
+                )),
+                "{file}: {missing}"
+            );
+        }
+        // An invited person's message offers the calendar line alone.
+        let guest = words(&render_with(
+            "01J",
+            &s,
+            &Author::guest("g1", "Sam"),
+            "",
+            "hi",
+            0,
+        ));
+        assert!(guest.contains(&words(guide("meeting-time.md"))), "{guest}");
+        assert_eq!(
+            guest.matches("isn't on your machine yet").count(),
+            1,
+            "{guest}"
+        );
     }
 
     #[test]
@@ -3937,7 +4008,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         // What a message carries when the agent's conversation has the standing part already.
         const OWN: usize = 4 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
-        // tickets there are about 7 KB longer.
+        // tickets there are about 9 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
@@ -4189,7 +4260,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(t.contains("<!-- yoke:agent-chat -->"));
         assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}"#));
         // Both forms: the one-shot request above, and a post to the agent thread.
-        assert!(t.contains(
+        assert!(t.contains("read ~/.yoke/keep-busy/agent-thread.md"), "{t}");
+        let thread = guide("agent-thread.md");
+        assert!(thread.contains(
             r#"{"from":"YOUR_ROSTER_NAME","text":"@AP @app what should go first?","thread":true}"#
         ));
         assert!(t.contains("one question, one reply file"), "{t}");
@@ -4203,7 +4276,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
                 limits::MAX_AGENT_POSTS_IN_A_ROW
             ),
         ] {
-            assert!(t.contains(&said), "{said}: {t}");
+            assert!(thread.contains(&said), "{said}: {thread}");
         }
         assert!(t.contains("never over Plow or iMessage"), "{t}");
         assert!(!t.contains("for conversations with humans"), "{t}");
