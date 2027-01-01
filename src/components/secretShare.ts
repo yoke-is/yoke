@@ -1,5 +1,5 @@
 import { AlignLeft, Check, ChevronRight, Link, List, Mail, Shield } from "lucide";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
 import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
@@ -93,8 +93,9 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number, s
 /** How the dialog opens. With `create`, it makes the item's link at once when there is none; with
  *  `again`, it makes a link that still shows ids again at once. `made` hears the address of the link
  *  it opened with or made, or null when there is none; `copied` settles true once that address is on
- *  the clipboard. */
-export type SecretShareOpening = { create?: boolean; again?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
+ *  the clipboard. Closing gives the keyboard back to `from`, the button that opened it, or to the one
+ *  a redraw put in its place. */
+export type SecretShareOpening = { from?: HTMLElement; create?: boolean; again?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 export const IDS_SHOWN = "Made before Hide sensitive data hid task, epic and PR numbers, so this link still shows them. Make it again to hide them: the old link stops opening.";
@@ -345,6 +346,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     lifetime.abort();
     unsubscribe();
     dialog.remove();
+    // The browser gives focus back only to the element that had it, which a redraw may have replaced.
+    if (opening.from && document.activeElement === document.body) focusAgain(opening.from);
   }
 
   function refresh() {

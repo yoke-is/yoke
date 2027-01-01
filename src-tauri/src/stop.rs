@@ -146,10 +146,9 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// A provider without safe recovery refuses here; test providers may model an immediate start.
+    /// Start `k` at once, in the kitchen turn, for a provider whose `brings_back` says no.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
-    /// Whether the Kitchen on `host` can bring the same agents back or change nothing. Where it
-    /// can, that is `bring_back`'s, and `reopen` is only for a Kitchen that can't.
+    /// Whether `bring_back` is to start the agents on `host`, and not `reopen`.
     fn brings_back(&self, _host: &str) -> Result<bool, BridgeError> {
         Ok(false)
     }
@@ -467,8 +466,7 @@ impl Stop {
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
-                    // Synchronous providers can confirm their completed start this way. The
-                    // app's provider rejects an unsupported engine rather than returning false.
+                    // Synchronous providers can confirm their completed start this way.
                     Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
@@ -1503,6 +1501,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("node_agent_start", "start an agent"),
     ("node_macs", "list your Macs"),
     ("node_pair", "pair this Mac"),
+    ("node_revoke", "remove one of your Macs"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("owner_agent_ask", "message someone's agent"),
@@ -1760,6 +1759,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
@@ -1923,6 +1923,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",

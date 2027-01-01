@@ -1434,7 +1434,7 @@ mod tests {
 
     #[test]
     fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
-        // As the bridge does: whether it was posted there is read from what the person wrote.
+        // As the chat does (`chat/deliver.rs`): whether it was posted there is read from what the person wrote.
         let brief = |text: &str| {
             let mut project = scope("01JPROJ");
             project.card_discussion = in_card_discussion(text);
@@ -3916,6 +3916,18 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(head.contains(ask), "{head}");
+    }
+
+    #[test]
+    fn the_preamble_keeps_searches_out_of_the_folders_macos_guards() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0).replace("\n  ", " ");
+        for rule in [
+            "Work inside this project's folder never waits for this, wherever the folder is.",
+            "keep searches outside it out of ~/Downloads, ~/Desktop and ~/Documents, wide ones such as find ~ too, unless the person already agreed to that access or asked you to look there.",
+            "wait for their OK for that search only: go on with whatever doesn't need it.",
+        ] {
+            assert!(t.contains(rule), "missing: {rule}");
+        }
     }
 
     #[test]

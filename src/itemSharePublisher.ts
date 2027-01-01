@@ -140,7 +140,7 @@ export const itemSharePublisher = {
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt makes a link, or makes one again. After a sign-in the person may
         // have moved on, so the dialog waits for them to press Create link or Make link again.
-        }, wait || !fromClick || !signedInAtPress ? {} : clip ? { create: true, made: clip.give, copied: clip.copied } : { again });
+        }, { from: opener, ...(wait || !fromClick || !signedInAtPress ? {} : clip ? { create: true, made: clip.give, copied: clip.copied } : { again }) });
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

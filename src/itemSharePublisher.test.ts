@@ -170,7 +170,7 @@ it.each([[false, { create: true }], [true, { again: true }]] as const)("opens wh
   keyed("message-secret-link:project:message#0");
   didLoad(link);
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toMatchObject(opening);
+  expect(showDialog.mock.calls[0][2]).toMatchObject({ ...opening, from: control });
 });
 
 it("discards an open when only another message's button is left after the read", async () => {
@@ -237,7 +237,7 @@ it.each([
   const [[item, , how]] = showDialog.mock.calls;
   expect(item.private).toEqual(held);
   if ("create" in opening) return expect(how).toMatchObject(opening);
-  expect(how).toEqual({});
+  expect(how).toEqual({ from: expect.any(HTMLButtonElement) });
   await expect(copied).resolves.toBe(false);
 });
 
@@ -272,7 +272,7 @@ it("opens without copying or publishing when the click has to wait for a first s
   auth.current = { user_id: "user_first" };
   finishSignIn();
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toEqual({});
+  expect(showDialog.mock.calls[0][2]).toEqual({ from: expect.any(HTMLButtonElement) });
   await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
 });
@@ -289,7 +289,7 @@ it("makes no link again when Make again has to wait for a first sign-in", async 
   auth.current = { user_id: "user_first" };
   finishSignIn();
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toEqual({});
+  expect(showDialog.mock.calls[0][2]).toEqual({ from: expect.any(HTMLButtonElement) });
 });
 
 it("makes no link again when Make again has to wait for a second sign-in", async () => {
@@ -297,7 +297,7 @@ it("makes no link again when Make again has to wait for a second sign-in", async
   signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
   itemSharePublisher.open(selected, opener(), true);
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toEqual({});
+  expect(showDialog.mock.calls[0][2]).toEqual({ from: expect.any(HTMLButtonElement) });
 });
 
 it("opens a dialog after signing in again without the click's ended clipboard write", async () => {
@@ -305,7 +305,7 @@ it("opens a dialog after signing in again without the click's ended clipboard wr
   signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
   const copied = itemSharePublisher.open(selected, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toEqual({});
+  expect(showDialog.mock.calls[0][2]).toEqual({ from: expect.any(HTMLButtonElement) });
   await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
 });

@@ -46,8 +46,8 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { accountHandles, peopleMentions } from "../people";
-import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { accountHandles, peopleMentions, wholeNames } from "../people";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -322,10 +322,6 @@ channelsFrom({
   },
 });
 showMessagesWith((project, key) => showInChat(project, key));
-
-/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
- *  message, but the chat shows the person. */
-const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
 
 /** `wholeNames(p)`, read once, when first needed: a long message asks for them at every run of its text. */
 function wholeNamesOnce(p: Project): () => PersonMention[] {
@@ -1196,7 +1192,7 @@ export function answererOf(p: Project, t: Turn): string {
  *  since a name goes to everyone in the channel. */
 export function threadTitle(p: Project, root: string, { groups, threads } = channelThreads(p)): { name: string; named: boolean; may: boolean } {
   const first = groups.find(([t]) => t.id === root)?.[0];
-  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root)?.name;
+  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.name;
   const words = first?.posted ? first.replies[0]?.text ?? "" : sentWithFiles(first?.text ?? "");
   return { name: name || firstWords(words), named: !!name, may: !isGuestIn(p.id) && mayShare(p, root) };
 }
@@ -1221,7 +1217,7 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
     // The first stays first, whatever the clocks of those who answered it say.
     const [top, ...rest] = rows;
     if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
-    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root)?.line };
+    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.line };
   }) : null;
 }
 
