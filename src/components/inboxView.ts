@@ -12,7 +12,7 @@ import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatVie
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
-import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { blockedSupport, markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
 import { landOn, openBead } from "../board";
@@ -37,10 +37,11 @@ import { beadKind, inboxKindIcon } from "./inboxKind";
 import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
-import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
+import { addedHires, answerHeld, dismissAdded, heldRequests, type HeldRequest } from "../room";
+import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
+import { toast } from "./toast";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
@@ -414,7 +415,7 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
-/** Those that wait for the host to press something: not a new agent already queued or starting. */
+/** Those that wait for the host to press something: not a new agent already queued, waiting for room or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
 /** How many of them are `project`'s. */
 export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
@@ -437,6 +438,22 @@ function answerRequest(x: HeldRequest, approve: boolean) {
     if (why) requestErrors.set(key, why);
     render();
   });
+}
+
+/** Dismiss for an agent that started without the host's Approve, and why it failed. No Retire here:
+ *  that goes by name, and an agent by this name can be a later one. */
+function addedActions({ project, added }: ReturnType<typeof addedHires>[number]): HTMLElement[] {
+  const key = `${project.id} ${added.member} ${added.id}`;
+  const settle = async (act: () => Promise<string | null>) => {
+    const why = await act();
+    if (why) requestErrors.set(key, why);
+    else requestErrors.delete(key);
+    render();
+  };
+  const dismiss = button("Dismiss", () => void settle(() => dismissAdded(project, added)), "link");
+  dismiss.title = added.left ? "Take this off your Inbox" : `Take this off your Inbox; ${added.name} goes on working`;
+  const why = requestErrors.get(key);
+  return [h("span", { class: "inbox-request-actions" }, dismiss), ...(why ? [h("p", { class: "room-note", role: "alert" }, why)] : [])];
 }
 
 function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null {
@@ -475,7 +492,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
-      const deny = button("Deny", () => answerRequest(x, false), "btn");
+      const deny = button(denyLabel(x.held), () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
@@ -500,7 +517,8 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       priorityIcon(null),
       h("span", { class: "inbox-project" }, x.project.name),
       h("span", { class: "inbox-who" }, `${x.who} → a new agent`),
-      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
+      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, x.added.unasked ? `Added ${x.added.name} ${ago(x.added.at, Date.now())}, without asking you. ${x.added.left ? "It has left since." : "It runs on your Mac and your agent login. You can retire it in the agents panel."}` : `Added ${x.added.name}.`),
+      ...(x.added.unasked ? addedActions(x) : []),
     ))),
   );
 }
@@ -521,12 +539,12 @@ function openConversation(i: DmInboxItem) {
  *  belong to no project, so a filter for one project leaves them out. */
 const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.project === null ? unreadSupportMessages() : []);
 
-function openSupport(i: SupportInboxItem) {
+function openSupport(conversation: number) {
   setMode({ kind: "view" });
   // It belongs to no project, but shows beside one when there is one.
   if (!state.selected && state.projects[0]) select(state.projects[0].id);
   clearForSupport();
-  openSupportConversation(i.conversation);
+  openSupportConversation(conversation);
   render();
 }
 
@@ -543,8 +561,30 @@ function supportSection(items: SupportInboxItem[], now: number): HTMLElement | n
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-      ], () => openSupport(i), "inbox-item support-inbox-item");
+      ], () => openSupport(i.conversation), "inbox-item support-inbox-item");
       row.setAttribute("title", `Open your conversation with ${i.who}`);
+      return h("li", {}, row);
+    })),
+  );
+}
+
+/** The people this member of the Yoke team blocked: each opens their conversation, where Unblock is.
+ *  Nothing here waits on anyone, so it has no count. */
+function blockedSection(f: InboxFilter): HTMLElement | null {
+  const people = f.project === null ? blockedSupport() : [];
+  if (!people.length) return null;
+  const title = "People you blocked";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title),
+    h("ul", { class: "inbox-items" }, ...people.map((b) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, b.who),
+        h("span", { class: "inbox-text" }, b.text === null ? "No messages kept" : firstLine(b.text, 160)),
+      ], () => openSupport(b.conversation), "inbox-item blocked-inbox-item");
+      row.setAttribute("title", `Open your conversation with ${b.who}, to read it or unblock them`);
       return h("li", {}, row);
     })),
   );
@@ -626,7 +666,9 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
         leaveInboxFor(project);
         setMode({ kind: "view" });
         select(project);
-        showInChat(project, message);
+        // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
+        const card = cardOf({ project, key: message });
+        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
       });
     })));
 }
@@ -710,10 +752,19 @@ function openTask(n: TaskNews) {
   openTaskCard(n.project, n.id);
 }
 
-/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+/** What a task needs from the person, on its card over the project's Inbox, where cards show, or
+ *  over the Inbox already open as it is. Approving it there settles its news. */
 export function openTaskAsk(project: string, id: string) {
-  openInboxFor(project);
-  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
+  if (!inboxShown()) openInboxFor(project);
+  openInboxCard({
+    kind: "task",
+    news: { project, id, title: beadTitle(project, id) ?? id },
+    discuss: () => openTaskCard(project, id),
+    approved: () => {
+      seenTaskNews([{ project, id }]);
+      rereadMergeAsks(project);
+    },
+  });
 }
 
 function openTaskCard(project: string, id: string) {
@@ -738,7 +789,7 @@ function open(item: InboxItem, answer: boolean) {
 }
 
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-export function cardOf(item: InboxItem, events = savedThread(item.project)): CardChat | null {
+export function cardOf(item: Pick<InboxItem, "project" | "key">, events = savedThread(item.project)): CardChat | null {
   const e = events?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;
@@ -921,7 +972,8 @@ export function inboxView(): HTMLElement {
     shippedSection(f, now),
   ].filter((s): s is HTMLElement => s !== null);
   // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
-  const note = applySearch(sections);
+  const blocked = blockedSection(f);
+  const note = applySearch([...sections, blocked]);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
@@ -935,6 +987,7 @@ export function inboxView(): HTMLElement {
     searching ? null : sumLine(sections),
     note,
     ...(sections.length ? sections : [empty]),
+    blocked,
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );

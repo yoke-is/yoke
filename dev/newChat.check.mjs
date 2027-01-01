@@ -1,11 +1,10 @@
 // python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR
 // New chat ends Discuss's bar, just left of the Agents panel or the button that opens it, in
-// Chromium and WebKit, light and dark, down to a phone, and takes focus back when it closes.
-// A mouse press anywhere on it opens it, its right edge included, where the open Agents panel reaches
-// unseen over the chat: also in a sketch. A thread or a task laid over the chat covers it
-// whole, or, with the panel folded, leaves the whole of it in reach.
-// Groups: made under Threads with a name and people, and offered by @. New chat writes to a group,
-// and to two people as a direct message each. In a narrow window too.
+// Chromium and WebKit, light and dark, down to a phone. A mouse press anywhere on it opens it, its
+// right edge included, where the open Agents panel reaches unseen over the chat.
+// Groups: made under Threads with a name and people, and offered by @. New chat:
+// a page with a To field: writes to a group, to one person under what they said before, and to two
+// people in one conversation. In a narrow window too.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,28 +47,23 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
           return { order: [...row.children].map((c) => c.classList[0]), fits: row.scrollWidth <= row.clientWidth, row: box(row), tabs: box(row.querySelector('.sub-seg')), button: box(button), next: button.nextElementSibling && box(button.nextElementSibling), words: button.querySelector('span').getBoundingClientRect().width > 0 };
         });
         const b = await bar();
-        assert.deepEqual(b.order, ['sub-seg', 'new-chat', ...(fold ? ['agents-panel-open'] : [])], `${at}: the bar's order, for the eye and the keyboard`);
+        assert.deepEqual([b.order[0], ...b.order.slice(b.order.indexOf('new-chat'))], ['sub-seg', 'new-chat', ...(fold ? ['agents-panel-open'] : [])], `${at}: the bar's order, for the eye and the keyboard`);
         assert.ok(b.fits && b.words && b.button.left > b.tabs.right && b.button.height === b.tabs.height, `${at}: it fits, with its words (${JSON.stringify(b)})`);
         const end = b.next ? b.next.left : b.row.right;
         assert.ok(end - b.button.right >= 0 && end - b.button.right <= 24, `${at}: it is at the right end (${JSON.stringify(b)})`);
 
-        const dialog = page.getByRole('dialog', { name: 'New chat' });
-        const focused = () => page.evaluate(() => document.activeElement?.className);
-        // WebKit gives a clicked button no focus, so there only the keyboard has a place to go back to.
-        const byKey = async () => {
-          // The button on the page now: a redraw while the page loads can replace the one just found.
-          await page.waitForFunction(() => { const b = document.querySelector('.new-chat'); b?.focus(); return !!b && document.activeElement === b; });
-          await page.keyboard.press('Enter');
+        const chat = page.getByRole('region', { name: 'New chat' });
+        await compose.click();
+        await chat.waitFor();
+        assert.equal(await compose.getAttribute('aria-current'), 'true', `${at}: the bar marks New chat while its page shows`);
+        // Back to the channel, by the Chat tab.
+        const back = async () => {
+          await page.locator('.build-bar').getByRole('button', { name: 'Chat', exact: true }).click();
+          await chat.waitFor({ state: 'detached' });
+          // Off the tab, whose name takes in its shortcut while the pointer rests there.
+          await page.mouse.move(width / 2, 500);
         };
-        for (const open of engine === 'webkit' ? [byKey] : [byKey, () => compose.click()]) {
-          await open();
-          await dialog.waitFor();
-          // A redraw replaces the button meanwhile.
-          await page.evaluate(async () => (await import('/src/app.ts')).render());
-          await page.keyboard.press('Escape');
-          await dialog.waitFor({ state: 'detached' });
-          assert.equal(await focused(), 'new-chat', `${at}: focus goes back to New chat`);
-        }
+        await back();
         // Where a press at each point lands, then a real one 2px from the right edge.
         const edge = async (when) => {
           const under = await page.evaluate(() => {
@@ -79,9 +73,8 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
           });
           assert.equal(under.missed, 0, `${at}: ${under.missed}px of New chat take no press ${when}`);
           await page.mouse.click(under.x, under.y);
-          await dialog.waitFor({ timeout: 3_000 }).catch(() => assert.fail(`${at}: a press near its right edge opens nothing ${when}`));
-          await page.keyboard.press('Escape');
-          await dialog.waitFor({ state: 'detached' });
+          await chat.waitFor({ timeout: 3_000 }).catch(() => assert.fail(`${at}: a press near its right edge opens nothing ${when}`));
+          await back();
         };
         const covered = (by, when) => compose.evaluate((b, by) => {
           const r = b.getBoundingClientRect();
@@ -114,7 +107,8 @@ await Promise.all([['chromium', chromium], ['webkit', webkit]].map(async ([engin
           await thread.waitFor();
           await (fold ? edge('above a thread') : covered('.thread-panel', 'a thread'));
           await page.screenshot({ path: join(output, `new-chat-thread-${engine}-${colorScheme}-${name}${tag}.png`) });
-          await thread.locator('.side-panel-close').click();
+          // New chat takes an open thread's place.
+          if (!fold) await thread.locator('.side-panel-close').click();
           await thread.waitFor({ state: 'detached' });
         } else {
           // The way back to Catch up leaves room for the icon alone.
@@ -174,39 +168,65 @@ try {
     await page.keyboard.press('Escape');
     await box.fill('');
 
-    const dialog = page.getByRole('dialog', { name: 'New chat' });
+    const chat = page.getByRole('region', { name: 'New chat' });
+    const to = chat.getByRole('combobox', { name: 'To' });
+    const message = chat.getByRole('textbox', { name: 'Message' });
+    const send = chat.getByRole('button', { name: 'Send', exact: true });
+    // On screen, in the page's own column, with nothing of it cut off or pushed below the window.
+    const fits = async (what) => {
+      const bad = await chat.evaluate((el) => [...el.querySelectorAll('.new-chat-to, .new-chat-name:not([hidden]), textarea, .btn')].filter((x) => {
+        const r = x.getBoundingClientRect();
+        const page = el.getBoundingClientRect();
+        return !r.width || r.top < page.top || r.bottom > innerHeight || r.left < page.left || r.right > page.right;
+      }).map((x) => x.className || x.tagName));
+      assert.deepEqual(bad, [], `${name}: ${what} doesn't fit`);
+    };
     await compose.click();
-    await dialog.waitFor();
-    await dialog.getByLabel('Engineering', { exact: true }).check();
-    await dialog.getByRole('textbox', { name: 'Message' }).fill('Hi @engineering, standup moves to 10');
-    // Return on a choice, or in the search, sends nothing: only the message box and Send do.
-    for (const at of [dialog.getByLabel('Engineering', { exact: true }), dialog.locator('.new-chat-find')]) {
-      await at.press('Enter');
-      await page.waitForTimeout(200);
-      assert.ok(await dialog.isVisible(), `${name}: Return there sent the message`);
-    }
+    assert.equal(await page.getByRole('dialog').count(), 0, `${name}: New chat is a page, not a dialog`);
+    await page.keyboard.type('eng');
+    await chat.getByRole('option', { name: 'Engineering' }).waitFor();
+    await shot('typing');
+    await page.keyboard.press('Enter');
+    await message.fill('Hi @engineering, standup moves to 10');
+    await fits('to a group');
     await shot('to-group');
-    await dialog.getByRole('button', { name: 'Send', exact: true }).click();
-    await dialog.waitFor({ state: 'detached' });
+    await send.click();
+    await chat.waitFor({ state: 'detached' });
     await page.locator('.msg .mention', { hasText: '@engineering' }).first().waitFor();
     await shot('group-sent');
 
+    const unread = nav.locator('.dm-row', { hasText: 'Sam Ortiz' }).getByLabel(/unread/);
+    await unread.waitFor({ timeout: 3000 });
     await compose.click();
-    for (const who of ['Sam Ortiz', 'Priya Nair']) await dialog.getByLabel(who, { exact: true }).check();
-    await dialog.getByRole('textbox', { name: 'Message' }).fill('Lunch at noon?');
-    await dialog.getByText('Each person gets their own direct message.').waitFor();
-    const fits = await dialog.evaluate((d) => { const r = d.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && d.scrollWidth <= d.clientWidth; });
-    assert.ok(fits, `${name}: the dialog fits the window`);
+    await page.keyboard.type('sam');
+    await page.keyboard.press('Enter');
+    await chat.getByText('can you look at the onboarding copy?').waitFor();
+    await fits('to one person');
+    await shot('to-person');
+    // What it shows counts as read, as in the conversation itself.
+    await unread.waitFor({ state: 'detached', timeout: 3000 });
+    // The app draws again every few seconds: what is typed, and the caret, stay.
+    await page.keyboard.type('pr');
+    await page.waitForTimeout(6000);
+    assert.equal(await to.inputValue(), 'pr', `${name}: a redraw lost what was typed`);
+    await page.keyboard.type('i');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await chat.locator('.new-chat-tag').evaluateAll((all) => all.map((t) => t.lastChild.previousSibling.textContent)), ['Sam Ortiz', 'Priya Nair']);
+    await message.fill('Lunch at noon?');
+    await chat.getByText('the group you already have with them').waitFor();
+    await chat.getByRole('textbox', { name: 'Name the conversation' }).fill('Lunch');
+    await chat.getByText('Starts a group with them.').waitFor();
+    await fits('to two people');
     await shot('to-people');
-    await dialog.getByRole('button', { name: 'Send', exact: true }).click();
-    await dialog.waitFor({ state: 'detached' });
-    const direct = nav.getByRole('region', { name: 'Direct messages' });
-    for (const who of ['Sam Ortiz', 'Priya Nair']) await direct.getByText(who).waitFor();
+    await send.click();
+    await chat.waitFor({ state: 'detached' });
+    await nav.locator('.group-list .channel-row.current', { hasText: 'Lunch' }).waitFor();
+    await page.locator('.msg', { hasText: 'Lunch at noon?' }).first().waitFor();
     await shot('people-sent');
     assert.deepEqual(errors, [], `${name}: page errors`);
     await page.close();
   }
-  console.log('ok: a group is made, mentioned and written to, and New chat reaches two people at once');
+  console.log('ok: a group is made, mentioned and written to, and New chat writes to it, to one person and to two in one conversation');
 } finally {
   await browser.close();
 }

@@ -453,7 +453,7 @@ pub(crate) fn settle(
             if !one_off(label) {
                 return no("That option may settle later prompts too: pick one that settles only this one, or escalate it.");
             }
-            match agents::answer_prompt_while(b, project, &agent, &r.ask, n, running) {
+            match agents::answer_prompt(b, project, &agent, &r.ask, n, running) {
                 Ok(Answered::Pressed) => {}
                 Ok(Answered::Gone) => return no(gone),
                 Ok(Answered::Stopped) => {
