@@ -1,6 +1,7 @@
 import { chat } from "../chat";
 import { h } from "../dom";
 import { hostOnlyMark } from "../imessageLogic";
+import { read } from "../messageReads";
 import { markdown } from "./markdownView";
 import { stripMarkers } from "../thread";
 import { AGENT_LINE } from "../epicDiscussionLogic";
@@ -55,7 +56,7 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   }
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
-  const only = hostOnlyMark(chat.threads.get(project ?? ""), ref.id);
+  const only = read(() => hostOnlyMark(chat.threads.get(project ?? ""), ref.id));
   const text = h("div", { class: "reply-quote-text", ...only }, ...(words?.trim() ? asQuoted(words, `quote:${ref.source}`, project) : snapshotWords(stripMarkers(ref.text))));
   if (!image) return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, text);
   const media: HTMLElement = h("div", { class: "reply-quote-media", ...only }, messageImage(image.src, image.alt, project, undefined, ref.image, () => media.replaceWith(text)));
