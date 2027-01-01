@@ -169,7 +169,7 @@ fn a_connection_the_app_didnt_open_itself_starts_nothing() {
 }
 
 #[test]
-fn a_build_signed_by_nobody_takes_an_agent_from_any_caller() {
+fn a_build_no_team_signed_takes_an_agent_from_any_caller() {
     let (here, _there) = UnixStream::pair().unwrap();
     assert!(caller::allowed(&here));
     assert!(!released(&here));
@@ -186,8 +186,9 @@ fn a_programs_signature_is_read_from_the_kernel() {
     let read = caller::signed_word(ran.id() as i32, CS_OPS_IDENTITY);
     ran.kill().unwrap();
     ran.wait().unwrap();
-    assert_eq!(read.as_deref(), Some("is.yoke.app"));
-    assert_eq!(caller::own_team(), None);
+    assert_eq!(read.unwrap().as_deref(), Some("is.yoke.app"));
+    // This test's own program has a signature, from the linker, and no team.
+    assert_eq!(caller::own_team().unwrap(), None);
 }
 
 /// The release check's own line, run by the real `codesign` on an app with the right identifier and

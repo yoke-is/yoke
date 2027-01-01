@@ -120,12 +120,13 @@ fn apples_own(pid: i32) -> bool {
 pub(super) fn signing_flags(pid: i32) -> Option<u32> {
     const CS_OPS_STATUS: libc::c_uint = 0;
     let mut flags = [0u8; 4];
-    csops(pid, CS_OPS_STATUS, &mut flags).then(|| u32::from_ne_bytes(flags))
+    csops(pid, CS_OPS_STATUS, &mut flags).ok()?;
+    Some(u32::from_ne_bytes(flags))
 }
 
-/// Fill `out` with what the kernel says for `op` about `pid`'s code signature: whether it could.
+/// Fill `out` with what the kernel says for `op` about `pid`'s code signature.
 #[cfg(target_os = "macos")]
-pub(super) fn csops(pid: i32, op: libc::c_uint, out: &mut [u8]) -> bool {
+pub(super) fn csops(pid: i32, op: libc::c_uint, out: &mut [u8]) -> io::Result<()> {
     extern "C" {
         fn csops(
             pid: libc::pid_t,
@@ -135,7 +136,10 @@ pub(super) fn csops(pid: i32, op: libc::c_uint, out: &mut [u8]) -> bool {
         ) -> libc::c_int;
     }
     // SAFETY: csops writes at most `out.len()` bytes into `out`.
-    unsafe { csops(pid, op, out.as_mut_ptr().cast(), out.len()) == 0 }
+    if unsafe { csops(pid, op, out.as_mut_ptr().cast(), out.len()) } == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// Elsewhere every process's environment can be read.

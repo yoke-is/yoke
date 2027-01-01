@@ -11,12 +11,16 @@ pub const ONLY: &[&str] = &["agent.start", "agent.message"];
 pub const REFUSED: &str = "Only Yoke's own signed app can start an agent or send it a message here. If this is the Yoke app, quit it and open it again.";
 
 /// Whether the caller on `conn` may send a request of [`ONLY`]: Yoke's app, signed by the team that
-/// signed this node, or anyone when nobody signed this node, as one built on a developer's Mac is,
-/// since its app has no signature to check either. `scripts/verify-bundle.sh` fails a release whose
-/// node isn't signed.
+/// signed this node, or anyone when no team signed this node, as one built on a developer's Mac is,
+/// since its app has no team to check either. `scripts/verify-bundle.sh` fails a release whose node
+/// has no team. When the team can't be read, nobody may.
 #[cfg(target_os = "macos")]
 pub fn allowed(conn: &UnixStream) -> bool {
-    signed_by_nobody() || imp::own_team().is_some_and(|team| is(conn, &app_of(&team)))
+    match imp::own_team() {
+        Ok(Some(team)) => is(conn, &app_of(&team)),
+        Ok(None) => true,
+        Err(_) => false,
+    }
 }
 
 /// The node runs on Macs only.
@@ -35,16 +39,6 @@ pub fn app_of(team: &str) -> String {
     )
 }
 
-/// Whether this process has no signature or an ad hoc one. The kernel's own record of it, which no
-/// file changed on disk since alters; a process it can't be read for counts as signed.
-#[cfg(target_os = "macos")]
-fn signed_by_nobody() -> bool {
-    const CS_ADHOC: u32 = 0x2;
-    const CS_SIGNED: u32 = 0x2000_0000;
-    super::call::signing_flags(std::process::id() as i32)
-        .is_some_and(|f| f & CS_SIGNED == 0 || f & CS_ADHOC != 0)
-}
-
 #[cfg(target_os = "macos")]
 pub use imp::is;
 #[cfg(all(test, target_os = "macos"))]
@@ -57,26 +51,44 @@ mod imp {
     use security_framework::os::macos::code_signing::{
         Flags, GuestAttributes, SecCode, SecRequirement,
     };
+    use std::io;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
-    /// The team that signed this process, as the kernel took it at launch.
-    pub fn own_team() -> Option<String> {
+    /// The team that signed this process, as the kernel took it at launch, whatever became of its
+    /// file since. None for an ad hoc signature, as the linker gives, or none at all: the kernel
+    /// doesn't say of a running process that its signature is ad hoc, only that it has no team.
+    pub fn own_team() -> io::Result<Option<String>> {
         const CS_OPS_TEAMID: libc::c_uint = 14;
-        signed_word(std::process::id() as i32, CS_OPS_TEAMID)
-            // Only what can't end the quoted string it goes in.
-            .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        const CS_SIGNED: u32 = 0x2000_0000;
+        let pid = std::process::id() as i32;
+        if super::super::call::signing_flags(pid).is_some_and(|f| f & CS_SIGNED == 0) {
+            return Ok(None);
+        }
+        let team = signed_word(pid, CS_OPS_TEAMID)?;
+        // Only what can't end the quoted string it goes in.
+        match team {
+            Some(t) if !t.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+            team => Ok(team),
+        }
     }
 
     /// The text the kernel holds for `op` about `pid`'s signature: two 32-bit words come first, and
-    /// a NUL ends it. None when there is none.
-    pub fn signed_word(pid: i32, op: libc::c_uint) -> Option<String> {
+    /// a NUL ends it. None when the signature has no such text.
+    pub fn signed_word(pid: i32, op: libc::c_uint) -> io::Result<Option<String>> {
         let mut blob = [0u8; 256];
-        if !super::super::call::csops(pid, op, &mut blob) {
-            return None;
+        match super::super::call::csops(pid, op, &mut blob) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+            Err(e) => return Err(e),
         }
         let word: Vec<u8> = blob[8..].iter().copied().take_while(|b| *b != 0).collect();
-        String::from_utf8(word).ok().filter(|w| !w.is_empty())
+        match String::from_utf8(word) {
+            Ok(w) if !w.is_empty() => Ok(Some(w)),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 
     /// An `audit_token_t`: one process and which program it runs, so a pid used again, or one that
