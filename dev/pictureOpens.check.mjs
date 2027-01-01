@@ -65,7 +65,7 @@ try {
   assert.deepEqual([...spoken.matchAll(/button "([^"]+)"/g)].map((m) => m[1]), ["Copy", "Download", "Sketch", "Share"]);
   await page.keyboard.press("Escape");
 
-  // The JPEG: copied and saved as a PNG of its own size.
+  // The JPEG: copied as a PNG of its own size, and saved as it is.
   await media.nth(1).getByRole("button", { name: "Enlarge Two columns" }).click();
   const note = (words) => viewer.locator(".viewer-note", { hasText: words }).waitFor();
   await press("Copy");
@@ -76,13 +76,8 @@ try {
     return [b.width, b.height];
   }), [1200, 750]);
   await press("Download");
-  await note("Image saved.");
-  const saved = () => page.evaluate(async () => {
-    const { name, png } = window.exported.at(-1);
-    const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-    return [name, png.startsWith("iVBOR"), b.width, b.height];
-  });
-  assert.deepEqual(await saved(), ["Two columns.png", true, 1200, 750]);
+  await note("Saved Two columns.jpg to Downloads.");
+  assert.deepEqual(await page.evaluate(() => window.saved), [[pictures[1]]]);
 
   // Drawn on, the picture shown is the drawing's, and that is what Download saves.
   await press("Sketch");

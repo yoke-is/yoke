@@ -23,6 +23,9 @@ export interface Viewed {
   extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** The chat it is in, and the file on this Mac it was attached from: Download then saves the picture
+   *  itself, as the button on it does, until it is sketched on. */
+  from?: { project: string; msg?: string; path?: string };
   /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
   edit?: () => void;
 }
@@ -30,8 +33,8 @@ export interface Viewed {
 export interface ViewerActions {
   /** Each action receives the image currently displayed in the viewer. */
   copy: (picture: string) => Promise<void>;
-  /** True after saving the image, false when the person dismisses the picker. */
-  download: (picture: string) => Promise<boolean>;
+  /** True after saving the image, or words saying where; false when the person dismisses the picker. */
+  download: (picture: string) => Promise<boolean | string>;
   /** Opens Chat after the image viewer closes. */
   chat?: (picture: string) => void;
   /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
@@ -69,12 +72,18 @@ export function useViewerBackend(b: typeof backend) {
 }
 
 /** What a picture opened without actions of its own offers: Copy and Download, beside Sketch and Share. */
-function plainActions(name: string): ViewerActions {
+function plainActions({ name, picture: original, from }: Viewed): ViewerActions {
   // A caption can hold what a file name can't, or be longer than one may be.
-  const file = name.replace(/\.(?:png|jpe?g|gif|webp)$/i, "").replace(/[/\\:\s]+/g, " ").trim().slice(0, 80) || "Image";
+  const file = name.replace(/\.(?:png|jpe?g|gif|webp|heic|avif|tiff?|bmp)$/i, "").replace(/[/\\:\s]+/g, " ").trim().slice(0, 80) || "Image";
   return {
     copy: copyPicture,
     async download(picture) {
+      if (from && picture === original) {
+        const { project, ...kept } = from;
+        const { call } = await backend();
+        const [saved] = await call<string[]>("picture_download", { id: project, pictures: [{ name: name.trim() || "Image", data: picture, ...kept }] });
+        return `Saved ${saved} to Downloads.`;
+      }
       const [{ call }, png] = await Promise.all([backend(), asPngBase64(picture)]);
       return (await call<string | null>("canvas_export", { name: `${file}.png`, png })) !== null;
     },
@@ -85,7 +94,7 @@ function plainActions(name: string): ViewerActions {
  *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
  *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
  *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions: ViewerActions = plainActions(v.name), step: Step | null = null): HTMLElement | null {
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions: ViewerActions = plainActions(v), step: Step | null = null): HTMLElement | null {
   if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
@@ -231,14 +240,15 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
 function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement) {
   let busy = false;
-  const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
+  const run = async (act: () => Promise<boolean | string>, success: string, failure: string) => {
     if (busy) return;
     busy = true;
     const controls = [copy, download, annotate];
     for (const button of controls) button.setAttribute("aria-disabled", "true");
     note.textContent = "";
     try {
-      if (await act()) note.textContent = success;
+      const done = await act();
+      if (done) note.textContent = done === true ? success : done;
     } catch {
       note.textContent = failure;
     } finally {
