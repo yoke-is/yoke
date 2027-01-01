@@ -28,24 +28,35 @@ await Promise.all([chromium, webkit].map(async (engine) => {
       const place = await scrolled();
       assert.ok(Math.abs(place - 60) <= 1, `${at}: the chat is scrolled up, at ${place}`);
 
+      // From the chat's top to its first message, and all it scrolls.
+      const laid = () => page.evaluate(() => { const t = document.querySelector('.thread'); return [t.querySelector('.msg').getBoundingClientRect().top - t.getBoundingClientRect().top, t.scrollHeight - t.scrollTop].map(Math.round); });
+      const before = await laid();
+
       const open = page.getByRole('button', { name: what });
       const name = page.getByRole('textbox', { name: field });
       const fits = async (when) => {
         const r = await page.evaluate(() => {
           const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
+          // The prompt line's mark for the newest message, half beside the message box.
+          const markWhole = () => {
+            const m = document.querySelector('.rail-line i.cur').getBoundingClientRect();
+            return [m.top + 1, m.bottom - 1].every((y) => document.elementFromPoint(m.x + m.width / 2, y)?.closest('.rail'));
+          };
           const send = [...document.querySelectorAll('.composer-wrap button')].filter((b) => b.textContent === 'Send').pop();
           const s = send.getBoundingClientRect();
-          return { list: box('.channels'), composer: box('.composer-wrap'), words: box('.composer-wrap .vc-field'), send: { top: Math.round(s.top), bottom: Math.round(s.bottom) }, drawer: box('.term-drawer'), chatOver: !!document.elementFromPoint(document.querySelector('.composer-wrap').getBoundingClientRect().left + 5, box('.composer-wrap').top + 8)?.closest('.thread-box'), pressed: send.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2)) };
+          return { list: box('.channels'), composer: box('.composer-wrap'), words: box('.composer-wrap .vc-field'), send: { top: Math.round(s.top), bottom: Math.round(s.bottom) }, drawer: box('.term-drawer'), chatOver: !!document.elementFromPoint(document.querySelector('.composer-wrap').getBoundingClientRect().left + 5, box('.composer-wrap').top + 8)?.closest('.thread-box'), mark: markWhole(), pressed: send.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2)) };
         });
         const seen = `${at}, ${when}: ${JSON.stringify(r)}`;
         assert.ok(r.pressed, `Send can be pressed. ${seen}`);
         assert.ok(!r.chatOver, `the chat ends above the message box. ${seen}`);
+        assert.ok(r.mark, `the mark beside the message box is whole. ${seen}`);
         assert.ok(r.list.bottom <= r.composer.top + 1 && r.words.bottom <= r.send.top && r.send.bottom < r.composer.bottom && r.composer.bottom <= r.drawer.top + 1 && r.drawer.bottom <= height + 1, `nothing lies over the message box. ${seen}`);
       };
       await open.press('Enter');
       await name.waitFor();
       await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, field);
       await fits('form open');
+      assert.deepEqual(await laid(), before, `${at}: the chat's messages stay where they were in it`);
       await page.screenshot({ path: join(out, `form-${engine.name()}-${width}x${height}-${what.replace(' ', '-')}${tag}.png`) });
 
       // Down to Add with the wheel alone.
