@@ -708,6 +708,77 @@ fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
     }
 }
 
+/// "just us" let through behind scout's other work, on a connection that had caught up; then that
+/// work is over.
+fn queued_while_connected(private: bool, over: bool) -> (Two, FakeNode, Vec<Frame>) {
+    let (mut t, asked, over) = asked_while_closed(private, over);
+    let node = FakeNode::new(true);
+    t.gets(&[], true);
+    t.kim_asks("first", None).unwrap();
+    t.step(&node);
+    t.gets(&asked, true);
+    t.step(&node);
+    {
+        let mut g = t.g.lock().unwrap();
+        let id = g.ask_views()[1].id.clone();
+        g.j.events.insert(0, said(&id, "just us"));
+        if private {
+            g.j.in_channel.insert(0, "plans".into());
+        }
+    }
+    assert_eq!(node.words(), ["first"]);
+    node.answers("done");
+    (t, node, over)
+}
+
+#[test]
+fn after_a_drop_a_private_message_waits_until_caught_up_again_or_the_limit() {
+    for (private, end) in [
+        (true, "over"),
+        (true, "on"),
+        (true, "offline"),
+        (false, "on"),
+    ] {
+        let (mut t, node, over) = queued_while_connected(private, end == "over");
+        let looks = |t: &Two| (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        // Each try to connect that fails ends here too, and doesn't put the limit off.
+        t.g.lock().unwrap().disconnected();
+        let until = t.g.lock().unwrap().saved_until;
+        assert!(until > Instant::now() && until <= Instant::now() + REPLAY_MOST);
+        t.g.lock().unwrap().disconnected();
+        looks(&t);
+        let now = usize::from(!private);
+        assert_eq!(node.words().len() - 1, now, "{private} {end}: offline");
+        if end == "offline" {
+            t.g.lock().unwrap().saved_until -= REPLAY_MOST;
+            t.g.lock().unwrap().disconnected();
+        } else {
+            t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+            looks(&t);
+            assert_eq!(node.words().len() - 1, now, "{private} {end}: connected");
+            // Nor does a connection that ends before all has come.
+            t.g.lock().unwrap().disconnected();
+            assert_eq!(t.g.lock().unwrap().saved_until, until);
+            t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+            t.gets(&over, true);
+        }
+        looks(&t);
+        let ran = usize::from(end != "over");
+        assert_eq!(node.words().len() - 1, ran, "{private} {end}: started once");
+    }
+}
+
+#[test]
+fn a_drop_in_the_middle_of_a_look_holds_a_private_message_too() {
+    let (t, node, _) = queued_while_connected(true, false);
+    t.step(&node);
+    step(&t.g, &node, &|| {
+        t.g.lock().unwrap().disconnected();
+        true
+    });
+    assert_eq!(node.words(), ["first"]);
+}
+
 #[test]
 fn an_answer_lost_on_the_way_goes_again_on_the_next_connection() {
     let mut t = Two::new();

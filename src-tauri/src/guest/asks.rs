@@ -357,6 +357,20 @@ impl GuestRoom {
         !self.j.events.values().any(is) || self.placed().get(id).is_some_and(|c| !open(c))
     }
 
+    /// Whether `a` may move on now, or waits for what the relay kept, which may say it is over.
+    fn ready(&self, a: &HeldAsk) -> bool {
+        match a.step {
+            Step::New => self.caught_up(),
+            Step::Running { taken: true } => true,
+            // The node may have it and may not: ending it never waits, asking again does.
+            Step::Running { .. } if a.halt || !self.offered(&a.ask.agent) => true,
+            _ => {
+                let waited = self.let_in().is_ok() && Instant::now() >= self.saved_until;
+                waited || !self.maybe_private(&a.ask.id)
+            }
+        }
+    }
+
     fn stands(&self, id: &str, agent: &str, state: AskState) -> Frame {
         let said = Sealed::Stands {
             from: self.j.member.clone(),
@@ -583,16 +597,7 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let mut asking: Option<String>;
     let ids: Vec<String> = {
         let r = lock();
-        let caught_up = r.caught_up.is_some_and(|at| at <= Instant::now());
-        let waited = r.let_in().is_ok() && Instant::now() >= r.saved_until;
-        let ready = |a: &&HeldAsk| match a.step {
-            Step::New => caught_up,
-            Step::Running { taken: true } => true,
-            // The node may have it and may not: ending it never waits, asking again does.
-            Step::Running { .. } if a.halt || !r.offered(&a.ask.agent) => true,
-            _ => waited || !r.maybe_private(&a.ask.id),
-        };
-        let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
+        let open = || (r.j.asks.iter()).filter(|a| !a.step.ended() && r.ready(a));
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
         // One that waits again after Admit still has its prompt up.
@@ -609,6 +614,10 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             let Some(a) = r.j.asks.iter().find(|a| a.ask.id == id).cloned() else {
                 continue;
             };
+            // The connection can drop while the node is asked about the one before.
+            if !r.ready(&a) {
+                continue;
+            }
             let offer = (r.offer_at(&a.ask.agent).ok()).map(|at| r.j.offers[at].clone());
             let here = r.offered(&a.ask.agent);
             (a, here, offer, r.j.name.clone(), r.j.project.clone())
