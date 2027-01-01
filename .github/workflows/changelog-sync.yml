@@ -76,6 +76,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           LIMIT: ${{ inputs.limit || '40' }}
           BACKFILL: ${{ inputs.backfill && '--backfill' || '' }}
           ONLY: ${{ inputs.only }}

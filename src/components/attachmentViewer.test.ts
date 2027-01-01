@@ -39,6 +39,24 @@ describe("the attachment viewer", () => {
   });
   afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
+  it("shows what it was given to show under the picture, which can close it", async () => {
+    const under = document.createElement("section");
+    const button = document.createElement("button");
+    openViewer({ name: "Selection", picture: page(0), extra: (close) => { button.onclick = close; under.append(button); return under; } });
+    expect(document.querySelector(".image-scrim")!.contains(button)).toBe(true);
+    const reached = () => Array.from({ length: 12 }, () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      return document.activeElement;
+    });
+    expect(reached()).toContain(button);
+    document.querySelector<HTMLElement>(".viewer-actions [aria-label^='Share']")!.click();
+    await flush();
+    expect(document.querySelector<HTMLElement>(".viewer-share-options")!.hidden).toBe(false);
+    expect(reached()).not.toContain(button);
+    button.click();
+    expect(document.querySelector(".image-scrim")).toBeNull();
+  });
+
   it("closes on Escape and gives focus back to what opened it", () => {
     const opener = document.body.appendChild(document.createElement("button"));
     openViewer({ name: "shot.png", picture: page(0) }, opener);

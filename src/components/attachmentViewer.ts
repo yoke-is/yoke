@@ -18,6 +18,9 @@ export interface Viewed {
   name: string;
   /** The picture to show (a PDF's first page), as a data URL. */
   picture: string;
+  /** Makes what shows under the picture's actions, if anything, given what closes the viewer.
+   *  Its style hides it while the Share options are open, and Tab passes it by. */
+  extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
   /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
@@ -85,7 +88,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
   const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
   note.hidden = !bar;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
+  const under = v.extra?.(() => shut());
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, under, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
     if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
@@ -194,7 +198,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
       v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
-      )];
+      ), ...(under?.isConnected && (!share || share.panel.hidden) ? under.querySelectorAll<HTMLElement>("a, button") : [])];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();
