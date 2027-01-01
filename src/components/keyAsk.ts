@@ -86,17 +86,23 @@ export function openKeyAsk(asked: KeyAsk, from: HTMLElement) {
   const problem = h("p", { class: "key-ask-problem", role: "alert" });
   const save = h("button", { type: "submit", class: "btn primary" }, "Save");
   const notNow = button("Not now", () => void answer(() => call("key_ask_decline", { ask: ask.id }), close), "btn");
-  const facts = h("div", {}, ...about(ask));
+  const title = h("h2", { id: "key-ask-title" }), facts = h("div"), later = h("p");
   const form = h("form", {}, facts,
     h("div", { class: "key-ask-field" }, field.el, count),
     h("p", {}, "Use a key made for this app, never a password. The app's code can use this key, and agents write that code."),
-    h("p", {}, `Saving puts nothing live. ${ask.app} gets the key at its next deploy.`),
+    later,
     problem, h("div", { class: "key-ask-actions" }, save, notNow));
-  const title = h("h2", { id: "key-ask-title" }, keyAskTitle(ask));
   // Kept out of what a person can drag to an agent: even the key's length isn't the agent's to hear.
   const el = h("dialog", { class: "key-ask", "aria-labelledby": "key-ask-title", "aria-describedby": "key-ask-facts", [HOST_ONLY]: "" },
     h("section", { class: "key-ask-card" }, closeX(() => close()), title, form));
   const release = modal(el, { escape: () => close() });
+
+  /** All of the box that names the app, so no part of it keeps another's name when the ask changes. */
+  function show() {
+    title.textContent = keyAskTitle(ask);
+    facts.replaceChildren(...about(ask));
+    later.textContent = `Saving puts nothing live. ${ask.app} gets the key at its next deploy.`;
+  }
 
   function controls() {
     const typed = field.value().trim().length;
@@ -119,7 +125,8 @@ export function openKeyAsk(asked: KeyAsk, from: HTMLElement) {
   function reread() {
     const now = waitingKeyAsks().find(a => a.id === ask.id);
     ended = !now;
-    if (now) facts.replaceChildren(...about(ask = now));
+    if (now) ask = now;
+    show();
     controls();
   }
 
@@ -168,6 +175,7 @@ export function openKeyAsk(asked: KeyAsk, from: HTMLElement) {
     words.focus();
   }
 
+  show();
   controls();
   document.body.append(el);
   el.addEventListener("cancel", e => { e.preventDefault(); close(); });

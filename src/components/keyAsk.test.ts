@@ -120,6 +120,16 @@ it("a refused save keeps what was typed and shows what changed, or ends with the
   expect(box()).toBeNull();
 });
 
+it("names one app throughout, also when the ask's app changed while it was open", async () => {
+  await open();
+  type(KEY);
+  asks = [ask({ app: "Till" })];
+  save = async () => { throw { message: "This changed." }; };
+  submit();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("New to Till"));
+  expect(box()!.textContent).not.toContain("Shop");
+});
+
 it("saves nothing while the Keychain can't be read, asks it again on opening, and Not now still answers", async () => {
   await open({ replaces: null });
   box()!.querySelector<HTMLElement>(".dialog-x")!.click();
