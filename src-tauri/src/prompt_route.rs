@@ -3,10 +3,10 @@
 //! through the outbox. The person's window and paired phone leave a prompt out while the lead has
 //! it, and each outcome is a line in the project's audit log. The lead's own prompts, those of a
 //! project with no lead running, and questions that aren't permission prompts go to the person as
-//! before. Codex's question about hooks nobody has trusted goes to the lead too, who trusts them when
-//! Autonomy is YOLO and otherwise goes on without trusting them ([`HooksAnswer`]); the person gets it
-//! when the lead can't, or hasn't in [`LEAD_MS`]. Any other prompt that speaks of trusting hooks is
-//! the person's from the start.
+//! before. Codex's question about hooks nobody has trusted goes to the lead too, who trusts them at a
+//! YOLO that asks before no other action below Very high, and otherwise goes on without trusting them
+//! ([`HooksAnswer`]); the person gets it when the lead can't, or hasn't in [`LEAD_MS`]. Any other
+//! prompt that speaks of trusting hooks is the person's from the start.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -215,10 +215,18 @@ struct HooksAnswer {
 
 impl HooksAnswer {
     /// Read afresh each time: the setting can change between the lead's ticket and its answer. Only a
-    /// YOLO the person picked trusts, not one worked out from an older install's merge threshold.
+    /// YOLO the person picked trusts, not one worked out from an older install's merge threshold, nor
+    /// one set to ask before other actions at High or lower, where clearing build output waits too.
     fn now(b: &KitchenBridge) -> Self {
-        use crate::risk::{load, Autonomy};
+        use crate::risk::{load, Autonomy, Level};
         let (trust, why) = match load(b.store().dir()) {
+            Ok(d) if d.autonomy == Some(Autonomy::Yolo) && d.action_threshold() <= Level::High => (
+                false,
+                format!(
+                    "\"Ask before other actions at\" is set to {}",
+                    d.action_threshold().name()
+                ),
+            ),
             Ok(d) if d.autonomy == Some(Autonomy::Yolo) => (true, "Autonomy is YOLO".into()),
             Ok(d) if d.profile() == Autonomy::Yolo => {
                 (false, "nobody picked YOLO in Autonomy".into())
@@ -670,7 +678,7 @@ pub(crate) fn settle(
                 Ok(Answered::Gone) => return no(gone),
                 Ok(Answered::Stopped) if trusts && !HooksAnswer::now(b).trust => {
                     crate::report::record(&format!(
-                        "yoke: Autonomy was no longer YOLO, so no hooks were trusted for {agent} in {}",
+                        "yoke: Autonomy no longer lets hooks be trusted, so none were for {agent} in {}",
                         project.name
                     ));
                     return no(&only(&HooksAnswer::now(b)));
@@ -732,7 +740,7 @@ pub(crate) fn settle(
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
-    use crate::risk::{self, Autonomy, Definitions};
+    use crate::risk::{self, Autonomy, Definitions, Level};
 
     const UP: &[&str] = &[
         "╭──────────────────────────────╮",
@@ -1398,6 +1406,13 @@ mod tests {
             ..Definitions::default()
         }
     }
+    /// A picked YOLO set to ask before other actions at `level`.
+    fn asking_at(level: Level) -> Definitions {
+        Definitions {
+            ask_before_acting_at: Some(level),
+            ..picked(Autonomy::Yolo)
+        }
+    }
     fn at(rig: &Rig, autonomy: Autonomy) {
         risk::save(rig.bridge.store().dir(), &picked(autonomy)).unwrap();
     }
@@ -1409,7 +1424,7 @@ mod tests {
             r#"3, "Continue without trusting""#,
         );
         let worked_out = Definitions {
-            ask_before_merging_at: risk::Level::VeryHigh,
+            ask_before_merging_at: Level::VeryHigh,
             ..Definitions::default()
         };
         for (option, why, saved) in [
@@ -1440,6 +1455,22 @@ mod tests {
                 Ok(Definitions::default()),
             ),
             (on, "nobody picked YOLO in Autonomy", Ok(worked_out)),
+            (trust, "Autonomy is YOLO", Ok(asking_at(Level::VeryHigh))),
+            (
+                on,
+                "\"Ask before other actions at\" is set to High",
+                Ok(asking_at(Level::High)),
+            ),
+            (
+                on,
+                "\"Ask before other actions at\" is set to Medium",
+                Ok(asking_at(Level::Medium)),
+            ),
+            (
+                on,
+                "\"Ask before other actions at\" is set to Low",
+                Ok(asking_at(Level::Low)),
+            ),
             (
                 on,
                 "Autonomy can't be read, so it isn't taken as YOLO",
@@ -1509,10 +1540,41 @@ mod tests {
         assert_eq!(pressed(&rig), ["2"]);
         assert!(audited(&rig, &p).is_empty());
         let said = crate::report::recent_lines().join("\n");
-        assert!(
-            said.contains("yoke: Autonomy was no longer YOLO, so no hooks were trusted for willow")
-        );
+        assert!(said
+            .contains("yoke: Autonomy no longer lets hooks be trusted, so none were for willow"));
         assert!(!said.contains("was stopped before it answered willow"));
+        assert_eq!(say(&rig, &p, "sous", &id, r#""answer":3"#), None);
+        assert_eq!(pressed(&rig), ["2", "3"]);
+    }
+
+    #[test]
+    fn a_yolo_set_to_ask_first_after_the_ticket_or_between_the_keys_trusts_nothing() {
+        let (rig, p) = hooks_rig(IDLE);
+        menu(&rig, KEYS);
+        let dir = rig.bridge.store().dir();
+        at(&rig, Autonomy::Yolo);
+        let id = look(&rig, &p)[0].id.clone();
+        risk::save(dir, &asking_at(Level::Low)).unwrap();
+        let no = say(&rig, &p, "sous", &id, r#""answer":2"#).unwrap();
+        let asks = "\"Ask before other actions at\" is set to Low, so answer 3";
+        assert!(no.contains(asks), "{no}");
+        assert!(pressed(&rig).is_empty());
+        // Saved while only the highlight has moved: Return never goes.
+        let (saved, low) = (dir.join("risk-levels.json"), dir.join("low.json"));
+        std::fs::copy(&saved, &low).unwrap();
+        at(&rig, Autonomy::Yolo);
+        menu(
+            &rig,
+            &format!(
+                "2) cp two.json peek.json; cp '{}' '{}' ;; 3) cp gone.json peek.json ;;",
+                low.display(),
+                saved.display()
+            ),
+        );
+        let no = say(&rig, &p, "sous", &id, r#""answer":2"#).unwrap();
+        assert!(no.contains(asks), "{no}");
+        assert_eq!(pressed(&rig), ["2"]);
+        assert!(audited(&rig, &p).is_empty());
         assert_eq!(say(&rig, &p, "sous", &id, r#""answer":3"#), None);
         assert_eq!(pressed(&rig), ["2", "3"]);
     }
