@@ -38,7 +38,7 @@ try {
     assert.match(await drawer.locator(".term-repair").innerText(), /choose Yes.*Closing Yoke ends this session\.\s*Open in Terminal instead/s);
     const [bar, box] = await Promise.all([drawer.locator(".term-repair").boundingBox(), drawer.boundingBox()]);
     assert.ok(bar.x >= box.x && bar.x + bar.width <= box.x + box.width + 1, "the words fit in the drawer");
-    await page.waitForFunction(() => /Claude\s*Code/.test(document.querySelector(".xterm-rows")?.textContent ?? ""));
+    await page.waitForFunction(() => document.querySelector(".xterm-rows")?.textContent.replace(/\s+/g, "").includes("privateagain"));
     await page.screenshot({ path: `${out}/fix-open-${at}.png`, animations: "disabled" });
 
     await drawer.getByRole("button", { name: "Open in Terminal instead" }).click();

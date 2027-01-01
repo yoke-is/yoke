@@ -317,10 +317,10 @@ pub fn open_for(b: &KitchenBridge, k: &KitchenRef) -> bool {
 }
 
 /// One kitchen's place in `OPEN`, until it is dropped.
-struct Claim((PathBuf, KitchenRef));
+pub(crate) struct Claim((PathBuf, KitchenRef));
 
 impl Claim {
-    fn take(b: &KitchenBridge, k: &KitchenRef) -> Option<Claim> {
+    pub(crate) fn take(b: &KitchenBridge, k: &KitchenRef) -> Option<Claim> {
         let claim = (b.store().dir().to_path_buf(), k.clone());
         let mut all = claims();
         if all.contains(&claim) {

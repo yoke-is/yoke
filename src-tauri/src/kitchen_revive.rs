@@ -913,6 +913,24 @@ mod tests {
     }
 
     #[test]
+    fn a_kitchen_a_restart_ended_waits_for_an_open_repair_session() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        let open = crate::repair_session::Claim::take(&f.b, &k).unwrap();
+        f.restart();
+        for _ in 0..3 {
+            assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!f.path("up").exists());
+        drop(open);
+        until("it is back", || read(&f, &k).is_ok());
+    }
+
+    #[test]
     fn a_kitchen_on_another_mac_a_restart_ended_is_resumed_once_too() {
         restart_reopens_once("box");
     }
