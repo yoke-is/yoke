@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, POLL_MS, stopBoard } from "./board";
+import { boardFilters, boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
 import type { TaskLease } from "./serverProjectLogic";
+import { ProjectApi, ServerProject } from "./web/project";
 afterEach(() => stopBoard());
 
 /** The Board of a project on the server, with its first task open. */
 async function board(write: boolean) {
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : cmd === "bead_show" ? { bead: beads[0], comments: [{ author: "Hana", text: "Soon", created_at: null }] } : "Vera");
-  const links = { mentions: () => [], show: () => {}, server: () => ({ write, people: ["Hana", "Vera"] }), discuss: async () => null, mayDiscuss: () => write };
+  const links = { mentions: () => [], show: () => {}, server: () => ({ write, people: ["Hana", "Vera", "drodio"] }), discuss: async () => null, mayDiscuss: () => write };
   const el = boardView(room, call as never, true, async () => true, undefined, links as never);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead(beads[0].id);
@@ -16,21 +18,36 @@ async function board(write: boolean) {
   return { el, call };
 }
 
+it("says who has a task now as they spell their name, and hands it to the name the project has", async () => {
+  const { el, call } = await board(true);
+  const holder = el.querySelector<HTMLSelectElement>(".drawer .server-task-holder")!;
+  holder.value = "drodio";
+  holder.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(el.textContent).toMatch(/DROdio has task-/));
+  expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "assignee", assignee: "drodio" } });
+});
+
 it("lets someone who may work add a task, hand it over and write about it", async () => {
   const { el, call } = await board(true);
   const holder = el.querySelector<HTMLSelectElement>(".drawer .server-task-holder")!;
   expect([...holder.options].map((o) => o.value)).toEqual(expect.arrayContaining(["", "Hana", "Vera"]));
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   holder.value = "Vera";
   holder.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(counted).toEqual(["task_changed"]));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "assignee", assignee: "Vera" } }));
-  const title = el.querySelector<HTMLInputElement>(".new-task-title")!;
+  const bar = boardFilters(room.id)!;
+  bar.querySelector<HTMLButtonElement>('[aria-label="New task"].add-item')!.click();
+  const title = bar.querySelector<HTMLInputElement>(".new-item-title")!;
   title.value = "Water";
   title.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".new-task")!.requestSubmit();
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_create", { id: room.id, title: "Water" }));
-  // The box on screen afterwards, not the one pressed, is empty and ready for the next.
-  await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>(".new-task-add")!.disabled).toBe(false));
-  expect(el.querySelector<HTMLInputElement>(".new-task-title")!.value).toBe("");
+  bar.querySelector<HTMLFormElement>(".new-item")!.requestSubmit();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_create", { id: room.id, title: "Water", kind: "task" }));
+  await vi.waitFor(() => expect(bar.querySelector(".new-item")).toBeNull());
+  // The mock answers every write "Vera", so that is the new task's id; go back to the first one.
+  await openBead(beads[0].id);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .server-task-status")).not.toBeNull());
   const status = el.querySelector<HTMLSelectElement>(".drawer .server-task-status")!;
   status.value = "done";
   status.dispatchEvent(new Event("change"));
@@ -41,7 +58,9 @@ it("lets someone who may work add a task, hand it over and write about it", asyn
 
 it("gives a viewer the comments and nothing that changes a task or writes about it", async () => {
   const { el } = await board(false);
-  expect(el.querySelector(".new-task, .task-compose, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
+  expect(boardFilters(room.id)!.querySelector(".filter-btn")).not.toBeNull();
+  expect(boardFilters(room.id)!.querySelector(".add-item")).toBeNull();
+  expect(el.querySelector(".task-compose, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
 });
 
 /** The Board with its first task taken by a Mac, and what each Stop or Allow again answers. */
@@ -59,6 +78,24 @@ async function takenBoard(lease: object, answer: (cmd: string) => unknown = () =
   return { el, call, button, card: () => el.querySelector(".card .card-lease")?.textContent, set: (over: object | null) => { now = over ? { ...now!, ...over } : undefined; draw(); }, later: (over: object) => { now = { ...now!, ...over }; } };
 }
 const asked = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([cmd]) => String(cmd).startsWith("server_"));
+
+it.each([[true, ["closed", "open"]], [false, []]])("a drag to Done, and its Undo, for someone who may change a task (%s)", async (write, statuses) => {
+  let status = "open";
+  const call = vi.fn(async (cmd: string, args?: { write: { status?: string } }) => cmd === "beads_list" ? [{ ...beads[0], status }] : ((status = args!.write.status ?? status), "Vera"));
+  const el = boardView(room, call as never, true, async () => true, undefined, { mentions: () => [], show: () => {}, server: () => ({ write, people: [] }) } as never);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  document.body.append(el);
+  const ptr = (type: string, x: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x });
+  el.querySelector(".card")!.dispatchEvent(ptr("pointerdown", 0));
+  for (const type of ["pointermove", "pointerup"]) el.querySelector('[data-column="done"]')!.dispatchEvent(ptr(type, 40));
+  if (write) {
+    await vi.waitFor(() => expect(el.querySelector(".board-toast button")).not.toBeNull());
+    el.querySelector<HTMLElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")!.textContent).toContain("back to Backlog"));
+  }
+  expect(call.mock.calls.flatMap(([, a]) => a?.write?.status ?? [])).toEqual(statuses);
+  el.remove();
+});
 
 it("stops a Mac's work and allows it again, on the card and in the task, as each answer comes", async () => {
   const f = await takenBoard({ takeover: { at: Date.now() - 300_000, from: { agent: "app", owner: "Hana", mine: false } } });
@@ -172,4 +209,46 @@ it("keeps the keyboard in the task through the redraws that follow", async () =>
   await vi.waitFor(() => expect(f.el.querySelector<HTMLSelectElement>(".drawer .task-status select")!.value).toBe("done"));
   expect(document.activeElement).toBe(f.el.querySelector(".drawer-head .pill-open"));
   f.el.remove();
+});
+
+it("keeps server task lease controls working after adding from the filter row", async () => {
+  const f = await takenBoard({}, (cmd) => cmd === "bead_create" ? beads[0].id : null);
+  const bar = boardFilters(room.id)!;
+  bar.querySelector<HTMLButtonElement>('[aria-label="New task"].add-item')!.click();
+  const title = bar.querySelector<HTMLInputElement>(".new-item-title")!;
+  title.value = "Follow up";
+  title.dispatchEvent(new Event("input"));
+  bar.querySelector<HTMLFormElement>(".new-item")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith("bead_create", { id: room.id, title: "Follow up", kind: "task" }));
+  await vi.waitFor(() => expect(bar.querySelector(".new-item")).toBeNull());
+  await vi.waitFor(() => expect(f.button()?.textContent).toBe("Stop"));
+  f.button()!.click();
+  await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith("server_stop_task", { id: room.id, bead: beads[0].id }));
+});
+
+// Over a stand-in server that, as the real one, refuses a change made from an older copy.
+it.each([["in_progress", "in_progress"], ["backlog", "open"], ["done", "closed"]])("the web app takes needs-you off a card moved from Blocked to %s, and Undo of Done puts it back", async (to, status) => {
+  const task = { ...beads[0], assignee: "Vera", labels: ["garden", "needs-you"], seq: 2 };
+  const fetch = async (_url: string, init: RequestInit) => {
+    const { if_seq = task.seq, id: _, ...change } = JSON.parse(String(init.body ?? "{}"));
+    if (if_seq !== task.seq) return Response.json({ error: "changed" }, { status: 409 });
+    if (init.method === "PATCH") Object.assign(task, change, { seq: task.seq + 1 });
+    return Response.json({ seq: task.seq, task, tasks: [{ ...task }], channels: [], members: [], requests: [], leases: [] });
+  };
+  const env = { token: async () => "t", fetch, socket: () => ({ close: () => {} }), now: () => 0, changed: () => {} } as never;
+  const p = new ServerProject(new ProjectApi(env, "https://yoke.is"), { id: "user_v", name: "Vera" }, { project: "p1", name: "Garden", role: "owner", admitted: true, host: "Vera" }, env);
+  await p.open();
+  // Someone else's label, whose event hasn't come yet.
+  Object.assign(task, { labels: [...task.labels, "roses"], seq: 3 });
+  const el = document.body.appendChild(boardView(room, (async (cmd: string, a: { bead: string; write: never }) => cmd === "bead_write" ? p.change(a.bead, a.write) : p.beads()) as never, true, async () => true, undefined, { mentions: () => [], show: () => {}, server: () => ({ write: true, people: [] }) } as never));
+  await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] .card')).not.toBeNull());
+  const ptr = (type: string, x: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x });
+  el.querySelector(".card")!.dispatchEvent(ptr("pointerdown", 0));
+  for (const type of ["pointermove", "pointerup"]) el.querySelector(`[data-column="${to}"]`)!.dispatchEvent(ptr(type, 40));
+  await vi.waitFor(() => expect(el.querySelector(`[data-column="${to}"] .card`)).not.toBeNull());
+  expect(task).toMatchObject({ status, labels: ["garden", "roses"] });
+  if (to === "done") el.querySelector<HTMLElement>(".board-toast button")!.click();
+  if (to === "done") await vi.waitFor(() => expect(task.labels).toEqual(["garden", "roses", "needs-you"]));
+  p.stop();
+  el.remove();
 });

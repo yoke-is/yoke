@@ -61,80 +61,106 @@ pub fn check_pinned(f: &Path, pin: Pinned) -> Result<(), String> {
     Ok(())
 }
 
-/// Stream `url` to `dest`, hashing as it goes, and accept it only if size and digest match.
-/// `server` names the source in errors ("the model server").
+/// Why a pinned download failed. `Display` is the detail for the log; what a person reads is up to
+/// the caller.
+#[derive(Debug)]
+pub enum DownloadError {
+    /// No connection, or it dropped before the whole file arrived.
+    Offline(String),
+    /// The server answered with an HTTP error.
+    Refused(u16),
+    /// The server has another file than the pinned one.
+    Changed(String),
+    Disk(std::io::Error),
+}
+
+impl std::fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Offline(e) => write!(f, "download interrupted: {e}"),
+            Self::Refused(code) => write!(f, "the server returned HTTP {code}"),
+            Self::Changed(e) => write!(f, "not the pinned file: {e}"),
+            Self::Disk(e) => write!(f, "couldn't save the file: {e}"),
+        }
+    }
+}
+
+/// Stream `url` to `dest`, hashing as it goes, and accept it only if size and digest match. A
+/// length the server announces that isn't the pinned one is refused before the body is read.
 pub fn download(
     url: &str,
     dest: &Path,
     pin: Pinned,
-    server: &str,
-    progress: &dyn Fn(u64, u64),
-) -> Result<(), String> {
+    progress: &dyn Fn(u64),
+) -> Result<(), DownloadError> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60))
         .build();
     let resp = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::Status(code, _) => format!("{server} returned HTTP {code}"),
-        ureq::Error::Transport(t) => {
-            format!("couldn't reach {server}; check your internet connection ({t})")
-        }
+        ureq::Error::Status(code, _) => DownloadError::Refused(code),
+        ureq::Error::Transport(t) => DownloadError::Offline(t.to_string()),
     })?;
+    let other_size = |n: u64| {
+        DownloadError::Changed(format!("{} is {n} bytes, expected {}", pin.name, pin.size))
+    };
+    let announced = resp
+        .header("content-length")
+        .and_then(|v| v.parse::<u64>().ok());
+    if let Some(n) = announced.filter(|n| *n != pin.size) {
+        return Err(other_size(n));
+    }
     let mut body = resp.into_reader();
-    let mut out = std::fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let mut out = std::fs::File::create(dest).map_err(DownloadError::Disk)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;
     loop {
         let n = body
             .read(&mut buf)
-            .map_err(|e| format!("download interrupted: {e}"))?;
+            .map_err(|e| DownloadError::Offline(e.to_string()))?;
         if n == 0 {
             break;
         }
         done += n as u64;
         if done > pin.size {
-            return Err(format!(
-                "{} is larger than the expected {} bytes",
-                pin.name, pin.size
-            ));
+            return Err(other_size(done));
         }
         h.update(&buf[..n]);
-        out.write_all(&buf[..n])
-            .map_err(|e| format!("{}: {e}", dest.display()))?;
-        progress(done, pin.size);
+        out.write_all(&buf[..n]).map_err(DownloadError::Disk)?;
+        progress(done);
     }
-    out.flush().map_err(|e| e.to_string())?;
+    out.flush().map_err(DownloadError::Disk)?;
     if done != pin.size {
-        return Err(format!(
-            "{} is {done} bytes, expected {}",
+        return Err(DownloadError::Offline(format!(
+            "{} stopped at {done} of {} bytes",
             pin.name, pin.size
-        ));
+        )));
     }
     let got = hex(&h.finalize());
     if got != pin.sha256 {
-        return Err(format!(
+        return Err(DownloadError::Changed(format!(
             "{} has SHA-256 {got}, expected {}",
             pin.name, pin.sha256
-        ));
+        )));
     }
     Ok(())
 }
 
 #[cfg(test)]
+pub(crate) fn pin_for(name: &'static str, data: &[u8]) -> Pinned {
+    let mut h = Sha256::new();
+    h.update(data);
+    Pinned {
+        name,
+        size: data.len() as u64,
+        sha256: Box::leak(hex(&h.finalize()).into_boxed_str()),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pin_for(name: &'static str, data: &[u8]) -> Pinned {
-        let mut h = Sha256::new();
-        h.update(data);
-        let digest: &'static str = Box::leak(hex(&h.finalize()).into_boxed_str());
-        Pinned {
-            name,
-            size: data.len() as u64,
-            sha256: digest,
-        }
-    }
 
     #[test]
     fn check_pinned_rejects_wrong_size_and_wrong_digest() {

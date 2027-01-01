@@ -63,7 +63,7 @@ describe("status lights", () => {
 
   it("redraws after a background read only when what it shows changed", async () => {
     vi.useFakeTimers();
-    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds, limits: [{ name: "7d", used_percent: seconds, resets_at: 900 }] }] });
     app.state.status.set("p", at(10));
     const failed = { kind: "failed", message: "kitchen daemon is not running" };
     const reads: unknown[] = [at(25), failed, failed];
@@ -75,7 +75,7 @@ describe("status lights", () => {
     }) as never);
     app.render.mockClear();
     startLights();
-    // The ticket clock moves on every read; the live view keeps its own.
+    // The ticket clock and the limits used move on every read; the live view and Settings show them on their own.
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(app.render).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);

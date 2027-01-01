@@ -28,7 +28,7 @@ try {
   await page.addInitScript(() => {
     localStorage.setItem('yoke-mock-projects', JSON.stringify([
       { id: '01SEEDLOCAL', name: 'Yoke', folder: '/Users/me/agents/yoke', kitchen: { host: 'local', name: 'yoke' }, chief: 'Dragon' },
-      { id: '01SEEDREMOTE', name: 'Pool House iMac', folder: '/Users/me/Plow/agents/pool-house-imac', kitchen: { host: 'imac', name: 'pool-house-imac' }, chief: 'AP' },
+      { id: '01SEEDREMOTE', name: 'Sunroom iMac', folder: '/Users/me/Plow/agents/sunroom-imac', kitchen: { host: 'imac', name: 'sunroom-imac' }, chief: 'AP' },
     ]));
   });
   await page.goto(`${process.env.YOKE_MOCK_URL}?remotecooks&update=none`);
@@ -38,7 +38,7 @@ try {
   const dragon = agent('Dragon');
   const ap = panel.locator('.remote-cook[data-cook="sous"]');
   const local = [agent('app'), agent('mock')];
-  const remote = [agent('ph-1'), agent('ph-2')];
+  const remote = [agent('sun-1'), agent('sun-2')];
   await dragon.waitFor();
   await ap.waitFor();
   await remote[1].waitFor();
@@ -58,8 +58,8 @@ try {
     remoteWorkingRole: await workingRole(remote[0]),
     remoteLeadState: await ap.locator('.agent-state').innerText(),
     localIdleWorking: await hasWorking(agent('reviewer')),
-    remoteIdleWorking: await hasWorking(agent('ph-3')),
-    heldReason: await agent('ph-4').getByText(/permission prompt/i).isVisible(),
+    remoteIdleWorking: await hasWorking(agent('sun-3')),
+    heldReason: await agent('sun-4').getByText(/permission prompt/i).isVisible(),
   };
   const names = await panel.locator('.agent .who .name').evaluateAll((els) =>
     els.map((el) => [el.textContent.trim(), getComputedStyle(el).fontWeight]));
@@ -76,7 +76,7 @@ try {
   await page.mouse.move(0, 0);
   const afterHover = await backgrounds(remote[0]);
 
-  await remote[0].getByRole('button', { name: 'Details for ph-1', exact: true }).click();
+  await remote[0].getByRole('button', { name: 'Details for sun-1', exact: true }).click();
   await remote[0].getByText(/Build the remote feature/).first().waitFor();
   const detail = await remote[0].locator('.now').innerText();
   const openWeight = await remote[0].locator('.name').evaluate((el) => getComputedStyle(el).fontWeight);

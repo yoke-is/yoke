@@ -1,6 +1,6 @@
 // Headless check: each mark on the chat's scroll rail is its bar plus a filled dot the size of the
 // current prompt's amber dot, centred on the same line: red for a message waiting on your answer,
-// blue for an @-mention. Sliding, the amber dot draws over theirs.
+// blue for an @-mention. Questions and mentions draw over the amber thumb.
 //   python3 scripts/check-ui.py -- node dev/railAnswerDot.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -68,8 +68,8 @@ try {
     assert.equal(m.dot.ring, 'none', `the ${name} dot is filled, with no ring`);
     assert.ok(Math.abs(m.dotCentre - drawn.amberCentre) <= 0.5, `the ${name} dot is centred on the amber dot's line (${m.dotCentre} vs ${drawn.amberCentre})`);
   }
-  // Sliding, the amber dot passes over each mark's dot: put it on each and read the pixel there.
-  for (const [name, selector] of [['red', '.rail-answer:not(.mention)'], ['blue', '.rail-answer.mention']]) {
+  // Put the thumb under each mark and read the pixel where they overlap.
+  for (const [name, selector, colour] of [['red', '.rail-answer:not(.mention)', [166, 27, 27]], ['blue', '.rail-answer.mention', [47, 111, 214]]]) {
     const at = await page.evaluate((sel) => {
       const mark = document.querySelector(sel);
       const cur = document.querySelector('.rail-line i.cur');
@@ -91,8 +91,8 @@ try {
       g.drawImage(img, 0, 0);
       return [...g.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data].slice(0, 3);
     }, shot.toString('base64'));
-    await page.screenshot({ path: `${out}/rail-amber-over-${name}${tag}.png`, clip: { x: at.x - 30, y: at.y - 25, width: 50, height: 50 } });
-    assert.deepEqual(pixel, [0xff, 0xb2, 0x00], `the amber dot draws over the ${name} dot (centre pixel ${pixel})`);
+    await page.screenshot({ path: `${out}/rail-${name}-over-amber${tag}.png`, clip: { x: at.x - 30, y: at.y - 25, width: 50, height: 50 } });
+    assert.deepEqual(pixel, colour, `the ${name} dot draws over the amber thumb (centre pixel ${pixel})`);
   }
   assert.deepEqual(errors, []);
   console.log('ok', { out });

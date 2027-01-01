@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import './webBuild.mjs'; // Tries a refused screenshot again.
 
 const [manifest, shots] = process.argv.slice(2);
 const { state, origin, publicLink, publicTitle, publicText, memberLink, memberText } = JSON.parse(await readFile(manifest, 'utf8'));
