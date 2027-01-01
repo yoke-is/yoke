@@ -17,6 +17,8 @@ import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, 
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
+import { agentName } from "./agentLogic";
+import { assumedOwners } from "./assumedOwners";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
@@ -141,6 +143,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Your phone again, for whoever is signed in now. */
+let redrawPhone: (() => void) | null = null;
 /** Draws Paired Macs again, for whoever is signed in now. */
 let redrawYourMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
@@ -374,7 +378,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
   const otherMacLogins = macLogins(call);
-  const phone = phoneSection(call);
+  const phone = phoneSection(call, signedInPerson);
+  redrawPhone = phone.redraw;
   stopRoomList?.();
   const roomList = roomListSection(call);
   stopRoomList = roomList.stop;
@@ -537,7 +542,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
       h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
       h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
-      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception. Above Intern, this Mac can first ask for your Touch ID or password. One yes covers your other agents in the same project and folder too, up to that level, until Yoke's node on this Mac restarts. Without a yes, that message fails.")),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
     leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
@@ -597,6 +602,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
+  const assumed = assumedOwners(call, (id, cook) => {
+    const p = ownProjects().find((p) => p.id === id);
+    return p ? `${agentName(p, { name: cook, role: cook === "sous" ? "sous" : undefined }, agents.aliases[id])} (${p.name})` : cook;
+  });
   const instructionUpdates = instructionUpdatesSection(call, () => {
     if (left()) return reload?.();
     void call<SettingsData>("get_settings")
@@ -877,7 +886,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       accounts,
       otherMacLogins,
-      phone,
+      phone.element,
       roomList.el,
       h(
         "section",
@@ -903,6 +912,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           void save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents.");
         }))),
         instructionUpdates,
+        assumed,
       ),
       h(
         "section",
@@ -1056,17 +1066,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   return el;
 }
 
-/** Drop the cached screen (e.g. when navigating away). */
 /** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
 export function settingsDrawn() {
+  redrawPhone?.();
   redrawYourMacs?.();
 }
 
+/** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawPhone = null;
   redrawYourMacs = null;
   stopRoomList?.();
   stopRoomList = null;
