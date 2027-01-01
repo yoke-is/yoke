@@ -134,7 +134,7 @@ export const SCENES = {
     alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
     steps: [
       { text: 'Write a caption to go with the picture.', at: '.viewer-share-options textarea' },
-      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button:text-is("Open X composer")' },
+      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button:text-is("X")' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 1100 });
