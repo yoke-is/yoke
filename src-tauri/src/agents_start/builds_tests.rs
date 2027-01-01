@@ -353,7 +353,10 @@ fn a_kitchen_called_by_an_id_yoke_never_saved_gets_its_own_build() {
         let f = Fake::on(host);
         f.set("up", "39");
         f.b.kitchen_call(host, "i1", &["status"]).unwrap();
-        assert_eq!(f.asked("status"), ["39"], "{host}");
+        // A call that a Stop can end finds it too.
+        f.b.kitchen_call_until(host, "i1", &["status"], &|| false)
+            .unwrap();
+        assert_eq!(f.asked("status"), ["39", "39"], "{host}");
     }
 }
 

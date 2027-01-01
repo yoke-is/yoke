@@ -68,7 +68,8 @@ fn claude_path(path: &Path) -> Option<PathBuf> {
         .then(|| path.to_path_buf())
 }
 
-fn claude() -> Option<PathBuf> {
+/// This Mac's `claude`, wherever setup puts or finds it.
+pub(crate) fn claude() -> Option<PathBuf> {
     let kept = FOUND_CLAUDE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -518,6 +519,8 @@ fn open_in(
             p.name
         )));
     }
+    // After the add's own entry, so its Undo is the one shown first.
+    crate::codex_hooks::clean(b, &p);
     Ok(p)
 }
 

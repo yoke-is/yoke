@@ -38,14 +38,16 @@ async function start() {
   const { chatView } = await import("./chatView");
   const { threadPanel } = await import("./threadPanel");
   const { setThread, dropThread, openThread } = await import("../threadOpen");
+  const { keepingFocus } = await import("../dom");
   chat.threads.set("p", events as never);
   let beside = "";
-  const draw = () => {
+  // As the app draws: a first read can answer at any time and ask for a redraw, which takes the focus off the page.
+  const draw = () => keepingFocus(() => {
     const on = app.state.projects.find((x) => x.id === app.state.selected)! as never;
     const main = chatView(on);
     const panel = threadPanel(on, beside);
     document.body.replaceChildren(...[main, panel].filter((x) => x !== null));
-  };
+  });
   app.render.mockImplementation(draw);
   draw();
   const to = async (root: string | null) => {
@@ -68,6 +70,19 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("puts the keyboard in the thread of a message asked for that way, once", async () => {
+    await start();
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+    box().focus();
+    app.render();
+    await flush();
+    expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
@@ -86,6 +101,46 @@ describe("the thread panel", () => {
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
     expect(marked()).toEqual([]);
     expect(title().hasAttribute("data-host-only")).toBe(false);
+  });
+
+  it("pins a thread's first message, listed below Threads until unpinned, deleted or its channel is unread", async () => {
+    const saved = new Map<string, string>();
+    const usual = globalThis.localStorage;
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    onTestFinished(() => void vi.stubGlobal("localStorage", usual));
+    let read = (_: unknown) => {};
+    call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? new Promise((done) => { read = done; }) : null)) as never);
+    saved.set("yoke.threads-pinned.p", '["b2"]');
+    const { chat, draw, to, openThread } = await start();
+    const bug = [sent("b2", 6, "Fix the footer"), { type: "posted", id: "f", at: 7, file: "f.md", text: "Ship **it**?" }];
+    chat.threads.set("p", [...events, ...bug] as never);
+    draw();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".pin-list .pin-row")];
+    const words = () => rows().map((r) => r.title);
+    expect(words(), "channels not read yet").toEqual([]);
+    read({ channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }], placed: { b2: "bugs" } });
+    await flush();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    await to("f");
+    const pin = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-pin")!;
+    expect([pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed")]).toEqual(["Pin message", "false"]);
+    pin().click();
+    expect(words()).toEqual(["Ship it?\n#General", "Fix the footer\n#Bugs"]);
+    expect([pin().getAttribute("aria-pressed"), rows()[0].getAttribute("aria-current")]).toEqual(["true", "true"]);
+    pin().click();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    rows()[0].click();
+    expect(openThread("p")).toMatchObject({ root: "b2" });
+    expect(document.querySelector(".thread-panel .side-panel-kicker")!.textContent).toBe("Bugs");
+    document.querySelector<HTMLElement>(".thread-panel .side-panel-close")!.click();
+    expect(document.activeElement, "with no reply, it has no line to go back to").toBe(rows()[0]);
+    const named = { ...answer("b2", 8, "Done.\n\n<!-- yoke:thread-name Footer links -->"), file: "b2.md" };
+    chat.threads.set("p", [...events, ...bug, named] as never);
+    draw();
+    expect(words(), "a thread's name, though its channel isn't the one on screen").toEqual(["Footer links\n#Bugs"]);
+    chat.threads.set("p", [...events, ...bug, { type: "cancelled", id: "b2", at: 8, deleted: true }] as never);
+    draw();
+    expect(document.querySelector(".pin-list")).toBeNull();
   });
 
   it("marks a row of the threads list that shows what only the host sees", async () => {
@@ -162,6 +217,29 @@ describe("the thread panel", () => {
     expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
   });
 
+  it("judges a format in a thread by the agent the thread is with, before it has answered", async () => {
+    const real = await vi.importActual<typeof import("../voice/composer")>("../voice/composer");
+    let goesTo = (_: string): string => "unset";
+    vi.doMock("../voice/composer", () => ({ ...real, createVoiceComposer: (o: Parameters<typeof real.createVoiceComposer>[0]) => {
+      goesTo = o.goesTo ?? goesTo;
+      return real.createVoiceComposer(o);
+    } }));
+    try {
+      const { chat, to } = await start();
+      const now = Date.now();
+      const own = (name: string) => ({ cook: name, label: name });
+      app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+      // Hazel's question is the newest thing in the project, so a message in the channel would answer it.
+      chat.threads.set("p", [sent("a", now - 9000, "Which logo?", own("birch")), sent("h", now - 7000, "Fix it", own("hazel")), answer("h", now - 5000, "Which branch?")] as never);
+      await to("a");
+      write("Use the blue one.");
+      expect(document.querySelector(".composer-to")?.textContent).toBe("Goes to birch");
+      expect(goesTo("Use the blue one.").split("\n").filter(Boolean)).toEqual(["birch"]);
+    } finally {
+      vi.doUnmock("../voice/composer");
+    }
+  });
+
   it("sends what is written under a post to the agent the thread is with, before it has answered", async () => {
     const { chat, draw, to } = await start();
     const now = Date.now();
@@ -219,6 +297,13 @@ describe("the thread panel", () => {
     expect(sends()).toHaveLength(1);
     expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|f" });
     expect((sends()[0] as { cook?: string }).cook ?? null).toBeNull();
+  });
+
+  it("answers the newest answer that shows, not one that only marks its message as room conversation", async () => {
+    const { chat } = await start();
+    const { threadReply } = await import("./chatView");
+    chat.threads.set("p", [...events, sent("c", 7, "Lunch?", { cook: "birch", label: "birch", context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." }) }), answer("c", 8, "<!-- yoke:room-conversation -->")] as never);
+    expect(threadReply(p as never, "a")!.id).toBe("b");
   });
 
   it("never makes a post the target in a channel the Concierge isn't in", async () => {
@@ -305,6 +390,74 @@ describe("the thread panel", () => {
     expect(view().querySelector(".threads-list .note")!.textContent).toBe("No unread threads. Pick All to see the rest.");
   });
 
+  it("follows a thread between others, for that person alone, while they can see it", async () => {
+    const kept = new Map<string, string>();
+    const before = globalThis.localStorage;
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
+    onTestFinished(() => { vi.stubGlobal("localStorage", before); });
+    const { chat, draw, to } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const kim = { author: { role: "guest", id: "m9", name: "Kim" } };
+    const others = [sent("k", 10, "Between others", kim), answer("k", 11, "Noted.")];
+    const see = (...more: object[]) => { chat.threads.set("p", [...events, ...more] as never); draw(); };
+    const listed = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")].map((r) => [r.dataset.thread, r.classList.contains("unread")]);
+    const follow = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-follow")!;
+    see(...others);
+    await to("a");
+    expect(follow().hidden, "their own thread is in Threads already").toBe(true);
+    await to("k");
+    expect([follow().hidden, follow().textContent, follow().getAttribute("aria-pressed")]).toEqual([false, "Follow", "false"]);
+    expect(listed()).toEqual([["a", false]]);
+    follow().click();
+    expect([follow().textContent, follow().getAttribute("aria-pressed")]).toEqual(["Following", "true"]);
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+    const reply = { ...answer("k", Date.now() + 60_000, "One more thing."), file: "k-2.md" };
+    see(...others, reply);
+    expect(listed()).toEqual([["k", true], ["a", false]]);
+    // Reading it changes nothing else.
+    await to("k");
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Out of their sight it lists nothing; back in it, it is followed as before.
+    see();
+    expect(listed()).toEqual([["a", false]]);
+    see(...others, reply);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Who is signed in on this Mac makes no difference to its host, nor does not knowing.
+    const signin = await import("../signin");
+    const account = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dana", name: "Dana", email: "" } as never);
+    draw();
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+    account.mockRestore();
+
+    // Someone else at the same Yoke follows nothing, and unfollows nothing of the first's.
+    const host = chat.viewer;
+    chat.viewer = { role: "guest", id: "m2", name: "Bo" };
+    draw();
+    expect(listed()).toEqual([]);
+    await to("k");
+    expect(follow().textContent).toBe("Follow");
+    follow().click();
+    follow().click();
+    chat.viewer = host;
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Once they wrote in it, unfollowing leaves it listed.
+    see(...others, reply, sent("mine", 20, "Me too", { context: encodeReply({ id: "k", source: "message|k", from: "Kim", text: "Between others" }) }));
+    await to("k");
+    follow().click();
+    expect(follow().hidden).toBe(true);
+    await to(null);
+    expect(listed().map(([id]) => id)).toEqual(["k", "a"]);
+    see(...others, reply);
+    expect(listed()).toEqual([["a", false]]);
+  });
+
   it("says a thread needs you when the post it hangs from asks, though someone else replied", async () => {
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "host_name" ? "Dana" : usual(cmd, a));
@@ -362,7 +515,9 @@ describe("the thread panel", () => {
     expect(needs()!.closest(".threads-item")).toBeNull();
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    const shown = vi.spyOn(app, "inboxShown").mockReturnValueOnce(false);
     needs()!.click();
+    shown.mockRestore();
     await flush();
     call.mockImplementation(usual);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
@@ -538,6 +693,7 @@ describe("the thread panel", () => {
       expect(heading()).toBe("New logo");
       note().querySelector("button")!.click();
       await flush();
+      expect(call).toHaveBeenLastCalledWith("thread_rename", { id: "p", message: "a", name: "", undo: true });
       expect(mac.threads).toEqual({});
       expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
       mac.done();
@@ -739,11 +895,15 @@ describe("the thread panel", () => {
     await vi.waitFor(() => expect([box().placeholder, box().getAttribute("contenteditable")]).toEqual([expect.stringContaining("in this thread"), expect.not.stringMatching("false")]));
     write("Half a reply");
     const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
+    // One more redraw, as a slow first read asks for, right after the box takes the focus.
+    const redrawn = vi.fn(() => queueMicrotask(() => app.render()));
+    box().addEventListener("focus", redrawn, { once: true });
     general().click();
     await flush();
     expect(document.querySelector(".thread-panel")).toBeNull();
     // The box takes the focus once its switch from the thread's draft has ended.
     await vi.waitFor(() => expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]));
+    expect(redrawn).toHaveBeenCalled();
     write("Something new");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await vi.waitFor(() => expect(sends()).toHaveLength(1));
@@ -1412,6 +1572,38 @@ describe("the thread panel", () => {
     }
   });
 
+  it.each(["host", "guest"])("sets apart a thread with an unread mention of the %s, until they read it there or in its channel", async (role) => {
+    const me = { role, name: "Sam", ...(role === "guest" ? { id: "g1" } : {}) };
+    const bo = { author: { role: "guest", id: "m1", name: "Bo" } };
+    Object.assign(app.state, { role, joined: role === "host" ? [] : [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+    try {
+      const { chat } = await start();
+      const { threadsView } = await import("./chatView");
+      const { listThreads, markThreadRead, pickThreads, threadUnread } = await import("../threadOpen");
+      pickThreads({ all: true });
+      threadUnread("p", "a", 0);
+      const now = Date.now() + 60_000;
+      const thread = (id: string, text: string, by: object, reply = "Done.") => [sent(id, now, text, by), answer(id, now + 1, reply)];
+      const all = [...thread("person", "@all-people look", bo), ...thread("agent", "Is it up?", { author: me }, "@all it is."), ...thread("mine", "@all-people late", { author: me }),
+        ...thread("others", "@all-agents stop, @Boris", bo), ...thread("gone", "@all-people oops", { ...bo, group_id: "g" })];
+      chat.threads.set("p", [...all, { type: "cancelled", id: "gone", at: now + 2, deleted: true }] as never);
+      listThreads("p");
+      const tinted = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item.names-you")].map((r) => [r.dataset.thread, r.querySelector(".threads-new")!.textContent]);
+      expect(tinted().sort()).toEqual([["agent", "New mention"], ["person", "New mention"]]);
+      markThreadRead("p", "agent", now + 1);
+      expect(tinted()).toEqual([["person", "New mention"]]);
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: (key: string) => (key === "yoke.mentionsOpened" ? '{"p":["person"]}' : null) });
+      expect(tinted(), "read in its channel").toEqual([]);
+      expect(threadsView(p as never).querySelector('[data-thread="person"] .threads-new')!.textContent).toBe("New");
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: () => null });
+      chat.threads.set("p", [...chat.threads.get("p")!, { ...answer("agent", now + 9, "@all again."), file: "2.md" }] as never);
+      expect(tinted().map(([id]) => id).sort(), "a later mention").toEqual(["agent", "person"]);
+    } finally {
+      vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
   it("says in a joined person's unread list that a thread they read needs them, while their reply to it didn't go", async () => {
     const context = encodeReply({ id: "m", source: "reply|m|m.md", from: "AD", text: "Yes." });
     const outbox: unknown[] = [];
@@ -1650,13 +1842,41 @@ describe("the thread panel", () => {
     expect(list.scrollTop).toBe(4 * 60 - 8);
   });
 
+  it.each(["chat", "thread"])("goes to the end of the %s as Send is pressed, even for one that waits, and leaves a reader who scrolls up after", async (where) => {
+    const { list } = await laidOut();
+    const feed = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperties(feed, { scrollHeight: { get: () => 1000 }, clientHeight: { get: () => 100 } });
+    feed.scrollBy = ((o: ScrollToOptions) => { feed.scrollTop += o.top!; }) as never;
+    if (where === "chat") (await import("../threadOpen")).dropThread();
+    app.render();
+    const [here, other] = where === "chat" ? [feed, list] : [list, feed];
+    const up = () => [here, other].forEach((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+    const answers: ((ok: boolean) => void)[] = [];
+    call.mockImplementation((cmd, a) => cmd !== "chat_send" ? Promise.resolve(null) : new Promise((yes, no) => answers.push((ok) => ok ? yes(sent("n", 9, String(a!.text))) : no({ kind: "send", message: "offline" }))));
+    for (const press of [() => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), () => document.querySelector<HTMLButtonElement>(".vc-send")!.click()]) {
+      await flush();
+      up();
+      write("One more thing");
+      press();
+      expect([here.scrollTop >= here.scrollHeight - 100, other.scrollTop]).toEqual([true, 0]);
+    }
+    await flush();
+    up();
+    // The first goes, then the one that waited for it, which fails.
+    for (const ok of [true, false]) {
+      answers.shift()!(ok);
+      await flush();
+      expect(here.scrollTop).toBe(0);
+    }
+  });
+
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
     const { scrollTo, arrive, offer } = await laidOut();
     const { chat } = await import("../chat");
     scrollTo(0);
     await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
     expect(inPanel()).toContain("mine");
-    expect(offer()).toBeNull();
+    expect([offer(), document.querySelector(".thread-list")!.scrollTop]).toEqual([null, 0]);
     await arrive(post("f", 7));
     expect(offer()).toBe("1 new reply");
     chat.threads.set("p", events as never);
