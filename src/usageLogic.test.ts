@@ -33,6 +33,10 @@ describe("what a command counts as", () => {
     // The role's live link, handed out again, has no count of who joined.
     expect(featureOf("room_link", { role: "viewer", joined: null })).toBeNull();
     expect(featureOf("room_link", { role: "viewer", joined: 0 })).toBe("person_invited");
+    // Made to copy, when it couldn't be emailed.
+    expect(featureOf("room_invite", { id: "i1", link: "https://yoke.is/join/x" })).toBe("person_invited");
+    // Opening Share makes the room, with nobody in it.
+    expect(featureOf("room_create", { members: [] })).toBeNull();
     // A new link takes two of these: its address, then the item.
     expect(featureOf("item_share_create", { url: "https://yoke.is/s/x", sending: true })).toBeNull();
     expect(featureOf("item_share_create", { url: "https://yoke.is/s/x" })).toBe("item_link_made");
@@ -44,9 +48,9 @@ describe("what a command counts as", () => {
       .map((n) => n.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase());
     const map = readFileSync("src/usageLogic.ts", "utf8").match(/^ {2}([a-z_]+): "([a-z_]+)",$/gm)!.map((l) => l.trim().slice(0, -2).split(': "'));
     // Those counted where the person acts, by file.
-    const said = ["src/board.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/inboxCard.ts", "src/drag/popover.ts", "src/voice/controller.ts"]
+    const said = ["src/board.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/deployView.ts", "src/components/imageFeedback.ts", "src/components/inboxCard.ts", "src/components/newChat.ts", "src/drag/popover.ts", "src/guestOwner.ts", "src/room.ts", "src/voice/controller.ts"]
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bused\("([a-z_]+)"\)/g)].map((m) => m[1]));
-    expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "job_changed", "message_sent", "task_changed", "task_moved", "voice_used"]);
+    expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "job_changed", "message_sent", "person_invited", "project_shared", "task_changed", "task_moved", "voice_used"]);
     expect(map.length).toBe(22);
     const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8");
     for (const [cmd, feature] of map) {
@@ -59,13 +63,15 @@ describe("what a command counts as", () => {
 });
 
 describe("the page on screen", () => {
-  it("is the view, the Inbox wherever it shows, or none while adding a project", () => {
-    expect(pageOf({ kind: "view" }, "board")).toBe("board");
-    expect(pageOf({ kind: "inbox" }, "board")).toBe("inbox");
-    expect(pageOf({ kind: "people", person: "you", inbox: true }, "chat")).toBe("inbox");
-    expect(pageOf({ kind: "people" }, "chat")).toBe("people");
-    expect(pageOf({ kind: "settings" }, "chat")).toBe("settings");
-    expect(pageOf({ kind: "add" }, "chat")).toBeNull();
+  it("is the view, the Inbox wherever it shows, or none while adding a project or with none to show", () => {
+    expect(pageOf({ kind: "view" }, "board", true)).toBe("board");
+    expect(pageOf({ kind: "rename", id: "p" }, "board", true)).toBe("board");
+    expect(pageOf({ kind: "inbox" }, "board", true)).toBe("inbox");
+    expect(pageOf({ kind: "people", person: "you", inbox: true }, "chat", true)).toBe("inbox");
+    expect(pageOf({ kind: "people" }, "chat", true)).toBe("people");
+    expect(pageOf({ kind: "settings" }, "chat", false)).toBe("settings");
+    expect(pageOf({ kind: "add" }, "chat", true)).toBeNull();
+    expect(pageOf({ kind: "view" }, "chat", false)).toBeNull();
   });
 });
 
@@ -75,6 +81,12 @@ describe("the agents listed", () => {
       { kitchen_id: "k", agents: [{ name: "ada", backend: "codex" }, { name: "bo", backend: "claude" }, { name: "cy", backend: "ada's own" }] },
       "loading", { kind: "failed", message: "x" }, { agents: [{ name: "di" }] },
     ];
-    expect(agentsSeen(statuses)).toEqual({ agents: 4, agentKinds: ["claude", "codex"] });
+    expect(agentsSeen(statuses.map((s) => ["local", s] as const))).toEqual({ agents: 4, agentKinds: ["claude", "codex"] });
+  });
+
+  it("counts an agent once however many projects share its swarm", () => {
+    const swarm = (kitchen_id: string) => ({ kitchen_id, agents: ["ada", "bo", "cy"].map((name) => ({ name, backend: "claude" })) });
+    expect(agentsSeen([["local", swarm("k")], ["local", swarm("k")]])).toEqual({ agents: 3, agentKinds: ["claude"] });
+    expect(agentsSeen([["local", swarm("k")], ["local", swarm("other")], ["mini", swarm("k")]]).agents).toBe(9);
   });
 });

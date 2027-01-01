@@ -50,11 +50,13 @@ import { offerSupportDm, startSupportPolling } from "./supportDm";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
+import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
+import { startCheckIns } from "./checkIns";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
@@ -82,6 +84,7 @@ import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
+import { watchRepairs } from "./components/repairDialog";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -438,6 +441,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startCheckIns();
   startDmPolling();
   provideTicket(roomForTicket);
   provideSelectionTicket(roomForTicket);
@@ -447,6 +451,7 @@ function start() {
     offerSupportDm(clearForSupport);
     offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
+    startTicketPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
@@ -533,6 +538,7 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchRepairs();
   watchChannels();
   watchThreads();
   const person = loadPerson();
