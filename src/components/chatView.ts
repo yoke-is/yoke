@@ -211,8 +211,8 @@ let shown: { project: string; key: string; until: number } | null = null;
 export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too, and `focus` puts the keyboard there.
- *  A shared link passes `onMissing`, and its `key` may be a place its answer has since left. */
-export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false) {
+ *  `saved`: `key` was saved earlier, as a shared link's is, so its place may be one its answer has since left. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false, saved = !!onMissing) {
   // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
   if (key.startsWith(AGENT_LINE)) {
     setView("chat");
@@ -220,7 +220,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     return;
   }
   closeThreadList();
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, linked: !!onMissing, focus };
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, linked: saved, focus };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;

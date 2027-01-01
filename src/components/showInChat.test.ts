@@ -176,6 +176,12 @@ describe("showing a message from a card", () => {
       expect(unsure?.show ?? "").not.toContain("#");
       // The app's own jumps name the place an answer has now.
       expect(await open(late, false)).toMatchObject({ root: "o1", show: "o1#1" });
+      // So does an answer's pill in a task's Discussion, which can also report its message missing.
+      const { showTaskMessage } = await import("./taskMessage");
+      expect((await open(late, true))?.show ?? "").not.toContain("#");
+      showTaskMessage(p as never, "o1#1");
+      chatView(p as never);
+      expect(openThread("p")).toMatchObject({ root: "o1", show: "o1#1" });
       vi.advanceTimersByTime(10_000);
       expect(missing).not.toHaveBeenCalled();
     } finally {
