@@ -34,9 +34,11 @@ try {
   const admin = await open("?mode=guest&access=owner&held=starting&silent=1&update=none");
   await admin.locator("aside.panel .panel-add-agent").click();
   const dialog = admin.locator('.dialog[aria-label="Add agents to Yoke"]');
-  await dialog.locator(".agent-there summary").click();
-  await dialog.locator('input[name="cook"]').fill("helper");
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.locator(".where-host").click();
+  const ask = dialog.locator(".ask-host");
+  await ask.getByText("It starts by itself, or once their Mac has room for it.").waitFor();
+  await ask.locator('input[name="cook"]').fill("helper");
+  await ask.getByRole("button", { name: "Send request" }).click();
   await dialog.getByText("helper starts by itself on Marlow's Mac.").waitFor();
   await dialog.getByText("helper starts on Marlow's Mac when it's its turn.").waitFor();
   await shoot(dialog, `${out}/admin-add-agents.png`);

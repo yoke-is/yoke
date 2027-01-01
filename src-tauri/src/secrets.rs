@@ -102,16 +102,16 @@ const STRICT_PREFIXES: &[&str] = &[
 ];
 
 fn strict_prefixed(word: &str) -> bool {
+    let telling = |b: &u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    let last = word.as_bytes().iter().rposition(telling);
     STRICT_PREFIXES.iter().any(|prefix| {
         word.match_indices(prefix).any(|(at, _)| {
-            let tail = &word[at + prefix.len()..];
+            let tail = at + prefix.len();
             (at == 0
                 || !(word.as_bytes()[at - 1].is_ascii_alphanumeric()
                     || word.as_bytes()[at - 1] == b'_'))
-                && tail.len() >= 8
-                && tail
-                    .bytes()
-                    .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && word.len() - tail >= 8
+                && last.is_some_and(|last| last >= tail)
         })
     })
 }
@@ -149,20 +149,18 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     } else {
         Vec::new()
     };
+    // Each is dropped as it is passed.
+    let mut pem = pem.into_iter().peekable();
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
-        if let Some(block) = pem.iter().find(|r| r.start == at) {
-            out.push(block.clone());
+        if let Some(block) = pem.next_if(|r| r.start == at) {
             at = block.end;
+            out.push(block);
             continue;
         }
         let rest = &text[at..];
-        let stop = pem
-            .iter()
-            .find(|r| r.start > at)
-            .map_or(text.len(), |r| r.start)
-            - at;
+        let stop = pem.peek().map_or(text.len(), |r| r.start) - at;
         let (len, hide) = match public_link(rest).filter(|_| !strict) {
             Some((link, id)) => (link.len(), prefixed(id)),
             None if is_word(c) => {
