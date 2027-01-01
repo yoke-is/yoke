@@ -187,6 +187,11 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again, or
   // to Withdraw if that was refused.
   li.tabIndex = -1;
+  // A mouse press doesn't give it the focus: no ring would show where that is, and Space would then
+  // press Offer again.
+  li.addEventListener("mousedown", () => {
+    if (document.activeElement !== li) li.removeAttribute("tabindex");
+  });
   li.setAttribute("aria-label", o.name);
   return focusKeyed(li, `offer:row:${key}`, `offer:offer:${key}`, `offer:withdraw:${key}`);
 }

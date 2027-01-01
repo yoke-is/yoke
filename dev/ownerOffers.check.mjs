@@ -101,6 +101,7 @@ try {
   // By mouse, no ring would show where the focus is, so Offer again doesn't get it: Space must not undo
   // the Withdraw. The second round starts with the focus that the first one's Offer again left on Withdraw.
   await page.goto(urlWith('1'));
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const probe = rows().filter({ hasText: 'probe' });
   for (const again of [false, true]) {
     if (again) await probe.locator('.owner-offer-again').click();
@@ -110,6 +111,28 @@ try {
     await page.keyboard.press('Space');
     await page.waitForTimeout(500);
     assert.equal(await probe.locator('.owner-offer-again').count(), 1, 'Space leaves it withdrawn');
+  }
+  // A click on the waiting row doesn't give it the focus either, where its button was or on its text, nor
+  // after a Withdraw by keyboard once the person has moved on.
+  for (const where of ['button', 'text', 'moved on']) {
+    await page.goto(urlWith('1'));
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const withdraw = probe.locator('.owner-offer-withdraw');
+    // Where the button is on its row, which can move as the list is drawn again.
+    const position = await withdraw.evaluate((el) => {
+      const [b, r] = [el, el.closest('.owner-offer')].map((x) => x.getBoundingClientRect());
+      return { x: b.x + b.width / 2 - r.x, y: b.y + b.height / 2 - r.y };
+    });
+    if (where === 'moved on') await withdraw.press('Enter');
+    else await withdraw.click();
+    await probe.filter({ hasText: WITHDRAWING }).waitFor();
+    if (where === 'moved on') await tab();
+    if (where === 'button') await probe.click({ position });
+    else await probe.locator('.note').click();
+    await probe.filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(500);
+    assert.equal(await probe.locator('.owner-offer-again').count(), 1, `Space leaves it withdrawn after a click on the waiting row (${where})`);
   }
   // By keyboard after that, the row holds the focus again.
   await probe.locator('.owner-offer-again').click();
