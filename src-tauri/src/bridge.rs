@@ -721,6 +721,12 @@ impl KitchenBridge {
     }
 
     #[cfg(test)]
+    pub(crate) fn know_kitchen_on(&self, host: &str, path: &str) {
+        let mut c = self.config.lock().unwrap();
+        c.remote_tools.get_mut(host).unwrap().kitchen = Some(path.into());
+    }
+
+    #[cfg(test)]
     pub(crate) fn guest_on(&self) -> bool {
         self.guest.load(Ordering::SeqCst)
     }
@@ -1296,10 +1302,12 @@ impl KitchenBridge {
             rest.first().map(String::as_str),
             Some("open" | "resume-only")
         );
-        let script = if first == "kitchen" && starts_agents {
-            remote_resume_script(cwd, &full, timeout)
+        let id = self.kitchen_named(host, first, &program, rest);
+        // A build of its own is given by its path (`kitchen_builds`).
+        let script = if (first == "kitchen" || first.ends_with("/kitchen")) && starts_agents {
+            remote_resume_script(cwd, &full, id.as_deref(), timeout)
         } else {
-            remote_script(cwd, &full)
+            remote_script(cwd, &full, id.as_deref())
         };
         let out = self.ssh(host, &script, timeout)?;
         if out.code == Some(NO_CWD) {
@@ -1322,6 +1330,54 @@ impl KitchenBridge {
         Ok(out)
     }
 
+    /// The id of the kitchen that `rest`, arguments of the `kitchen` at `program`, names, when
+    /// another build than that one can serve it (`kitchen_builds`).
+    fn kitchen_named(
+        &self,
+        host: &str,
+        first: &str,
+        program: &str,
+        rest: &[String],
+    ) -> Option<String> {
+        if first != "kitchen" || !crate::kitchen_builds::is_yokes(program) {
+            return None;
+        }
+        let words = || rest.iter().take_while(|a| *a != "--");
+        let after = |flag: &str| words().skip_while(|a| *a != flag).nth(1).cloned();
+        after("--kitchen-id").or_else(|| {
+            let k = KitchenRef {
+                host: host.into(),
+                name: after("--kitchen")?,
+            };
+            // Kitchen takes an id there too, and Yoke may have saved none for it.
+            crate::kitchen_revive::last_id(self.store().dir(), &k)
+                .or_else(|| Some(k.name).filter(|n| crate::kitchen_builds::plain(n)))
+        })
+    }
+
+    /// The program to call kitchen `k` with on its Mac, for a command line of its own.
+    pub(crate) fn kitchen_program(&self, k: &KitchenRef) -> Result<String> {
+        let program = self.tool(&k.host, "kitchen")?;
+        let args = kitchen_selector(&k.name);
+        let Some(id) = self.kitchen_named(&k.host, "kitchen", &program, &args) else {
+            return Ok(program);
+        };
+        if k.host == LOCAL {
+            return Ok(crate::kitchen_builds::serving_here(&program, &id).unwrap_or(program));
+        }
+        let script = format!(
+            "{}printf '%s' \"$yk\"\n",
+            crate::kitchen_builds::choose_there(&program, Some(&id))
+        );
+        let out = self.run_script(&k.host, &script)?;
+        let there = out.stdout.trim();
+        Ok(if there.starts_with('/') {
+            there.into()
+        } else {
+            program
+        })
+    }
+
     /// What [`run`](Self::run) runs on this Mac, as a command a thread can own and run after this
     /// call returns. `None` for another host, whose commands go over this bridge's ssh.
     pub(crate) fn detached(
@@ -1338,6 +1394,10 @@ impl KitchenBridge {
             .split_first()
             .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
         let program = self.tool(host, first)?;
+        let program = self
+            .kitchen_named(host, first, &program, rest)
+            .and_then(|id| crate::kitchen_builds::serving_here(&program, &id))
+            .unwrap_or(program);
         let path = local_path(&self.tools(LOCAL)?);
         let (rest, cwd) = (rest.to_vec(), PathBuf::from(cwd));
         Ok(Some(move |timeout| {
@@ -1692,7 +1752,9 @@ impl KitchenBridge {
         }
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.ssh_until(host, &remote_script("/", &argv), cancelled)?;
+        let id = self.kitchen_named(host, "kitchen", &argv[0], &argv[1..]);
+        let script = remote_script("/", &argv, id.as_deref());
+        let out = self.ssh_until(host, &script, cancelled)?;
         if out.code == Some(STALE_TOOL) {
             // The cached path went stale: look it up again on the next call.
             let mut c = self.config.lock().unwrap();
@@ -1750,8 +1812,20 @@ impl KitchenBridge {
         args: &[&str],
         timeout: Duration,
     ) -> Result<String> {
+        self.kitchen_call_by(host, "kitchen", kitchen, args, timeout)
+    }
+
+    /// `kitchen_call_within`, with the build of Kitchen at the path `program`.
+    pub(crate) fn kitchen_call_by(
+        &self,
+        host: &str,
+        program: &str,
+        kitchen: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
-        let mut argv = vec!["kitchen".to_string(), sub.to_string()];
+        let mut argv = vec![program.to_string(), sub.to_string()];
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
@@ -4463,13 +4537,20 @@ fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
 /// The braces make the shell read the whole script before running anything,
 /// and the command gets /dev/null as stdin: the script itself arrives on the
 /// shell's stdin, and a command reading it would eat the rest of the script.
-fn remote_script(cwd: &str, argv: &[String]) -> String {
+/// `kitchen` is the id of a kitchen another build than the program can serve (`kitchen_builds`).
+fn remote_script(cwd: &str, argv: &[String], kitchen: Option<&str>) -> String {
     let program = argv.first().map(String::as_str).unwrap_or("");
+    let choose = crate::kitchen_builds::choose_there(program, kitchen);
+    let (p, cmd) = match kitchen {
+        Some(_) => (
+            "\"$yk\"".to_string(),
+            format!("\"$yk\" {}", sh_join(&argv[1..])),
+        ),
+        None => (sh_quote(program), sh_join(argv)),
+    };
     format!(
-        "{{\n[ -x {p} ] || exit {STALE_TOOL}\ncd {c} 2>/dev/null || exit {NO_CWD}\n{cmd} </dev/null\nrc=$?\ncase $rc in 255|{STALE_TOOL}|{NO_CWD}) rc={REMOTE_255} ;; esac\nexit $rc\n}}\n",
-        p = sh_quote(program),
+        "{{\n{choose}[ -x {p} ] || exit {STALE_TOOL}\ncd {c} 2>/dev/null || exit {NO_CWD}\n{cmd} </dev/null\nrc=$?\ncase $rc in 255|{STALE_TOOL}|{NO_CWD}) rc={REMOTE_255} ;; esac\nexit $rc\n}}\n",
         c = sh_quote(cwd),
-        cmd = sh_join(argv)
     )
 }
 
@@ -4480,12 +4561,17 @@ pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
 /// supervisor survive removal of this short-lived launcher.
-fn remote_resume_script(cwd: &str, argv: &[String], timeout: Duration) -> String {
+fn remote_resume_script(
+    cwd: &str,
+    argv: &[String],
+    kitchen: Option<&str>,
+    timeout: Duration,
+) -> String {
     // Reserve SSH's eight-second connection budget plus time for result cleanup.
     let seconds = timeout.as_secs().saturating_sub(10).max(1);
     let command = format!(
         "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
-        remote_script(cwd, argv)
+        remote_script(cwd, argv, kitchen)
     );
     let mut end = "YOKE_RESUME_SCRIPT".to_string();
     while command.lines().any(|line| line == end) {
@@ -4540,7 +4626,7 @@ rc=$(cat "$dir/result")
 exit "$rc"
 }}
 "#,
-        plain = remote_script(cwd, argv),
+        plain = remote_script(cwd, argv, kitchen),
     )
 }
 
@@ -4774,7 +4860,7 @@ fn exec_error(what: &str, e: ExecError) -> BridgeError {
     }
 }
 
-fn is_executable(p: Option<&str>) -> bool {
+pub(crate) fn is_executable(p: Option<&str>) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.and_then(|p| fs::metadata(p).ok())
         .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -5879,6 +5965,7 @@ pub(crate) mod tests {
         let s = remote_script(
             "/Users/x/my proj",
             &["/bin/echo".into(), "it's $HOME".into()],
+            None,
         );
         assert!(s.contains("\ncd '/Users/x/my proj' 2>/dev/null || exit 97\n/bin/echo 'it'\\''s $HOME' </dev/null\n"));
         let out = std::process::Command::new("/bin/sh")
@@ -5886,6 +5973,7 @@ pub(crate) mod tests {
             .arg(remote_script(
                 "/",
                 &["/bin/echo".into(), "it's $HOME\n`x`".into()],
+                None,
             ))
             .env_clear()
             .output()
@@ -5897,7 +5985,11 @@ pub(crate) mod tests {
     fn remote_script_reports_missing_cwd() {
         let st = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(remote_script("/definitely/not/here", &["/bin/echo".into()]))
+            .arg(remote_script(
+                "/definitely/not/here",
+                &["/bin/echo".into()],
+                None,
+            ))
             .env_clear()
             .status()
             .unwrap();
