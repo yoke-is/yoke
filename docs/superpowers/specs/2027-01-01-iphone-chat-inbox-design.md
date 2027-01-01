@@ -10,7 +10,7 @@ This replaces the tabs, Projects screen and chat screen in [Yoke for iOS](2026-1
 
 1. **Two tabs at the bottom: Chat and Inbox.** Projects, Waiting and Settings stop being tabs. Settings opens from your picture.
 2. **Chat shows one project at a time,** as Slack shows one workspace. Its name at the top opens the others.
-3. **The Inbox is global.** It lists what the Mac's Inbox lists, from every project, and its badge is the same number.
+3. **The Inbox is global.** It lists what the Mac's Inbox lists, from every project, with the two exceptions below.
 4. **A message reads as in Slack:** tap for its thread, touch and hold for reactions and actions.
 5. **Hold the microphone to talk,** anywhere you can type.
 
@@ -56,14 +56,15 @@ Where Yoke differs on purpose:
 - **First screen.** The project's name, search, Catch up and Threads, then channels and direct messages. Bold means unread. A blue count means someone mentioned you.
 - **A channel.** Everyone's messages line up on the left with a picture, name and time, in place of today's bubbles. Replies stay out of the channel: a message shows how many it has and when the last came. A "New" line marks where you left off, and the channel opens there.
 - **A thread.** Opens over the channel; swipe right to go back. What you write or say there goes to that thread.
-- **Touch and hold.** The six reactions, Reply in thread, Copy text, Copy link and Mark unread. Your own messages also have the Mac's Cancel and Delete.
+- **Touch and hold.** The six reactions, Reply in thread, Copy text, Copy link and Mark unread. Your own messages also have Cancel and Delete, as on the Mac, once the phone can ask for them (step 1).
 - **Writing.** One line that grows: + for a picture, the text box, and the microphone, which becomes Send once there are words. Typing @ lists people and agents.
 - **Talking.** Hold the microphone and your words appear. Let go to send, as Push to Talk does now; slide up to edit them first, or left to cancel. Speak, which reads replies aloud, moves from under the text box to the channel's menu.
 - **Changing project.** Each project opens where you left it, with its unsent words kept.
 
 ## Inbox
 
-- **What is in it.** The Mac's Inbox sections, in the Mac's order, a section showing only when it has something. All, Needs you, Mentions and Threads narrow the list.
+- **What is in it.** The items in the Mac's Inbox. Everything someone waits on (approvals, requests to your agents, questions, tasks) is under one Needs you, newest first, where the Mac has a section for each: a phone shows about three rows at once. Then direct messages, mentions, replies in your threads and what shipped, in the Mac's order. A section shows only when it has something. All, Needs you, Mentions and Threads narrow the list.
+- **Two exceptions.** Messages with the Yoke team stay on the Mac; the phone only says there are some, as in #2971. Support tickets do too. The badge counts what the phone lists, so it can be lower than the Mac's by those.
 - **A row.** The project, who or what it is, the question in a line, and the recommended answer as a button. Actions that need more reading have only Open.
 - **An item.** The whole question, its choices with the recommended one first, and a box to answer in your own words, by typing or talking. "Open the chat it came from" goes to that message in Chat and changes the project.
 - **After an answer.** The row says it was sent, then done. Undo shows where the Mac offers it.
@@ -74,7 +75,7 @@ The Inbox work in #2971 carries over: its list, actions and rules for stale answ
 
 The phone should say which kind of project it is showing:
 
-- **Hosted on yoke.is:** reads and sends as usual. An agent that runs on the Mac answers once the Mac is back, and its message says so.
+- **Hosted on yoke.is:** reads the chat and sends to people as usual. A message to an agent that runs on the Mac waits on the server, and the phone says which Mac it waits for. Today nothing on the Mac picks such a message up when it comes back, and it expires after 7 days, so the phone must not promise an answer until that is built.
 - **On a Mac that is off:** shows what the phone last had and says when that was. What you send waits on the phone, marked "Not sent yet".
 
 The Inbox shows both kinds together, and names any Mac it couldn't reach, so a short list is never mistaken for an empty one.
@@ -89,17 +90,22 @@ On main today, these screens have less to draw from than they look:
 | The phone shows all of a project's channels as one list, private ones included, and isn't told which one a message is in | The channels, who each is for, and each message's channel, so an answer to a private message can only go back to that channel | Channels |
 | It can't send a reaction | A command for it, undone by sending it again | Reactions |
 | It starts with a project's latest 30 events (`HISTORY`, same file), and can ask for one older message | Older messages as you scroll, and search on the Mac or server | Scrolling back, search |
+| It can't cancel or delete a message | A command for each, for your own messages only | Touch and hold |
+| Direct messages don't reach the phone; AGENTS.md says they don't | The path #2971 builds through the Mac, with AGENTS.md's text changed in the same PR, since it is new data on the phone | Inbox |
 | What is read isn't shared with the Mac | One place per channel and thread, so reading on either counts on both | Unread, Catch up |
 | It connects only to the Mac's private room (`src-tauri-ios/src/link.rs`) | Reading and writing hosted projects on yoke.is with the phone's own sign-in, as the web app does | Working with the Mac off |
+| A request to an agent left on the server isn't taken by any Mac (`src-tauri/src/project_chat.rs` only shows it) | The Mac takes its agents' waiting requests when it comes back, runs each once and reports how it ended | An agent's answer after the Mac was off |
 
 Every new command follows the existing rule: the Mac, or the server for a hosted project, decides whether it is allowed.
 
+**A Mac that hasn't updated** refuses a command with a field it doesn't know. So the Mac says what it can take, and until it does, the phone leaves out channels, threads and reactions and asks for Yoke to be updated on that Mac. A reply or a message to a private channel is never sent without its channel instead.
+
 ## Order of work
 
-1. **Chat tab:** the two tabs, channels, threads, mentions and reactions (yoke-fav4y.2).
+1. **Chat tab:** the two tabs, channels, threads, mentions, reactions, and Cancel and Delete (yoke-fav4y.2).
 2. **Inbox tab:** #2971 in the new design (yoke-fav4y.3).
-3. **Changing project** (yoke-fav4y.4).
-4. **Hosted projects with the Mac off:** yoke-fav4y.7 confirms what works, then files the connection to yoke.is.
+3. **Changing project** (yoke-fav4y.4). "Works with your Mac off" shows only once step 4 is done.
+4. **Hosted projects with the Mac off:** yoke-fav4y.7 confirms what works. Then the phone's own connection to yoke.is, and the Mac taking requests that waited for it, each a task of its own.
 5. **Talking** in threads and Inbox answers, with edit and cancel (yoke-fav4y.5).
 6. **Later:** Catch up, search, direct messages in Chat (they are in the Inbox first) and replies read aloud in the Google voice (yoke-fav4y.6).
 
