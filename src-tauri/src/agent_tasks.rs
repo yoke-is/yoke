@@ -221,21 +221,48 @@ impl Job {
         label(&self.agent, &self.person)
     }
 
-    /// Whether `who` is this agent, under the name its person goes by or went by.
+    /// Whether `who` is this agent, under the name its person goes by or went by. Other capitals
+    /// make no other name.
     fn is(&self, who: &str) -> bool {
+        let who = who.to_lowercase();
         let mut names = self.before.iter().chain([&self.person]);
-        names.any(|n| label(&self.agent, n) == who)
+        names.any(|n| label(&self.agent, n).to_lowercase() == who)
     }
 
-    /// Whether the host approves that person's requests to `agent` before it gets them. It reads
-    /// the comments on a task it has.
-    fn held_from(&self, dir: &std::path::Path, project: &str, agent: &str) -> bool {
+    /// Whether `holder`, who has a task, is an agent of the project that gets that person's
+    /// requests only once the host approves them: it reads the task's comments. Anyone who is none
+    /// of the project's agents is a person, or an agent that is gone.
+    fn held_from(&self, b: &KitchenBridge, project: &Project, holder: &str) -> bool {
         use crate::agent_autonomy::{decide, Decision};
-        let Ok(defs) = crate::risk::load(dir) else {
+        if !self.by_agent {
+            return false;
+        }
+        let dir = b.store().dir();
+        let (Ok(defs), Ok(named), Ok(now)) = (
+            crate::risk::load(dir),
+            crate::agents::load_aliases(b.store()),
+            b.status(project),
+        ) else {
             return true;
         };
-        let said = decide(dir, &defs, project, agent, &self.member);
-        self.by_agent && !matches!(said, Decision::Go(_))
+        let holder = holder.to_lowercase();
+        // A claim can have the agent's Mac in front of its name, or the name a person gave it.
+        let signs = |name: &str| {
+            let name = name.trim().to_lowercase();
+            let front = holder.strip_suffix(name.as_str());
+            !name.is_empty()
+                && front
+                    .is_some_and(|f| f.is_empty() || f.ends_with(|c: char| !c.is_alphanumeric()))
+        };
+        let given = named.projects.get(&project.id);
+        now.agents.iter().any(|a| {
+            let given = given.and_then(|g| g.get(&a.name));
+            (signs(&a.name) || given.is_some_and(|g| signs(g)))
+                && !matches!(
+                    decide(dir, &defs, &project.id, &a.name, &self.member),
+                    Decision::Go(_)
+                )
+        })
     }
 }
 
@@ -348,7 +375,7 @@ pub fn run(
                 return Ok(already(done));
             }
             let reads = taken_by(task).filter(|who| !job.is(who));
-            if reads.is_some_and(|who| job.held_from(b.store().dir(), &project.id, who)) {
+            if reads.is_some_and(|who| job.held_from(b, project, who)) {
                 return Err(COMMENT_HELD.into());
             }
             go()?;

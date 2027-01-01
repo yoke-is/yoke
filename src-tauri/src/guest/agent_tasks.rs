@@ -95,7 +95,9 @@ impl GuestRoom {
             let all = all.join("\n").to_lowercase();
             words.iter().all(|w| all.contains(w))
         };
-        let listed = self.j.beads.as_ref().and_then(|b| b["beads"].as_array());
+        let sent = self.j.beads.as_ref();
+        let left_out = sent.and_then(|b| b["omitted"].as_u64()).unwrap_or(0);
+        let listed = sent.and_then(|b| b["beads"].as_array());
         let listed = listed.ok_or(NO_LIST)?;
         let mut found: Vec<&Value> = listed.iter().filter(has).collect();
         found.sort_by_key(|t| t["status"] == "closed");
@@ -103,7 +105,12 @@ impl GuestRoom {
         let tasks: Vec<Value> = (found.into_iter().take(MOST_FOUND))
             .map(|t| json!({"id": t["id"], "title": t["title"], "status": t["status"], "who": t["assignee"]}))
             .collect();
-        Ok(json!({"tasks": tasks, "more": more}))
+        let mut out = json!({"tasks": tasks, "more": more});
+        if left_out > 0 {
+            out["not_searched"] = left_out.into();
+            out["note"] = "The project has more tasks than this Mac is sent, so one that isn't here may still be there.".into();
+        }
+        Ok(out)
     }
 }
 

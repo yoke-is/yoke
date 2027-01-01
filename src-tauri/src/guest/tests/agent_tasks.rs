@@ -318,5 +318,13 @@ fn an_agent_finds_tasks_in_what_its_person_can_see() {
     assert_eq!(found["more"], 2);
     assert_eq!(find("tt-99").unwrap()["tasks"][0]["title"], "Sweep");
     assert!(find(" ").is_err());
+    assert_eq!(found.get("note"), None, "it has them all");
+    two.g.lock().unwrap().j.beads.as_mut().unwrap()["omitted"] = 3.into();
+    let words = json!({"words": "sweeping"});
+    let found = calls(&mut two, &sams(), "find_task", words).unwrap();
+    assert_eq!(
+        (&found["tasks"], &found["not_searched"]),
+        (&json!([]), &json!(3))
+    );
     assert_eq!(asked(&two), 0);
 }

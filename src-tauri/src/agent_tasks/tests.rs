@@ -216,6 +216,11 @@ fn a_claim_outlives_its_persons_name() {
         ..job(what)
     };
     assert!(r.does(&renamed(a_claim("tt-1"))).unwrap().already);
+    let capitals = Job {
+        person: "ANDI".into(),
+        ..job(a_claim("tt-1"))
+    };
+    assert!(r.does(&capitals).unwrap().already);
     let said = r.does(&renamed(a_claim("tt-2"))).unwrap_err();
     assert!(said.starts_with("You have tt-1 already"), "{said}");
     let (b, p) = (&r.rig.bridge, &r.project);
@@ -234,16 +239,41 @@ fn a_comment_reaches_no_agent_the_host_approves_requests_to() {
     let Some(r) = real(&[
         &["create", "Free", "--id", "tt-1"],
         &["create", "Taken", "--id", "tt-2", "-a", "moss"],
+        &[
+            "create",
+            "Under its Mac's name",
+            "--id",
+            "tt-3",
+            "-a",
+            "iMac-moss",
+        ],
+        &["create", "A person's", "--id", "tt-4", "-a", "Thomoss"],
     ]) else {
         return;
     };
+    let moss = r#"{"kitchen_id":"i1","agents":[{"name":"moss","role":"cook","state":"idle","active":null}]}"#;
+    r.rig.kitchen_cases(&format!("status) echo '{moss}' ;;"));
     let by_agent = |task| Job {
         by_agent: true,
         ..job(a_comment(task, "hi"))
     };
-    assert_eq!(r.does(&by_agent("tt-2")).unwrap_err(), COMMENT_HELD);
-    assert!(r.comments("tt-2").is_empty());
-    r.does(&by_agent("tt-1")).unwrap();
+    for held in ["tt-2", "tt-3"] {
+        assert_eq!(r.does(&by_agent(held)).unwrap_err(), COMMENT_HELD);
+        assert!(r.comments(held).is_empty());
+    }
+    for free in ["tt-1", "tt-4"] {
+        r.does(&by_agent(free)).unwrap();
+    }
+    r.rig.kitchen_cases("status) exit 1 ;;");
+    let unsure = Job {
+        what: a_comment("tt-4", "again"),
+        ..by_agent("tt-4")
+    };
+    assert_eq!(
+        r.does(&unsure).unwrap_err(),
+        COMMENT_HELD,
+        "who runs isn't known"
+    );
     r.pip(a_comment("tt-2", "hi")).unwrap();
 }
 
