@@ -447,7 +447,7 @@ fn open_in(
                 // No project was made, so its status can't be checked. Adding the folder again
                 // attaches the swarm if it came up.
                 return Err(crate::bridge::BridgeError::Refused(format!(
-                    "This project's swarm took too long to confirm and {}. Wait a minute, then choose this folder again under Use an existing folder.",
+                    "This project's swarm took too long to confirm and {}. Wait a minute, then choose this folder again.",
                     crate::bridge::MAY_STILL_FINISH
                 )));
             }
@@ -860,64 +860,54 @@ fn once_started(mut look: impl FnMut() -> BResult<Option<KitchenInfo>>) -> BResu
 /// command's words that name a tool, as "SSH" does. The project's `on-open.sh` prints there too,
 /// and that can hold anything, so only Kitchen's own line of it is shown or logged, and is looked
 /// for before the words of a start that ran out of time. One that sends the person to a terminal
-/// is only logged: they start agents from Yoke.
+/// is only logged, with its cause in Yoke's words where it is known: they start agents from Yoke.
 fn not_started(host: &str, stderr: &str) -> crate::bridge::BridgeError {
     let last = |tag: &str| (stderr.lines().rev()).find_map(|line| line.strip_prefix(tag));
-    // Kitchen refuses arguments it doesn't know before any script runs, with its usage after.
-    let usage = || {
-        let why = last("ERR_USAGE ")?;
-        let why = why.split("  ").next().unwrap_or(why);
-        Some(why.strip_prefix("error: ").unwrap_or(why).trim_end())
-    };
-    let reason = last("ERR_KITCHEN ").or_else(usage);
-    if reason.is_none() && stderr.contains(crate::bridge::MAY_STILL_FINISH) {
-        return slow_start();
-    }
     let elsewhere = host != LOCAL;
     let place = if elsewhere { " on its Mac" } else { "" };
+    let mac = if elsewhere { host } else { "this Mac" };
     let could_not = format!("Could not start this project's swarm{place}");
-    let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
-    if let Some(why) = reason.filter(|why| for_a_terminal(why)) {
+    let refused = |why: String| crate::bridge::BridgeError::Refused(why);
+    if let Some(why) = last("ERR_KITCHEN ") {
+        if !for_a_terminal(why) {
+            return refused(format!("{could_not}: {why}"));
+        }
         eprintln!("yoke: {could_not}: {why}");
+        if why.contains("claude auth ") {
+            return refused(format!("{could_not}: Claude's sign-in on {mac} couldn't be checked. Look at it in Settings → Accounts, then retry."));
+        }
+    } else if let Some(why) = last("ERR_USAGE ") {
+        // Kitchen refuses arguments it doesn't know before any script runs.
+        eprintln!("yoke: {could_not}: {why}");
+        return refused(format!(
+            "{could_not}: Kitchen, the swarm engine on {mac}, is too old. Update it, then retry."
+        ));
+    } else if stderr.contains(crate::bridge::MAY_STILL_FINISH) {
+        return slow_start();
     }
-    let shown = reason.filter(|why| !for_a_terminal(why));
-    crate::bridge::BridgeError::Refused(if let Some(why) = shown {
-        format!("{could_not}: {why}")
-    } else if elsewhere && no_desktop.iter().any(|said| stderr.contains(said)) {
-        format!("{could_not}. Log in to the selected Mac's desktop as its SSH account, then retry.")
-    } else {
-        format!("{could_not}. Check its folder and setup, then retry.")
-    })
+    let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
+    if elsewhere && no_desktop.iter().any(|said| stderr.contains(said)) {
+        return refused(format!(
+            "{could_not}. Log in to the selected Mac's desktop as its SSH account, then retry."
+        ));
+    }
+    refused(format!(
+        "{could_not}. Check its folder and setup, then retry."
+    ))
 }
 
-/// Whether Kitchen's reason sends the person to a command or a log file. "kitchen" alone doesn't:
-/// "the kitchen was not opened" is a reason.
+/// Whether Kitchen's reason sends the person to a command or a log file. "kitchen" before another
+/// word is taken as a command unless it reads as a noun, as in "the kitchen was not opened".
 fn for_a_terminal(why: &str) -> bool {
-    const COMMANDS: [&str; 13] = [
-        "attach",
-        "close",
-        "hire",
-        "lead-backend",
-        "lead-model",
-        "ls",
-        "open",
-        "reports",
-        "roles",
-        "start-over",
-        "status",
-        "ticket",
-        "update",
-    ];
-    let word = |rest: &str| {
-        let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        rest[..end.unwrap_or(rest.len())].to_string()
+    let noun = |before: &str| {
+        let word = before.split_whitespace().next_back().unwrap_or("");
+        before.ends_with(' ') && ["a", "the", "this"].contains(&word)
     };
     why.contains("claude auth ")
         || why.contains("supervisor.log")
-        || why.split("kitchen ").skip(1).any(|rest| {
-            let next = word(rest);
-            next.starts_with('-') || COMMANDS.contains(&next.as_str())
-        })
+        || why
+            .match_indices("kitchen ")
+            .any(|(at, _)| !noun(&why[..at]))
 }
 
 /// How long a start may take to confirm.
@@ -2223,7 +2213,7 @@ mod tests {
         };
         let check = slow("Check its status before retrying.");
         // Adding a folder that failed leaves no project to check.
-        let again = "Wait a minute, then choose this folder again under Use an existing folder.";
+        let again = "Wait a minute, then choose this folder again.";
         let all = [check.clone(), check, slow(again)];
         let (rig, folder) = opening(
             "echo 'Starting agents took too long to confirm and may still finish.' >&2; exit 1",
@@ -2268,22 +2258,14 @@ mod tests {
 
     #[test]
     fn a_swarm_that_doesnt_start_gives_kitchens_own_reason() {
-        let refused = |why: &str| {
-            let said = |place: &str| {
-                let why = match why {
-                    "" => ". Check its folder and setup, then retry.".to_string(),
-                    why => format!(": {why}"),
-                };
-                crate::bridge::BridgeError::Refused(format!(
-                    "Could not start this project's swarm{place}{why}"
-                ))
-            };
-            [said(""), said(" on its Mac"), said(" on its Mac")]
-        };
         let usage = "ERR_USAGE error: unexpected argument '--no-wait' found  Usage: kitchen open [OPTIONS] [NAME]  For more information, try '--help'.";
+        let old = ": Kitchen, the swarm engine on MAC, is too old. Update it, then retry.";
+        let sign_in = ": Claude's sign-in on MAC couldn't be checked. Look at it in Settings → Accounts, then retry.";
+        let no_more = ". Check its folder and setup, then retry.";
         for (printed, why) in [
             // Older than an argument Yoke gives it.
-            (vec![usage], "unexpected argument '--no-wait' found"),
+            (vec![usage], old),
+            (vec!["the build may still finish", usage], old),
             // The last of two, whatever the project's script says about its own work.
             (
                 vec![
@@ -2291,29 +2273,44 @@ mod tests {
                     "the build may still finish",
                     "ERR_KITCHEN no room",
                 ],
-                "no room",
+                ": no room",
             ),
             (
                 vec!["ERR_KITCHEN the kitchen was not opened or changed"],
-                "the kitchen was not opened or changed",
+                ": the kitchen was not opened or changed",
             ),
             (
                 vec!["ERR_KITCHEN cannot read Claude login status; check claude auth status"],
-                "",
+                sign_in,
             ),
             (
                 vec!["ERR_KITCHEN supervisor exited (exit status: 1); see /k/supervisor.log"],
-                "",
+                no_more,
             ),
             (
-                vec!["ERR_KITCHEN unknown kitchen id: i7; kitchen ls lists them"],
-                "",
+                vec!["ERR_KITCHEN eng1 is stuck; run kitchen clock-out eng1"],
+                no_more,
+            ),
+            (
+                vec!["ERR_KITCHEN eng1 is stuck; run `kitchen restart eng1`"],
+                no_more,
             ),
         ] {
             let printed: Vec<_> = printed.into_iter().map(crate::quote::sh_quote).collect();
             let (rig, folder) =
                 opening(&format!("printf '%s\\n' {} >&2; exit 1", printed.join(" ")));
-            assert_eq!(says(&rig, &folder), refused(why), "{printed:?}");
+            let said = |place: &str, mac: &str| {
+                let why = why.replace("MAC", mac);
+                crate::bridge::BridgeError::Refused(format!(
+                    "Could not start this project's swarm{place}{why}"
+                ))
+            };
+            let there = said(" on its Mac", "box");
+            assert_eq!(
+                says(&rig, &folder),
+                [said("", "this Mac"), there.clone(), there],
+                "{printed:?}"
+            );
         }
     }
 
