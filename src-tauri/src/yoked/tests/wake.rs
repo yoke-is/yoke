@@ -244,7 +244,8 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
         // The same one sent again waits for the one answer.
         let mut resent = Client::connected(&m.n);
         resent.send(&Message::request("m1", "agent.message", again));
-        m.c.ask("s1", method, params.clone());
+        let r = body(&m.c.ask("s1", method, params.clone()));
+        assert_eq!(r["ok"], true, "{method} {params}: {r}");
         fs::remove_file(m.bin.join("held")).unwrap();
         let r = body(&woken.join().unwrap());
         assert_eq!(r["error"], why, "{method} {params}: {r}");
