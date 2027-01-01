@@ -334,7 +334,14 @@ fn open_again(
         }
         std::thread::sleep(Duration::from_millis(500));
     };
+    let lead_up = || {
+        named(b, k, &id)
+            .is_ok_and(|t| matches!(ask(b, &k.host, &t.kitchen), Ok(Progress::Up { .. })))
+    };
     started = match started {
+        Started::Failed { .. } | Started::Unknown { .. } if running && lead_up() => {
+            Started::Up { attempt: None }
+        }
         // Its supervisor came up all the same, and its agents may have too. Asking again is safe.
         Started::Failed { problem } if running && !was_running => Started::Unknown { problem },
         // The answer was lost, and it came up. One that ran before says nothing of its agents.
@@ -1342,7 +1349,7 @@ mod tests {
     root=$(dirname "$0"); running=false
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
-    ops=',"operations":["open","resume-only","start-delivery"]'; [ -e "$root/old-kitchen" ] && ops=
+    ops=',"operations":["open","resume-only","start-delivery"]'; [ -e "$root/old-kitchen" ] && ops=$(cat "$root/old-kitchen")
     other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running,\"state_format\":16}],\"formats\":{\"state\":17}$ops}"; exit 0 ;;
   status)
@@ -1368,6 +1375,7 @@ mod tests {
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   open) root=$(dirname "$0"); rm -f "$root/says"
     while [ -e "$root/open-block" ]; do : > "$root/opening"; sleep 0.05; done
+    [ -e "$root/open-slow" ] && { echo "zqxv; it may still finish" >&2; exit 1; }
     [ -e "$root/open-fails" ] && { echo "zqxv from on-open.sh" >&2; echo "ERR_KITCHEN Claude is not logged in" >&2; echo "zqxv again" >&2; exit 1; }
     if [ -e "$root/open-lags" ]; then (while [ -e "$root/open-lags" ]; do sleep 0.05; done; : > "$root/up") >/dev/null 2>&1 & : > "$root/answered"; exit 0; fi
     : > "$root/up"; [ -e "$root/open-late" ] && exit 1; exit 0 ;;
@@ -1382,7 +1390,7 @@ mod tests {
     // `elsewhere` is a start of someone else's, which has them up right after one caller is told so.
     // `words` holds the text that goes with `says`. `paused` makes one start end as one that a suspend ended.
     // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
-    // `open-block` does that to `open`, which `opening` says has begun; `open-fails` makes it start
+    // `open-block` does that to `open`, which `opening` says has begun; `open-slow` says it may still finish, `open-fails` makes it start
     // nothing, `open-late` fail after it started them, and `open-lags` keep them from being up after it `answered`.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
@@ -1829,6 +1837,29 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
+    fn resume_brings_agents_back_with_what_the_kitchen_yoke_installs_has() {
+        let has = crate::setup::KITCHEN_OPERATIONS;
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            let lists = match has {
+                [] => String::new(),
+                has => format!(",\"operations\":{}", serde_json::json!(has)),
+            };
+            fs::write(f.dir.path().join("old-kitchen"), lists).unwrap();
+            f.set("up");
+            stopped(&f);
+            assert!(!f.has("up"));
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert!(f.stop.state().not_reopened.is_empty(), "{host}");
+            for newer in [RESUME_ONLY, START_DELIVERY] {
+                assert!(has.contains(&newer) || f.asked(newer) == 0, "{newer}");
+            }
+        }
+    }
+
+    #[test]
     fn a_resume_an_older_kitchen_refuses_says_why_and_keeps_it_to_retry() {
         let f = Fake::on("local");
         f.set("old-kitchen");
@@ -1879,13 +1910,24 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let k = f.b.store().get_project(&f.id).unwrap().kitchen;
         f.set("old-kitchen");
         f.set("open-late");
+        f.set("unready");
         let asked = || bring_back(&f.b, &f.stop, &k, Some("i1"));
         assert!(matches!(asked(), Started::Unknown { .. }));
-        f.unset("open-late");
-        assert_eq!(asked(), Started::Up { attempt: None });
         // One that ran before says nothing of what the open did.
         f.set("open-fails");
         assert!(matches!(asked(), Started::Failed { .. }));
+        f.set("open-slow");
+        assert!(matches!(asked(), Started::Unknown { .. }));
+        let logged = || {
+            let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+            let mut entries = audit.entries.into_iter();
+            entries.any(|e| e.action.contains("Asked Kitchen to bring"))
+        };
+        assert!(!logged());
+        // Its lead is up, so it started whatever the open said.
+        f.unset("unready");
+        assert_eq!(asked(), Started::Up { attempt: None });
+        assert!(logged());
     }
 
     #[test]

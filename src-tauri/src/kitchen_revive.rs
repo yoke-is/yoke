@@ -1639,7 +1639,7 @@ case "$1" in
   ls)
     if [ -e "$root/away" ]; then mv "$root/away" "$root/dropped"; exit 1; fi
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
-    ops='"operations":["resume-only","start-delivery"],'; [ -e "$root/old" ] && ops=
+    ops='"operations":["resume-only","start-delivery"],'; [ -e "$root/old" ] && ops=$(cat "$root/old")
     echo "{$ops\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
   *) exit 99 ;;
 esac
@@ -1710,6 +1710,26 @@ esac
                 ]],
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn a_restart_brings_agents_back_with_what_the_kitchen_yoke_installs_has() {
+        let has = crate::setup::KITCHEN_OPERATIONS;
+        for host in ["local", "box"] {
+            let (f, k) = restarted_on_new(host);
+            let lists = match has {
+                [] => String::new(),
+                has => format!("\"operations\":{},", serde_json::json!(has)),
+            };
+            fs::write(f.path("old"), lists).unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("its agents are back", || read(&f, &k).is_ok());
+            assert!(f.path("up").exists(), "{host}");
+            for c in f.calls() {
+                let newer = ["resume-only", "start-delivery"].contains(&c[0].as_str());
+                assert!(!newer || has.contains(&c[0].as_str()), "{c:?}");
+            }
         }
     }
 
