@@ -45,6 +45,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+pub mod codex_hooks;
 mod codex_update;
 pub mod commit_sessions;
 mod concierge_brief;
@@ -3777,7 +3778,10 @@ async fn setup_open(
 
 #[tauri::command]
 async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
-    blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        Ok(codex_hooks::bd_init(b, &b.store().get_project(&id)?)?)
+    })
+    .await
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
@@ -11251,6 +11255,7 @@ pub fn run() {
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
+    let hooks_guest = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
         store_dir.clone(),
         Arc::clone(&bridge),
@@ -11838,6 +11843,18 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let folders = local_folders(&accounts_bridge).unwrap_or_default();
                     accounts::trust_folders(accounts_bridge.store(), &folders);
+                });
+            }
+            let told = app.handle().clone();
+            app.state::<Bridge>()
+                .store()
+                .on_action(move |project| drop(told.emit("project-action", project)));
+            if !stop.is_stopped() {
+                let b = Arc::clone(app.state::<Bridge>().inner());
+                let (s, g) = (Arc::clone(&stop), Arc::clone(&hooks_guest));
+                // one-shot: looks once at each project's folder, and ends early on Stop
+                std::thread::spawn(move || {
+                    codex_hooks::clean_all(&b, &|id| g.hosts(id), &|| !s.is_stopped())
                 });
             }
             let sketches = Arc::clone(app.state::<Bridge>().inner());

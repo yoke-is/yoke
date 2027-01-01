@@ -4084,6 +4084,9 @@ fn has_beads_script(folder: &str) -> String {
 /// - A folder outside git, or in a linked worktree (whose config its repo shares),
 ///   gets no hooks.
 ///
+/// The Codex hooks `bd init` writes are left out (`codex_hooks.rs` says why), and of its commit too, so
+/// no worktree or clone has them. A hooks file that was there before is put back as it was.
+///
 /// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
 /// the repo's git folder (never committed), so a run that failed halfway is finished
 /// by the next.
@@ -4092,6 +4095,26 @@ const BD_INIT_SCRIPT: &str = concat!(
     r##"{
 cd "$1" || exit 1
 bd=$2
+codex=.codex/hooks.json
+head() { git rev-parse -q --verify HEAD 2>/dev/null </dev/null; }
+before_init() {
+  was=$(head) mine=
+  [ ! -e "$codex" ] || { mine=$(mktemp) && cat "$codex" > "$mine"; }
+}
+# What bd did to the Codex hooks file is undone, in a commit of its own if bd committed it. A commit
+# that a hook of the repo refuses leaves the change uncommitted.
+after_init() {
+  if [ -n "$mine" ]; then
+    cmp -s "$mine" "$codex" || cat "$mine" > "$codex"
+    rm -f "$mine"
+  elif [ -e "$codex" ]; then
+    rm -f "$codex"
+    git rm -q --cached --ignore-unmatch -- "$codex" >/dev/null 2>&1 </dev/null
+  fi
+  [ "$(head)" = "$was" ] || git diff --quiet HEAD -- "$codex" 2>/dev/null </dev/null ||
+    git commit -q --only -m "Leave out the Codex hooks bd init adds" -- "$codex" >/dev/null 2>&1 </dev/null
+  return 0
+}
 # A linked worktree shares its repo's config: a hooks path set there would point every
 # worktree at that one's folder, so only a main checkout gets hooks.
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null </dev/null)
@@ -4102,14 +4125,18 @@ if [ ! -d .beads ]; then
   [ -z "$gitdir" ] || : > "$pending" || exit 1
   # A failed init leaves nothing behind: the .beads it began is this run's own (Yoke
   # sets up one project at a time).
+  before_init || exit 1
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
-    { rc=$?; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
+    { rc=$?; after_init; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
+  after_init
 elif export_only; then
   [ -z "$gitdir" ] || : > "$pending" || exit 1
   # The export is the person's: a failed load takes away only what init added.
   before=$(ls -A .beads)
+  before_init || exit 1
   "$bd" init --from-jsonl --skip-hooks --non-interactive --quiet </dev/null || {
     rc=$?
+    after_init
     for f in .beads/* .beads/.[!.]*; do
       [ -e "$f" ] || continue
       printf '%s\n' "$before" | grep -qxF "${f#.beads/}" || rm -rf "$f"
@@ -4117,6 +4144,7 @@ elif export_only; then
     [ -z "$gitdir" ] || rm -f "$pending"
     exit $rc
   }
+  after_init
 fi
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
@@ -8293,10 +8321,11 @@ esac
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir -p .beads; : > .beads/metadata.json; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir -p .beads; : > .beads/metadata.json; [ ! -e {codex} ] || {{ mkdir -p .codex; cat {codex} > .codex/hooks.json; echo Beads > AGENTS.md; git add -A .codex AGENTS.md; git -c user.name=T -c user.email=t@example.com commit -qm 'bd init' ; }}; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(d.join("fail-hooks").to_str().unwrap()),
-                fail = sh_quote(d.join("fail").to_str().unwrap())
+                fail = sh_quote(d.join("fail").to_str().unwrap()),
+                codex = sh_quote(d.join("bd-codex-hooks").to_str().unwrap())
             ),
         )
         .unwrap();
@@ -8600,6 +8629,51 @@ esac
             git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
             repo.join(".beads/hooks").to_str().unwrap()
         );
+    }
+
+    #[test]
+    fn bd_init_leaves_out_its_codex_hooks_and_keeps_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global");
+        fs::create_dir(&global).unwrap();
+        let bds = crate::codex_hooks::tests::bds();
+        let own = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
+        // bd adds its hooks to a file that is there, and commits what it wrote.
+        for (name, mine, bd_writes) in [
+            ("new", None, bds.clone()),
+            // Another version of bd may word its hooks differently.
+            ("reworded", None, bds.clone().replace("Checking", "Reading")),
+            (
+                "own",
+                Some(own),
+                bds.clone()
+                    .replace("{\n  \"hooks\": {", "{\"hooks\": {\"Stop\": [],"),
+            ),
+        ] {
+            fs::write(d.path().join("bd-codex-hooks"), bd_writes).unwrap();
+            let repo = d.path().join(name);
+            fs::create_dir_all(repo.join(".codex")).unwrap();
+            git(&repo, &["init", "-q"]);
+            // Something the person has staged stays theirs to commit.
+            fs::write(repo.join("staged"), "").unwrap();
+            git(&repo, &["add", "staged"]);
+            let hooks = repo.join(".codex/hooks.json");
+            if let Some(mine) = mine {
+                fs::write(&hooks, mine).unwrap();
+            }
+            git(&repo, &["config", "user.name", "T"]);
+            git(&repo, &["config", "user.email", "t@example.com"]);
+            bd_init_in(d.path(), &repo, &global);
+            assert_eq!(fs::read_to_string(&hooks).ok().as_deref(), mine, "{name}");
+            assert_eq!(
+                fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+                "Beads\n"
+            );
+            let committed = git(&repo, &["ls-tree", "-r", "--name-only", "HEAD"]);
+            assert!(committed.contains("AGENTS.md"), "{name}: {committed}");
+            assert_eq!(committed.contains("hooks.json"), mine.is_some(), "{name}");
+            assert_eq!(git(&repo, &["status", "--short", ".codex"]), "", "{name}");
+        }
     }
 
     #[test]
