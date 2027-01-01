@@ -1,11 +1,12 @@
 // An agent's mark colour in the agents panel and its live view's header, from its kitchen
-// state, its questions waiting in the thread, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
+// state, its questions waiting in the thread, a prompt that waits on the person, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { state } from "../app";
 import { agents } from "../agents";
-import { atTip, leadAgents } from "../agentPrompts";
+import { atTip, leadAgents, waitingAgents } from "../agentPrompts";
 import { agentColor, colorWhy, macClaim, rowTask, taskBead, type OtherAgents, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
+import { stillAsked } from "../taskAsks";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
 import { isRemote, type AgentState, type Project } from "../logic";
@@ -26,14 +27,16 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
  *  Concierge's for the project's sous, else those in answer to messages sent to `a`. */
 export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): readonly AgentAsk[] {
   const by = asksByAsker(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  return by.get(a.role === "sous" ? CONCIERGE : a.name) ?? [];
+  // Every agent's, since another may have asked the same again.
+  const still = new Set(stillAsked(p.id, [...by.values()].flat()));
+  return (by.get(a.role === "sous" ? CONCIERGE : a.name) ?? []).filter((e) => still.has(e));
 }
 
 /** `borrowed`: the task a row shows from another project's board (a remote agent working the
  *  panel's tasks), whose state colours the mark as the agent's own task would. */
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
-  const task = { ...facts, asked: questionsOf(p, a).length > 0, tip: atTip(p, a.name), lead: leadAgents(p).includes(a.name) };
+  const task = { ...facts, asked: questionsOf(p, a).length > 0 || waitingAgents(p).includes(a.name), tip: atTip(p, a.name), lead: leadAgents(p).includes(a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }
 
@@ -61,7 +64,8 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
+ *  when the panel doesn't list `r` (its agents open in the side panel all the same).
  *  A project that shares `r`'s swarm lists `a` itself again. */
 function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
@@ -70,7 +74,7 @@ function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark

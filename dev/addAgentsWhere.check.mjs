@@ -55,6 +55,14 @@ try {
   const setup = page.locator('section.worker-setup');
   await setup.waitFor({ state: 'visible' });
   console.log('worker setup visible in Settings:', await setup.isVisible());
+  // It lands on the part of Settings that holds the setup, whose title is smaller than the part's.
+  await page.waitForFunction(() => document.querySelector('.macs-section').contains(document.activeElement));
+  const top = await page.locator('.macs-section').evaluate((el) => el.getBoundingClientRect().top);
+  assert.ok(top >= 0 && top < 160, `the part is at the top: ${top}`);
+  const size = (selector) => page.locator(selector).evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const sizes = [await size('.settings-macs > h2'), await size('.macs-section > h3'), await size('.worker-setup > h4')];
+  console.log('heading sizes:', sizes.join(', '));
+  assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2], 'each heading is smaller than the one it is under');
   await page.locator('.macs-section').screenshot({ path: `${out}/add-worker-mac-settings.png` });
 } finally {
   await browser.close();

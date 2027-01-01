@@ -15,6 +15,7 @@ import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { restartNote } from "./kitchenRestart";
+import { heldNote } from "./startAgents";
 import { remoteProblemNote } from "./remoteProblem";
 import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
@@ -84,14 +85,16 @@ function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) =>
   // Folded, only the rows `keep` picks stay, nested only under a lead that is drawn.
   const listed = orderAgents(st.agents);
   const all = keep ? listed.filter(keep) : listed;
-  if (!all.length) return null;
+  // It waits for the person, so it stays while the Mac is folded.
+  const held = heldNote(r, "panel");
+  if (!all.length) return held && wrap(held);
   const lead = all.some((a) => a.role === "sous");
   const rows = all.map((a) => {
     const row = agentRow(r, a);
     if (lead && a.role !== "sous") row.classList.add("agent-child");
     return row;
   });
-  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
+  return wrap(...(held ? [held] : []), h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
 
 /** The Mac's own row: its name shows its lead's live screen in place, leaving the window in the
@@ -102,10 +105,10 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
   const restart = restartOf(st);
-  const needsPerson = restart?.state === "failed" || restart?.state === "off";
+  const needsPerson = !!restart && restart.state !== "starting";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : needsPerson ? CircleAlert : Monitor));
-  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${restart.state === "off" ? "aren't running" : needsPerson ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
+  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : restart ? `, its agents ${restart.state === "version" ? "can't be read" : restart.state === "off" ? "aren't running" : needsPerson ? "couldn't start again" : "are starting again"}` : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
   const host = state.role !== "guest";
   const lead = conciergeName(r);
   const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };

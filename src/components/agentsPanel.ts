@@ -3,9 +3,10 @@ import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
+import { heldNote } from "./startAgents";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, stateWord, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
@@ -15,7 +16,9 @@ import { conciergeOff, exitedConcierge } from "../kitchenRestartLogic";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { startSetup } from "../setup";
+import { noAgentsForGuest, noAgentsYet } from "./noAgents";
+import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -33,7 +36,7 @@ import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
-import { ownerAgentsGroup } from "./ownerAgents";
+import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -49,7 +52,10 @@ import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
+import { needsRestart, restartSays } from "../agentLogic";
+import { isRestarting, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -141,6 +147,8 @@ function swarmAgents(p: Project): HTMLElement {
   else if ("kind" in st) body = isUnreachable(st) || !st.details
     ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
     : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
+  else if (withoutAgents(p)) body = noAgentsYet(p);
+  else if (peopleOnly(p, st) && !listedOwnerAgents(p).length) body = noAgentsForGuest(canAddAgents(p) ? () => addAgents(p) : null);
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
@@ -157,7 +165,7 @@ function swarmAgents(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's Macs keep their places.
   if (!listed && macs.length) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => addAgents(p), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
   // A channel's panel lists only its own agents; the pictures are every agent's.
   // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
@@ -167,7 +175,13 @@ function swarmAgents(p: Project): HTMLElement {
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
-  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : heldNote(p, "panel"), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+}
+
+/** Add agents to `p`: to one without any, this Mac is set up to run them first. */
+function addAgents(p: Project) {
+  if (withoutAgents(p)) void startSetup();
+  else openDialog("bots", p.id);
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
@@ -248,8 +262,11 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
+    // What an invited person is told in place of `not_running`.
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
-    return restartOf(st)?.state ?? "unread";
+    const restart = restartOf(st);
+    return !restart || restart.state === "version" ? "unread" : restart.state;
   };
   const own = why(p);
   const others = macs.slice(1).map(why);
@@ -266,7 +283,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
     }),
     ...exited.map((r) => `${conciergeName(r)}${r === p ? "" : ` on ${r.kitchen.host}`} isn't running`),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
+  // An invited person can't start the owner's agents, so those being off isn't theirs to see to.
+  const needs = [isGuestIn(p.id) && own === "off" ? null : own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || exited.length > 0;
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -298,7 +316,7 @@ function serverAgents(p: Project): HTMLElement {
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
   return h("aside", { class: "panel" }, panelHead(`Agents in ${p.name}`).head,
     list.length
-      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
+      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${spelled(a.owner.name)}'s`) : null)))
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
@@ -316,12 +334,14 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
   const recorded = g.owner?.name.trim() ?? "";
-  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
+  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? spelled(recorded.split("@")[0]) : spelled(recorded);
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
-  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
+  const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
+  // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
+  const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
@@ -460,6 +480,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const drawnAt = Date.now();
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, drawnAt) : null;
   const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(drawnAt - oldest) }, elapsed(oldest)));
+  const restart = guest || !needsRestart(a) ? null
+    : isRestarting(p.id, a.name) ? menuNote("Restarting…")
+    : withContext(menuItem("Restart", () => void restartHeld(p, a.name, shown), "It keeps its conversation. If its last turn is still running, that turn ends."), controlContext(`Restart ${shown}`, p));
+  // The Concierge has a menu only while it needs a restart: nothing else brings it back.
+  const heldLead = sous && restart ? rowMenu(`${p.id}:${a.name}`, shown, [watch, restart, details ? detailsNote(details) : null], p) : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -470,8 +495,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const host = !guest && !sous;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
-  // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
-  // inside a ring that empties over the delay. A row that shows work now shows no countdown.
+  // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
+  // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
   const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
   const at = left !== null ? String(drawnAt + left) : "";
@@ -482,8 +507,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
-  // Hovered or focused, the countdown in words, with Retire now beside it.
-  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only, and the Concierge has none.
   const more = host
@@ -492,8 +515,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         shown,
         [
           watch,
+          restart,
           details ? detailsNote(details) : null,
-          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
@@ -506,31 +530,27 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         p,
       )
     : null;
-  const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
-    : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
   // and the task's pill beside them opens its card.
   const head = opened
-    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
+    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, mark), nameCell(p, a.name, shown, sous))
     : closedPill
-      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
-      : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
+      ? closedOnTask(caret(p.id, a.name, shown, false, mark), shown, r.role, stateWord(a))
+      : caret(p.id, a.name, shown, false, mark, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
     h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
-    h("span", { class: "acts" }, more?.button),
+    h("span", { class: "acts" }, (more ?? heldLead)?.button),
     waited,
     opened ? pill : null,
     gap ? h("span", { class: "now task-gap" }, gap) : null,
-    more?.menu,
+    (more ?? heldLead)?.menu,
     owner,
     peek,
     paused,
     off,
-    retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
@@ -567,37 +587,10 @@ export function ticketWords(line: string, bead: string): string {
   return rest || line;
 }
 
-const RING_R = 10.25;
-const RING_C = 2 * Math.PI * RING_R;
-
-/** Below this share the arc stops shrinking, so the last stretch stays visible until zero. */
-const RING_FLOOR = 0.08;
-
-/** A thin gray arc for the share of the delay left, from the top clockwise; none at zero. */
-export function countdownRing(share: number): HTMLElement {
-  const left = Math.min(1, Math.max(0, share));
-  const f = left && Math.max(left, RING_FLOOR);
-  const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  if (f) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 22 22");
-    const arc = document.createElementNS(svg.namespaceURI, "circle");
-    arc.setAttribute("class", "arc");
-    arc.setAttribute("cx", "11");
-    arc.setAttribute("cy", "11");
-    arc.setAttribute("r", String(RING_R));
-    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
-    arc.setAttribute("transform", "rotate(-90 11 11)");
-    svg.append(arc);
-    ring.append(svg);
-  }
-  return ring;
-}
-
-/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
-function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
-  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
+/** Retires an idle agent at once: the row's Retire. */
+function retireNow(p: Project, cook: string, shown: string): HTMLElement {
+  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", `Retire ${shown}`);
   return b;
 }
 
@@ -609,6 +602,12 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
   if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+async function restartHeld(p: Project, cook: string, shown: string) {
+  const end = await restartAgent(p.id, cook);
+  const says = "state" in end ? restartSays(shown, end) : `Couldn't restart ${shown}: ${end.message}`;
+  if (says) showNotice(says);
 }
 
 // The rename box survives re-renders (status refreshes) while it's open.

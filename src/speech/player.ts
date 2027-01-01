@@ -3,7 +3,7 @@
 // word) drives the Listen buttons and the follow-along highlight.
 import { prepareSpeech, type SpokenParagraph } from "./prepare";
 import type { MeterReason, MeterRefusal, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
-import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
+import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, VERIFY_EMAIL_NOTICE } from "../aiSettings";
 import { PLAY_FAILED_NOTICE, TOO_LONG_NOTICE } from "./charge";
 
 export type PlayerStatus = "idle" | "charging" | "playing" | "refused" | "error";
@@ -26,6 +26,7 @@ export type PlayerState = {
 export const NOTICES: Record<MeterReason | "failed", string> = {
   ai_off: AI_OFF_NOTICE,
   no_credits: NO_CREDITS_NOTICE,
+  verify_email: VERIFY_EMAIL_NOTICE,
   unavailable: CREDITS_UNREADABLE_NOTICE,
   too_long: TOO_LONG_NOTICE,
   // The charge is spent when speech fails partway, so the failure is always said.

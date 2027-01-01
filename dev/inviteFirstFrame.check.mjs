@@ -56,12 +56,12 @@ try {
     // Closed and opened again while the room is still on its way.
     await page.keyboard.press('Escape');
     await invite.click();
-    await page.locator('.dialog .room.share:not([aria-busy])').getByRole('button', { name: 'Create secret link' }).first().waitFor();
+    await page.locator('.dialog .room.share:not([aria-busy])').getByRole('button', { name: 'Copy secret link' }).first().waitFor();
     await page.screenshot({ path: `${out}/invite-${name}-ready-${tag}.png` });
     const frames = (await page.evaluate(() => window.__frames)).map((f) => JSON.parse(f));
     console.log(name, JSON.stringify(frames));
     assert.ok(frames.length, 'the dialog was drawn');
-    if (frames.some((f) => f.start || !f.sections.includes('Share a secret link') || !f.sections.includes('Invite by email'))) wrong.push(name);
+    if (frames.some((f) => f.start || !f.sections.includes('Invite people'))) wrong.push(name);
     assert.deepEqual(errors, []);
     await page.close();
   }
