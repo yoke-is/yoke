@@ -181,6 +181,18 @@ export const SCENES = {
       return { selector: '.dialog', pad: 30 };
     },
   },
+  'usage-note': {
+    alt: 'The note that says what anonymous usage Yoke shares, with Turn off and OK',
+    query: 'usage=ask&calm&silent=1&update=none',
+    steps: [
+      { text: 'What is sent, and what never is.', at: '.usage-note p strong' },
+      { text: 'Turn off stops it. Settings has the same switch.', at: '.usage-note button:text-is("Turn off")' },
+    ],
+    run: async ({ page }) => {
+      await settled(page, '.usage-note');
+      return { selector: '.usage-note', pad: 40 };
+    },
+  },
   'first-screen': {
     alt: 'The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs',
     query: 'mode=fresh&update=none&relay=up',
