@@ -10117,6 +10117,7 @@ struct OwnStarted {
 /// own Claude or, when `backend` says so, Codex login (the saved `account`, else this Mac's own), in
 /// the `folder` they picked or a new one named after the project. The project hears of it only once they offer it.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn guest_own_agent_start(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
