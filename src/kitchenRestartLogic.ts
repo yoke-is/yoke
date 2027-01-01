@@ -30,7 +30,7 @@ export const RESTART_FAILED = "Yoke couldn't start this project's agents again."
 export const NOT_RUNNING = "This project's agents aren't running.";
 /** Why there is no button to start them, where that Mac's Kitchen has no `resume-only`: `kitchen open
  *  --resume` can replace a saved agent with a new one. */
-export const NO_SAFE_RESTART = "This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.";
+export const NO_SAFE_RESTART = "Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.";
 
 /** Where asking that Mac failed; it is asked again. */
 export const START_UNCHECKED = "Yoke couldn't check whether it can start them. It will check again in a few seconds.";
