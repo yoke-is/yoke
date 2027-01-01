@@ -103,7 +103,8 @@ export function startParts(p: Project, place: string, fixable: boolean, failed: 
     return b;
   };
   const cause = problem?.fix ?? null;
-  const claude = fixable && !cause && (failed || !!problem) && doing === null;
+  // No repair changes a version that doesn't match: the words above say what does.
+  const claude = fixable && !cause && !problem?.version && (failed || !!problem) && doing === null;
   return {
     words: [
       ...(problem ? [h("p", { class: "restart-problem" }, ...withSettingsLinks(problem.says))] : []),

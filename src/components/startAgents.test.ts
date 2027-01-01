@@ -261,6 +261,14 @@ it("offers Fix with Claude in Troubleshoot's place, and as the main button once 
   expect(primary()).toEqual(["Sign in to Claude"]);
 });
 
+it.each(["version_unsupported", "supervisor_older"])("keeps Fix with Claude a side button when versions don't match: %s", async (code) => {
+  await fixable();
+  press("Start agents");
+  settle(refused(code));
+  await vi.waitFor(() => expect(buttons()).toEqual(["Try again", "Fix with Claude", "File a ticket"]));
+  expect(primary()).toEqual(["Try again"]);
+});
+
 it("offers neither while Yoke still checks, and never for agents on another Mac", async () => {
   answers.repair_offered = () => new Promise(() => {});
   (await import("./repairSession")).forgetOffer("p");
