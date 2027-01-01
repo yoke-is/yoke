@@ -202,6 +202,8 @@ export interface Turn {
   posted?: boolean;
   /** The message a posted one answers, by id. */
   answers?: string;
+  /** The tasks a post says are out, which that message asked for (`shipped_post` in src-tauri/src/chat.rs). */
+  shipped?: string[];
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
   /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
@@ -324,6 +326,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
       const t: Turn = { id: e.id, at: e.at, text: "", to: "", label: "", replies: [part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: true })], answered: true, posted: true, author: HOST };
       if (e.answers) t.answers = e.answers;
+      const shipped = e.answers && /^shipped-[0-9A-Za-z]+-(.+)\.md$/.exec(e.file)?.[1];
+      if (shipped) t.shipped = shipped.split("+");
       if (!posts.has(e.id)) posts.set(e.id, t);
       out.push(t);
     }

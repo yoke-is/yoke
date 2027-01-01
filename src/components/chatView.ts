@@ -1,5 +1,6 @@
 import { filedUnsaid, helpTicket, helpTicketsVersion } from "./helpCard";
 import { agentRequestControls } from "./agentRequestControls";
+import { shippedReply } from "./shippedReply";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
@@ -2161,6 +2162,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(...nodes);
   }
   const partial = beingWritten(t);
+  const shipped = shippedReply(p, t);
+  if (shipped) f.append(shipped);
   if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined)));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
