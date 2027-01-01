@@ -43,7 +43,7 @@ try {
     }
     if (tag && tag !== '-after') continue;
     const said = await page.locator('.limit-plan > span').nth(1).textContent();
-    assert.match(said, /^What you can do · .* This account’s \S+ limit resets in (2h|1h 5\dm)\.$/);
+    assert.match(said, /^What you can do · .* This account’s \S+ limit is nearly full too, and resets in 4d 1[45]h\.$/);
     assert.ok(said.startsWith(`What you can do · ${step} This account’s`), `${query}: ${said}`);
   }
   // Neither running nor paused agents move on their own: no plan, but still a step.
@@ -56,7 +56,7 @@ try {
   if (!tag || tag === '-after') {
     const said = await page.locator('.limit-plan').allTextContents();
     assert.equal(said.length, 1, 'moves off: there is a step');
-    assert.match(said[0], /^What you can do · Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset\. This account’s \S+ limit resets in (2h|1h 5\dm)\.$/);
+    assert.match(said[0], /^What you can do · Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset\. This account’s \S+ limit is nearly full too, and resets in 4d 1[45]h\.$/);
   }
   assert.deepEqual(errors, []);
 } finally {

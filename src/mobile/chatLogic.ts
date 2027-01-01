@@ -2,6 +2,7 @@
 // until the Mac's thread has them.
 
 import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import { isReceived } from "../handoffLogic";
 import type { CommandState, Phase } from "./stopLogic";
 
 /** One bubble in the chat. */
@@ -17,6 +18,8 @@ export interface Line {
   /** Milliseconds, by the Mac's clock. */
   at: number;
   cancelled?: boolean;
+  /** The Mac has saved it, and an answer is still to come. */
+  received?: boolean;
 }
 
 /** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
@@ -39,16 +42,18 @@ function withParents(events: ChatEvent[]): ChatEvent[] {
 const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "Concierge");
 
 /** The chat's lines, oldest first. */
-export function chatLines(events: unknown[]): Line[] {
+export function chatLines(events: unknown[], now = Date.now()): Line[] {
   const out: Line[] = [];
   const groups = new Set<string>();
-  for (const t of turns(withParents(once(events)))) {
+  const all = turns(withParents(once(events)));
+  const waiting = new Set(all.filter((t) => isReceived(t, now)).map((t) => t.group_id ?? t.id));
+  for (const t of all) {
     // A message to several agents is one turn for each: its words show once.
     const repeat = !!t.group_id && groups.has(t.group_id);
     if (t.group_id) groups.add(t.group_id);
     if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}), ...(mine && waiting.has(t.group_id ?? t.id) ? { received: true } : {}) });
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
@@ -58,6 +63,15 @@ export function chatLines(events: unknown[]): Line[] {
   }
   // Array.sort is stable, so lines of the same moment keep the thread's order.
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** The line that shows message `id`: its newest answer, since a link to an answered message is
+ *  sent with the answer, or else the message itself. Null when the phone doesn't have it. */
+export function lineOf(events: unknown[], id: string): string | null {
+  const lines = new Set(chatLines(events).map((l) => l.key));
+  const answers = once(events).filter((e) => (e.type === "reply" || e.type === "posted" || (e.type === "bot" && e.role !== "me")) && e.id === id);
+  const key = answers.map(eventKey).reverse().find((k) => lines.has(k));
+  return key ?? (lines.has(`turn|${id}`) ? `turn|${id}` : null);
 }
 
 /** A message sent from this phone that the Mac's thread doesn't show yet. */

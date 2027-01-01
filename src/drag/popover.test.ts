@@ -56,6 +56,22 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("shows the front line's first word as a message, not as progress", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const reply = (file: string, text: string) => ({ type: "reply" as const, id: "m0", at: at + 1, file, seq: null, is_final: false, text });
+    chat.threads.set("p", [
+      { type: "sent", id: "m0", at, text: "Why is it slow?", to: "p", label: "Concierge", context: "[Selected] bar" },
+      reply("front-m0", "Passing it on."), reply("m0.1.md", "Looking."),
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] bar", () => {});
+    expect([...pop.el.querySelectorAll(".msg.progress")].map((m) => m.textContent)).toEqual([expect.stringContaining("Looking.")]);
+    expect(pop.el.textContent).toContain("Passing it on.");
+    await pop.close();
+  });
+
   it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
     const { chat } = await import("../chat");
     const { openPopover } = await import("./popover");
@@ -67,6 +83,8 @@ describe("selection popover", () => {
     expect(wait()).toBe("");
     chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
     await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    chat.threads.set("p", [{ ...asked, text: "@help What is this?" }, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Help got this message\./), { timeout: 2000 });
     await pop.close();
   });
 
@@ -111,6 +129,14 @@ describe("selection popover", () => {
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
     expect(pop.el.textContent).not.toMatch(/review/i);
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(1);
+    chat.threads.set("p", [
+      { type: "sent", id: "m3", at, text: "see you at noon", to: "p", label: "Concierge", context: "[Selected] x" },
+      { type: "reply", id: "m3", at: at + 1, file: "m3.md", seq: null, is_final: true, text: ROOM_MARKER },
+    ]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pop.el.textContent).toContain("see you at noon");
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(0);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
@@ -119,8 +145,16 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Looks like a bug.");
     expect(pop.el.innerHTML).not.toContain("yoke:ticket");
-
+    expect(pop.el.textContent).toContain("Help wrote a support ticket for this. File it in the project’s chat.");
     await pop.close();
+    // An invited person's chat has no card to file it from.
+    Object.assign(app.state, { joined: [{ room: "p" }] });
+    const guest = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] x", () => {});
+    expect(guest.el.textContent).toContain("Looks like a bug.");
+    expect(guest.el.textContent).not.toContain("support ticket");
+    await guest.close();
+    Object.assign(app.state, { joined: [] });
+
     expect(chat.onRoomConversation).toBe(main);
   });
 
@@ -152,14 +186,51 @@ describe("selection popover", () => {
     expect(OPENING_QUESTION).toBe("Tell me about this.");
     vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
     expect(sent).not.toHaveBeenCalled();
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
+    expect(counted, "Yoke asked that by itself").toEqual([]);
+    await composerSend!("And who wrote it?");
+    expect(counted).toEqual(["message_sent"]);
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
     // Wide enough for the controls in one row, Auto-send included.
     expect(pop.el.style.width).toBe("520px");
+    await pop.close();
+  });
+
+  it("asks Help in its own name, the opening question once and what is typed after", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    chat.threads.set("p", []);
+    vi.useFakeTimers();
+    const open = () => openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] h", () => {}, undefined, "selection", "help");
+    let pop = open();
+    expect(pop.el.getAttribute("aria-label")).toBe("Ask Help about the selection");
+    expect(pop.el.querySelector(".yk-pop-head b")!.textContent).toBe("Ask Help about");
+    vi.advanceTimersByTime(OPENING_GRACE_MS);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await composerSend!("why is it grey?");
+    await composerSend!("@app can you look?");
+    expect(sent.mock.calls.map((c) => c.slice(1, 3))).toEqual([
+      ["@help Tell me about this.", "[Selected] h"], ["@help why is it grey?", "[Selected] h"], ["@app can you look?", "[Selected] h"],
+    ]);
+    await pop.close();
+    // Asked before: it shows, under Help's name, and isn't asked again.
+    chat.threads.set("p", [{ type: "sent", id: "h1", at: Date.now(), text: "@help Tell me about this.", to: "p", label: "Dragon", context: "[Selected] h" }]);
+    sent.mockClear();
+    vi.useFakeTimers();
+    pop = open();
+    expect(pop.el.querySelector(".working")!.textContent).toContain("Waiting for Help, ");
+    vi.advanceTimersByTime(OPENING_GRACE_MS + 1);
+    vi.useRealTimers();
+    expect(sent).not.toHaveBeenCalled();
     await pop.close();
   });
 

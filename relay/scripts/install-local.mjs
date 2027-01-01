@@ -16,7 +16,7 @@ const PLAIN = "ydp-" + "a".repeat(20), OWN = "ydp-" + "b".repeat(20), DRAWN = "y
 let child, browser, log = "";
 try {
   for (const [from, to] of [["../hosting/src/dispatcher.ts", "dispatcher.mjs"], ["src/hostingCheck.ts", "auth.mjs"]]) {
-    const out = await build({ entryPoints: [from], bundle: true, platform: "neutral", format: "esm", write: false });
+    const out = await build({ entryPoints: [from], external: ["cloudflare:workers"], bundle: true, platform: "neutral", format: "esm", write: false });
     await writeFile(join(dir, to), out.outputFiles[0].text);
   }
   await writeFile(join(dir, "entry.mjs"), `import { handle } from "./dispatcher.mjs";

@@ -241,10 +241,10 @@ describe("a hosted page installed as an app", () => {
     const f = fixture(403);
     const first = await dispatcher.fetch(at("/__yoke/open?to=%2Fdeck"), f.env);
     const back = "%2F__yoke%2Fopen%3Fsigned%3D1%26to%3D%252Fdeck";
-    expect([first.status, first.headers.get("location")]).toEqual([303, `https://relay.example.test/preview/${name}#return=${back}`]);
+    expect([first.status, first.headers.get("location")]).toEqual([303, `/__yoke/sign-in?return=${back}`]);
     const again = await dispatcher.fetch(at("/__yoke/open?signed=1&to=%2Fdeck"), f.env);
     expect(again.status).toBe(403);
-    expect(await again.text()).toContain(`href="https://relay.example.test/preview/${name}#return=${back}"`);
+    expect(await again.text()).toContain(`href="/__yoke/sign-in?return=${back}"`);
     // Its manifest and icon are as private as it is.
     for (const path of ["/__yoke/app.webmanifest", "/__yoke/icon.svg"]) expect((await dispatcher.fetch(at(path), f.env)).status).toBe(403);
     expect(f.get).not.toHaveBeenCalled();

@@ -40,7 +40,7 @@ const MAX_VARS: usize = 50;
 const MAX_VAR_CHARS: usize = 1024;
 const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Config keys that give a Worker bindings beyond its assets and plain-text `vars`.
-const BINDING_KEYS: [&str; 30] = [
+const BINDING_KEYS: [&str; 29] = [
     // Workers Sites: a KV namespace of the site's files, which `assets` replaces.
     "site",
     "kv_namespaces",
@@ -68,7 +68,6 @@ const BINDING_KEYS: [&str; 30] = [
     "wasm_modules",
     "text_blobs",
     "data_blobs",
-    "secrets",
     "containers",
     "ratelimits",
     "migrations",
@@ -92,6 +91,12 @@ pub struct Assets {
     pub run_worker_first: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+pub struct Secrets {
+    #[serde(default)]
+    pub required: Vec<String>,
+}
+
 /// What the deploy reads from a wrangler config; the rest of it is wrangler's business.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 pub struct Settings {
@@ -105,6 +110,9 @@ pub struct Settings {
     /// Whether wrangler uploads `main` as written, unbundled, keeping its file name.
     #[serde(default)]
     pub no_bundle: bool,
+    /// The keys the config says the Worker needs (`secrets.required`), by name. Their values are
+    /// the ones saved for the preview (`worker_keys`).
+    pub secrets: Option<Secrets>,
     /// The binding keys the config fills in, from `BINDING_KEYS`.
     #[serde(skip)]
     pub bindings: Vec<String>,
@@ -207,7 +215,7 @@ pub fn read_settings(path: &Path) -> Result<Settings, String> {
 }
 
 /// A name the relay takes for a binding or variable (`IDENTIFIER` in `relay/src/deploy.ts`).
-fn identifier(name: &str) -> bool {
+pub(crate) fn identifier(name: &str) -> bool {
     let mut chars = name.chars();
     name.len() <= 64
         && chars
@@ -479,6 +487,42 @@ pub fn precheck(settings: &Settings) -> Result<String, String> {
     Ok(main)
 }
 
+/// Why the Worker `settings` describe can't be deployed with the keys saved for its preview,
+/// `names`, on a relay that takes keys or doesn't (`takes_keys`). None is ever left out without a
+/// word: the Worker would run without it.
+pub fn check_keys(settings: &Settings, names: &[String], takes_keys: bool) -> Result<(), String> {
+    let required = settings.secrets.iter().flat_map(|s| &s.required);
+    if let Some(missing) = required.into_iter().find(|n| !names.contains(n)) {
+        return Err(format!(
+            "This Worker needs a key named {missing}. Add it under Keys, then deploy."
+        ));
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    if !takes_keys {
+        return Err(
+            "Yoke's server can't take a Worker's keys yet, so nothing was deployed.".into(),
+        );
+    }
+    let vars = settings.vars.as_ref().and_then(|v| v.as_object());
+    let binding = settings.assets.as_ref().and_then(|a| a.binding.as_ref());
+    if let Some(name) = names
+        .iter()
+        .find(|n| vars.is_some_and(|v| v.contains_key(*n)) || binding == Some(n))
+    {
+        return Err(format!(
+            "The Worker's config already sets {name}, which is also the name of a key. Take it out of the config, or remove the key."
+        ));
+    }
+    if names.len() + vars.map_or(0, |v| v.len()) > MAX_VARS {
+        return Err(format!(
+            "This Worker has more than {MAX_VARS} vars and keys, the most Yoke can host."
+        ));
+    }
+    Ok(())
+}
+
 /// The assets folder a config names, inside `folder` once its links are followed. A folder outside
 /// the project, or one in a hidden, `node_modules` or private folder, is refused, as a picked
 /// product's folder is.
@@ -657,9 +701,7 @@ fn run_watched(
             }
             Ok(None) if stopped() => {
                 end(&mut child);
-                return Err(Some(
-                    "Everything is stopped. Resume to deploy a preview.".into(),
-                ));
+                return Err(Some(crate::site_deploy::STOPPED.into()));
             }
             Ok(None) if std::time::Instant::now() >= deadline => {
                 end(&mut child);
@@ -931,6 +973,7 @@ mod tests {
             }),
             vars: Some(serde_json::json!({ "URL": "https://a.example/*not a comment*/" })),
             no_bundle: false,
+            secrets: None,
             bindings: vec![],
         };
         assert_eq!(
@@ -1458,6 +1501,7 @@ mod tests {
                 ..Assets::default()
             }),
             vars: None,
+            secrets: None,
             no_bundle: false,
             bindings: vec![],
         };

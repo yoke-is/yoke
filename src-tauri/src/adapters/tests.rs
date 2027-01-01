@@ -14,6 +14,8 @@ fn want() -> Want<'static> {
         bare: false,
         system: None,
         partial: false,
+        unsaved: false,
+        login: None,
     }
 }
 
@@ -458,6 +460,47 @@ fn a_claude_code_session_takes_the_callers_system_prompt_new_or_resumed() {
     }
     let l = claude.launch(d.path(), &want()).unwrap();
     assert!(!l.args.iter().any(|a| a.starts_with("--system-prompt")));
+}
+
+#[test]
+fn a_claude_code_session_keeps_no_copy_of_its_conversation_when_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let claude = adapter("claude").unwrap();
+    let flag = |unsaved| {
+        let want = Want { unsaved, ..want() };
+        let l = claude.launch(d.path(), &want).unwrap();
+        l.args.iter().any(|a| a == "--no-session-persistence")
+    };
+    assert!(flag(true));
+    assert!(!flag(false));
+}
+
+#[test]
+fn every_runtime_starts_through_the_login_it_is_given() {
+    let d = tempfile::tempdir().unwrap();
+    let login = Login {
+        command: vec!["/bin/launcher".into(), "acc-2".into()],
+        set: [("LOGIN_FOLDER".to_string(), "/accounts/2".to_string())].into(),
+        clear: vec!["OTHER_LOGIN".into()],
+    };
+    for a in ADAPTERS {
+        let own = Want {
+            folder: d.path(),
+            ..want()
+        };
+        let plain = a.launch(d.path(), &own).unwrap();
+        let on = Want {
+            login: Some(&login),
+            ..own
+        };
+        let l = a.launch(d.path(), &on).unwrap();
+        assert_eq!(l.program, "/bin/launcher");
+        assert_eq!(l.args[..2], ["acc-2".to_string(), plain.program]);
+        assert_eq!(l.args[2..], plain.args);
+        assert_eq!(l.env["LOGIN_FOLDER"], "/accounts/2");
+        assert!(plain.env.iter().all(|(k, v)| l.env.get(k) == Some(v)));
+        assert!(l.env_remove.contains(&"OTHER_LOGIN".to_string()));
+    }
 }
 
 #[test]

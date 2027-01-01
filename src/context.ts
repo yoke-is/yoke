@@ -2,9 +2,9 @@
 // its root as `data-yoke-context` (JSON), so a selection over the window can
 // tell the chief of staff what was selected without reading pixels.
 
-import { kitchenLabel, type AgentState, type Project } from "./logic";
+import { kitchenLabel, withoutAgents, type AgentState, type Project } from "./logic";
 
-export type View = "chat" | "board" | "library" | "memory" | "deploy" | "shipped";
+export type View = "chat" | "board" | "library" | "memory" | "deploy" | "shipped" | "catchup";
 
 export type YokeContext =
   | { kind: "project"; id: string; name: string; host: string; kitchen: string; folder: string; selected: boolean }
@@ -17,7 +17,7 @@ export type YokeContext =
   /** Visible text under a selection that covers no described element. */
   | { kind: "region"; text: string }
   | { kind: "bead"; id: string; title: string; status: string; column: string; epic: string | null; assignee: string | null }
-  | { kind: "epic"; id: string; title: string; done: number; total: number; blocked: number };
+  | { kind: "epic"; id: string; title: string; done?: number; total?: number; blocked?: number };
 
 export const CONTEXT_ATTR = "data-yoke-context";
 
@@ -27,7 +27,7 @@ export function projectContext(p: Project, selected: boolean): YokeContext {
     id: p.id,
     name: p.name,
     host: p.kitchen.host,
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     folder: p.folder,
     selected,
   };
@@ -67,8 +67,9 @@ export function beadContext(
   return { kind: "bead", id: b.id, title: b.title, status: b.status, column, epic, assignee: b.assignee };
 }
 
-export function epicContext(e: { id: string; title: string }, done: number, total: number, blocked: number): YokeContext {
-  return { kind: "epic", id: e.id, title: e.title, done, total, blocked };
+/** `counts` of the epic's tasks, or null when this window may not hold them all. */
+export function epicContext(e: { id: string; title: string }, counts: { done: number; total: number; blocked: number } | null): YokeContext {
+  return { kind: "epic", id: e.id, title: e.title, ...(counts && { done: counts.done, total: counts.total, blocked: counts.blocked }) };
 }
 
 /** Stamp `ctx` on `el` and return `el`, so it can wrap a constructor call. */
