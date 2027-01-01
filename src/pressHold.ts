@@ -53,9 +53,15 @@ export function pressInProgress(): boolean {
   return (press !== null && press.at + PRESS_HOLD_MS > now) || (selecting !== null && selecting + SELECT_HOLD_MS > now);
 }
 
-/** A press on text that may become a selection drag: redraws wait until the press ends. */
+/** A press on text that may become a selection drag, or a word being composed with an input method:
+ *  redraws wait until it ends. */
 export function holdWhileSelecting() {
   selecting = performance.now();
+}
+
+/** The word being composed has ended: what waited for it runs in the next task. */
+export function selectingDone() {
+  setTimeout(release, 0);
 }
 
 function release() {

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -709,6 +709,18 @@ describe("agents panel", () => {
     expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio", "drodio@example.org", "Someone unknown"]);
   });
 
+  it("tells this Mac's account apart from the viewer of the same name once its agents aren't theirs", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents = st.agents.slice(0, 2);
+    st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "DROdio", this_mac: true, not_mine: "viewer" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const heads = [...(await panel()).querySelectorAll(".owner-head")];
+    expect(heads.map((x) => x.querySelector(".owner-name")!.textContent)).toEqual(["DROdio", "DROdio · this Mac"]);
+    expect(heads[1].querySelector(".fold-caret")!.getAttribute("aria-label")).toBe("Fold DROdio's agents · this Mac");
+  });
+
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
@@ -850,6 +862,53 @@ describe("agents panel", () => {
     expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
   });
 
+  describe("an agent held for a turn that was never seen to end", () => {
+    const held = { id: "startup", kind: "startup", reason: "Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart by itself." };
+    const labels = async (name: string) => (await menuOf(name)).map((b) => b.querySelector(".menu-label")?.textContent ?? b.textContent);
+    const hold = (name: string) => {
+      const a = app.state.status.get("p").agents.find((x: { name: string }) => x.name === name);
+      Object.assign(a, { state: "blocked", blocked: held });
+    };
+    beforeEach(() => vi.mocked(app.showNotice).mockClear());
+    afterEach(() => {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    });
+
+    it("has Restart in its menu, which restarts it alone and says how that failed", async () => {
+      expect(await labels("rev")).not.toContain("Restart");
+      hold("rev");
+      expect(await labels("app")).not.toContain("Restart");
+      let answer!: (end: unknown) => void;
+      call.mockImplementation((cmd: unknown) => (cmd === "agent_restart" ? new Promise((r) => (answer = r)) : Promise.resolve(null)));
+      const press = async () => click((await menuOf("rev")).find((b) => b.querySelector(".menu-label")?.textContent === "Restart")!);
+      await press();
+      expect(call.mock.calls.filter((c) => c[0] === "agent_restart")).toEqual([["agent_restart", { id: "p", cook: "rev" }]]);
+      // Under way, it can't be asked for again.
+      expect(await labels("rev")).not.toContain("Restart");
+      expect(row(await panel(), "rev").querySelector(".agent-menu")!.textContent).toContain("Restarting…");
+      let read!: () => void;
+      app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
+      answer({ state: "down" });
+      await vi.waitFor(() => expect(read).toBeTruthy());
+      // Nor until its status is read again: the last one still says it is held.
+      expect(await labels("rev")).not.toContain("Restart");
+      read();
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("rev stopped, but it hasn't started again. Its conversation is kept."));
+      expect(await labels("rev")).toContain("Restart");
+      call.mockImplementation(async (cmd: unknown) => { if (cmd === "agent_restart") throw { kind: "refused", message: "It has started working again." }; return null; });
+      await press();
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Couldn't restart rev: It has started working again."));
+    });
+
+    it("gives a held Concierge a menu with Restart too, and a guest neither", async () => {
+      hold("sous");
+      expect(await labels("Concierge")).toEqual(["Open live view", "Restart"]);
+      app.state.role = "guest";
+      expect(row(await panel(), "Concierge").querySelector(".more-btn")).toBeNull();
+    });
+  });
+
   it("warns before retiring a working agent what it loses", async () => {
     await pick("app", "Retire");
     const el = await panel();
@@ -876,8 +935,9 @@ describe("agents panel", () => {
     let step = 0, at = start;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
     try {
+      await menuOf("rev"); // the countdown is in its open ⋯ menu
       const was = await panel();
-      expect(was.querySelector("[data-retires-at]")).not.toBeNull();
+      expect(was.querySelector(".agent-menu [data-retires-at]")).not.toBeNull();
       expect(was.querySelector(".oldest-wait [data-since]")).not.toBeNull();
       step = 1;
       expect(readsSame(was, await panel())).toBe(true);
@@ -896,13 +956,17 @@ describe("agents panel", () => {
     const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
     autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:improver", { ...since });
-    expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
+    // With its ⋯ menu open, the only place the countdown shows.
+    await menuOf("improver");
+    autoRetire.idleSince.set("p:improver", { ...since });
+    expect(row(agentsPanel(p as never), "improver").querySelector(".agent-menu [data-retires-at]")!.textContent).toBe("5 min until retired");
     autoRetire.idleSince.set("p:improver", { ...since });
     const improving = agentsPanel({ ...p, improving: true } as never);
-    expect(row(improving, "improver").querySelector(".ring, .retire-line, [data-retires-at]")).toBeNull();
+    expect(row(improving, "improver").querySelector(".agent-menu")).not.toBeNull();
+    expect(row(improving, "improver").querySelector("[data-retires-at]")).toBeNull();
   });
 
-  it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
+  it("shows the time left in the ⋯ menu only, never on hover; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
@@ -911,38 +975,27 @@ describe("agents panel", () => {
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
-    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(row(el, "rev").querySelector("[data-retires-at]")).toBeNull();
     expect(autoRetire.idleSince.get("p:rev")!.seen).toBeLessThan(Date.now() - 3600_000);
     autoRetire.idleSince.get("p:rev")!.seen = Date.now();
     el = await panel();
-    const arc = row(el, "rev").querySelector(".mark .count .ring .arc")!.getAttribute("stroke-dasharray")!;
-    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
-    expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
-    expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // Hovered or focused, the row says in words how long is left and offers Retire now; the
-    // line is there only then (agents.css), and the time left also heads the ⋯ menu, above Keep.
-    expect(row(el, "rev").querySelector(".now")).toBeNull();
-    const line = row(el, "rev").querySelector(".retire-line")!;
-    expect(line.querySelector("[data-retires-at]")!.textContent).toBe("5 min until retired");
-    const now = [...line.querySelectorAll("button")].find((b) => b.textContent === "Retire now")!;
-    expect(now.getAttribute("aria-label")).toBe("Retire rev now");
-    click(now);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", expect.objectContaining({ cook: "rev" })));
+    // Hovering the row shows no countdown: no line under it, no ring or number over its mark.
+    expect(row(el, "rev").querySelector(".retire-line, .ring, .mark .count")).toBeNull();
+    expect([...row(el, "rev").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Retire now");
     await menuOf("rev");
     el = await panel();
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
+    expect(row(el, "rev").querySelectorAll("[data-retires-at]")).toHaveLength(1);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).not.toMatch(/padding-bottom/);
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
-    expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./threadTestHelpers");
-    const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
     const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
-    time.dataset.retiresAt = n.dataset.retiresAt = String(Date.now() + 35_200);
+    time.dataset.retiresAt = String(Date.now() + 35_200);
     tickClocks();
-    expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
+    expect(time.textContent).toBe("36 sec until retired");
     el.remove();
     // A held request's "held … ago" keeps counting the same way, in Share and the Inbox.
     const since = document.createElement("span");
@@ -952,14 +1005,14 @@ describe("agents panel", () => {
     tickClocks();
     expect(since.textContent).toBe("held 7 min ago");
     since.remove();
-    expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
+    expect(row(el, "Concierge").querySelector("[data-retires-at], .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
     el = await panel();
-    expect(row(el, "app").querySelector(".ring")).toBeNull();
+    expect(row(el, "app").querySelector("[data-retires-at]")).toBeNull();
     await pick("rev", "Keep");
     el = await panel();
-    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(row(el, "rev").querySelector("[data-retires-at], .now")).toBeNull();
     expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
@@ -990,14 +1043,6 @@ describe("agents panel", () => {
       autoRetire.kept.clear();
       vi.unstubAllGlobals();
     }
-  });
-
-  it("draws the ring gray, with no dot, shrinking as time runs out to an 8% floor, and gone at zero", async () => {
-    const { countdownRing } = await import("./agentsPanel");
-    const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
-    expect([len(1), len(0.5), len(0.1), len(0.08), len(0.01), len(0.0001)]).toEqual([64.4, 32.2, 6.44, 5.15, 5.15, 5.15]);
-    expect(countdownRing(0.5).querySelector(".dot")).toBeNull();
-    expect(countdownRing(0).querySelector("svg")).toBeNull();
   });
 
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
@@ -1163,7 +1208,7 @@ describe("remote agents", () => {
       expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume"]);
       details.remove();
       // Stopped, Resume is what brings them back.
-      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code`);
+      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code`);
       expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
       expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
     }
