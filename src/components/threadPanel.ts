@@ -113,6 +113,7 @@ function close() {
 }
 
 function make(p: Project, root: string, beside: string): Drawn {
+  const project = p.id;
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   const reading = scrollingOf(list);
@@ -122,10 +123,10 @@ function make(p: Project, root: string, beside: string): Drawn {
   more.hidden = true;
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
-  const name = threadName(p.id, root);
+  const name = threadName(project, root);
   panel.querySelector(".side-panel-titles h3")!.replaceWith(name.el);
   const pin = button([icon(Pin, 14)], () => {
-    pinThread(p.id, root, !pinnedThreads(p.id).includes(root));
+    pinThread(project, root, !pinnedThreads(project).includes(root));
     render();
   }, "thread-pin");
   // One name in both states, which `aria-pressed` tells apart.
@@ -137,7 +138,7 @@ function make(p: Project, root: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key: `${p.id}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, pin, link: null, beside, known: null, unseen: [], more, reading };
+  const made: Drawn = { key: `${project}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, pin, link: null, beside, known: null, unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
