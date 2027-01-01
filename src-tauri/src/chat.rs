@@ -24,6 +24,7 @@ pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
+pub(crate) use front_desk::open_handoffs;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -2301,6 +2302,7 @@ impl Threads {
                 deleted: deleting.is_some(),
             };
             self.note(thread, &[e])?;
+            front_desk::forget_follow_up(bridge, message);
             // Taken after the record's lock everywhere else.
             drop(route_lock);
             self.cancel_handoff(bridge, thread, message);
@@ -2352,6 +2354,7 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             self.append(thread, std::slice::from_ref(&e))?;
         }
+        front_desk::forget_follow_up(bridge, message);
         Ok(())
     }
 
@@ -3249,6 +3252,15 @@ impl Threads {
                     }
                 }
                 continue;
+            }
+            // Only the lead's answer to a message sent to it records handoffs.
+            if reply.is_final
+                && self.load(thread)?.iter().any(|e| {
+                    matches!(e, Event::Sent { id: asked, cook, .. }
+                        if asked == id && self.lead_answers(id, cook.as_deref()))
+                })
+            {
+                reply.text = front_desk::take_records(bridge, &project, &reply.text);
             }
             reply.text = crate::reply_review::without_attention_markers(&reply.text);
             replies.push(reply);

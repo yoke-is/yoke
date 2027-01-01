@@ -470,6 +470,18 @@ impl Threads {
         }
     }
 
+    /// Whether the project's lead is who answers message `id`, whose `Sent` line names `cook`. That
+    /// line names nobody when the front line chose the agent, so a record says it instead; one that
+    /// can't be read says no.
+    pub(super) fn lead_answers(&self, id: &str, cook: Option<&str>) -> bool {
+        match self.handoff_records().peek(id) {
+            Ok(None) => front_desk::sent_to(cook, LEAD),
+            Ok(Some(r)) => (r.handoff)
+                .is_some_and(|a| a.to.name == LEAD || (a.to.researcher && a.lead_asked.is_some())),
+            Err(_) => false,
+        }
+    }
+
     /// Message `id` is cancelled, and the thread says so, which is what counts: its record follows,
     /// now or at a later look. The caller holds the message's turn.
     pub(super) fn cancel_handoff(&self, bridge: &KitchenBridge, thread: &str, id: &str) {
@@ -2636,6 +2648,48 @@ mod tests {
         w.cancel().unwrap();
         assert_eq!(w.told(), ["sous", "researcher-1"]);
         assert_eq!(w.progress(), Some(Progress::Ended));
+    }
+
+    impl World {
+        /// The lead has a researcher's findings on message `id` and hasn't recorded anything.
+        fn owes(&self, id: &str) {
+            let desk = self.rig.bridge.store().dir().join("front-desk");
+            fs::create_dir_all(&desk).unwrap();
+            let owed = serde_json::json!({"findings": "f.md", "label": "researcher-1", "answer": id, "lead_asked": true, "project": self.project.id});
+            fs::write(desk.join(format!("{id}.follow-up.json")), owed.to_string()).unwrap();
+        }
+
+        /// How many handoffs the lead is told are open.
+        fn open(&self) -> usize {
+            front_desk::open_handoffs(self.rig.bridge.store().dir(), &self.project.id).len()
+        }
+    }
+
+    #[test]
+    fn only_the_lead_s_answer_records_a_handoff_whomever_the_front_line_chose() {
+        for (agent, left) in [("eng1", 1), ("sous", 0)] {
+            let mut w = World::on(LOCAL);
+            let earlier = crate::store::new_id();
+            w.owes(&earlier);
+            w.hand_to(agent);
+            w.agents_run();
+            w.later(LOOK_MS);
+            assert_eq!(w.open(), 1);
+            let record = format!("<!-- yoke:handoff msg-{earlier} nothing -->");
+            w.writes(&w.id, &format!("{record}\nIt was the badge."));
+            w.later(LOOK_MS);
+            assert_eq!(w.progress(), Some(Progress::Answered));
+            assert_eq!(w.open(), left, "{agent}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_message_with_a_saved_handoff_leaves_the_lead_s_open_ones() {
+        let w = given_on_by_the_lead();
+        w.owes(&w.id);
+        assert_eq!(w.open(), 1);
+        w.cancel().unwrap();
+        assert_eq!(w.open(), 0);
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// For the project lead: the handoffs it hasn't recorded anything about
+    /// ([`crate::chat::open_handoffs`]).
+    pub handoffs: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
     /// The message is a person's, so its answer goes in a thread, which the answer names.
@@ -420,6 +423,23 @@ fn asked_brief(lines: &[String]) -> String {
     }
     let mut out = String::from(
         "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge, and being Accountable doesn't mean the task waits on them):\n",
+    );
+    for line in lines {
+        out.push_str(&format!("  - {}\n", inline(line)));
+    }
+    out
+}
+
+/// The preamble's lines on the lead's open handoffs.
+fn handoffs_brief(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "- Handoffs still open: record what became of the work these findings leave. Start
+  your next answer with a line for each, <!-- yoke:handoff msg-ID queued -->, and
+  say who has it; or put blocked and say why, or nothing if it needs no work.
+",
     );
     for line in lines {
         out.push_str(&format!("  - {}\n", inline(line)));
@@ -847,6 +867,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        handoffs: Vec::new(),
         waiting: None,
         names_thread: false,
         hand_off: false,
@@ -1160,6 +1181,7 @@ pub fn render_with_risks(
                 ""
             },
         ),
+        ("handoffs", &handoffs_brief(&project.handoffs)),
         ("agent_names", &agent_names),
         ("presence_read", &crate::presence::agent_read()),
         ("said", said.trim_start()),
@@ -3946,6 +3968,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
             command: "plow".into(),
             agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
         });
+        // The most `open_handoffs` lists.
+        s.handoffs = vec!["msg-01MADSFRAMVY25X3Q5T8Q94KWB, from @researcher-1".into(); 5];
+        s.handoffs.push("And 25 more.".into());
         s.jobs = jobs_brief(&marketing(true), "ash");
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
