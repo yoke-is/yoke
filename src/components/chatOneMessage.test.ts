@@ -5,7 +5,7 @@ import { h } from "../dom";
 import { observeStop } from "../stopSignal";
 
 const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
-const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? (cmd === "setup_status" ? [] : null)), statusWriter: () => () => {}, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const heard = vi.hoisted(() => new Map<string, (e: { payload: string }) => void>());
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, f: (e: { payload: string }) => void) => (heard.set(name, f), () => {}) }));
