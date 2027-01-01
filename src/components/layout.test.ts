@@ -317,7 +317,7 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("puts Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
+  it("puts Chat, Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
     const { sidebar } = await import("./sidebar");
     const other = { ...p, id: "q", name: "Site" };
     const saved = app.selectedProject;
@@ -326,15 +326,15 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Catch up", "People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Chat", "Catch up", "People", "Library", "Memory"]);
       // Invite people is the add-person icon beside People.
       expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
-      expect(group.getAttribute("aria-label")).toBe("Yoke: Catch up, People, Library, Memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: Chat, Catch up, People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Catch up, People, Library, Memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Chat, Catch up, People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
@@ -346,6 +346,64 @@ describe("sidebar", () => {
       app.state.projects = [p];
       app.state.selected = "p";
       app.selectedProject = saved;
+    }
+  });
+
+  it("opens the project's chat from the Yoke logo and from Chat, wherever you are, and marks Chat only when it shows", async () => {
+    const { sidebar } = await import("./sidebar");
+    const places: [string, string, boolean][] = [
+      ["view", "chat", true], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false], ["view", "catchup", false],
+      ["inbox", "chat", false], ["settings", "chat", false], ["people", "chat", false], ["add", "chat", false],
+    ];
+    try {
+      for (const [kind, view, here] of places) {
+        for (const way of ["logo", "row"]) {
+          app.state.mode = { kind };
+          app.state.view = view;
+          app.setView.mockClear();
+          const el = sidebar();
+          const chatRow = withText(el, "Chat")!;
+          expect([kind, view, chatRow.getAttribute("aria-current")]).toEqual([kind, view, here ? "page" : null]);
+          const home = el.querySelector<HTMLButtonElement>(".side-top button.side-home")!;
+          expect(home.getAttribute("aria-label")).toBe("Yoke: Open Yoke's chat");
+          (way === "logo" ? home : chatRow).click();
+          expect([way, kind, view, app.state.mode, app.setView.mock.calls]).toEqual([way, kind, view, { kind: "view" }, [["chat"]]]);
+        }
+      }
+    } finally {
+      app.state.mode = { kind: "view" };
+      app.state.view = "chat";
+    }
+  });
+
+  it("promises no chat from the logo for a project the web app can only name", async () => {
+    const { sidebar } = await import("./sidebar");
+    const saved = app.selectedProject;
+    try {
+      app.selectedProject = () => ({ ...p, on_mac: true }) as never;
+      const home = sidebar().querySelector<HTMLButtonElement>("button.side-home")!;
+      expect([home.getAttribute("aria-label"), home.title]).toEqual(["Yoke: Show Yoke", "Show Yoke"]);
+    } finally {
+      app.selectedProject = saved;
+    }
+  });
+
+  it("goes to the first page from the logo, and has no Chat row, with no project", async () => {
+    const { sidebar } = await import("./sidebar");
+    const saved = app.selectedProject;
+    try {
+      app.selectedProject = () => undefined as never;
+      app.state.mode = { kind: "settings" };
+      const el = sidebar();
+      expect(withText(el, "Chat")).toBeUndefined();
+      const home = el.querySelector<HTMLButtonElement>("button.side-home")!;
+      expect(home.getAttribute("aria-label")).toBe("Yoke: Go to the start page");
+      app.setMode.mockClear();
+      home.click();
+      expect(app.setMode.mock.calls).toEqual([[{ kind: "view" }]]);
+    } finally {
+      app.selectedProject = saved;
+      app.state.mode = { kind: "view" };
     }
   });
 
@@ -783,7 +841,7 @@ describe("toolbar", () => {
       if (d) drawn.push([...d.querySelectorAll("h3, button.link")].map((x) => x.textContent));
     });
     openDialog("invite", "p");
-    expect(drawn[0]).toEqual(["Share a secret link", "Invite by email"]);
+    expect(drawn[0]).toEqual(["Invite people"]);
   });
 
   /** Add agents, on the Agents panel's heading. */
@@ -1753,7 +1811,7 @@ describe("toolbar", () => {
     // Add agents can also ask the host's app, which starts the agent on the host's Mac.
     addAgents.click();
     const adding = (await import("./dialogs")).dialogOverlay()!;
-    const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
+    const form = adding.querySelector<HTMLFormElement>('form[aria-label="Request an agent"]')!;
     expect(form).not.toBeNull();
     expect(adding.querySelector('[name="folder"]')).toBeNull();
     withText(adding, "Codex")!.closest("button")!.click();
@@ -1763,6 +1821,12 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     // It says it waits for the host's approval, and lists how the host answered once they do.
     await vi.waitFor(() => expect(form.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    // Approved on a full Mac, it waits for room, and whoever asked can cancel it.
+    app.state.joined[0].hires = [{ id: "a0", name: "scout", state: "room" }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("It waits for room on their Mac and starts by itself."), { timeout: 3000 });
+    adding.querySelector<HTMLButtonElement>(".held-agent-cancel")!.click();
+    expect(call).toHaveBeenCalledWith("chat_cancel", { id: p.id, message: "a0" });
+    await vi.waitFor(() => expect(app.state.joined[0].hires).toEqual([]));
     app.state.joined[0].hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
     await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
     // Once the owner's name is known, their answer names them too.
@@ -1779,16 +1843,28 @@ describe("toolbar", () => {
     const far = { id: "far", name: "Attic", folder: "/attic", kitchen: { host: "mini", name: "attic" }, subtitle: "" };
     app.state.role = "host";
     app.state.projects = [p, far, own];
-    const mine: import("../app").GuestView = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    const mine: import("../app").GuestView = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana" }, hires: [{ id: "h1", name: "helper", state: "waiting" }], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
     // Another project they joined first says nothing of this one's agents.
-    app.state.joined = [{ ...mine, room: "elsewhere", offers: [] }, mine];
+    app.state.joined = [{ ...mine, room: "elsewhere", hires: [], offers: [] }, mine];
     try {
       call.mockClear();
       const { openDialog, dialogOverlay } = await import("./dialogs");
       openDialog("bots", p.id);
       const adding = dialogOverlay()!;
-      // The agent on the host's Mac is a choice apart, closed until they open it.
-      expect(adding.querySelector<HTMLDetailsElement>("details.agent-there")!.open).toBe(false);
+      // Whose Mac is a choice they can see: their own to start with, the host's as a request.
+      const places = [...adding.querySelectorAll<HTMLButtonElement>('[aria-label="Whose Mac it runs on"] button')];
+      expect(places.map((b) => [b.querySelector(".label")!.textContent, b.getAttribute("aria-pressed")])).toEqual([["On my Mac", "true"], ["Ask for one on Dana's Mac", "false"]]);
+      const asking = adding.querySelector<HTMLElement>(".ask-host")!;
+      expect(asking.hidden).toBe(true);
+      // A request they sent before shows, but never chooses the host's Mac for them.
+      expect(adding.querySelector(".held-agents")!.textContent).toContain("helper waits for Dana's approval.");
+      places[1].click();
+      expect(asking.hidden).toBe(false);
+      expect(asking.querySelector(".help")!.textContent).toContain("This sends Dana a request for an agent on their Mac, not on yours.");
+      expect(asking.querySelector('button[type="submit"]')!.textContent).toBe("Send request");
+      expect(adding.querySelector<HTMLElement>('form[aria-label="Your own agent"]')!.closest("[hidden]")).not.toBeNull();
+      places[0].click();
+      expect(asking.hidden).toBe(true);
       const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
       expect(form.querySelector(".help")!.textContent).toContain("with nobody to ask");
       // A new folder for the joined project comes first, then their own projects on this Mac, never
