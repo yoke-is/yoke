@@ -228,6 +228,25 @@ it("stays with a details control focused from out of view, though the page hasn'
   el.remove();
 });
 
+it("follows new messages after a taller window moves the focused status row into the details", async () => {
+  let place = () => {}, width = 619;
+  vi.stubGlobal("ResizeObserver", class { constructor(private told: () => void) {} observe(el: Element) { if (el.matches(".drawer")) place = this.told; } disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  const shown = [...lines];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] }, "demo-ep.1");
+  const pill = el.querySelector<HTMLElement>(".drawer .task-top .task-from .pill-open")!;
+  pill.focus();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, this === pill ? -200 : 0, 10, 10); });
+  width = 620;
+  place();
+  expect([pill.closest(".task-side") !== null, document.activeElement === pill]).toEqual([true, true]);
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  el.remove();
+  vi.unstubAllGlobals();
+});
+
 it("opens a card pressed in another's details at its newest message, however tall its details are", async () => {
   const { el, scroller } = await measured({ discussion: () => lines });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => el.querySelector<HTMLElement>(".drawer")?.dataset.card === "demo-2" ? 900 : 400);

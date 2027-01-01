@@ -38,16 +38,16 @@ const ROOM = 'c'.repeat(32);
 const cors = { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE' };
 
 /** A stand-in for the relay and the sign-in service. `made` records what the page asked to make. */
-async function standIn(page, signedIn) {
+async function standIn(page, signedIn, theirs) {
   const made = [];
-  let named = null;
+  let named = theirs ?? null;
   if (signedIn) await page.addInitScript(() => sessionStorage.setItem('yoke.refresh', 'check-refresh'));
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.route(`${issuer}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.pathname === '/oauth/token') return route.fulfill({ headers: cors, json: { access_token: jwt, expires_in: 3600, refresh_token: 'check-refresh' } });
-    if (url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { name: 'Sam Rivera', email: 'sam@example.com' } });
+    if (url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { name: theirs ? '' : 'Sam Rivera', email: 'sam@example.com' } });
     return route.fulfill({ status: 404, headers: cors, json: {} });
   });
   await page.route(`${relay}/**`, async (route) => {
@@ -70,7 +70,7 @@ async function standIn(page, signedIn) {
     if (url.pathname === `${p}/name`) { named = body.name; return send({ seq: 2 }); }
     if (url.pathname === `${p}/channels`) return send({ seq: 2, channels: [{ id: 'general', name: 'General', agents: null, people: null }] });
     if (url.pathname === `${p}/tasks`) return send({ seq: 2, tasks: [] });
-    if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }] });
+    if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }, ...(theirs ? [{ id: 'user_other', name: '', role: 'owner', admitted: true }] : [])] });
     if (url.pathname === `${p}/requests`) return send({ seq: 2, requests: [] });
     if (url.pathname === `${p}/leases`) return send({ seq: 2, leases: [] });
     if (url.pathname.startsWith(p)) return send({ seq: 2, messages: [], events: [] });
@@ -92,12 +92,12 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
   try {
     for (const [width, viewport, phone] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const where = `${engineName} ${width}`;
-      const fresh = async (signedIn = false) => {
+      const fresh = async (signedIn = false, theirs) => {
         const context = await browser.newContext({ viewport, isMobile: phone && engineName === 'chromium', hasTouch: phone, deviceScaleFactor: 2 });
         const page = await context.newPage();
         const errors = [];
         collectErrors(page, errors);
-        const relayed = await standIn(page, signedIn);
+        const relayed = await standIn(page, signedIn, theirs);
         await page.goto(`${origin}/`);
         await page.locator('.web-welcome').waitFor();
         return { page, context, errors, ...relayed };
@@ -178,6 +178,26 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await page.waitForTimeout(4000);
         assert.equal(await page.getByText("Can't reach the project right now").count(), 0, `${where}: the made project is reached`);
         await shot(page, `${engineName}-${width}-made`);
+        assert.deepEqual(errors, [], `${where}: page errors`);
+        await context.close();
+      }
+
+      // Someone with no name signs in partway through Create, in a project with others already: they are
+      // asked for a name once that project is on screen, not over the form.
+      {
+        const { page, context, errors } = await fresh(false, 'Garden plans');
+        await page.evaluate(() => {
+          sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'check', verifier: 'v'.repeat(43) }));
+          sessionStorage.setItem('yoke.web.createAfterSignIn', String(Date.now()));
+        });
+        await page.goto(`${origin}/oauth/callback?code=code&state=check`);
+        await page.locator('.web-start-yoke').waitFor();
+        await page.waitForTimeout(500);
+        await shot(page, `${engineName}-${width}-create-signed-in`);
+        const asked = page.locator('dialog.join-name');
+        assert.equal(await asked.count(), 0, `${where}: no question over Create`);
+        await page.reload();
+        await asked.waitFor();
         assert.deepEqual(errors, [], `${where}: page errors`);
         await context.close();
       }
