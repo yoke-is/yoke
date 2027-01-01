@@ -17,6 +17,8 @@ import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, 
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
+import { agentName } from "./agentLogic";
+import { assumedOwners } from "./assumedOwners";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
@@ -39,6 +41,7 @@ import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
+import { dragCaptureOn, setDragCapture } from "./drag/capturePreference";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
@@ -46,6 +49,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
+import { sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -77,6 +81,8 @@ interface SettingsData {
   lead_audit?: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  commit_sessions?: boolean;
+  commit_sessions_old_kitchen?: boolean;
   /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
   builder_index?: boolean;
   /** The Builder Index username; the API key itself never comes to the page. */
@@ -291,6 +297,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let pendingLeadAudit: boolean | null = null;
   const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
+  let pendingCommits: boolean | null = null;
   let opened = false;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
@@ -354,6 +361,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
   const conciergeModel = conciergeModelSection(call);
+  const sharing = sharingSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const codex = codexElsewhere(call, ownProjects, () => state.status);
@@ -531,7 +539,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
       h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
       h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
-      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it at once, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages always start at once: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts at once, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it without your Approve, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages never wait for it: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts without your Approve, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
     leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
@@ -591,6 +599,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
+  const assumed = assumedOwners(call, (id, cook) => {
+    const p = ownProjects().find((p) => p.id === id);
+    return p ? `${agentName(p, { name: cook, role: cook === "sous" ? "sous" : undefined }, agents.aliases[id])} (${p.name})` : cook;
+  });
   const instructionUpdates = instructionUpdatesSection(call, () => {
     if (left()) return reload?.();
     void call<SettingsData>("get_settings")
@@ -761,6 +773,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const commitsBox = h("input", { type: "checkbox", name: "commit_sessions" });
+    commitsBox.checked = pendingCommits ?? d?.commit_sessions ?? false;
+    commitsBox.disabled = d === null || pendingCommits !== null;
+    commitsBox.addEventListener("change", () => {
+      if (!d || pendingCommits !== null) return;
+      const on = commitsBox.checked;
+      pendingCommits = on;
+      commitsBox.disabled = true;
+      void save(() => call("set_commit_sessions", { on }),
+        on ? "Yoke matches your pull requests' commits to agent sessions, starting now." : "Yoke no longer matches commits to agent sessions, and deleted what it kept.",
+        () => { pendingCommits = null; });
+    });
+
     const builderBox = h("input", { type: "checkbox", name: "builder_index" });
     builderBox.checked = d?.builder_index ?? false;
     builderBox.disabled = typeof d?.builder_index !== "boolean";
@@ -813,11 +838,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         ))
       : null;
 
+    const dragBox = h("input", { type: "checkbox", name: "drag_capture" });
+    dragBox.checked = dragCaptureOn();
+    dragBox.addEventListener("change", () => setDragCapture(dragBox.checked));
+
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
       autonomySection,
       conciergeModel,
+      sharing,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       h("section", {}, h("h2", {}, "Keyboard shortcuts"), oneKeyChoice("settings"), settingsHelp("F finds, C opens Chat and B opens Build. They wait while you type, and while a dialog, a menu or a sketch is open. Press ⌘/ for every shortcut.")),
@@ -832,6 +862,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         guidelinesKept.note,
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
+      h("section", {}, h("h2", {}, "Drag to capture"),
+        h("label", { class: "check" }, dragBox, "Dragging over empty space in Yoke takes a picture of that area"),
+        settingsHelp("Experimental. The picture opens with buttons to copy it, save it, draw on it, share it, ask about it or record the area as a video. With this off, dragging never opens it. You can still select text, move cards and take a screenshot from the message box.")),
       h("section", {},
         h("h2", {}, "Risk levels"),
         settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
@@ -876,6 +909,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           void save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents.");
         }))),
         instructionUpdates,
+        assumed,
       ),
       h(
         "section",
@@ -957,6 +991,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h(
         "section",
         {},
+        h("h2", {}, "Pull requests"),
+        h("label", { class: "check" }, commitsBox, "Match commits to agent sessions on this Mac"),
+        settingsHelp("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept."),
+        d?.commit_sessions && d.commit_sessions_old_kitchen
+          ? h("p", { class: "help", role: "status" }, "The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.")
+          : null,
+      ),
+      h(
+        "section",
+        {},
         h("h2", {}, "Help"),
         settingsHelp("Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
         btn("Report a problem", openReport),
@@ -967,7 +1011,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay, " in:"),
         h("div", { class: "retire-in", role: "group", "aria-label": "Projects whose idle agents are retired" }, ...retireIn),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
+        settingsHelp(`Its ⋯ menu says how long is left. Choose Keep there to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A follow-up message that Yoke still has to send again keeps its agent for up to a day. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
