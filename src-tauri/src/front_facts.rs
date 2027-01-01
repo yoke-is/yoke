@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -395,6 +395,9 @@ impl Chat {
             }
         }
         if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
+            return;
+        }
+        if crate::chat::given_to_no_agent(e) {
             return;
         }
         let Some(key) = key_of(e) else { return };
@@ -868,8 +871,19 @@ struct Worker {
 
 /// Runs `gh` with these arguments: what it printed, when it worked.
 type RunGh = dyn Fn(&[String]) -> Option<String> + Send + Sync;
-/// One loop's work on a project, given how to ask whether everything has been stopped.
-type Look = fn(&Arc<Facts>, &Project, &dyn Fn() -> bool);
+/// One loop's work on a project, with the stop flag of that loop's run.
+type Look = fn(&Arc<Facts>, &Project, &Arc<AtomicBool>);
+
+struct Reading<'a> {
+    facts: &'a Facts,
+    project: &'a str,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        lock(&self.facts.asking).remove(self.project);
+    }
+}
 
 /// The facts of every project being watched.
 pub struct Facts {
@@ -878,10 +892,10 @@ pub struct Facts {
     kept: Mutex<HashMap<String, Kept>>,
     /// What each agent's ticket starts with, by project.
     tickets: Mutex<HashMap<String, crate::room::TicketWords>>,
-    /// The swarms being asked, by project: one is until its thread lets go.
-    asking: Mutex<HashMap<String, Weak<()>>>,
     worker: Mutex<Worker>,
     loops: Mutex<Vec<JoinHandle<()>>>,
+    /// A read keeps its slot until it ends, even across Stop or unwatch. Its flag abandons its answer.
+    asking: Mutex<HashMap<String, Arc<AtomicBool>>>,
     gh: Box<RunGh>,
 }
 
@@ -892,9 +906,9 @@ impl Facts {
             threads,
             kept: Mutex::default(),
             tickets: Mutex::default(),
-            asking: Mutex::default(),
             worker: Mutex::default(),
             loops: Mutex::default(),
+            asking: Mutex::default(),
             gh: Box::new(crate::pull_requests::gh),
         })
     }
@@ -916,6 +930,9 @@ impl Facts {
     pub fn unwatch(&self, project: &str) {
         let mut kept = lock(&self.kept);
         kept.remove(project);
+        if let Some(abandoned) = lock(&self.asking).get(project) {
+            abandoned.store(true, Ordering::SeqCst);
+        }
         lock(&self.tickets).remove(project);
         if kept.is_empty() {
             if let Some(cancel) = lock(&self.worker).cancel.take() {
@@ -972,33 +989,16 @@ impl Facts {
             .collect()
     }
 
-    /// Take in what this Mac already holds. Whether it is time to ask the swarm.
-    fn look(&self, project: &Project) -> bool {
+    /// Take in what this Mac already holds, then ask the swarm.
+    fn look(&self, project: &Project, stopped: &dyn Fn() -> bool) {
         self.keep(&project.id, |k| k.name = project.name.clone());
         if let Err(e) = self.look_at_chat(project) {
             eprintln!("yoke: the front line's chat for {}: {e}", project.id);
         }
         self.look_at_tasks(project);
-        self.due(project, STATUS_EVERY_MS, |k| &mut k.asked_swarm)
-    }
-
-    /// Ask `project`'s swarm, unless it still hasn't answered the last time. On a thread of its
-    /// own, so one that doesn't answer makes no other project wait.
-    fn ask_swarm(self: &Arc<Self>, project: &Project) {
-        let asking = Arc::new(());
-        let mut under_way = lock(&self.asking);
-        if (under_way.get(&project.id)).is_some_and(|a| a.strong_count() > 0) {
-            return;
+        if !stopped() && self.due(project, STATUS_EVERY_MS, |k| &mut k.asked_swarm) {
+            self.look_at_agents(project, stopped);
         }
-        under_way.insert(project.id.clone(), Arc::downgrade(&asking));
-        drop(under_way);
-        let (facts, project) = (Arc::clone(self), project.clone());
-        // one-shot: one question to one swarm, which its own timeout ends
-        let ask = stop::spawn("front-facts-ask", move || {
-            let _asking = asking;
-            facts.look_at_agents(&project);
-        });
-        stop::keep(&self.loops, ask);
     }
 
     /// Whether `every` has passed since what `last` names was asked; if so it counts as asked now.
@@ -1066,12 +1066,15 @@ impl Facts {
         Ok(())
     }
 
-    fn look_at_agents(&self, project: &Project) {
+    fn look_at_agents(&self, project: &Project, stopped: &dyn Fn() -> bool) {
         let at = now_ms();
         let status = match self.bridge.status(project) {
             Ok(s) => s,
             Err(e) => return eprintln!("yoke: the front line's agents for {}: {e}", project.id),
         };
+        if stopped() {
+            return;
+        }
         let mut words = (lock(&self.tickets).remove(&project.id)).unwrap_or_default();
         let active: Vec<&str> = (status.agents.iter())
             .filter_map(|a| a.active.as_deref())
@@ -1082,6 +1085,9 @@ impl Facts {
         let named = words.of(&status.agents);
         let agents = Agents::of(&status.agents, &project.chief, &named);
         let mut watched = lock(&self.kept);
+        if stopped() {
+            return;
+        }
         if let Some(kept) = watched.get_mut(&project.id) {
             kept.agents = Some(Timed::new(at, agents));
             kept.status = Some(Timed::new(at, status));
@@ -1124,6 +1130,33 @@ impl Facts {
         }
     }
 
+    fn look_in_background(self: &Arc<Self>, project: &Project, cancel: &Arc<AtomicBool>) {
+        // Registration takes kept then asking, as unwatch does. The read holds neither while
+        // calling the swarm, so snapshot and the other projects never wait on that call.
+        let kept = lock(&self.kept);
+        if !kept.contains_key(&project.id) || cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut asking = lock(&self.asking);
+        if asking.contains_key(&project.id) {
+            return;
+        }
+        let abandoned = Arc::new(AtomicBool::new(false));
+        asking.insert(project.id.clone(), Arc::clone(&abandoned));
+        let (facts, project, cancel) = (Arc::clone(self), project.clone(), Arc::clone(cancel));
+        let read = stop::spawn("front-facts-project", move || {
+            let _reading = Reading {
+                facts: &facts,
+                project: &project.id,
+            };
+            let stopped = || cancel.load(Ordering::SeqCst) || abandoned.load(Ordering::SeqCst);
+            if !stopped() {
+                facts.look(&project, &stopped);
+            }
+        });
+        stop::keep(&self.loops, read);
+    }
+
     fn start(self: &Arc<Self>) {
         // In the order `unwatch` takes them.
         let kept = lock(&self.kept);
@@ -1134,15 +1167,10 @@ impl Facts {
         let cancel = Arc::new(AtomicBool::new(false));
         worker.cancel = Some(Arc::clone(&cancel));
         for (name, look) in [
-            (
-                "front-facts",
-                (|f, p, _| {
-                    if f.look(p) {
-                        f.ask_swarm(p);
-                    }
-                }) as Look,
-            ),
-            ("front-facts-read", |f, p, stopped| f.read(p, stopped)),
+            ("front-facts", Facts::look_in_background as Look),
+            ("front-facts-read", |f, p, c| {
+                f.read(p, &|| c.load(Ordering::SeqCst))
+            }),
         ] {
             let (facts, cancel) = (Arc::clone(self), Arc::clone(&cancel));
             let run = move || {
@@ -1152,7 +1180,7 @@ impl Facts {
                         if stopped() {
                             return;
                         }
-                        look(&facts, &project, &stopped);
+                        look(&facts, &project, &cancel);
                     }
                     let until = Instant::now() + LOOK_EVERY;
                     while !stopped() && Instant::now() < until {
@@ -1313,13 +1341,6 @@ mod tests {
         format!("{}{}", s.stable, s.changing)
     }
 
-    /// One turn of the loop, waiting for the swarm.
-    fn look(facts: &Facts, p: &Project) {
-        if facts.look(p) {
-            facts.look_at_agents(p);
-        }
-    }
-
     /// Facts over the data folder `dir`, whose `P` is watched without a thread reading it.
     fn facts_in(dir: &Path) -> Arc<Facts> {
         crate::store::keep_test_project(dir, "P");
@@ -1371,7 +1392,7 @@ mod tests {
         let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
         lock(&facts.kept).insert(p.id.clone(), Kept::default());
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        look(&facts, &p);
+        facts.look(&p, &|| false);
 
         // From here every call to bd or the swarm hangs, and says that it was made.
         std::fs::write(
@@ -1388,7 +1409,7 @@ mod tests {
             beads::recent(&reader.bridge, &project, beads::READ_TIMEOUT).is_err()
         });
         let (reader, project) = (Arc::clone(&facts), p.clone());
-        let asking = std::thread::spawn(move || reader.look_at_agents(&project));
+        let asking = std::thread::spawn(move || reader.look_at_agents(&project, &|| false));
         let until = Instant::now() + Duration::from_secs(60);
         while hung().lines().count() < 2 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
@@ -1541,6 +1562,35 @@ mod tests {
             facts.snapshot(&asked(&plans, &sam, "hi")),
             Err("They can't read that channel")
         );
+    }
+
+    #[test]
+    fn a_message_no_agent_was_given_is_not_among_the_facts() {
+        let d = tempfile::tempdir().unwrap();
+        let view = channels::view(d.path(), "P").unwrap();
+        let to_people = |id: &str, to: &str| {
+            let mut e = recent(id, "@Bo ready?");
+            if let Event::Sent {
+                label,
+                author,
+                unwatched,
+                ..
+            } = &mut e
+            {
+                *label = to.into();
+                *author = Author::guest("m1", "Sam");
+                *unwatched = true;
+            }
+            e
+        };
+        let mut chat = Chat::default();
+        chat.add(&view, &to_people("s1", "Dragon"), "Dragon");
+        chat.add(&view, &to_people("s2", ""), "Dragon");
+        let kept: Vec<_> = chat.by_channel[GENERAL]
+            .iter()
+            .map(|s| &s.message)
+            .collect();
+        assert_eq!(kept, ["s1"]);
     }
 
     #[test]
@@ -1761,17 +1811,17 @@ mod tests {
         let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
         lock(&facts.kept).insert(p.id.clone(), Kept::default());
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        look(&facts, &p);
+        facts.look(&p, &|| false);
         let first = facts.kept(&p.id).unwrap();
         let calls = calls_to_swarm(d.path());
         assert!(calls > 0 && first.agents.is_none());
-        look(&facts, &p);
+        facts.look(&p, &|| false);
         let again = facts.kept(&p.id).unwrap();
         assert_eq!(calls_to_swarm(d.path()), calls, "not asked again yet");
         let list = |k: &Kept| Arc::clone(&k.tasks.as_ref().unwrap().what);
         assert!(Arc::ptr_eq(&list(&first), &list(&again)));
         beads::recent(&facts.bridge, &p, beads::READ_TIMEOUT).unwrap();
-        look(&facts, &p);
+        facts.look(&p, &|| false);
         let newer = facts.kept(&p.id).unwrap();
         assert!(!Arc::ptr_eq(&list(&first), &list(&newer)), "a new read is");
     }
@@ -1982,6 +2032,160 @@ mod tests {
         assert!(!text.contains("oops"), "{text}");
     }
 
+    struct TwoSwarms {
+        facts: Arc<Facts>,
+        slow: Project,
+        fast: Project,
+        dir: tempfile::TempDir,
+    }
+
+    impl TwoSwarms {
+        fn new() -> Self {
+            let rig = Rig::new();
+            let slow = rig.project("box", "slow", "/slow");
+            let fast = rig.project("box", "fast", "/fast");
+            rig.kitchen_cases(r#"  status)
+    d=$(dirname "$0")
+    case "$3" in
+      slow)
+        echo asked >> "$d/slow-calls"
+        if [ ! -e "$d/slow-started" ]; then
+          touch "$d/slow-started"
+          while [ ! -e "$d/let-first-answer" ]; do sleep 0.02; done
+          name=old-agent
+        else
+          touch "$d/slow-again"
+          while [ ! -e "$d/let-second-answer" ]; do sleep 0.02; done
+          name=current-agent
+        fi ;;
+      fast) name=healthy-agent ;;
+      *) exit 99 ;;
+    esac
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"$name\",\"role\":\"eng\",\"state\":\"idle\"}]}"
+    exit 0 ;;"#);
+            let data = rig.bridge.store().dir().to_path_buf();
+            let Rig { dir, bridge } = rig;
+            let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&data)));
+            let governed = Governed(Arc::clone(&facts));
+            governed.halt();
+            facts.watch(&slow.id);
+            facts.watch(&fast.id);
+            facts.keep(&fast.id, |k| {
+                k.agents = Some(Timed::new(now_ms() - 50_000, Agents::default()));
+            });
+            let both = Self {
+                facts,
+                slow,
+                fast,
+                dir,
+            };
+            governed.resume();
+            both
+        }
+
+        fn until(&self, ready: impl Fn() -> bool) {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !ready() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(ready(), "the swarms didn't reach the expected state");
+        }
+
+        fn fresh_fast(&self, after: u64) -> u64 {
+            let fresh = || {
+                self.facts
+                    .kept(&self.fast.id)
+                    .and_then(|k| k.agents)
+                    .filter(|a| a.at > after && a.what.names().contains("healthy-agent"))
+            };
+            self.until(|| fresh().is_some());
+            let at = fresh().unwrap().at;
+            assert!(now_ms().saturating_sub(at) < 60_000);
+            at
+        }
+
+        fn slow_calls(&self) -> usize {
+            std::fs::read_to_string(self.dir.path().join("slow-calls"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        }
+
+        fn only_the_slow_read_waits(&self) {
+            self.until(|| {
+                lock(&self.facts.loops)
+                    .iter()
+                    .filter(|t| !t.is_finished())
+                    .count()
+                    <= 3
+            });
+            assert_eq!(self.slow_calls(), 1, "a second ask overlapped the first");
+        }
+    }
+
+    impl Drop for TwoSwarms {
+        fn drop(&mut self) {
+            Governed(Arc::clone(&self.facts)).halt();
+            for name in ["let-first-answer", "let-second-answer"] {
+                let _ = std::fs::write(self.dir.path().join(name), "");
+            }
+            stop::wait_ended(&self.facts.loops, Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn an_unanswered_swarm_does_not_age_another_projects_agents() {
+        let both = TwoSwarms::new();
+        both.until(|| both.dir.path().join("slow-started").exists());
+        let first = both.fresh_fast(0);
+        let host = host();
+        let asked = Asked {
+            project: &both.fast.id,
+            channel: GENERAL,
+            author: &host,
+            message: "who is here?",
+        };
+        let started = Instant::now();
+        assert!(whole(&both.facts.snapshot(&asked).unwrap()).contains("healthy-agent"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        for p in [&both.slow, &both.fast] {
+            both.facts.keep(&p.id, |k| k.asked_swarm = 0);
+        }
+        both.fresh_fast(first);
+        both.only_the_slow_read_waits();
+        let (facts, slow) = (Arc::clone(&both.facts), both.slow.id.clone());
+        drop(both);
+        assert!(
+            facts.kept(&slow).unwrap().agents.is_none(),
+            "a stopped read published"
+        );
+    }
+
+    #[test]
+    fn watching_again_waits_for_the_old_ask_and_discards_its_answer() {
+        let both = TwoSwarms::new();
+        both.until(|| both.dir.path().join("slow-started").exists());
+        let first = both.fresh_fast(0);
+        both.facts.unwatch(&both.slow.id);
+        both.facts.watch(&both.slow.id);
+        both.facts.keep(&both.fast.id, |k| k.asked_swarm = 0);
+        both.fresh_fast(first);
+        both.only_the_slow_read_waits();
+        std::fs::write(both.dir.path().join("let-first-answer"), "").unwrap();
+        both.until(|| both.dir.path().join("slow-again").exists());
+        assert!(
+            both.facts.kept(&both.slow.id).unwrap().agents.is_none(),
+            "the old watch published"
+        );
+        std::fs::write(both.dir.path().join("let-second-answer"), "").unwrap();
+        both.until(|| {
+            both.facts
+                .kept(&both.slow.id)
+                .and_then(|k| k.agents)
+                .is_some_and(|a| a.what.names().contains("current-agent"))
+        });
+    }
+
     #[test]
     fn a_swarm_that_never_answers_holds_back_no_other_projects_agents() {
         let rig = Rig::new();
@@ -2004,10 +2208,7 @@ mod tests {
             assert!(Instant::now() < until, "both wait for one");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let waits = |id: &String| {
-            let asking = lock(&facts.asking);
-            asking.get(id).is_some_and(|a| a.strong_count() > 0)
-        };
+        let waits = |id: &String| lock(&facts.asking).contains_key(id);
         let unheard = ids.iter().find(|id| facts.status(id).is_none()).unwrap();
         assert!(
             waits(unheard),

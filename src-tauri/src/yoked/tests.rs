@@ -3138,6 +3138,47 @@ fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
     client.join().unwrap();
 }
 
+#[test]
+fn stand_in_accepts_wait_for_a_live_connection_with_a_slow_handshake() {
+    use std::io::{Read, Write};
+    let runs = [false, true].map(|any_path| {
+        // one-shot: one helper takes one slow connection, then ends.
+        std::thread::spawn(move || {
+            let (l, _) = stand_in_server();
+            let mut tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            // one-shot: send the request in two parts, read the frame, then end.
+            let client = std::thread::spawn(move || {
+                tcp.set_read_timeout(Some(HANG)).unwrap();
+                tcp.write_all(b"GET /api/nodes/connect?user=user_abc HTTP/1.1\r\nHost: local\r\n")
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(5_500));
+                tcp.write_all(
+                    b"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                      Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                )
+                .unwrap();
+                let mut got = Vec::new();
+                let mut byte = [0];
+                while !got.ends_with(b"live") {
+                    tcp.read_exact(&mut byte).unwrap();
+                    got.push(byte[0]);
+                }
+                assert!(got.starts_with(b"HTTP/1.1 101 "));
+            });
+            let mut ws = if any_path {
+                accept_ws(&l).1
+            } else {
+                accept(&l)
+            };
+            ws.send(tungstenite::Message::text("live")).unwrap();
+            client.join().unwrap();
+        })
+    });
+    for run in runs {
+        run.join().unwrap();
+    }
+}
+
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
     sign_in_leasing(l, key, nonce, 600_000)
@@ -4246,7 +4287,9 @@ fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
 /// Accept the node's next connection, whichever endpoint it is for: its path, and the socket.
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    let start = Instant::now();
+    // 10 s for a first connection; once one arrives, HANG in all to finish a handshake.
+    let mut until = start + Duration::from_secs(10);
     loop {
         let tcp = match l.accept() {
             Ok((tcp, _)) => tcp,
@@ -4256,17 +4299,26 @@ fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
             }
             Err(e) => panic!("the node didn't connect: {e}"),
         };
-        let left = until.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "the node didn't complete its handshake");
-        let timeout = left.min(Duration::from_secs(5));
+        until = start + HANG;
+        // Short waits, so a peer that sends nothing can't hold the loop far past `until`.
+        let timeout = Duration::from_secs(1);
         tcp.set_nonblocking(false).unwrap();
         tcp.set_read_timeout(Some(timeout)).unwrap();
         tcp.set_write_timeout(Some(timeout)).unwrap();
         let mut path = String::new();
-        match tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-            path = r.uri().to_string();
-            Ok(a)
-        }) {
+        let mut shaken =
+            tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+                path = r.uri().to_string();
+                Ok(a)
+            });
+        // A timed-out read keeps what already arrived, so a slow peer's handshake resumes.
+        while Instant::now() < until {
+            match shaken {
+                Err(tungstenite::HandshakeError::Interrupted(mid)) => shaken = mid.handshake(),
+                _ => break,
+            }
+        }
+        match shaken {
             Ok(ws) => {
                 // The upgrade write can succeed even after the peer timed out and closed.
                 ws.get_ref().set_nonblocking(true).unwrap();
@@ -4299,8 +4351,7 @@ fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
                     && matches!(e,
                     tungstenite::Error::Io(e) if matches!(e.kind(),
                         std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
-                        | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)) => {}
+                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof)) => {}
             Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
                 tungstenite::error::ProtocolError::HandshakeIncomplete,
             ))) if Instant::now() < until => {}
@@ -5748,6 +5799,24 @@ fn global_stop_ends_what_an_agent_that_may_not_have_started_left_running() {
 }
 
 #[test]
+fn a_failed_stop_of_an_agent_that_may_not_have_started_is_logged_and_keeps_its_row() {
+    use super::agents::{Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    unconfirmed(home.path(), "t-left", Some("t-left.t1"));
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
+    // The node can go on trying every second: a second failure says no more.
+    for _ in 0..2 {
+        super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    }
+    let s = n.shared.lock();
+    assert_eq!(s.agents.get("t-left").unwrap().life, Life::Unconfirmed);
+    let log = s.events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.not_stopped"]);
+}
+
+#[test]
 fn global_stop_counts_no_agent_it_found_nothing_of() {
     let home = tempfile::tempdir().unwrap();
     unconfirmed(home.path(), "t-none-global", Some("t-none-global.t1"));
@@ -5806,6 +5875,47 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
     assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
+}
+
+#[test]
+fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let [root, left, apart] = ["root.pid", "bg.pid", "setsid.pid"].map(|f| pid_in(&work.join(f)));
+    let _guards = [Kill(left), Kill(apart)];
+    let logged = |kind: &str| {
+        let log = n.shared.lock().events_after(0).unwrap();
+        log.iter().filter(|m| body(m)["kind"] == kind).count()
+    };
+    // The Stop finds the agent, then can't list what it started. A second one says no more.
+    let only_this = || Some(vec![super::tree::info(std::process::id() as i32)?]);
+    n.shared.lock().agents.set_listing(only_this);
+    super::tree::with_listing(unlisted, || {
+        for _ in 0..2 {
+            let (state, why) = super::stop_agent(&n.shared, "a1");
+            assert_eq!(state, super::State::Failed);
+            assert_eq!(why, super::contract::STILL_RUNNING);
+        }
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let mut row = || body(&c.ask("l", "agent.list", json!({})))["agents"][0].clone();
+    let said = |a: &Value| (a["life"].clone(), a["unstopped"].clone());
+    // An older node or app reads `running` and skips the rest.
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    assert_eq!(logged("agent.not_stopped"), 1);
+    // Its own process is killed from outside Yoke: what it started is still there to stop.
+    drop(Kill(root));
+    wait_for("its exit", &|| logged("agent.exited") == 1);
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    let r = Client::connected(&n).ask("s1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
+    assert!(!super::tree::running(left), "global Stop skipped it");
+    assert_eq!(said(&row()), (json!("stopped"), Value::Null));
 }
 
 #[test]
@@ -6416,6 +6526,7 @@ fn an_agent(id: &str) -> Agent {
         started: None,
         boot: None,
         code: None,
+        unstopped: false,
         model: None,
         effort: None,
         session: None,
