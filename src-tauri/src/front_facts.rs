@@ -395,7 +395,7 @@ impl Chat {
         if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
             return;
         }
-        if crate::chat::given_to_no_agent(e) {
+        if crate::chat::asked_no_agent(e) {
             return;
         }
         let Some(key) = key_of(e) else { return };
@@ -1549,7 +1549,7 @@ mod tests {
     fn a_message_no_agent_was_given_is_not_among_the_facts() {
         let d = tempfile::tempdir().unwrap();
         let view = channels::view(d.path(), "P").unwrap();
-        let to_people = |id: &str, to: &str| {
+        let to_people = |id: &str, to: &str, from: Author| {
             let mut e = recent(id, "@Bo ready?");
             if let Event::Sent {
                 label,
@@ -1559,19 +1559,23 @@ mod tests {
             } = &mut e
             {
                 *label = to.into();
-                *author = Author::guest("m1", "Sam");
+                *author = from;
                 *unwatched = true;
             }
             e
         };
+        let sam = || Author::guest("m1", "Sam");
         let mut chat = Chat::default();
-        chat.add(&view, &to_people("s1", "Dragon"), "Dragon");
-        chat.add(&view, &to_people("s2", ""), "Dragon");
+        chat.add(&view, &to_people("s1", "Dragon", sam()), "Dragon");
+        chat.add(&view, &to_people("s2", "", sam()), "Dragon");
+        chat.add(&view, &to_people("s3", "Dragon", host()), "Dragon");
+        // The owner's own, from before the project had any agents.
+        chat.add(&view, &to_people("s4", "", host()), "Dragon");
         let kept: Vec<_> = chat.by_channel[GENERAL]
             .iter()
             .map(|s| &s.message)
             .collect();
-        assert_eq!(kept, ["s1"]);
+        assert_eq!(kept, ["s1", "s3"]);
     }
 
     #[test]
