@@ -24,6 +24,8 @@ export interface LibraryItem {
   lead_edit?: boolean;
   /** The task or epic it was added on, by its tracker id. */
   card?: string;
+  /** The id of the item it follows up. It stays when that item is removed. */
+  follows?: string;
   /** The labels people gave it; those Yoke gives by itself come from `autoLabels`. */
   labels?: string[];
   /** A picture of a sketch drawn in Yoke. Older items may omit it. */
@@ -80,6 +82,15 @@ export function isMemoryText(text: string): boolean {
 
 export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
+}
+
+/** What `i` is linked to: the item it follows up (null once that one is out of the Library), and the
+ *  items that follow it up, oldest first. */
+export function threadOf(items: readonly LibraryItem[], i: LibraryItem): { earlier?: LibraryItem | null; later: LibraryItem[] } {
+  return {
+    ...(i.follows ? { earlier: items.find((x) => x.id === i.follows) ?? null } : {}),
+    later: items.filter((x) => x.follows === i.id).sort((a, b) => a.added_at - b.added_at),
+  };
 }
 
 /** The same label, however it is cased. */

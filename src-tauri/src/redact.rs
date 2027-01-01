@@ -9,7 +9,8 @@
 //! key split by a zero-width space is still one word, and on others where each
 //! kind of unseen character (format, control, or another such as a private-use
 //! one) is left out or ends a word, whole and in the stretches between them. A
-//! terminal's code, such as a colour's, is also read as one unseen character. Each
+//! terminal's code, such as a colour's, is also read as one unseen character, and a
+//! written-out line break or tab (`\n`) also as a space. Each
 //! span is mapped back to the original and covers every character between its ends.
 //! Known limit: on a line with more than `GAPS_READ` gaps, a key that has a format
 //! character both inside it and right beside it, or one of the last kind in both
@@ -17,6 +18,7 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::ops::Range;
@@ -155,15 +157,29 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if level == Level::None {
         return Vec::new();
     }
-    let mut hits = read(text, level, people);
-    if let Some((coded, map)) = terminal_codes(text) {
+    let broken = written_breaks(text);
+    let mut hits = Vec::new();
+    for text in std::iter::once(text).chain(broken.as_deref()) {
+        hits.extend(read(text, level, people));
+        if let Some((coded, map)) = terminal_codes(text) {
+            hits.extend(
+                read(&coded, level, people)
+                    .into_iter()
+                    .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
+            );
+        }
+    }
+    hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
+    // Text with the same codes either way, as most has, is read once.
+    let rarer = rarer_codes(text).filter(|rarer| terminal_codes(text).as_ref() != Some(rarer));
+    let untitled = rarer.as_ref().and_then(|rarer| without_titles(text, rarer));
+    for (coded, map) in [rarer, untitled].into_iter().flatten() {
         hits.extend(
             read(&coded, level, people)
                 .into_iter()
                 .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
         );
     }
-    hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
     for (r, kind) in hits {
@@ -178,10 +194,14 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     merged
 }
 
+/// What [`terminal_codes`] reads a code as. One of `is_other`: a line of many control characters is
+/// hidden whole, and one of many colours is ordinary.
+pub(crate) const CODE_READ_AS: char = '\u{FFF0}';
+
 /// `text` with each whole terminal code in it, a colour's `ESC [31m` say, as one unseen character, and
 /// for each byte the bytes of `text` it stands for. None without a code. Read as it is written, a code
 /// ends in a letter, which joins the word after it.
-fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
     // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it: then
     // only a colour counts, with the `[K` that `grep --color` writes after each.
@@ -194,9 +214,6 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
                    (?: \[ [0-2]? K )*",
         )
     });
-    // One of `is_other`: a line of many control characters is hidden whole, and one of many colours
-    // is ordinary.
-    const CODE_READ_AS: char = '\u{FFF0}';
     let mut coded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     let mut at = 0;
@@ -213,6 +230,21 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     coded.push_str(&text[at..]);
     map.extend((at..text.len()).map(|b| b..b + 1));
     Some((coded, map))
+}
+
+/// `text` with each line break and tab that is written out, as JSON and escaped logs do, as spaces of
+/// the same length in bytes. None without one. Read as it is written, its letter joins the word after it.
+fn written_breaks(text: &str) -> Option<String> {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nrt]"));
+    // A line break ends in a no-break space, which is two bytes and joins no address or setting.
+    let spaces = |c: &Captures| match c[0].len() {
+        len if c[0].ends_with('t') => " ".repeat(len),
+        len => format!("{}\u{A0}", " ".repeat(len - 2)),
+    };
+    match BREAK.replace_all(text, spaces) {
+        Cow::Owned(broken) => Some(broken),
+        Cow::Borrowed(_) => None,
+    }
 }
 
 /// What the detectors find in `text` however its unseen characters are read, as byte ranges of it.
@@ -280,6 +312,115 @@ fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> 
         }
     }
     hits
+}
+
+/// As [`terminal_codes`], with the rarer ways a code is written, and both ends of a window's title and of
+/// a link. Some of those start a word too, `\auth` or `[Key]`, which loses its first letters here, so
+/// this is read as well as `terminal_codes`, never in its place.
+fn rarer_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+    // The escape as JSON, source code, `cat -v`, `less` and a link's address write it. A copy can lose
+    // it: then only what tools write most counts, a colour, an erased line and a move to the line's
+    // start.
+    const ESCAPE: &str = r"(?: \x1b | \x{241b} | ESC | \^\[ | %1[bB]
+        | \\+ (?: u001[bB] | U0000001[bB] | x1[bB] | [ux]\{0*1[bB]\} | 0{0,2}33 | [eE] ) )";
+    const EIGHT_BIT: &str = r"\\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] )";
+    static STARTS_CODE: LazyLock<Regex> = LazyLock::new(|| {
+        re(&format!(
+            r"(?x) ^ (?: {ESCAPE} [\[\]()*+\\] | {EIGHT_BIT} )"
+        ))
+    });
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        const BELL: &str = r"(?: \x07 | \x{2407} | \^G | %07
+            | \\+ (?: u0007 | U00000007 | x07 | [ux]\{0*7\} | 0{0,2}7 | a ) )";
+        // A window's title and a link hold text of their own, up to a bell or an escape and a backslash.
+        re(&format!(
+            r"(?x) (?P<open> {ESCAPE} (?: \] | %5[dD] ) [0-9]+ (?: ; | %3[bB] ) )
+                 | (?P<close> {BELL} | %1[bB]%5[cC] | (?P<escape> {ESCAPE} ) (?P<slashes> \\+ ) )
+                 | {ESCAPE} (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
+                 | %1[bB] (?: (?: \[ | %5[bB] ) (?: [0-?] | %3[a-fA-F] )* (?: [\x20-/] | %2[0-9a-fA-F] )* [@-Z\\-~] | %2[89abAB] [0-9A-Z] )
+                 | (?: \x{{9b}} | {EIGHT_BIT} ) [0-?]* [\x20-/]* [@-Z\\-~]
+                 | (?: \(B )? \[ [0-9;]* m (?: \(B )?
+                 | \[ (?: [0-2]? K | 1G )"
+        ))
+    });
+    let mut coded = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    let mut at = 0;
+    let mut read_as_one = |code: Range<usize>| {
+        coded.push_str(&text[at..code.start]);
+        map.extend((at..code.start).map(|b| b..b + 1));
+        coded.push(CODE_READ_AS);
+        at = code.end;
+        map.extend(std::iter::repeat_n(code, CODE_READ_AS.len_utf8()));
+    };
+    let (mut open, mut from): (Option<Range<usize>>, usize) = (None, 0);
+    while let Some(found) = CODE.captures_at(text, from) {
+        let mut code = found.get(0).map_or(0..0, |m| m.range());
+        if let (Some(escape), Some(slashes)) = (found.name("escape"), found.name("slashes")) {
+            // Written out, one backslash is as many as the escape has, twice that where its own were not
+            // counted in. Any more start the next code or a word.
+            let own = escape.as_str().bytes().take_while(|b| *b == b'\\').count();
+            let one = own.max(1);
+            let next = STARTS_CODE.is_match(&text[slashes.start()..]);
+            code.end = escape.end()
+                + match slashes.len() {
+                    n if n > 2 * one || (n == 2 * one && !next) => 2 * one,
+                    n if n == 2 * one || (n == one && !next) => one,
+                    _ => {
+                        from = escape.end();
+                        continue;
+                    }
+                };
+        }
+        from = code.end;
+        // Another code or a new line before its end cuts a title short: what follows is on the screen.
+        let title = open
+            .take()
+            .filter(|title| !text[title.end..code.start].contains('\n'));
+        if found.name("open").is_some() {
+            open = Some(code);
+            continue;
+        }
+        if found.name("close").is_some() {
+            // Its text stays: it can hold a secret, or be the value of the label before it. `without_titles`
+            // leaves it out.
+            if let Some(title) = title {
+                read_as_one(title);
+            }
+        }
+        read_as_one(code);
+    }
+    if at == 0 {
+        return None;
+    }
+    coded.push_str(&text[at..]);
+    map.extend((at..text.len()).map(|b| b..b + 1));
+    Some((coded, map))
+}
+
+/// What [`rarer_codes`] makes of `text`, with each window's title and link's address left out along with
+/// its two ends, since one can split a key. None without one.
+fn without_titles(
+    text: &str,
+    (coded, map): &(String, Vec<Range<usize>>),
+) -> Option<(String, Vec<Range<usize>>)> {
+    // No other code ends so.
+    let opens = |code: &str| [";", "%3b", "%3B"].iter().any(|end| code.ends_with(end));
+    let mut left = String::with_capacity(coded.len());
+    let mut went = Vec::with_capacity(coded.len());
+    let (mut in_title, mut found) = (false, false);
+    for (at, c) in coded.char_indices() {
+        // Each byte of a code stands for all of it; `text` can hold the same character itself.
+        let code = c == CODE_READ_AS && map[at] == map[at + 1];
+        if !in_title && code && opens(&text[map[at].clone()]) {
+            (in_title, found) = (true, true);
+        } else if code || !in_title {
+            in_title = false;
+            left.push(c);
+            went.extend_from_slice(&map[at..at + c.len_utf8()]);
+        }
+    }
+    found.then_some((left, went))
 }
 
 /// The most gaps a line may have to be read between every two of them, so what
@@ -1033,6 +1174,43 @@ fn shown_names(people: &People) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// The names that hold unseen characters, as a text without those spells them: with nothing in
+/// their place, as some join two parts of one word, and with one space for each run, as some
+/// stand between two words. The host's and the agents' own such spellings count as theirs.
+/// Known limit: a name with unseen characters of both uses isn't found with each written its way.
+fn respelled(people: &People) -> People {
+    let unseen = |names: &[String]| -> Vec<String> {
+        let held = names.iter().filter(|n| n.contains(is_invisible));
+        held.cloned().collect()
+    };
+    let bare = |n: &String| n.replace(is_invisible, "");
+    let spaced = |n: &String| {
+        // These two are part of a word in the scripts that use them, such as Persian.
+        let name = n.replace(['\u{200C}', '\u{200D}'], "");
+        let words = name.split(is_invisible).filter(|w| !w.is_empty());
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let both = |n: &String| [bare(n), spaced(n)];
+    let mut more = People {
+        host: people.host.clone(),
+        agents: people.agents.clone(),
+        names: unseen(&people.names).iter().map(bare).collect(),
+        whole: unseen(&people.whole).iter().flat_map(both).collect(),
+    };
+    (more.agents).extend(people.host.iter().chain(&people.agents).flat_map(both));
+    for name in unseen(&people.names).iter().map(spaced) {
+        let first = folded(&name);
+        let first = first.split_whitespace().next().unwrap_or_default();
+        // `A lex` has no first name to hide: that would hide every `a`.
+        if first.chars().filter(|c| c.is_alphanumeric()).count() > 1 {
+            more.names.push(name);
+        } else {
+            more.whole.push(name);
+        }
+    }
+    more
+}
+
 /// `forms`, longest first, without the host's or an agent's, without
 /// duplicates and without any that hold no letter or digit.
 fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
@@ -1185,10 +1363,17 @@ fn names(people: &People, limit: usize, split: bool) -> Names {
     let mut shown: Vec<String> = shown_names(people).filter(|f| several(f)).collect();
     shown.sort_by_key(|f| std::cmp::Reverse(f.len()));
     shown.dedup();
+    // In patterns of their own, so they take nothing from what the names as given find.
+    let more = respelled(people);
+    let both = |forms: fn(&People) -> Vec<String>| {
+        let mut all = patterns(forms(people), limit, split)?;
+        all.extend(patterns(forms(&more), limit, split)?);
+        Ok::<_, regex::Error>(all)
+    };
     let build = || {
         Ok::<_, regex::Error>(Patterns {
-            names: patterns(name_forms(people), limit, split)?,
-            whole: patterns(whole_forms(people), limit, split)?,
+            names: both(name_forms)?,
+            whole: both(whole_forms)?,
             shown: patterns(shown, limit, split)?,
         })
     };
@@ -1287,7 +1472,7 @@ impl NamesCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::Value;
     use std::cell::Cell;
@@ -1634,7 +1819,7 @@ mod tests {
     }
 
     /// Terminal codes: colours short and long, a cursor move, and what `tput sgr0` writes.
-    const CODES: [&str; 25] = [
+    pub(crate) const CODES: [&str; 25] = [
         "\u{1b}[31m",
         "\u{1b}[0m",
         "\u{1b}[m",
@@ -1663,6 +1848,73 @@ mod tests {
         // What git and `tput sgr0` end a colour with, the escapes lost.
         "[m",
         "(B[m",
+    ];
+
+    /// Rarer codes, and rarer ways a copy writes one's escape.
+    const RARER_CODES: [&str; 58] = [
+        // `less` without `-R`, with grep's own colours.
+        "ESC[01;31mESC[K",
+        "ESC(BESC[m",
+        "\u{241b}[31m",
+        "\u{241b}[2K",
+        r"\U0000001b[31m",
+        r"\U0000001B[31m",
+        r"\x{1b}[31m",
+        r"\x{1B}[31m",
+        r"\u{001b}[31m",
+        r"\u{1B}[31m",
+        r"\x1B[31m",
+        r"\0033[31m",
+        r"\\x9b31m",
+        r"\\u009b31m",
+        // In a link's address, where the rest can be written the same way.
+        "%1B[31m",
+        "%1b%5b1%3b31m",
+        "%1B%5B2K",
+        "%1B%5B%3F25l",
+        "%1b%5b%3e4%3b2m",
+        "%1B%5B!p",
+        "%1B%28B%1B%5Bm",
+        "%1B%5B2%20q",
+        // The escapes lost.
+        "[K",
+        "[2K",
+        "[1G",
+        "[m(B",
+        "[1;31m[K[K",
+        "\u{1b}[m[K[2K",
+        // Other character sets, and a cursor's shape, which has a space before its letter.
+        "\u{1b}*0",
+        "\u{1b}+B",
+        "\u{1b}[2 q",
+        "\u{9b}2 q",
+        // A window's title and a link, ended by a bell or by an escape and a backslash.
+        "\u{1b}]0;my window\u{7}",
+        "\u{1b}]2;my window\u{1b}\\",
+        "\u{1b}]8;;http://a.b/c\u{1b}\\",
+        "\u{1b}]8;id=x;http://a.b/c\u{7}",
+        r"\u001b]8;;http://a.b/c\u001b\\",
+        r"\u001b]8;;http://a.b/c\u001b\",
+        r"\\x1b]8;;http://a.b/c\\x1b\\",
+        r"\u001b]0;my window\u0007",
+        r"\U0000001b]0;my window\U00000007",
+        r"\u{1b}]0;my window\u{7}",
+        r"\x{1b}]0;my window\x{07}",
+        r"\x1b]0;my window\x07",
+        r"\033]0;my window\007",
+        r"\e]0;my window\a",
+        "^[]0;my window^G",
+        "ESC]8;;http://a.b/cESC\\",
+        "ESC]8;;http://a.b/cESC\\\\",
+        r"^[]8;;http://a.b/c^[\\\u001b[3G",
+        "\u{241b}]0;my window\u{2407}",
+        "\u{1b}]0;my window\u{1b}\\\\x9b3G",
+        "%1B]0;my%20window%07",
+        "%1b%5d8%3b%3bhttp://a.b/c%1b%5c",
+        "%1B%5D0%3Bmy%20window%07",
+        "\u{1b}]8;;http://a.b/c\u{1b}\\\u{1b}[31m",
+        r"\u001b]8;;http://a.b/c\u001b\\\u001b[3G",
+        r"\\u001b]8;;http://a.b/c\\u001b\\\\\\u001b[3G",
     ];
 
     #[test]
@@ -1694,6 +1946,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_key_after_a_written_out_break_is_hidden() {
+        let key = "AKIAABCDEFGHIJKLMNOP";
+        let hidden = placeholder(Kind::Secret, key.len());
+        for level in [Level::Floor, Level::Full] {
+            for br in r"\n \t \r \\n \\\\t \r\n \n\n\t \u001b[0m\n \n\u001b[1m".split(' ') {
+                for (text, want) in [
+                    (format!("{br}{key}"), format!("{br}{hidden}")),
+                    (
+                        format!(r#"{{"log":"so{br}{key}{br}{key}{br}ok"}}"#),
+                        format!(r#"{{"log":"so{br}{hidden}{br}{hidden}{br}ok"}}"#),
+                    ),
+                ] {
+                    assert_eq!(redact(&text, level, &People::default()), want, "{level:?}");
+                }
+                let split = format!(r"so{br}AKIAABCD\u001b[1mEFGHIJKLMNOP{br}ok");
+                let out = redact(&split, level, &People::default());
+                assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            }
+            assert_eq!(
+                redact(r"so\nAPI_URL=abc\\n ok", level, &People::default()),
+                format!(r"so\nAPI_URL={}\\n ok", placeholder(Kind::Env, 3))
+            );
+            for sep in r"\t= =\t \t=\t \\t\t= \t: :\t \t:\t".split(' ') {
+                let out = redact(
+                    &format!(r#"{{"log":"password{sep} demoValue"}}"#),
+                    level,
+                    &People::default(),
+                );
+                assert!(!out.contains("demoValue"), "{sep} {level:?}: {out:?}");
+            }
+            // As with a real line break, a name isn't joined to what is on the next line.
+            for said in [r"password\n= demoValue", r"password\r\n: demoValue"] {
+                assert_eq!(redact(said, level, &People::default()), said);
+            }
+        }
+    }
+
+    #[test]
+    fn a_written_out_break_in_ordinary_text_hides_nothing() {
+        for said in [
+            r"C:\new\tools\readme.txt and \\nas\team\reports",
+            r"^\s*(\w+)\t(\d{4})\r?\n$",
+            r#"{"note":"Ship it\n\n- one\n- two\tthree\r\n","at":"12\nMain Street"}"#,
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
         }
     }
 
@@ -1743,6 +2044,229 @@ mod tests {
     }
 
     #[test]
+    fn a_key_beside_or_split_by_a_rarer_code_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            for code in RARER_CODES {
+                for (a, b) in [
+                    ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                    ("AKIAABCD", "EFGHIJKLMNOP"),
+                ] {
+                    for text in [
+                        format!("so {code}{a}{b} done"),
+                        format!("so {a}{code}{b} done"),
+                        format!("so{code}{a}{b}{code}more"),
+                        format!("so{code}{a}\u{1b}[7m{b}{code}more"),
+                    ] {
+                        let out = redact(&text, level, &People::default());
+                        assert!(
+                            !out.contains(a) && !out.contains(b),
+                            "{level:?} {text:?}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_cut_short_hides_no_key_from_the_screen() {
+        let key = "AKIAABCDEFGHIJKLMNOP";
+        for text in [
+            // Its end is missing, or comes only after another code or on another line.
+            format!("\u{1b}]0;so\u{1b}[31m{key}"),
+            format!("\u{1b}]0;so\u{1b}[31m{key}\u{1b}[0m\u{7}"),
+            format!("\u{1b}]0;so[31m{key}\u{7}"),
+            format!("\u{1b}]0;so\n\u{1b}]8;;x\u{7}{key}\u{7}"),
+            format!(r"\x1b]0;so\x1b\x1b[3G{key}"),
+            format!(r"\x1b]0;so\x1b\x9b31m{key}"),
+            format!("\u{1b}]0;so\u{1b}\\x9b31m{key}"),
+            // An escape and a backslash that end none.
+            format!(r"so \u001b\\\u001b[31m{key}"),
+            format!("so \u{1b}\\\\x9b31m{key}"),
+            format!("\u{1b}]0;so\n\u{1b}\\x9b31m{key}"),
+            // The key is in the title or the address itself.
+            format!("\u{1b}]0;{key}\u{7}"),
+            format!("\u{1b}]8;;http://a.b/{key}\u{1b}\\here"),
+            format!("%1B%5D0%3B{key}%07"),
+            format!("so %1b]0%3b{key}%1b%5c"),
+        ] {
+            let out = redact(&text, Level::Floor, &People::default());
+            assert!(!out.contains(key), "{text:?}: {out:?}");
+        }
+        let ends = [
+            "\u{7}", "\u{2407}", "^G", "%07", "%1b%5c", r"\u0007", r"\x07", r"\007", r"\a",
+        ];
+        for end in ends {
+            let text = format!("\u{1b}]0;arr[K]{end}{key}");
+            let out = redact(&text, Level::Floor, &People::default());
+            assert!(!out.contains(key), "{text:?}: {out:?}");
+        }
+        // One line's title doesn't end on the next.
+        let (a, b) = ("AKIAABCD", "EFGHIJKLMNOP");
+        let said = format!("{a}\u{1b}]0;so\nand\u{7}{b}");
+        assert_eq!(redact(&said, Level::Floor, &People::default()), said);
+    }
+
+    #[test]
+    fn a_link_after_a_coloured_label_is_hidden_with_its_value() {
+        let e = "\u{1b}";
+        for (open, close) in [("8;;", "\u{7}"), ("8;;", "\u{1b}\\"), ("0;", "\u{7}")] {
+            for label in ["token", "password"] {
+                for text in [
+                    format!("{e}[36m{label}{e}[39m: {e}]{open}vault:hunter2zqx{close}open"),
+                    format!("{e}[36m{label}{e}[39m={e}[1m{e}]{open}vault:hunter2zqx{close}open"),
+                ] {
+                    for level in [Level::Floor, Level::Full] {
+                        for text in [text.clone(), serde_json::json!(text).to_string()] {
+                            let out = redact(&text, level, &People::default());
+                            assert!(!out.contains("hunter2"), "{text:?}: {out:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_reading_knows_every_common_code() {
+        let codes = [
+            "\u{1b}[31m",
+            "\u{1b}[?25l",
+            "\u{1b}[0 q",
+            "\u{1b}[200~",
+            "\u{1b}(B",
+            "\u{1b})0",
+            "\u{1b}*0",
+            "\u{1b}+0",
+            "\u{9b}31m",
+            "\u{9b}0 q",
+            "^[[31m",
+            "[31m",
+            "[1;31m",
+            "[m",
+            "(B[m",
+            r"\u001b[31m",
+            r"\u001B[31m",
+            r"\u{1b}[31m",
+            r"\u{1B}[31m",
+            r"\x1b[31m",
+            r"\x1B[31m",
+            r"\33[31m",
+            r"\033[31m",
+            r"\e[31m",
+            r"\E[31m",
+            r"\\u001b[31m",
+            r"\u009b31m",
+            r"\u009B31m",
+            r"\u{9b}31m",
+            r"\u{9B}31m",
+            r"\x9b31m",
+            r"\x9B31m",
+            r"\\x9b31m",
+        ];
+        for code in codes {
+            let text = format!("é {code}b");
+            let read = format!("é {CODE_READ_AS}b");
+            let mut map: Vec<_> = (0..3).map(|b| b..b + 1).collect();
+            map.extend(std::iter::repeat_n(3..3 + code.len(), 3));
+            map.push(3 + code.len()..text.len());
+            let read = Some((read, map));
+            assert_eq!(terminal_codes(&text), read, "{code:?}");
+            assert_eq!(rarer_codes(&text), read, "{code:?}");
+        }
+        for erased in ["[K", "[0K", "[2K", "[K[K"] {
+            let (coded, _) = terminal_codes(&format!("[31m{erased}b")).unwrap();
+            assert_eq!(coded, format!("{CODE_READ_AS}b"), "{erased:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_right_after_an_ending_is_read_whole() {
+        let c = CODE_READ_AS;
+        for next in [r"\u001b[31m", r"\x9b31m"] {
+            // One backslash ends the title, and the other starts the colour.
+            let (coded, _) = rarer_codes(&format!(r"a\u001b]0;t\u001b\{next}b")).unwrap();
+            assert_eq!(coded, format!("a{c}t{c}{c}b"), "{next:?}");
+            // An escape that ends nothing.
+            let (coded, _) = rarer_codes(&format!(r"a\u001b{next}b")).unwrap();
+            assert_eq!(coded, format!(r"a\u001b{c}b"), "{next:?}");
+        }
+    }
+
+    #[test]
+    fn the_character_a_code_is_read_as_can_be_in_the_text() {
+        let text = format!("{CODE_READ_AS}so \u{1b}]0;a{CODE_READ_AS}\u{7}b");
+        let rarer = rarer_codes(&text).unwrap();
+        let (left, map) = without_titles(&text, &rarer).unwrap();
+        assert_eq!(left, format!("{CODE_READ_AS}so {CODE_READ_AS}b"));
+        assert_eq!(map.len(), left.len());
+    }
+
+    #[test]
+    fn a_coloured_word_that_starts_like_a_rarer_code_loses_no_cover() {
+        let e = "\u{1b}";
+        for label in [r"config\auth", r"config\authorization", "map[Key"] {
+            for text in [
+                format!("{e}[36m{label}{e}[39m: hunter2zqx"),
+                format!("{e}[36m{label}{e}[0m=hunter2zqx"),
+                format!("^[[36m{label}^[[39m: hunter2zqx"),
+                format!(r"\u001b[36m{label}\u001b[39m: hunter2zqx"),
+            ] {
+                for level in [Level::Floor, Level::Full] {
+                    let out = redact(&text, level, &People::default());
+                    assert!(!out.contains("hunter2"), "{text:?}: {out:?}");
+                }
+            }
+        }
+        // As `grep --color=always Users` and a prompt print them.
+        for text in [
+            format!(r"src/log.txt:3:C:\{e}[01;31m{e}[KUsers{e}[m{e}[K\alicew\src"),
+            format!(r"{e}[01;31m{e}[KC:{e}[m{e}[K\Users\alicew\src> "),
+            format!(r"PS {e}[36mC:\Users{e}[39m\alicew> dir"),
+        ] {
+            let out = redact(&text, Level::Full, &People::default());
+            assert!(!out.contains("alicew"), "{text:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_split_by_a_title_is_hidden_whole() {
+        for (a, b) in [
+            ("ghp_", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+            ("sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+            ("dana@", "example.com"),
+            ("dana.", "example@example.com"),
+            ("dana+", "work@example.com"),
+            ("https://yoke.is/j/", "AbCdEfGh12345678#k=AbCdEfGh12345678"),
+            ("https://yoke.is/join/r1#k=", "AbCdEfGh12345678"),
+            ("postgres://app:", "hunter2@db.internal"),
+        ] {
+            let level = Level::Full;
+            assert!(!redact(&format!("so {a}{b}"), level, &People::default()).contains(b));
+            let text = format!("so {a}\u{1b}]0;my window\u{7}{b}");
+            let out = redact(&text, level, &People::default());
+            assert_eq!(out.matches('\u{E000}').count(), 1, "{text:?}: {out:?}");
+            assert!(!out.contains(a) && !out.contains(b), "{text:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_like_a_rarer_code_is_unchanged() {
+        for said in [
+            "impl<K, V> Index<K> for Map[K, V] and a[K] = b[2K], [1G] of disk, [Key]",
+            "ORDER BY name DESC[0], press ESC[1] or ESC (B)",
+            "100%1B[a] and %1Bx, [m(B)] and [m(Bar)]",
+            r"C:\apps\events]8;;x and x];8;;y\z and \a \7 ^G",
+            "\u{1b}]0;~/projects\u{7}$ make",
+            r"\\x1b\é",
+            // The character a code is read as.
+            "a;\u{FFF0}b \u{1b}[1mc",
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said, "{said:?}");
+        }
+    }
+
+    #[test]
     fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
         let line =
             "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
@@ -1757,6 +2281,11 @@ mod tests {
                 format!("{line}\u{1b}[31m\u{E000}s28\u{E001}\u{1b}[0m ok"),
                 "{level:?}"
             );
+            for before in ["so\u{7}", "\u{1b}]0;my window\u{7}"] {
+                let split = format!("{line}{before}AKIAABCD\u{1b}[7mEFGHIJKLMNOP");
+                let out = redact(&split, level, &People::default());
+                assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            }
         }
     }
 
@@ -2547,6 +3076,89 @@ mod tests {
             ),
             "<n8> said"
         );
+    }
+
+    #[test]
+    fn a_name_written_with_a_joiner_is_hidden_with_and_without_it() {
+        // Made up, each with a ZWNJ or ZWJ inside its first name.
+        for (name, first) in [
+            ("گل\u{200C}نمونه آزمایشی", "گل\u{200C}نمونه"),
+            ("Tes\u{200D}ta Fakename", "Tes\u{200D}ta"),
+        ] {
+            for (names, whole) in [(vec![name], vec![]), (vec![], vec![name, first])] {
+                for said in [name, first] {
+                    for said in [said.to_string(), said.replace(is_format, "")] {
+                        let got = hides(&names, &whole, &format!("so {said} said"));
+                        let hidden = placeholder(Kind::Person, said.chars().count());
+                        let want = hidden.replace(OPEN, "<").replace(CLOSE, ">");
+                        assert_eq!(got, format!("so {want} said"), "{said:?} of {names:?}");
+                    }
+                }
+            }
+        }
+        // It parts no words, so neither part is a name.
+        let said = "گل و نمونه, tes and ta";
+        let names = ["گل\u{200C}نمونه", "Tes\u{200D}ta"];
+        assert_eq!(hides(&names, &names, said), said);
+    }
+
+    #[test]
+    fn a_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
+        for part in [
+            "\u{200B}",
+            "\u{2800}",
+            "\u{AD}",
+            "\u{F8FF}",
+            "\u{1}",
+            "\u{2800}\u{2800}",
+            "\u{200B}\u{1}\u{2060}",
+        ] {
+            let of = |name: &str| name.replace('|', part);
+            let (dana, zoe, jean) = (of("Dana|Example"), of("Zoë|Smithson"), of("Jean-Luc|Test"));
+            let junior = of("Dana|Example Jr.");
+            for said in [dana.as_str(), "DanaExample", "Dana Example", "dana.example"] {
+                for (names, whole) in [(vec![&*dana], vec![]), (vec![], vec![&*dana])] {
+                    let got = hides(&names, &whole, &format!("so {said} said"));
+                    let hidden = got.starts_with("so <n") && got.ends_with("> said");
+                    assert!(hidden && !got.contains("xample"), "{said:?}: {got:?}");
+                }
+            }
+            for (name, said, want) in [
+                (&dana, "Dana said", "<n4> said"),
+                (&zoe, "Zoë and Zoe Smithson", "Zoë and <n12>"),
+                (&jean, "Jean-Luc said", "<n8> said"),
+                (&junior, "Dana Example Jr. said", "<n16> said"),
+            ] {
+                assert_eq!(hides(&[name], &[], said), want, "{name:?}");
+            }
+            // `hides` has an agent Zoë; without one, the first name is hidden too.
+            let people = People {
+                names: vec![zoe],
+                ..Default::default()
+            };
+            let out = redact("Zoë, Zoe", Level::Full, &people);
+            assert_eq!(out, "\u{E000}n4\u{E001}, \u{E000}n4\u{E001}", "{part:?}");
+            // One letter is no first name, and a handle hides none of its words.
+            let alex = of("A|lex");
+            let got = hides(&[&alex], &[&dana], "a plan by Alex, A lex and Dana");
+            assert_eq!(got, "a plan by <n4>, <n8> and Dana", "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_an_unseen_character_never_hides_the_hosts_or_an_agents() {
+        let said = "Hollis Quent Jr and code-review, codereviewer";
+        let names = ["code\u{200B}review", "Hollis Quent\u{2800}Jr"];
+        assert_eq!(hides(&[], &names, said), said);
+        // Nor when it is theirs that holds one, another or none.
+        let people = People {
+            host: Some("Hollis\u{200B}Quent".into()),
+            agents: vec!["ot\u{AD}ter".into()],
+            names: vec!["Ott\u{200D}er".into()],
+            whole: vec!["hollis\u{2800}quent".into()],
+        };
+        let said = "Hollis Quent, HollisQuent and otter";
+        assert_eq!(redact(said, Level::Full, &people), said);
     }
 
     #[test]

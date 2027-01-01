@@ -20,7 +20,7 @@ try {
   const prompt = page.locator('.update-prompt');
   if (await prompt.count()) await prompt.locator('button').first().click();
   const panel = page.locator('aside.panel');
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   await page.waitForTimeout(800);
   await panel.screenshot({ path: `${out}/agents-by-mac-${tag}.png` });
   const lines = await panel.locator('.owner-head, .mac-head, .agent').evaluateAll((els) => els.map((el) => {
@@ -41,10 +41,10 @@ try {
     '    otter',
     '@ Sunroom iMac',
     '  AP',
-    '    ph-1',
-    '    ph-2',
-    '    ph-3',
-    '    ph-4',
+    '    sun-1',
+    '    sun-2',
+    '    sun-3',
+    '    sun-4',
     '# Noor Aziz',
     '  noor-1',
     '  noor-2',
@@ -81,12 +81,12 @@ try {
   await page.locator('.live-view > header > .live-close:not(.live-popout)').click();
 
   // A remote agent's Instructions and Autonomy open over this project too, as does its task.
-  const ph1 = panel.locator('.remote-cook[data-cook="ph-1"]');
-  if ((await ph1.locator('.caret').first().getAttribute('aria-expanded')) !== 'true') await ph1.locator('.caret').first().click();
-  for (const [item, title, shot] of [['Instructions', 'Instructions for ph-1', 'instructions'], ['Autonomy', "ph-1's autonomy", 'autonomy']]) {
-    await ph1.hover();
-    await ph1.locator('.more-btn').click();
-    await ph1.getByRole('menuitem', { name: item, exact: true }).click();
+  const sun1 = panel.locator('.remote-cook[data-cook="sun-1"]');
+  if ((await sun1.locator('.caret').first().getAttribute('aria-expanded')) !== 'true') await sun1.locator('.caret').first().click();
+  for (const [item, title, shot] of [['Instructions', 'Instructions for sun-1', 'instructions'], ['Autonomy', "sun-1's autonomy", 'autonomy']]) {
+    await sun1.hover();
+    await sun1.locator('.more-btn').click();
+    await sun1.getByRole('menuitem', { name: item, exact: true }).click();
     const dialog = page.locator(`[role=dialog][aria-label="${title}"]`);
     await dialog.waitFor();
     await page.waitForTimeout(400);
@@ -95,13 +95,13 @@ try {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
   }
-  await ph1.locator('.task-pill').first().click();
+  await sun1.locator('.task-pill').first().click();
   const task = page.locator('.task-panel');
   await task.waitFor();
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${out}/agents-by-mac-task-${tag}.png` });
   assert.deepEqual(await where(), before, 'its task stays in Yoke');
-  assert.equal((await task.locator('.pill-id').first().textContent()).trim(), 'task-ph1', 'the task is ph-1\'s');
+  assert.equal((await task.locator('.pill-id').first().textContent()).trim(), 'task-sun1', 'the task is sun-1\'s');
   await page.keyboard.press('Escape');
   await task.waitFor({ state: 'detached' });
 
