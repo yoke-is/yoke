@@ -1875,6 +1875,9 @@ describe("toolbar", () => {
       expect(place.value).toBe("");
       const name = form.querySelector<HTMLInputElement>('[name="own-agent"]')!;
       const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      // Once the accounts on this Mac are known.
+      const ready = () => vi.waitFor(() => expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(false));
+      await ready();
       name.value = "Builder-Mary";
       submit();
       expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
@@ -1908,6 +1911,7 @@ describe("toolbar", () => {
       kinds[1].click();
       expect(pressed()).toEqual([["Claude", "false"], ["Codex", "true"]]);
       expect([...adding.querySelectorAll('[aria-label="Kinds of agent"] button')].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+      await ready();
       name.value = "builder-3";
       submit();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-3", folder: "/garden", backend: "codex" }));
@@ -1929,6 +1933,7 @@ describe("toolbar", () => {
       expect(place.selectedOptions[0].textContent).toBe("picked (/Users/me)");
       expect(choices()).toEqual(["/Users/me/picked", "/Users/me/Projects/Launch", "", "mine"]);
       kinds[0].click();
+      await ready();
       name.value = "builder-5";
       submit();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-5", folder: "/Users/me/picked", backend: "claude" }));
@@ -1941,6 +1946,77 @@ describe("toolbar", () => {
       expect(again.value).toBe("/Users/me/picked");
     } finally {
       app.state.projects = [p];
+    }
+  });
+
+  it.each([["claude", "Claude", "Claude", 0], ["codex", "Codex", "ChatGPT", 1]] as const)("has an invited Admin nobody is signed in for on %s sign in, see the account, and start on it", async (backend, label, vendor, tile) => {
+    app.state.role = "guest";
+    app.state.projects = [p];
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana" }, hires: [], offers: [] }];
+    const login = (id: string, logged_in: boolean, name: string, dir = "") => ({ id, provider: backend, label: name, dir, email: null, logged_in, meter: null });
+    const own = login(`${backend}-default`, false, `This Mac's ${label} login`);
+    accounts = [own];
+    signinNext = { state: "starting", provider: backend };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    call.mockClear();
+    try {
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      const adding = dialogOverlay()!;
+      document.body.append(adding);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      const start = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      const press = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      const calls = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
+      const help = () => form.querySelector<HTMLElement>(".account-pick > .help")!;
+      const poll = async () => { await flush(); vi.advanceTimersByTime(1000); await flush(); };
+      expect(start.disabled).toBe(true);
+      await flush();
+      expect(calls("account_signin_start")).toEqual([]);
+      // Picking the kind starts its sign-in, once.
+      const kind = form.querySelectorAll<HTMLButtonElement>('[aria-label="Kind of your agent"] button')[tile];
+      kind.click();
+      await vi.waitFor(() => expect(calls("account_signin_start")).toEqual([{ provider: backend }]));
+      kind.click();
+      await flush();
+      expect(calls("account_signin_start")).toHaveLength(1);
+      press();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("Sign in first");
+
+      // Cancelled: nothing was started or offered, and it says what to do.
+      withText(form.querySelector(".signin")!, "Cancel")!.click();
+      expect(calls("account_signin_cancel")).toHaveLength(1);
+      expect([start.disabled, help().hidden, help().textContent]).toEqual([true, false, `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.`]);
+
+      // Failed: the same, with why and Try again.
+      withText(form, `Sign in to ${vendor}…`)!.click();
+      signinNext = { state: "failed", provider: backend, message: "It timed out." };
+      await poll();
+      expect(form.querySelector(".signin")!.textContent).toBe("It timed out.Try again");
+      expect([start.disabled, help().hidden]).toEqual([true, false]);
+      press();
+      for (const cmd of ["guest_own_agent_start", "guest_offer_agent"]) expect(calls(cmd)).toEqual([]);
+
+      // Signed in: the account shows, and nothing starts until they press Start.
+      signinNext = { state: "starting", provider: backend };
+      withText(form, "Try again")!.click();
+      accounts = [own, login("acc-9", true, "zqxv@example.com", "/a/9")];
+      signinNext = { state: "saved", account: { id: "acc-9", provider: backend, label: "zqxv@example.com" } };
+      await poll();
+      await vi.waitFor(() => expect(start.disabled).toBe(false));
+      expect(form.querySelector<HTMLSelectElement>('[name="account"]')!.selectedOptions[0].textContent).toBe("zqxv@example.com");
+      expect(help().hidden).toBe(true);
+      expect(form.querySelector(".signin")!.textContent).toBe("Saved zqxv@example.com. Press Start on this Mac to start your agent on it.");
+      expect(calls("guest_own_agent_start")).toEqual([]);
+      form.querySelector<HTMLInputElement>('[name="own-agent"]')!.value = "scout";
+      press();
+      await vi.waitFor(() => expect(calls("guest_offer_agent")).toEqual([{ id: p.id, name: "scout" }]));
+      expect(calls("guest_own_agent_start")).toEqual([{ id: p.id, name: "scout", folder: "", backend, account: "acc-9" }]);
+      adding.remove();
+    } finally {
+      vi.useRealTimers();
+      accounts = [];
+      signinNext = { state: "idle" };
     }
   });
 

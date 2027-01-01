@@ -6333,6 +6333,7 @@ fn an_agent(id: &str) -> Agent {
         unstopped: false,
         model: None,
         effort: None,
+        account: None,
         session: None,
         was: Vec::new(),
         at: 0,
