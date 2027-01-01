@@ -8,7 +8,7 @@ const out = process.argv[2] ?? '.';
 const run = async (name, engine) => {
   const browser = await engine.launch({ headless: true });
   try {
-    const open = async (query, width, colorScheme) => {
+    const open = async (query, width, colorScheme, row = 'visible') => {
       const page = await browser.newPage({ viewport: { width, height: 800 }, deviceScaleFactor: 2, colorScheme });
       page.errors = [];
       page.on('pageerror', (e) => page.errors.push(e.message));
@@ -21,7 +21,7 @@ const run = async (name, engine) => {
         if (plans) window.channels.showChannel(selected, '01PLANS');
         return window.chatView.openThreadOf(projects.find((p) => p.id === selected), '01SHIPPEDASK');
       }, query.includes('plans'), { polling: 250 });
-      await page.locator('.shipped-reply').waitFor();
+      await page.locator('.shipped-reply').waitFor({ state: row });
       return page;
     };
     const press = (page, label) => page.locator('.shipped-reply').getByRole('button', { name: label, exact: true }).click();
@@ -40,6 +40,7 @@ const run = async (name, engine) => {
       await press(page, 'Send');
       await page.locator('.shipped-reply').waitFor({ state: 'detached' });
       assert.deepEqual(await sent(page), [want], 'what was shown is what went, as Sam, once');
+      assert.match(await page.evaluate(() => document.activeElement.dataset.placeholder ?? ''), /in this thread/, "the keyboard is in the thread's message box");
       assert.deepEqual(page.errors, []);
       await page.close();
     };
@@ -55,9 +56,23 @@ const run = async (name, engine) => {
       assert.equal(await box.inputValue(), 'The file is empty.');
       assert.ok(await box.evaluate((el) => el === document.activeElement), 'and keeps it through a redraw');
       assert.ok(await fits(page), `nothing spills out at ${width} px`);
+      // An input method's Escape only drops its word; the person's own closes the note, which keeps its words.
+      await box.evaluate((el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })));
+      await page.waitForTimeout(500);
+      await box.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await press(page, 'Not yet');
+      assert.equal(await box.inputValue(), 'The file is empty.', 'kept for the next Not yet');
+      assert.equal(await page.getByRole('group', { name: 'Did it work?' }).getByRole('button', { name: 'Send', description: /^Not yet: The file is empty\./ }).count(), 1, 'Send is read with the reply');
       await shot(page, `${scheme}-${width}-note`);
       await body(page, { text: 'Not yet: The file is empty.\n\nThis is about yoke-7k2.9. Please reopen it if it is closed, and add this note to it.', cook: undefined, by: 'Sam' });
     }));
+    // With no agents in the project, nobody could do what the reply asks.
+    const alone = await open('shippedpost&guestagentless', 1280, 'light', 'detached');
+    await alone.waitForFunction(() => window.app.state.status.get(window.app.state.selected)?.without_agents);
+    await alone.getByText('what you asked for is out in v2').last().waitFor();
+    assert.equal(await alone.locator('.shipped-reply').count(), 0, 'not asked without agents');
+    await alone.close();
     const plans = await open('shippedpost=plans', 1280, 'light');
     await press(plans, 'Works');
     await shot(plans, 'plans-works');

@@ -5,7 +5,10 @@ import { turns, type ChatEvent } from "../thread";
 
 const p = { id: "p", name: "Yoke", folder: "", kitchen: { host: "", name: "yoke" }, chief: "AD" } as never;
 const render = vi.fn();
-vi.mock("../app", () => ({ render }));
+const status = new Map<string, unknown>();
+vi.mock("../app", () => ({ render, state: { status } }));
+const focusBox = vi.fn();
+vi.mock("./composer", () => ({ focusBox }));
 const sendMessage = vi.fn(async (..._: unknown[]) => true);
 const chat = { threads: new Map<string, ChatEvent[]>(), sendError: new Map<string, string>() };
 vi.mock("../chat", () => ({ chat, sendMessage, threadTurns: () => turns(chat.threads.get("p")!), projectCooks: () => [{ name: "ops" }, { name: "rev" }] }));
@@ -42,6 +45,8 @@ describe("the question under a post that someone's ask is out", () => {
     vi.resetModules();
     sendMessage.mockReset().mockResolvedValue(true);
     chat.sendError.clear();
+    status.clear();
+    focusBox.mockClear();
     Object.assign(room, { admitted: true, removed: false, access: "collaborator", outbox: [] });
     guest = true;
     only = null;
@@ -78,6 +83,42 @@ describe("the question under a post that someone's ask is out", () => {
     expect(sendMessage.mock.calls[0]![1]).toBe(words);
     expect(row!.querySelector("textarea")!.value, "kept when it didn't go").toBe(" It's empty ");
     expect(chat.sendError.get("p")).toContain("Try again");
+  });
+
+  it("keeps the note for the next Not yet after Escape or Cancel, and leaves an input method's keys to it", async () => {
+    await draw();
+    await press("Not yet");
+    const note = () => row!.querySelector("textarea")!;
+    note().value = "まだ空です";
+    const above = vi.fn();
+    document.body.onkeydown = above;
+    const key = (init: object) => note().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }));
+    for (const init of [{ isComposing: true }, { isComposing: true, key: "Enter", metaKey: true }, { keyCode: 229 }]) expect(key(init), "left to the input method").toBe(true);
+    expect(above, "the key that ends a word stays here, or the thread would close").toHaveBeenCalledTimes(2);
+    expect(sendMessage).not.toHaveBeenCalled();
+    await draw();
+    expect(key({})).toBe(false);
+    await draw();
+    expect(labels()).toEqual(["Works", "Not yet"]);
+    for (const then of ["Cancel", "Send"]) {
+      await press("Not yet");
+      expect(shown()).toContain("Not yet: まだ空です\n");
+      await press(then);
+    }
+    await press("Not yet");
+    expect(note().value, "sent, so the next one starts empty").toBe("");
+  });
+
+  it("gives the keyboard to the message box once sent, unless the person took it elsewhere", async () => {
+    const other = document.createElement("input");
+    for (const [goes, moves, times] of [[false, false, 0], [true, true, 0], [true, false, 1]] as const) {
+      await draw();
+      if (labels()[0] === "Works") await press("Works");
+      document.body.append(other);
+      sendMessage.mockImplementationOnce(async () => (moves && other.focus(), goes));
+      await press("Send");
+      expect(focusBox).toHaveBeenCalledTimes(times);
+    }
   });
 
   it("names every task of the post, and an agent of a channel that holds only some", async () => {
@@ -129,7 +170,7 @@ describe("the question under a post that someone's ask is out", () => {
     expect(await draw()).toBeNull();
   });
 
-  it("asks once, again only when the answer was cancelled, refused or not sent", async () => {
+  it("asks once, again only when the answer was cancelled, refused, not sent or given to no agent", async () => {
     const said = sent("A", sam, "@rev It works: demo-1.", quote);
     thread(sent("M", sam, "Export?"), post(), said);
     expect(await draw()).toBeNull();
@@ -137,6 +178,11 @@ describe("the question under a post that someone's ask is out", () => {
     expect(await draw()).not.toBeNull();
     thread(sent("M", sam, "Export?"), post(), said, { type: "delivery", id: "A", at: Date.now(), attempt: 1, state: "refused" });
     expect(await draw(), "no agent got it").not.toBeNull();
+    thread(sent("M", sam, "Export?"), post(), { ...said, label: "", unwatched: true } as ChatEvent);
+    expect(await draw(), "it went to people alone").not.toBeNull();
+    status.set("p", { agents: [], without_agents: true });
+    expect(await draw(), "no agent to ask").toBeNull();
+    status.clear();
     thread(sent("M", sam, "Export?"), post(), sent("A", sam, "Thanks, where is it?", quote), sent("B", { ...sam, id: "kim" }, "It works: demo-1.", quote));
     expect(await draw(), "another reply, and another person's").not.toBeNull();
     for (const [status, asks] of [[null, false], ["held", false], ["refused", true], ["failed", true]] as const) {
