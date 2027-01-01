@@ -15769,6 +15769,89 @@ mod tests {
     }
 
     #[test]
+    fn an_ask_edited_to_name_an_app_that_isnt_up_is_never_shown_as_another() {
+        let it = AskedDeploy::new();
+        let admin = it.admin();
+        it.ask("API_KEY", Some("Admin"), crate::key_asks::time());
+        assert_eq!(it.views().len(), 2);
+        let down = crate::site_deploy::Outcome::TakenDown;
+        crate::site_deploy::log(&it.store(), &admin, "take_down", &down, 2);
+        for (preview, taken_down) in [(admin, 1), (format!("{}.never", it.id), 0)] {
+            let mut asks = it.kept();
+            asks[1]["preview"] = preview.clone().into();
+            asks[1]["taken_down"] = taken_down.into();
+            let file = it.store().dir().join("key-asks.json");
+            std::fs::write(file, serde_json::to_vec(&asks).unwrap()).unwrap();
+            let [own] = &it.views()[..] else {
+                panic!("only the project's own ask waits")
+            };
+            assert_eq!(own["preview"], *it.id);
+            let shown =
+                serde_json::json!({ "key": "API_KEY", "preview": preview, "replaces": false });
+            let shown = serde_json::from_value(shown).unwrap();
+            let ask = asks[1]["id"].as_str().unwrap();
+            let said = crate::key_asks::save_key(&it.store(), ask, &shown, MADE_UP_KEY, None).err();
+            assert!(said.unwrap().starts_with("This request ended"));
+            assert_eq!(crate::worker_keys::vault::get(&it.id), Ok(None));
+        }
+    }
+
+    /// The key lock is held as by a save at work, so each side waits just where the other could end
+    /// the ask.
+    #[test]
+    fn a_save_and_not_now_at_once_never_both_answer() {
+        use std::{sync::mpsc, time::Duration};
+        // Not now pressed while a save is at work waits for it, and then comes too late.
+        let it = AskedDeploy::new();
+        let saving = crate::worker_keys::changing();
+        let (store, ask, (said, hears)) = (it.store(), it.first(), mpsc::channel());
+        let not_now = std::thread::spawn(move || {
+            said.send(crate::key_asks::decline(&store, &ask)).unwrap();
+        });
+        assert!(hears.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(it.states(), ["API_KEY open"]);
+        assert!(crate::key_asks::key_changed(
+            &it.store(),
+            &it.id,
+            "API_KEY",
+            false
+        ));
+        drop(saving);
+        let said = hears.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(said.unwrap_err(), "This request was already answered.");
+        not_now.join().unwrap();
+        assert_eq!(it.states(), ["API_KEY saved"]);
+        // An ask that ends after Save was pressed, before the key is changed, takes no key.
+        let down = crate::site_deploy::Outcome::TakenDown;
+        for (taken_down, why) in [(false, "already answered"), (true, "request ended")] {
+            let it = AskedDeploy::new();
+            let admin = it.admin();
+            let ask = it.ask("API_KEY", Some("Admin"), crate::key_asks::time());
+            let others = crate::worker_keys::changing();
+            let (store, id, preview) = (it.store(), ask.id.clone(), admin.clone());
+            let save = std::thread::spawn(move || {
+                let shown =
+                    serde_json::json!({ "key": "API_KEY", "preview": preview, "replaces": false });
+                let shown = serde_json::from_value(shown).unwrap();
+                crate::key_asks::save_key(&store, &id, &shown, MADE_UP_KEY, None).err()
+            });
+            // Time for the save to have read the ask as open, and to wait for the lock.
+            std::thread::sleep(Duration::from_millis(300));
+            if taken_down {
+                crate::site_deploy::log(&it.store(), &admin, "take_down", &down, 2);
+            } else {
+                use crate::key_asks::{settle, time, State};
+                assert!(
+                    settle(&it.store(), &ask.id, State::Open, State::Declined, time()).unwrap()
+                );
+            }
+            drop(others);
+            assert!(save.join().unwrap().is_some_and(|s| s.contains(why)));
+            assert_eq!(crate::worker_keys::vault::get(&it.id), Ok(None));
+        }
+    }
+
+    #[test]
     fn a_value_keys_wont_take_leaves_the_ask_open_and_isnt_repeated() {
         let it = AskedDeploy::new();
         let long = "zqxv".repeat(1281);

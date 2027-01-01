@@ -166,7 +166,7 @@ An ask has no "deploying" state, so a failed or stopped deploy leaves nothing to
 | Saved | A deploy sends it (section 4) | **Sent**, which ends it |
 | Saved | The owner removes the key under Keys | **Removed**, which ends it |
 | Open or Saved | 7 days in that state | Ends silently |
-| Open or Saved | A named product is taken down, or the project isn't on this Mac any more | Ends silently |
+| Open or Saved | A named product isn't up any more, or the project isn't on this Mac any more | Ends silently |
 | Any | The project is forgotten | Deleted with its keys |
 
 The silent ends are worked out each time asks are read, so no timer can miss one. Once an ask has ended, the agent can ask for that key again, unless it was Not now.
@@ -182,6 +182,7 @@ The silent ends are worked out each time asks are read, so no timer can miss one
 | The owner replaces the key under Keys after saving | The ask stays Saved. The deploy sends the newer key |
 | Everything is stopped | Save works, since nothing leaves the Mac. The answer waits for Resume |
 | Save is pressed twice | The buttons are off until the first ends |
+| Not now, or a take-down, while a save is on its way | The first wins. If the ask has ended, Save keeps no key and says why. If the key is saved first, Not now says the request was already answered |
 
 ## 6. Who and where
 

@@ -9,7 +9,7 @@ use crate::store::Store;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 /// Cloudflare's limit for one secret, and the relay's (`MAX_SECRET_BYTES` in `relay/src/deploy.ts`).
 const MAX_BYTES: usize = 5 * 1024;
@@ -20,6 +20,11 @@ const UNSAVED: &str = "Couldn't save this Worker's keys to the Keychain.";
 
 /// A project's item is read, changed and written one at a time.
 static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Held while a key is changed. `key_asks::decline` takes it too, so Not now and a save can't both win.
+pub fn changing() -> MutexGuard<'static, ()> {
+    CHANGING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A preview's keys, name → value. It has no `Debug`, so no message can print a value.
 #[derive(Default)]
@@ -180,17 +185,18 @@ pub fn set(
     value: &str,
     by: Option<String>,
 ) -> Result<Vec<String>, String> {
-    set_as_shown(store, id, name, value, by, None).map(|done| done.names)
+    set_if(store, id, name, value, by, &|_| Ok(())).map(|done| done.names)
 }
 
-/// `set`, refused when `replaces` was shown and isn't whether there is a key to replace.
-pub fn set_as_shown(
+/// `set`, unless `check` refuses it. It is told whether there is a key to replace, and runs under the
+/// lock the key is changed in.
+pub fn set_if(
     store: &Store,
     id: &str,
     name: &str,
     value: &str,
     by: Option<String>,
-    replaces: Option<bool>,
+    check: &dyn Fn(bool) -> Result<(), String>,
 ) -> Result<Changed, String> {
     if !crate::worker_deploy::identifier(name) {
         return Err("Name a key with letters, digits and underscores, starting with a letter or underscore, as the Worker's code reads it (API_KEY).".into());
@@ -206,7 +212,7 @@ pub fn set_as_shown(
     if shows(value, name) {
         return Err("The name holds part of the key. Give it a name that doesn't.".into());
     }
-    change(store, id, name, Some(value.to_string()), by, replaces)
+    change(store, id, name, Some(value.to_string()), by, check)
 }
 
 /// Delete preview `id`'s key `name` from this Mac. The live Worker keeps it until the next deploy.
@@ -216,7 +222,7 @@ pub fn remove(
     name: &str,
     by: Option<String>,
 ) -> Result<Vec<String>, String> {
-    change(store, id, name, None, by, None).map(|done| done.names)
+    change(store, id, name, None, by, &|_| Ok(())).map(|done| done.names)
 }
 
 fn change(
@@ -225,9 +231,9 @@ fn change(
     name: &str,
     value: Option<String>,
     by: Option<String>,
-    replaces: Option<bool>,
+    check: &dyn Fn(bool) -> Result<(), String>,
 ) -> Result<Changed, String> {
-    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let _changing = changing();
     let project = project_of(id);
     // Asked under the lock `forget_project` takes, so a key never outlives its project.
     store
@@ -235,9 +241,7 @@ fn change(
         .map_err(|_| "This project was removed from Yoke, so its keys weren't changed.")?;
     let mut all = load(project)?;
     let keys = all.entry(id.to_string()).or_default();
-    if replaces.is_some_and(|shown| shown != keys.contains_key(name)) {
-        return Err(NOT_AS_SHOWN.into());
-    }
+    check(keys.contains_key(name))?;
     let adding = value.is_some();
     let same = adding && keys.get(name) == value.as_ref();
     let had = match value {
@@ -300,7 +304,7 @@ fn log(store: &Store, line: &serde_json::Value) -> std::io::Result<()> {
 
 /// Delete every key of a project Yoke no longer has.
 pub fn forget_project(project: &str) -> Result<(), String> {
-    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let _changing = changing();
     vault::delete(project).map_err(|_| UNSAVED.into())
 }
 

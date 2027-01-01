@@ -236,19 +236,27 @@ pub fn views(store: &Store, project: &str) -> io::Result<Vec<View>> {
     let name = here(store, project)?.ok_or_else(elsewhere)?.name;
     let mut asks = current(store, project, time())?;
     asks.retain(|a| a.state == State::Open);
-    let view = |ask: Ask| {
+    let mut views = Vec::new();
+    for ask in asks {
         let live = site_deploy::read_live_deploy(store, &ask.preview)?;
+        let url = live.as_ref().and_then(|e| e.url.clone());
+        let app = if ask.preview == project {
+            name.clone()
+        } else if let Some(product) = live.and_then(|e| e.product) {
+            product.name
+        } else {
+            // Taken down since the asks were read: there is no name to show, and never another app's.
+            continue;
+        };
         let names = worker_keys::names(&ask.preview).ok();
-        Ok(View {
-            url: live.as_ref().and_then(|e| e.url.clone()),
-            app: live
-                .and_then(|e| e.product)
-                .map_or(name.clone(), |p| p.name),
+        views.push(View {
+            url,
+            app,
             replaces: names.map(|n| n.contains(&ask.key)),
             ask,
-        })
-    };
-    asks.into_iter().map(view).collect()
+        });
+    }
+    Ok(views)
 }
 
 /// What the box showed when the owner pressed Save.
@@ -271,12 +279,20 @@ pub fn save_key(
     if (&ask.key, &ask.preview) != (&shown.key, &shown.preview) {
         return Err(worker_keys::NOT_AS_SHOWN.into());
     }
-    let replaces = Some(shown.replaces);
-    worker_keys::set_as_shown(store, &ask.preview, &ask.key, value, by, replaces)
+    worker_keys::set_if(store, &ask.preview, &ask.key, value, by, &|replaces| {
+        // Asked again now that nothing else can answer it: Not now may have come first.
+        open(store, id)?;
+        if replaces != shown.replaces {
+            return Err(worker_keys::NOT_AS_SHOWN.into());
+        }
+        Ok(())
+    })
 }
 
 /// The owner chose Not now.
 pub fn decline(store: &Store, id: &str) -> Result<(), String> {
+    // A save under way ends first, and has then answered it.
+    let _keys = worker_keys::changing();
     open(store, id)?;
     match settle(store, id, State::Open, State::Declined, time()) {
         Ok(true) => Ok(()),
@@ -354,14 +370,19 @@ pub fn forget_project(store: &Store, project: &str) -> io::Result<()> {
 }
 
 /// Whether `ask` hasn't ended. Its silent ends are worked out here, at each read, so no timer can
-/// miss one: seven days in one state, its product taken down, its project gone from this Mac.
+/// miss one: seven days in one state, its product taken down, its project gone from this Mac. A
+/// product that isn't up has ended it whatever the ask's own count says.
 fn waiting(store: &Store, ask: &Ask, now: u64) -> io::Result<bool> {
     let project = project_of(&ask.preview);
-    let times = || site_deploy::taken_down(store).map(|t| t.get(&ask.preview).copied());
+    let up = || -> io::Result<bool> {
+        let times = site_deploy::taken_down(store)?.get(&ask.preview).copied();
+        let live = site_deploy::read_live_deploy(store, &ask.preview)?;
+        Ok(times.unwrap_or(0) == ask.taken_down && live.is_some_and(|e| e.product.is_some()))
+    };
     Ok(matches!(ask.state, State::Open | State::Saved)
         && within(ask.since, KEPT, now)
         && here(store, project)?.is_some()
-        && (ask.preview == project || times()?.unwrap_or(0) == ask.taken_down))
+        && (ask.preview == project || up()?))
 }
 
 /// Whether less than `time` has passed since `then`.
