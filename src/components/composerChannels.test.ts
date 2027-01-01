@@ -1777,6 +1777,26 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it.each([["a quote", true], ["a task", false]])("a sketch sent from General waits in secret with %s left there, which wasn't on screen", async (_, quote) => {
+    keptSketch = { scene, note: "Logo", channel: "c1" };
+    await launch();
+    await go("c1");
+    if (quote) composer.replyTo(p as never, { id: "m1", source: "m1", from: "Dan", text: "Ship it?" });
+    else composer.referTo(p as never, "yoke-1");
+    await go("general");
+    await canvas();
+    await attach();
+    await new Promise((done) => setTimeout(done, 120));
+    await settled();
+    expect(went()).toEqual([]);
+    expect(panel.currentChannel("p")).toBe("c1");
+    expect(document.querySelector(".composer-wrap")!.textContent).toContain(quote ? "Ship it?" : "yoke-1");
+    expect(document.querySelector(".toast")?.textContent).toContain("Your sketch is waiting in its message box.");
+    expect(document.activeElement).toBe(box());
+    await enter();
+    expect(went()).toEqual([[expect.any(String), "c1"]]);
+  });
+
   it("a new version of an attached sketch takes its place from another channel, and says there why one can't be opened", async () => {
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
     const answer = call.getMockImplementation()!;
@@ -2330,17 +2350,21 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
 });
 
 describe("a channel removed with unsent words in its box, and added back with Undo", () => {
-  it.each([["General's box was empty", ""], ["General's box had words of its own", "Hi all"]])("has them again when %s", async (_, own) => {
+  it.each([
+    ["General's box was empty", "", false],
+    ["General's box had words of its own", "Hi all", false],
+    ["General's empty box took them up, and the chat went on to another channel", "", true],
+  ])("has them again when %s", async (_, own, on) => {
     const back = { ...secret, id: "c9" };
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => {
       if (cmd === "channels_latest") return { channels: hostChannels, placed: {} };
       if (cmd === "channel_remove") {
-        hostChannels = [general];
+        hostChannels = [general, other];
         return { removed: secret, channels: hostChannels, placed: {} };
       }
       if (cmd !== "channel_add") return usual(cmd, a);
-      hostChannels = [general, back];
+      hostChannels = [general, other, back];
       return { channel: back, view: { channels: hostChannels, placed: {} } };
     });
     const both = () => {
@@ -2354,7 +2378,7 @@ describe("a channel removed with unsent words in its box, and added back with Un
     try {
       app.state.role = "host";
       app.state.joined = [];
-      hostChannels = [general, secret];
+      hostChannels = [general, secret, other];
       await panel.mentionChannels.refresh("p");
       app.render.mockImplementation(both);
       await go("general");
@@ -2366,6 +2390,7 @@ describe("a channel removed with unsent words in its box, and added back with Un
       await press(".channel-remove");
       expect(panel.currentChannel("p")).toBe("general");
       expect(box().value).toBe(own || "Our secret");
+      if (on) await go("c2");
       await press(".channel-removed button");
       expect(panel.currentChannel("p")).toBe("c9");
       expect([box().value, asks()]).toEqual(["Our secret", ""]);

@@ -172,9 +172,8 @@ function waitingSpots(id: string): string[] {
   return [...all];
 }
 
-/** Add what waits in `spot` to what the box holds, ahead of it. The box keeps its own task and quote. */
-function fold(id: string, spot: string) {
-  const there = parked(id, spot);
+/** Add what is kept under `there` to what is under `id`, ahead of it, which keeps its own task and quote. */
+function fold(there: string, id: string) {
   const about = refs.get(there);
   if (about && refs.has(id)) taskMentions.set(there, [about, ...(taskMentions.get(there) ?? [])]);
   const text = [drafts.get(there), drafts.get(id)].filter((x) => x?.trim()).join("\n");
@@ -203,15 +202,15 @@ function carryTo(p: Project, channel: string) {
         map.delete(there);
         if (had !== undefined) map.set(from, had);
       });
-    } else fold(p.id, to);
+    } else fold(there, p.id);
     places.set(p.id, to);
     if (live) take(live, p, to);
   }
   chooseFor(p.id, channel);
 }
 
-/** A removed channel is back under another id: its box goes with it, and so does what the box on screen
- *  took up from it, once nothing in there is for another channel. */
+/** A removed channel is back under another id: its box goes with it, and so does what another channel's
+ *  box took up from it, on screen or not, unless something in there is for another channel. */
 onPutBack((id, was, now) => {
   const [from, to] = [channelSpot(was), channelSpot(now)];
   eachMap((map) => {
@@ -220,6 +219,10 @@ onPutBack((id, was, now) => {
     if (had !== undefined) map.set(parked(id, to), had);
   });
   if (places.get(id) === from) places.set(id, to);
+  else for (const spot of waitingSpots(id)) {
+    const key = parked(id, spot);
+    if (spot.startsWith("#") && spot !== to && isWritten(key) && !undecided(key, now)) fold(key, parked(id, to));
+  }
   const p = state.projects.find((x) => x.id === id);
   if (p && !switching && !going.has(id) && isWritten(id) && !undecided(id, now)) carryTo(p, now);
 });
@@ -230,7 +233,7 @@ function takeUpLost(b: Built, p: Project) {
   if (switching || going.has(p.id) || placeOf(p.id) || !channelsRead(p.id) || b.text.value.trim() || carries(p.id)) return;
   const lost = waitingSpots(p.id).find((spot) => spot.startsWith("#") && channelGone(p.id, spot.slice(1)));
   if (!lost) return;
-  fold(p.id, lost);
+  fold(parked(p.id, lost), p.id);
   // A sketch whose channel nobody knows was written in none.
   if (!isWritten(p.id) && (drafts.get(p.id)?.trim() || carries(p.id, true))) wroteIn(p.id, lost.slice(1));
   take(b, p, spotOf(p.id));
@@ -960,9 +963,16 @@ function setDraft(b: Built, text: string) {
 sendsWith(async (id, spot, words, alone) => {
   // The box may be moving there from another channel. One that waits for a message on its way could
   // take long, and the sketch would go when nobody expects it.
+  const moving = switching || spotOf(id) !== spot;
   while (switching && !going.has(id)) await new Promise((r) => setTimeout(r, 50));
   const b = built;
   if (!b || switching || going.has(id) || current?.id !== id || shown?.id !== id || spotOf(id) !== spot || shownPlace !== spot) return false;
+  if (moving) {
+    // The canvas closed while the box couldn't take the caret.
+    if (!document.activeElement || document.activeElement === document.body) b.text.focus();
+    // A task or quote left there wasn't on screen when Send was pressed.
+    if (refs.has(id) || replyFor(id)) return false;
+  }
   if (b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length || !alone()) return false;
   setDraft(b, words);
   b.vc.controller.sendNow();
