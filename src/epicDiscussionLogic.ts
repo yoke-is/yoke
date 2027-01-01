@@ -112,7 +112,10 @@ export function discussionSignature(lines: DiscussionLine[]): string {
 export function discussionMessage(id: string, words: string, cooks: readonly { name: string; label?: string }[], epic = true, holder?: string | null, reaches: readonly Mentionable[] = [], oneAgent = false): { message: string; recipient: string } {
   const typed = words.trim();
   const keys = new Set(reaches.map((m) => nameKey(m.handle)));
-  const named = authoredMentions(typed, (k) => keys.has(k), reaches).find((k) => keys.has(k));
+  const shared = new Set(reaches.filter((m) => m.shared).map((m) => nameKey(m.handle)));
+  const names = authoredMentions(typed, (k) => keys.has(k), reaches).filter((k) => keys.has(k));
+  // A name two agents share says neither, so one that names an agent comes before it.
+  const named = names.find((k) => !shared.has(k)) ?? names[0];
   const opens = leadingName(typed, reaches);
   const led = leadingCook(typed, cooks, reaches);
   const held = named === undefined ? (led || opens ? undefined : cooks.find((c) => c.name.toLowerCase() === holder?.trim().toLowerCase()))

@@ -201,6 +201,8 @@ describe("discussionMessage", () => {
     // A name two agents share asks neither of them, nor the holder in their place.
     expect(post("Could @Sage look?")).toBe("re: task-7k2 Could @Sage look?");
     expect(post("Could @Sage look?", true)).toBe("re: task-7k2 Could @Sage look?");
+    // Beside one that names an agent, it is passed over.
+    expect(post("Could @Sage and @otter look?", true)).toBe("@otter re: task-7k2 Could @Sage and @otter look?");
   });
 
   const cooks = [{ name: "otter" }];
