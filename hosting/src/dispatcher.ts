@@ -1,4 +1,5 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
+import { HourCounts } from "../../relay/src/hourCounts";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
 export interface HostingEnv extends ViewsEnv {
@@ -76,4 +77,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       return result;
     } catch { return denied(502, "Preview could not answer. Try again shortly."); }
 }
+
+export class HostingCounts extends HourCounts { protected source = "hosted" as const; }
+
 export default { fetch(request: Request, env: HostingEnv, ctx?: ExecutionContext): Promise<Response> { return handle(request, env, fetch, ctx && (work => ctx.waitUntil(work))); } };

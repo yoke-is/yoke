@@ -22,6 +22,10 @@ name = "ALL_VIEWS_RL"
 namespace_id = "2005"
 simple = { limit = 1000, period = 60 }
 
+[[migrations]]
+tag = "v1-hour-counts"
+new_sqlite_classes = ["HostingCounts"]
+
 [[dispatch_namespaces]]
 binding = "DISPATCHER"
 namespace = "yoke-user-staging"
