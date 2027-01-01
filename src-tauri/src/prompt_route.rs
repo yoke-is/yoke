@@ -712,7 +712,6 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::risk::{self, Autonomy, Definitions};
-    use std::path::Path;
 
     const UP: &[&str] = &[
         "╭──────────────────────────────╮",
@@ -1372,82 +1371,70 @@ mod tests {
         let press = calls(rig, "press").into_iter();
         press.map(|mut c| c.pop().unwrap()).collect()
     }
-    fn at(rig: &Rig, autonomy: Autonomy) {
-        let set = Definitions {
+    fn picked(autonomy: Autonomy) -> Definitions {
+        Definitions {
             autonomy: Some(autonomy),
             ..Definitions::default()
-        };
-        risk::save(rig.bridge.store().dir(), &set).unwrap();
+        }
+    }
+    fn at(rig: &Rig, autonomy: Autonomy) {
+        risk::save(rig.bridge.store().dir(), &picked(autonomy)).unwrap();
     }
 
     #[test]
     fn the_lead_trusts_hooks_at_a_picked_yolo_and_goes_on_without_them_at_any_other_autonomy() {
-        let save = |set: Definitions| move |dir: &Path| risk::save(dir, &set).unwrap();
-        let level = |autonomy| {
-            save(Definitions {
-                autonomy: Some(autonomy),
-                ..Definitions::default()
-            })
-        };
         let (trust, on) = (
             r#"2, "Trust all and continue""#,
             r#"3, "Continue without trusting""#,
         );
-        let cases: [(&str, &str, Box<dyn Fn(&Path)>); 9] = [
-            (trust, "Autonomy is YOLO", Box::new(level(Autonomy::Yolo))),
+        let worked_out = Definitions {
+            ask_before_merging_at: risk::Level::VeryHigh,
+            ..Definitions::default()
+        };
+        for (option, why, saved) in [
+            (trust, "Autonomy is YOLO", Ok(picked(Autonomy::Yolo))),
             (
                 on,
                 "Autonomy is Senior, not YOLO",
-                Box::new(level(Autonomy::Senior)),
+                Ok(picked(Autonomy::Senior)),
             ),
             (
                 on,
                 "Autonomy is Teammate, not YOLO",
-                Box::new(level(Autonomy::Teammate)),
+                Ok(picked(Autonomy::Teammate)),
             ),
             (
                 on,
                 "Autonomy is Apprentice, not YOLO",
-                Box::new(level(Autonomy::Apprentice)),
+                Ok(picked(Autonomy::Apprentice)),
             ),
             (
                 on,
                 "Autonomy is Intern, not YOLO",
-                Box::new(level(Autonomy::Intern)),
+                Ok(picked(Autonomy::Intern)),
             ),
-            (on, "Autonomy is Teammate, not YOLO", Box::new(|_| ())),
-            (
-                on,
-                "nobody picked YOLO in Autonomy",
-                Box::new(save(Definitions {
-                    ask_before_merging_at: risk::Level::VeryHigh,
-                    ..Definitions::default()
-                })),
-            ),
-            (
-                on,
-                "Autonomy can't be read, so it isn't taken as YOLO",
-                Box::new(|dir| std::fs::write(dir.join("risk-levels.json"), "{").unwrap()),
-            ),
-            // The stuck agent's own level is about other people's requests to it.
             (
                 on,
                 "Autonomy is Teammate, not YOLO",
-                Box::new(|dir| {
-                    let own = r#"{"P":{"willow":{"level":"yolo"}}}"#;
-                    let project = crate::store::Store::new(dir.into())
-                        .load_projects()
-                        .unwrap()
-                        .unwrap();
-                    let own = own.replace('P', &project[0].id);
-                    std::fs::write(dir.join("agent-autonomy.json"), own).unwrap();
-                }),
+                Ok(Definitions::default()),
             ),
-        ];
-        for (option, why, set) in cases {
+            (on, "nobody picked YOLO in Autonomy", Ok(worked_out)),
+            (
+                on,
+                "Autonomy can't be read, so it isn't taken as YOLO",
+                Err("{"),
+            ),
+        ] {
             let (rig, p) = hooks_rig(IDLE);
             menu(&rig, KEYS);
-            set(rig.bridge.store().dir());
+            let dir = rig.bridge.store().dir();
+            match saved {
+                Ok(set) => risk::save(dir, &set).unwrap(),
+                Err(broken) => std::fs::write(dir.join("risk-levels.json"), broken).unwrap(),
+            }
+            // The stuck agent's own level is only about other people's requests to it.
+            let own = serde_json::json!({&p.id: {"willow": {"level": "yolo"}}});
+            write_json(&dir.join("agent-autonomy.json"), &own).unwrap();
             let ask = look(&rig, &p).remove(0);
             assert_eq!(ask.route, Some(Route::Lead), "{why}");
             let sent = calls(&rig, "ticket").remove(0).pop().unwrap();
