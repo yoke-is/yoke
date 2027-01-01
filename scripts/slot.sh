@@ -151,6 +151,8 @@ acquire() {
   deadline=$(( began + timeout ))
   # Without a place in the queue (its folder can't be made), it just tries for any free slot.
   mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$slots_dir.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
+  # Queued before the first measurement, which takes two seconds: a newcomer may not pass meanwhile.
+  [ -z "$place" ] || echo 1 2>/dev/null > "$place" || place=""
   local said="" quick=yes
   while :; do
     [ -n "$quick" ] && at_once || quick=""

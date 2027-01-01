@@ -131,6 +131,14 @@ expect "a new waiter doesn't overtake an older one that is between tries" "older
 expect "and says why it waits beside a free slot" yes "$(grep -q 'earlier work is waiting' "$tmp/err2" && echo yes)"
 expect "and nothing is left in the queue" "" "$(ls "$YOKE_SLOT_DIR.waiting")"
 
+fresh; busy; mkdir -p "$tmp/slow"; rm -f "$tmp/order"
+printf '#!/bin/sh\ntouch %s; sleep 3; echo 1 1 98\n' "$tmp/measuring" > "$tmp/slow/iostat"
+printf '#!/bin/sh\n[ "$2" = /proc/stat ] && touch %s\nPATH=/usr/bin:/bin exec grep "$@"\n' "$tmp/measuring" > "$tmp/slow/grep"; chmod +x "$tmp/slow"/*
+PATH="$tmp/slow:$PATH" YOKE_SLOTS=1 YOKE_SLOT_MIN_IDLE=15 bash "$slot" -- sh -c "echo older >> $tmp/order" 2>/dev/null & older=$!
+for _ in $(seq 100); do [ -e "$tmp/measuring" ] && break; sleep 0.1; done
+idle; YOKE_SLOTS=1 bash "$slot" -- sh -c "echo newer >> $tmp/order" 2>/dev/null; wait $older
+expect "nor one that is still measuring when the slot comes free" "older newer" "$(paste -sd' ' - < "$tmp/order")"
+
 for sig in TERM KILL; do
   fresh; busy; : > "$tmp/err"
   YOKE_SLOTS=1 YOKE_SLOT_RETRY=2 bash "$slot" -- true 2> "$tmp/err" & older=$!
