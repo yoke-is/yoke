@@ -699,11 +699,17 @@ fn urls(text: &str) -> Vec<(Range<usize>, Kind, bool)> {
     let mut out = Vec::new();
     for m in URL.find_iter(text) {
         let mut url = m.as_str();
+        // Counted once: trimming takes no `(`.
+        let opened = url.matches('(').count();
+        let mut closed = url.matches(')').count();
         loop {
             let trimmed =
                 url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '\'', '"', ']', '}']);
             let trimmed = match trimmed.strip_suffix(')') {
-                Some(t) if t.matches('(').count() < t.matches(')').count() + 1 => t,
+                Some(t) if opened < closed => {
+                    closed -= 1;
+                    t
+                }
                 _ => trimmed,
             };
             if trimmed.len() == url.len() {
@@ -2763,6 +2769,49 @@ pub(crate) mod tests {
         assert_eq!(kept, [&huge], "the newest is kept, however large");
         cache.keep(&huge, NAMES_LIMIT, Arc::new(Names::Unmatchable));
         assert_eq!(cache.kept.len(), 1, "kept again, not twice");
+    }
+
+    #[test]
+    fn long_text_is_read_about_as_fast_as_plainer_text_of_its_length() {
+        let all = |text: &str| spans(text, Level::Full, &People::default()).len();
+        let keys = |text: &str| secrets::spans(text, true).len();
+        type Read = fn(&str) -> usize;
+        let time = |read: Read, text: &str| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(read(text));
+            start.elapsed()
+        };
+        let link = |rest: &str| format!("https://a.bc/{rest}");
+        let blocks = format!("-----BEGIN A----------END A-----{}", ".".repeat(32)).repeat(4_000);
+        let rows: [(Read, String, String); 4] = [
+            (all, link(&")".repeat(20_000)), link(&")\n".repeat(10_000))),
+            (all, "token: x ".repeat(4_000), "token: x\n".repeat(4_000)),
+            (keys, "-sk_".repeat(8_000), "-sk\n".repeat(8_000)),
+            (keys, blocks.clone(), blocks.to_lowercase()),
+        ];
+        for (read, text, plain) in rows {
+            // A busy Mac can slow one try, not all.
+            let fast = (0..5).any(|_| time(read, &text) < time(read, &plain) * 20);
+            assert!(fast, "{}", &text[..40]);
+        }
+    }
+
+    #[test]
+    fn links_prefixed_keys_and_key_blocks_are_hidden_to_their_very_ends() {
+        for (text, hidden) in [
+            ("(https://a.bc/f(x)).)", "https://a.bc/f(x)"),
+            ("https://a.bc/f(x", "https://a.bc/f(x"),
+            ("so sk_1abcdefg", "sk_1abcdefg"),
+            ("1-sk_abcdefgh", ""),
+            (
+                "a-----BEGIN A-----b-----END A-----c",
+                "-----BEGIN A-----b-----END A-----",
+            ),
+        ] {
+            let found = spans(text, Level::Full, &People::default());
+            let found: String = found.into_iter().map(|(r, _)| &text[r]).collect();
+            assert_eq!(found, hidden, "{text:?}");
+        }
     }
 
     #[test]
