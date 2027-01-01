@@ -37,6 +37,8 @@ Settings names the worktree. The next run after Resume checks that folder again 
 that can't be reached can't be told, so the removal there goes on until it can: Yoke keeps trying for up
 to an hour. When Yoke loses touch with a removal, it tells it to end whether or not Stop was pressed.
 It does the same at launch for one that was going when Yoke quit or crashed within the last day.
+However long ago that was, Settings names its worktree from that launch until a later run of the
+same folder.
 
 ## What goes
 
@@ -48,10 +50,12 @@ only when all of this holds:
   found by that name;
 - its folder is still that worktree, not one another clone has put in its place since, and no rebase is
   under way in it;
-- its latest commit is exactly the head of a merged GitHub PR;
+- its latest commit is exactly the head of a merged GitHub PR, and when it is the head of several, from
+  whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
-  goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
+  goes; a word that looks like a task they don't have keeps the worktree, unless it is an everyday one
+  such as `feature-flag` or `bug-free`, from the list `WORDS` in the script; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
@@ -105,7 +109,8 @@ take, which are the only ones it does take, with the command that brings each
 back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
 before and after. The difference is what the disk gained, other programs' writes included; it can be less than
 the folders' sizes, since copies on a Mac share their blocks. One more line marks a removal, by its id, as
-over or told to end; one whose Mac couldn't be reached in time has none. If that log can't be written, nothing is
+over or told to end; one whose Mac couldn't be reached in time has none. A run that Yoke quit during gets its line at the next
+launch. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
 gives the folder that list names its own name back, notes that there, and checks it again like any other.
 

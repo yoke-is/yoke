@@ -23,7 +23,7 @@ try {
     }));
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify(events));
     let next = params.has("sharedTask")
-      ? { project: "01SEEDREMOTE", kind: "task", id: "yoke-ph1" }
+      ? { project: "01SEEDREMOTE", kind: "task", id: "yoke-sun1" }
       : { project, kind: "message", id: "m20" };
     let invoke;
     Object.defineProperty((window.__TAURI_INTERNALS__ ??= {}), "invoke", {
@@ -76,7 +76,7 @@ try {
   await page.getByText("Open this project before opening the shared item.", { exact: true }).waitFor();
   assert.equal(await epic.isVisible(), true);
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&remotecooks=1&sharedTask=1`);
-  await title("yoke-ph1", "Remote work for ph-1", "01SEEDREMOTE");
+  await title("yoke-sun1", "Remote work for sun-1", "01SEEDREMOTE");
   console.log("Launch destination switched from the default project and opened the exact task.");
 
   // From the chat, with the board's first list slower than the old ten-second give-up.

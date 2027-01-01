@@ -161,3 +161,12 @@ describe("a link for one person", () => {
     expect(page.status.textContent).toContain("Couldn't open this preview");
   });
 });
+
+it("sends the mark of the browser that asked with the grant request, once", async () => {
+  const options = fixture(), state = "a".repeat(64), key = "yoke-preview-state:" + config.name;
+  sessionStorage.setItem(key, state);
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) });
+  await openPreview({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } }, config, { ...options, fetch: fetcher });
+  expect(fetcher.mock.calls[0][1].body).toBe(JSON.stringify({ state }));
+  expect(sessionStorage.getItem(key)).toBeNull();
+});
