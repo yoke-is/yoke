@@ -4,11 +4,13 @@
 //! node sends the events the client missed and then each new one as it happens. Each side pings
 //! every 15 s and closes a connection silent for 45 s; the node also drops a client that stops
 //! reading, once a send to it has waited 45 s. A client that closes its side gets the answers to
-//! what it sent, and the events up to now after an `attach`, then the node closes.
+//! what it sent, and the events up to now after an `attach`, then the node closes. An agent's start
+//! and a message to one are taken only from Yoke's own signed app ([`caller`]), so not from
+//! `yoked call`.
 
 use super::contract::{self, Message};
 use super::server::Step;
-use super::{front, Shared};
+use super::{caller, front, Shared};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -109,6 +111,22 @@ fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
 /// Whether `pid` is one of Apple's own programs (a platform binary), or can't be told.
 #[cfg(target_os = "macos")]
 fn apples_own(pid: i32) -> bool {
+    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+    signing_flags(pid).is_none_or(|f| f & CS_PLATFORM_BINARY != 0)
+}
+
+/// The kernel's code signing flags of `pid`. None when they can't be read.
+#[cfg(target_os = "macos")]
+pub(super) fn signing_flags(pid: i32) -> Option<u32> {
+    const CS_OPS_STATUS: libc::c_uint = 0;
+    let mut flags = [0u8; 4];
+    csops(pid, CS_OPS_STATUS, &mut flags).ok()?;
+    Some(u32::from_ne_bytes(flags))
+}
+
+/// Fill `out` with what the kernel says for `op` about `pid`'s code signature.
+#[cfg(target_os = "macos")]
+pub(super) fn csops(pid: i32, op: libc::c_uint, out: &mut [u8]) -> io::Result<()> {
     extern "C" {
         fn csops(
             pid: libc::pid_t,
@@ -117,19 +135,11 @@ fn apples_own(pid: i32) -> bool {
             usersize: libc::size_t,
         ) -> libc::c_int;
     }
-    const CS_OPS_STATUS: libc::c_uint = 0;
-    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
-    let mut flags: u32 = 0;
-    // SAFETY: CS_OPS_STATUS writes one u32 into `flags`, whose size is passed.
-    let r = unsafe {
-        csops(
-            pid,
-            CS_OPS_STATUS,
-            (&mut flags as *mut u32).cast(),
-            std::mem::size_of::<u32>(),
-        )
-    };
-    r != 0 || flags & CS_PLATFORM_BINARY != 0
+    // SAFETY: csops writes at most `out.len()` bytes into `out`.
+    if unsafe { csops(pid, op, out.as_mut_ptr().cast(), out.len()) } == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// Elsewhere every process's environment can be read.
@@ -243,7 +253,12 @@ impl<'a> Connection<'a> {
                     return self.send(&Message::error("-", why));
                 }
                 match read {
-                    Ok(0) => open = false,
+                    Ok(0) => {
+                        open = false;
+                        // Now, not once its requests are answered: one may be such a session's
+                        // start or message.
+                        front::closed(self.shared, self.number);
+                    }
                     Ok(_) if line.ends_with(b"\n") => {
                         heard = Instant::now();
                         let text = String::from_utf8_lossy(&line).trim().to_string();
@@ -315,6 +330,9 @@ impl<'a> Connection<'a> {
         }
         if self.version.is_none() {
             return self.send(&Message::error(&id, "Send connect first."));
+        }
+        if caller::ONLY.contains(&method.as_str()) && !(self.shared.may_start)(&self.out) {
+            return self.send(&Message::error(&id, caller::REFUSED));
         }
         if front::METHODS.contains(&method.as_str()) {
             self.running += 1;

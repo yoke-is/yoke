@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const stored = new Map<string, string>();
 const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
 vi.stubGlobal("localStorage", storage);
-const p = { id: "p", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "p", name: "Sunroom iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "sunroom" } };
 beforeEach(() => { vi.resetModules(); vi.restoreAllMocks(); stored.clear(); });
 
 it("keeps confirmed last-seen history across failures and reloads without losing other Macs", async () => {
@@ -122,6 +122,8 @@ it("says when a Mac that can't be reached was last seen, with no error text of s
 it("does not infer an outage from empty, exited or loading agent records", async () => {
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [] })).toMatchObject({ label: "No agents in swarm", connected: true });
+  // A project made without agents has nothing to check.
+  expect(remoteProblem(p, { kitchen_id: "", agents: [], without_agents: true })).toBeNull();
   expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
   expect(remoteProblem(p, "loading")).toBeNull();
 });

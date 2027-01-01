@@ -513,6 +513,43 @@ describe("namespace hosting", () => {
     expect(parts.some(p => p.key === "index.js")).toBe(false);
   });
 
+  it("uploads a Worker's keys as Cloudflare secrets, and keeps, logs and answers with none of them", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    const key = "sk_test_only-the-worker-reads-this";
+    const logged: unknown[] = [];
+    for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...said) => { logged.push(...said); });
+    const worker = workerCode({ assets: {}, secrets: { API_KEY: key } });
+    const response = await call("POST", "keyed", { files: [], worker });
+    expect(response.status).toBe(200);
+    const answers = [await response.text(), await (await call("GET", "keyed")).text()];
+    const put = calls.find(c => c.method === "PUT")!;
+    expect((put.body as { metadata: { bindings: unknown } }).metadata.bindings).toEqual([
+      { type: "plain_text", name: "GREETING", text: "hi" }, { type: "secret_text", name: "API_KEY", text: key },
+    ]);
+    // Only that request carries it.
+    expect(JSON.stringify(calls.filter(c => c !== put))).not.toContain(key);
+    fail = (_path, method) => method === "PUT" ? 400 : null;
+    const refused = await call("POST", "keyed", { files: [], worker });
+    expect(refused.status).toBe(502);
+    answers.push(await refused.text());
+    fail = null;
+    const clash = await call("POST", "keyed", { files: [], worker: { ...worker, vars: { API_KEY: "x" } } });
+    expect(clash.status).toBe(400);
+    answers.push(await clash.text());
+    expect(answers.join()).not.toContain(key);
+    expect(logged.map(String).join()).toContain("deploy failed");
+    expect(logged.map(l => typeof l === "string" ? l : JSON.stringify(l) + String(l)).join()).not.toContain(key);
+    for (const [space, id] of [[settings.DEPLOY_METERS, await scriptName(subject, "keyed")], [settings.CREDITS, subject]] as const) {
+      const kept = await runInDurableObject(space.get(space.idFromName(id)) as DurableObjectStub, async (_object, state) => {
+        const tables = [...state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'")];
+        return JSON.stringify([[...await state.storage.list()], tables.map(t => [...state.storage.sql.exec(`SELECT * FROM "${t.name}"`)])]);
+      });
+      expect(kept.length).toBeGreaterThan(20);
+      expect(kept).not.toContain(key);
+    }
+  });
+
   it("uploads a Worker project with no static files without opening an assets session", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
@@ -525,7 +562,11 @@ describe("namespace hosting", () => {
   });
 
   it("says in a preview's status whether this relay hosts Worker projects", async () => {
-    const workers = async () => (await (await call("GET", "w")).json<{ workers: boolean }>()).workers;
+    const workers = async () => {
+      const said = await (await call("GET", "w")).json<{ workers: boolean; worker_secrets: boolean }>();
+      expect(said.worker_secrets).toBe(said.workers);
+      return said.workers;
+    };
     expect(await workers()).toBe(false);
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     expect(await workers()).toBe(false);
@@ -596,6 +637,17 @@ function workerCode(over: Record<string, unknown> = {}) {
 describe("Worker project bundles", () => {
   const files = [{ path: "/logo.svg", data: b64("<svg/>") }];
   const refused = async (worker: unknown, list = files) => { const r = await parseBundle({ files: list, worker }); return "error" in r ? [r.error, r.path] : "taken"; };
+  it("takes keys a Worker can read, and none that clash, are empty, too long or too many", async () => {
+    const secrets = (over: unknown, more = {}) => refused(workerCode({ secrets: over, ...more }));
+    expect(await secrets({ API_KEY: "a", _B2: "é".repeat(2560) })).toBe("taken");
+    for (const none of [{}, null]) expect(await secrets(none)).toBe("taken");
+    for (const bad of [[], "API_KEY", { "API-KEY": "a" }, { API_KEY: "" }, { API_KEY: 1 }, { API_KEY: { text: "a" } },
+      { GREETING: "a" }, { STATIC: "a" }, { API_KEY: "é".repeat(2561) }]) expect(await secrets(bad)).toEqual(["invalid_worker", undefined]);
+    const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`K${i}`, "a"]));
+    expect(await secrets(many)).toEqual(["too_many_vars", undefined]);
+    expect(await secrets(many, { vars: {} })).toBe("taken");
+  });
+
   it("takes a Worker project without an index.html, and with no static files when it binds none", async () => {
     expect(await refused(workerCode())).toBe("taken");
     expect(await refused(workerCode({ assets: {} }), [])).toBe("taken");
@@ -1066,7 +1118,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
   });
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
-    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false });
+    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false, worker_secrets: false });
     await ledger().open(true);
     const before = await balance();
     expect((await call("POST", "p", site())).status).toBe(200);
@@ -1144,6 +1196,10 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect((await call("PUT", `${docs}/access`, { access: "public" })).status).toBe(200);
       expect(await (await call("GET", `${own}/access`)).json()).toEqual({ access: "permissioned" });
       expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "public" });
+      expect(await (await call("PUT", `${docs}/access`, { access: "admins" })).json()).toEqual({ access: "admins", before: "public" });
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
+      expect((await call("PUT", `${docs}/access`, { access: "Admins" })).status).toBe(400);
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
       expect(await (await call("POST", `${docs}/grant`)).json()).toMatchObject({ name: await scriptName(subject, docs) });
       deployments = ["v2", "v1"].map((v, i) => ({ id: v, created_on: `2026-12-15T0${2 - i}:00:00Z`, versions: [{ version_id: v, percentage: 100 }] }));
       calls = [];

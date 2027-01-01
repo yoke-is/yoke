@@ -15,6 +15,8 @@ import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
+import { unwrapPills } from "./pillParens";
+import { isTaskPill, taskAlone } from "./taskAlone";
 import { docLink } from "./docLink";
 import { shortAddress } from "../linkLabelLogic";
 
@@ -22,7 +24,8 @@ import { shortAddress } from "../linkLabelLogic";
  *  project and its panels. The shared item page draws them at the same levels. */
 export const headingEl = (level: number, children: Child[]): HTMLElement => h(`h${Math.min(level + 2, 6)}` as "h3", { class: "md-heading" }, ...children);
 
-/** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
+/** Turns a run of plain text into nodes (e.g. bead chips). Links are left alone, and so is code,
+ *  but for a task or epic reference alone in backticks, which is a mention of it, not a command. */
 export type Decorate = (text: string) => Child[];
 
 /** A button to show after a code block's copy button, or null for none. */
@@ -31,14 +34,16 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 /** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
  *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
  *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
- *  its folder with a final slash, which its links to other documents start from. Parsed blocks can
- *  be supplied when the caller keeps them with a source event. */
-export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
-  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
+ *  its folder with a final slash, which its links to other documents start from. `pills`:
+ *  false where no project is behind the text, so a pull request's number or link stays as written.
+ *  Parsed blocks can be supplied when the caller keeps them with a source event. */
+export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = "", pills = true): HTMLElement[] {
+  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" || x.kind === "del" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
+    if (!pills) return xs.flatMap(x => inline(x, decorate, project, literal, folder, false, false));
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
-    return xs.flatMap(x => inline(x, pr, project, literal, folder));
+    return unwrapPills(xs.flatMap(x => inline(x, pr, project, literal, folder)), isTaskPill);
   };
   let images = 0;
   let pastes = 0;
@@ -72,21 +77,22 @@ export function markdown(text: string | readonly Block[], decorate: Decorate = (
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false, pills = true): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
     case "code":
       // A button inside a link would also open it.
-      return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
+      return [inLink ? codeText(literal(x.text)) : taskAlone(x.text, decorate) ?? codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
+    case "del":
+      return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink, pills)), isTaskPill))];
     case "link": {
       const [only] = x.children;
       const words = x.children.length === 1 && only.kind === "text" ? literal(only.text) : null;
       const short = words !== null && (words === x.href || `https://${words}` === x.href) ? shortAddress(words) : null;
-      return [link(x.href, short ? shortWords(short) : x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+      return [link(x.href, short ? shortWords(short) : x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true, pills)), project, pills)];
     }
     case "doc": {
       const id = project ?? state.selected ?? "";
@@ -100,8 +106,8 @@ const shortWords = ({ head, shown, tail }: { head: string; shown: string; tail: 
   [h("span", { class: "link-unseen" }, head), shown, h("span", { class: "link-unseen" }, tail)];
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
-export function link(href: string, children: Child[], project: string | null = null): HTMLElement {
-  const ref = prReferences(href);
+export function link(href: string, children: Child[], project: string | null = null, pills = true): HTMLElement {
+  const ref = pills ? prReferences(href) : [];
   if (ref.length === 1 && ref[0].kind === "pr" && ref[0].url === href) {
     return prPill({ ...ref[0], text: children.map(c => typeof c === "string" ? c : c instanceof Node ? c.textContent : "").join("") }, project, call);
   }

@@ -3,6 +3,7 @@
 // context block ahead of the text. Its exchange stays here: the main chat leaves it out, and
 // opening the same selection again shows what was asked about it before.
 
+import { used } from "../called";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
@@ -14,7 +15,7 @@ import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, deliveryDetail, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, deliveryDetail, elapsed, onlyRoomMarker, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { HELP, isHelpTurn, pendingTicket, toHelp, withoutTicket } from "../help";
 import { isGuestIn } from "../role";
 import { SEND_FAILED } from "../voice/backend";
@@ -140,8 +141,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   closeBtn.addEventListener("click", () => void close());
 
-  /** Asks in `to`, the channel this was for when the person pressed Send or opened it. */
-  async function ask(typed: string, to: string | false) {
+  /** Asks in `to`, the channel this was for when the person pressed Send or opened it. The opening
+   *  question goes by itself (`theirs` is false), so it isn't counted as a message they sent. */
+  async function ask(typed: string, to: string | false, theirs = true) {
     const text = addressed(typed);
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
     const was = to && (to !== channel || gone()) ? to : null;
@@ -150,6 +152,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
     if (await sendMessage(p, text, block, true, undefined, [], to)) {
+      if (theirs) used("message_sent");
       refresh();
       return;
     }
@@ -180,7 +183,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   async function sendOpening() {
     const to = channel;
     const text = prepareOpening ? await prepareOpening(OPENING_QUESTION) : OPENING_QUESTION;
-    if (!closed) await ask(text, to);
+    if (!closed) await ask(text, to, false);
   }
 
   void (async () => {
@@ -256,12 +259,12 @@ function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
       attached ? sentAttachmentStrip(attached.files, p.id) : null)));
   }
   for (const r of t.replies) {
-    if (r.note) continue;
+    if (r.note || onlyRoomMarker(r.text)) continue;
     parts.push(
       h(
         "div",
-        { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
+        { class: `msg${r.isFinal || r.front ? "" : " progress"}` },
+        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal || r.front ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );

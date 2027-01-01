@@ -26,6 +26,9 @@ describe("readingMarker", () => {
   it("reads the bead and both asks", () => {
     expect(readingMarker(ok)).toEqual({ bead: "task-7k2.6", a: A, b: B });
     expect(readingMarker(marker(`b=msg-${B} a=msg-${A} bead=yoke-7k2.6`))).toEqual({ bead: "yoke-7k2.6", a: A, b: B });
+    // Asks read from the project's server, sent from a Mac and from the web app.
+    const web = "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f";
+    expect(readingMarker(marker(`bead=task-7k2.6 a=msg-s-${A} b=msg-${web}`))).toEqual({ bead: "task-7k2.6", a: `s-${A}`, b: web });
   });
   it("is undefined for words with no marker, and for one in code", () => {
     expect(readingMarker("Plain reply")).toBeUndefined();
@@ -123,6 +126,11 @@ describe("an answered card", () => {
     expect(answerLine(given({ waits: "label" }), false)).toContain("still held");
     expect(answerLine(given({ undone: ["Dan", 6_000] }), false)).toBe("Dan took back Pick A. Work already done under it isn't undone.");
     expect(answerLine(given({ undone: ["Dan", 6_000], waits: "notice" }), true)).toBe("Dan took back Pick A. Agents are told after Resume. Work already done under it isn't undone.");
+  });
+  it("never says anyone was told of an answer given while the project had no agents", () => {
+    expect(answerLine(given({ untold: true }), false)).toBe("Dan chose Pick A.");
+    expect(answerLine(given({ untold: true, waits: "label" }), false)).toBe("Dan chose Pick A. It isn't finished yet.");
+    expect(answerLine(given({ untold: true, undone: ["Dan", 6_000], waits: "label" }), false)).toBe("Dan took back Pick A. It isn't finished yet. Work already done under it isn't undone.");
   });
   it("can't pick an ask whose words aren't in the chat", () => {
     const card = draw([], thread.filter((e) => e.id !== A));

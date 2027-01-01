@@ -54,6 +54,14 @@ it("draws what is attached as the thread does, never as raw paths or picture dat
   expect(alone.querySelector(".bubble")?.textContent).not.toMatch(/base64|Attached:/);
 });
 
+it("offers Copy and Download on a picture on its way, and only Copy on an attached file, whose original waits for the thread's copy", () => {
+  const picture = (name: string) => `![${name}](data:image/png;base64,iVBORw0KGgo=)`;
+  chat.sending.set("p", [{ id: "01F", at: 1, text: `Look\n\n${picture("Pasted")}\n\nAttached:\n- /tmp/yoke/shot.png\n\n${picture("shot.png")}`, channel: "general" }]);
+  const [message] = sendingTurns(p as never);
+  const labels = (sel: string) => [...message.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/.test(l ?? ""));
+  expect([labels(".message-media"), labels(".attach-sent")]).toEqual([["Copy picture", "Download picture"], ["Copy picture"]]);
+});
+
 it("gives a message on its way from the open thread that thread's own page card", () => {
   const card = "```preview\n" + JSON.stringify({ id: "landing", url: "https://example.test/work", title: "Landing page" }) + "\n```";
   chat.sending.set("p", [{ id: "01E", at: 1, text: card, channel: "general" }]);

@@ -16,6 +16,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+mod token_identity;
+pub(crate) use token_identity::file_token;
+pub use token_identity::{identify_tokens, token_identity};
+
 const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
 /// Each change Yoke makes to an account's Claude folder trust, one JSON line each.
@@ -79,6 +83,9 @@ struct Accounts {
     /// Yoke first saw it there.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     seen: std::collections::BTreeMap<String, SeenLogin>,
+    /// Per token account id: the sign-in its token is from.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    sign_ins: std::collections::BTreeMap<String, token_identity::TokenSignIn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -270,7 +277,12 @@ pub struct AccountView {
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
-    let mut a: Accounts = read_json(&store.dir().join(FILE))?.unwrap_or_default();
+    let read = read_json(&store.dir().join(FILE)).map_err(|e| match e.kind() {
+        // The parser quotes what it stopped at, which can be an email.
+        io::ErrorKind::InvalidData => io::Error::new(e.kind(), format!("{FILE} can't be read")),
+        _ => e,
+    });
+    let mut a: Accounts = read?.unwrap_or_default();
     for p in PROVIDERS {
         if !a
             .accounts
@@ -328,7 +340,7 @@ fn claude_json_in(a: &Account, home: &Path) -> PathBuf {
 }
 
 /// Who a Claude login is, from what the CLI recorded of it (never a token).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Identity {
     email: String,
     account: Option<String>,
@@ -381,6 +393,31 @@ fn claude_account_id_in(a: &Account, home: &Path) -> Option<String> {
 
 fn claude_email(a: &Account) -> Option<String> {
     claude_email_in(a, &home())
+}
+
+/// The Claude account a login is signed in to and its address, when its folder names both.
+pub(crate) fn claude_identity(a: &Account) -> Option<(String, String)> {
+    Some((claude_account_id(a)?, claude_email(a)?))
+}
+
+/// The version of the `claude` on this Mac, as `claude --version` starts its line; none when it
+/// can't be asked or takes too long.
+pub(crate) fn claude_version() -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    claude_version_of(&crate::account_signin::resolve("claude", &path)?)
+}
+
+/// The version of the `claude` at `exe`, as [`claude_version`] reads it.
+pub(crate) fn claude_version_of(exe: &Path) -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut ask = std::process::Command::new(exe);
+    ask.arg("--version").env_clear();
+    ask.envs(crate::account_signin::signin_env(
+        std::env::vars(),
+        vec![("PATH".to_string(), path)],
+    ));
+    let out = short_answer(&mut ask)?;
+    out.split_whitespace().next().map(str::to_string)
 }
 
 /// [`claude_email`] with this Mac's home folder passed in.
@@ -444,38 +481,40 @@ fn codex_meter_in(file: &Path) -> Option<Meter> {
     tail.lines()
         .rev()
         .filter(|l| l.contains("\"rate_limits\""))
-        .find_map(|l| {
-            let v: Value = serde_json::from_str(l).ok()?;
-            let rl = v["payload"]["rate_limits"].as_object()?;
-            let windows: Vec<Window> = ["primary", "secondary"]
-                .iter()
-                .filter_map(|k| {
-                    let w = rl.get(*k)?;
-                    let mins = w["window_minutes"].as_i64()?;
-                    let name = if mins % 1440 == 0 {
-                        format!("{}d", mins / 1440)
-                    } else if mins % 60 == 0 {
-                        format!("{}h", mins / 60)
-                    } else {
-                        format!("{mins}m")
-                    };
-                    Some(Window {
-                        name,
-                        used_percent: w["used_percent"].as_f64()?,
-                        resets_at: w["resets_at"].as_i64()?,
-                    })
-                })
-                .collect();
-            (!windows.is_empty()).then(|| Meter {
-                windows,
-                plan: rl
-                    .get("plan_type")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                as_of: mtime(file),
-                source: "codex log",
+        .find_map(|l| codex_line_meter(&serde_json::from_str(l).ok()?, mtime(file)))
+}
+
+/// The meter one line of a Codex log holds, reported at `as_of`; none for a line without limits.
+pub(crate) fn codex_line_meter(line: &Value, as_of: i64) -> Option<Meter> {
+    let rl = line["payload"]["rate_limits"].as_object()?;
+    let windows: Vec<Window> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = rl.get(*k)?;
+            let mins = w["window_minutes"].as_i64()?;
+            let name = if mins % 1440 == 0 {
+                format!("{}d", mins / 1440)
+            } else if mins % 60 == 0 {
+                format!("{}h", mins / 60)
+            } else {
+                format!("{mins}m")
+            };
+            Some(Window {
+                name,
+                used_percent: w["used_percent"].as_f64()?,
+                resets_at: w["resets_at"].as_i64()?,
             })
         })
+        .collect();
+    (!windows.is_empty()).then(|| Meter {
+        windows,
+        plan: rl
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        as_of,
+        source: "codex log",
+    })
 }
 
 /// The status-line command that copies Claude Code's status JSON to `yoke-usage.json`, only when it
@@ -729,24 +768,28 @@ pub enum SignIn {
 }
 
 fn ask_auth_status(acc: &Account) -> Option<SignIn> {
-    use std::process::{Command, Stdio};
     let path = std::env::var("PATH").unwrap_or_default();
     let exe = crate::account_signin::resolve("claude", &path)?;
     let mut extra = vec![("PATH".to_string(), path)];
     if !acc.dir.is_empty() {
         extra.push(("CLAUDE_CONFIG_DIR".to_string(), acc.dir.clone()));
     }
-    let child = Command::new(exe)
-        .args(["auth", "status", "--json"])
+    let mut ask = std::process::Command::new(exe);
+    ask.args(["auth", "status", "--json"])
         .env_clear()
-        .envs(crate::account_signin::signin_env(std::env::vars(), extra))
+        .envs(crate::account_signin::signin_env(std::env::vars(), extra));
+    Some(short_answer(&mut ask).map_or(SignIn::Unchecked, |out| auth_status_signed_in(&out)))
+}
+
+/// What `ask` prints, if it starts and ends within 10 seconds.
+fn short_answer(ask: &mut std::process::Command) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = ask
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return Some(SignIn::Unchecked);
-    };
+        .spawn()
+        .ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match child.try_wait() {
@@ -757,19 +800,13 @@ fn ask_auth_status(acc: &Account) -> Option<SignIn> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Some(SignIn::Unchecked);
+                return None;
             }
         }
     }
     let mut out = String::new();
-    if child
-        .stdout
-        .take()
-        .is_none_or(|mut s| s.read_to_string(&mut out).is_err())
-    {
-        return Some(SignIn::Unchecked);
-    }
-    Some(auth_status_signed_in(&out))
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
 }
 
 /// `loggedIn` of `claude auth status --json`; [`SignIn::Unchecked`] for any other shape.
@@ -864,9 +901,9 @@ pub(crate) fn list_with(
             acc.expected_email = email.clone();
         }
         let warning = match (&acc.expected_email, &email) {
-            (Some(want), Some(got)) if want != got => {
-                Some(format!("This folder now logs in as {got}, not {want}."))
-            }
+            (Some(want), Some(got)) if !want.eq_ignore_ascii_case(got) => Some(format!(
+                "This account is now signed in as {got}, not {want}. If that's right, press Use {got}."
+            )),
             _ => None,
         };
         if logged_in && !a.relogin && a.pending.as_deref() == Some(acc.id.as_str()) {
@@ -1285,12 +1322,7 @@ fn folder_kept(acc: &Account) -> bool {
 /// Account `id`, a Claude login in its own folder, now runs its agents on the one-year token
 /// just filed for it in the Keychain, still in its folder. Its routes for agents already hired
 /// on it change to match, from their next start. A Keychain account renewing is unchanged.
-pub fn use_token(store: &Store, id: &str) -> io::Result<Account> {
-    use_token_in(store, id, &crate::account_launch::kitchen_root())
-}
-
-/// [`use_token`] with kitchen's root folder passed in.
-fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Account> {
+pub(crate) fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Account> {
     switch_login(store, id, kitchen_root, |acc| {
         if acc.provider != "claude" || acc.dir.is_empty() {
             return Err(io::Error::new(
@@ -1313,7 +1345,7 @@ fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Acco
     })
 }
 
-/// Undo [`use_token`]: account `id` runs its agents on its folder login again, from their next
+/// Undo [`use_token_in`]: account `id` runs its agents on its folder login again, from their next
 /// start, and its token is deleted from the Keychain. Deleting it here doesn't cancel the token at
 /// Anthropic. Only an account that was a folder login has one to go back to.
 pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
@@ -1423,6 +1455,12 @@ pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
 }
 
 fn log_token(store: &Store, id: &str, label: &str, action: &str) {
+    if let Err(e) = write_token_log(store, id, label, action) {
+        eprintln!("accounts: logging token change for {id}: {e}");
+    }
+}
+
+fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let line = serde_json::json!({
@@ -1431,15 +1469,12 @@ fn log_token(store: &Store, id: &str, label: &str, action: &str) {
         "label": label,
         "action": action,
     });
-    let written = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(store.dir().join(TOKEN_LOG))
-        .and_then(|mut f| writeln!(f, "{line}"));
-    if let Err(e) = written {
-        eprintln!("accounts: logging token change for {id}: {e}");
-    }
+        .and_then(|mut f| writeln!(f, "{line}"))
 }
 
 /// Move the agents hired on `before` onto `after`'s launcher: kitchen's account entry, when it
@@ -1458,7 +1493,7 @@ fn reroute(
         .flatten()
         .is_some_and(|v| v["accounts"].get(&after.id).is_some());
     if listed {
-        launch::set_kitchen_account(kitchen_root, after, &new)?;
+        launch::set_kitchen_account(store, kitchen_root, after, &new)?;
     }
     launch::replace_launcher(store, &old, &new)
 }
@@ -1647,6 +1682,7 @@ fn remove_in(
         ));
     }
     let gone = a.accounts.iter().find(|x| x.id == id).cloned();
+    a.sign_ins.remove(id);
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
         a.clear_pending();
@@ -2474,7 +2510,7 @@ mod tests {
         let drifted = views.iter().find(|v| v.account.id == "drifted").unwrap();
         assert_eq!(
             drifted.warning.as_deref(),
-            Some("This folder now logs in as stranger@x.com, not x@x.com.")
+            Some("This account is now signed in as stranger@x.com, not x@x.com. If that's right, press Use stranger@x.com.")
         );
     }
 
@@ -2886,6 +2922,14 @@ mod tests {
         );
         assert_eq!(v.account.expected_email.as_deref(), Some("me@example.com"));
         add(&s, "codex", "Other").expect("the first login finished");
+        // The same address in other letter case is the same person.
+        cfg("Me@Example.com");
+        let v = list(&s, &[])
+            .unwrap()
+            .into_iter()
+            .find(|v| v.account.id == a.id)
+            .unwrap();
+        assert_eq!(v.warning, None);
         cfg("someone@else.com");
         let v = list(&s, &[])
             .unwrap()
@@ -2894,7 +2938,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v.warning.as_deref(),
-            Some("This folder now logs in as someone@else.com, not me@example.com.")
+            Some("This account is now signed in as someone@else.com, not me@example.com. If that's right, press Use someone@else.com.")
         );
     }
 
@@ -3008,7 +3052,7 @@ mod tests {
         let launch = crate::account_launch::launcher_of(&s, &acc);
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&launch)).unwrap();
         let root = d.path().join("kroot");
-        crate::account_launch::set_kitchen_account(&root, &acc, &launch).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &acc, &launch).unwrap();
         let registered: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
         assert_eq!(registered["accounts"]["01dir"]["config_dir"], acc.dir);
         remove_in(&s, "01dir", &root, |_| {
@@ -3036,7 +3080,7 @@ mod tests {
         );
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&old)).unwrap();
         crate::account_launch::set_cook_account(&s, &instance, "eng-2", Some(&theirs)).unwrap();
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
 
         let after = use_token_in(&s, "work", &root).unwrap();
         assert!(after.keychain && after.keeps_folder);
@@ -3137,7 +3181,7 @@ mod tests {
         let before = find(&s, "work").unwrap();
         let root = d.path().join("kroot");
         let old = crate::account_launch::launcher_of(&s, &before);
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
         // kitchen.json can't be rewritten: taking the token changes nothing and logs nothing.
         let Some(locked) = ReadOnly::new(&root) else {
             eprintln!("skipped: root can write a read-only folder");
@@ -3176,7 +3220,7 @@ mod tests {
         let before = find(&s, "work").unwrap();
         let root = d.path().join("kroot");
         let old = crate::account_launch::launcher_of(&s, &before);
-        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        crate::account_launch::set_kitchen_account(&s, &root, &before, &old).unwrap();
         // The launcher is in place, so the reroute writes only kitchen's folder; the accounts
         // file, in Yoke's folder, can't be saved.
         crate::account_launch::install_launcher(&s).unwrap();
