@@ -282,7 +282,7 @@ fn tidy(text: &str, keys: fn(&str) -> Vec<Range<usize>>) -> String {
         let found = keys(&seen[from..]).into_iter();
         hide.extend(found.map(|r| from + r.start..from + r.end));
     }
-    let shown = secrets::marked(&seen, hide);
+    let shown = secrets::marked(&seen, hide, secrets::MARKER);
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

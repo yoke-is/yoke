@@ -26,9 +26,9 @@ const BLOCKS: [string, string][] = [
   ["blockquote", "quote"],
   ["p", "p"],
 ];
-const INLINE: [string, string][] = [["strong", "strong"], ["em", "em"], ["code", "code"], ["a", "link"]];
+const INLINE: [string, string][] = [["strong", "strong"], ["em", "em"], ["del", "del"], ["code", "code"], ["a", "link"]];
 /** Inside a code block, its own `pre > code` isn't styling, but a `code` within that is. */
-const IN_CODE_BLOCK: [string, string][] = [["strong", "strong"], ["em", "em"], ["code code", "code"], ["a", "link"]];
+const IN_CODE_BLOCK: [string, string][] = [["strong", "strong"], ["em", "em"], ["del", "del"], ["code code", "code"], ["a", "link"]];
 
 /** Each drawn block as its kind, a list with its entry count (`ul(2)`), then the inline kinds
  *  inside it, sorted: `p code link`. A code block names only styling drawn inside it, which it

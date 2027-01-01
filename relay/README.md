@@ -28,7 +28,8 @@ The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to We
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
 `rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
-says so and stops, without waiting for a Rust build slot.
+says so and stops, without waiting for a Rust build slot. A direct `vitest run` builds nothing: with a file
+from other source it stops before any test and names that command.
 
 Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
 can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
@@ -211,7 +212,7 @@ self-hosted server doesn't take the setting at all. The hosting dispatcher does 
 
 | Event | What it holds |
 |---|---|
-| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx`. `previews` includes the hosting dispatcher's access check for each hosted page and file someone opens; a signed-out visitor to a members-only page is a 4xx there, not a fault |
 | `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
 | `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
 
@@ -222,7 +223,7 @@ deletes it when the hour ends; the hash is never sent.
 
 The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
 first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
-10 minutes for a day, under the same event ids.
+10 minutes, and as each hour ends, for a day, under the same event ids.
 
 Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
 once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
@@ -834,9 +835,10 @@ Someone with no name who isn't in the project yet then gets 409 `name_needed`, b
 their request is recorded, and the same request works once they have a name. In an older team's room, a valid link or a
 shared item's request has by then saved what Clerk's team list has for them (role, email and photo address). An app that
 doesn't send it lets them in as before. Nobody already in is refused for having no name, and Clerk not answering is 503
-`identity_unavailable`, never "no name". The team list leaves usernames out, so in an older team's room a link or a
-shared item's request looks up the username of anyone new it has no name for, whether or not the app sends `asks_name`;
-when that lookup fails, the answer is the same 503. The
+`identity_unavailable`, never "no name". The team list leaves out usernames, and whether an account is banned
+or locked, so in an older team's room a link or a shared item's request looks up the account of anyone not let in yet,
+whether or not the app sends `asks_name`. A banned, locked or deleted one gets 403 `not_member`, as in newer projects, and
+when the lookup fails the answer is the same 503. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 An older team's room asks Clerk's team list about anyone who calls it, and stores the answer only for its creator and members.
 
@@ -1221,6 +1223,12 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
+- `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
+  for each person, in the preview's `DeployMeter` ([what the app sees](../hosting/README.md#an-apps-own-data)).
+  Only the hosting dispatcher can call them, with the signed check it uses for access; a `PUT` is signed
+  with its body's hash too. The session grant says who the person is, and must be one the same browser signed in for: `state`, 64 hex characters, in the grant request's body and again as `&state=` on the exchange. `?match=<version>`, or `?match=none`,
+  makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
+  previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
   expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
@@ -1412,6 +1420,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+   Then what hosted apps keep for the person goes, in every app that lists them. If an app can't
+   answer, the answer is 502 `app_data_failed` and Clerk is not touched; a retry goes on from there.
 3. <a id="account-deletion-rooms"></a>Next, the person leaves each project others made that they joined. Each room adds itself to
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,

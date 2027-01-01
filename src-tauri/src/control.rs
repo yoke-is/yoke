@@ -7,7 +7,7 @@
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
 use crate::agents::PromptRead;
-use crate::asks::{self, Ask, Kind};
+use crate::asks::{self, Ask, Kind, Picked};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
@@ -30,10 +30,10 @@ const DONE_MAX: usize = 500;
 const HISTORY: usize = 30;
 const TICK: Duration = Duration::from_secs(4);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// What the phone is told when an agent's screen can't be read before an answer goes.
+const UNREAD: &str = "Yoke couldn't read the agent's screen, so nothing was pressed. Try again.";
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// The longest `--expect` text handed to `kitchen press`.
-const EXPECT_MAX: usize = 200;
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
 const ANSWERED_LOOKS: u8 = 5;
 /// Looks (about 4 s each) an answer waits for its ask's project to be read.
@@ -87,6 +87,8 @@ pub trait Host {
     fn held_prompts(&self, project: &str, agents: &[String]) -> Result<PromptRead, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
+    /// Whether everything is stopped.
+    fn stopped(&self) -> bool;
     /// The global stop, as the phone asked for it, and where it got within
     /// `STOP_REPORT_WAIT`. It halts this control room too.
     fn stop_all(&self) -> crate::stop::StopState;
@@ -879,30 +881,54 @@ impl Control {
                         };
                         let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
-                        let now = host
-                            .screen(&a.project, &agent)
-                            .ok()
-                            .and_then(|s| asks::prompt(&s))
-                            .map(|p| {
-                                p.answerable(|| {
-                                    let agents = host.agents(&a.project).ok()?;
-                                    agents.into_iter().find(|x| x.name == agent)?.backend
-                                })
-                            });
-                        let Some(p) =
-                            now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
-                        else {
+                        let unread = |why: String| {
+                            let why = crate::secrets::redact(&why);
+                            crate::report::record(&format!(
+                                "yoke: couldn't read {agent}'s prompt: {why}"
+                            ));
+                            let error = UNREAD.into();
+                            (Ack::Failed { error }, Vec::new())
+                        };
+                        let screen = match host.screen(&a.project, &agent) {
+                            Ok(screen) => screen,
+                            Err(e) => return unread(e),
+                        };
+                        let mut missed = None;
+                        let is_it =
+                            |p: &asks::Prompt| asks::prompt_ask(&a.project, &agent, p).id == a.id;
+                        let now = asks::prompt(&screen).map(|p| {
+                            p.answerable(|| {
+                                let agents = host.agents(&a.project);
+                                let agents = agents.map_err(|e| missed = Some(e)).ok()?;
+                                agents.into_iter().find(|x| x.name == agent)?.backend
+                            })
+                        });
+                        if let Some(e) = missed {
+                            return unread(e);
+                        }
+                        let Some(p) = now.filter(is_it) else {
                             self.asks.retain(|x| x.id != a.id);
                             let gone = self.resolved(&a.id);
                             return (Ack::AlreadyHandled, vec![gone]);
                         };
-                        let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
+                        let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
                         self.note = Some(serde_json::json!({
                             "project": a.project, "agent": agent, "question": p.question,
                             "pressed": p.options[n - 1],
                         }));
-                        match host.press(&a.project, &agent, &expect, &n.to_string()) {
-                            Ok(()) => {
+                        let read = || host.screen(&a.project, &agent);
+                        let press =
+                            |expect: &str, key: &str| host.press(&a.project, &agent, expect, key);
+                        let running = || !host.stopped();
+                        let whose = format!(
+                            "{agent}'s prompt in {}, from the phone: {n}. {}",
+                            a.project,
+                            p.options[n - 1]
+                        );
+                        match asks::pick(
+                            &whose, &screen, n, &expect, &is_it, &read, &press, &running,
+                        ) {
+                            Ok(Picked::Done) => {
                                 self.asks.retain(|x| x.id != a.id);
                                 self.answered.push((
                                     a.id.clone(),
@@ -912,7 +938,19 @@ impl Control {
                                 let gone = self.resolved(&a.id);
                                 (Ack::Done, vec![gone])
                             }
-                            Err(error) => (Ack::Failed { error }, Vec::new()),
+                            Ok(Picked::Stopped) => {
+                                let error = "Everything was stopped before the answer went.".into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            Ok(Picked::Still) => {
+                                let error = asks::STILL_UP.into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            // The cause is in Yoke's log.
+                            Ok(Picked::Unseen) | Err(_) => {
+                                let error = asks::UNSEEN.into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
                         }
                     }
                     Kind::Task => {
@@ -1539,6 +1577,9 @@ impl Host for AppHost {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+    fn stopped(&self) -> bool {
+        self.stop.is_stopped()
     }
 }
 
@@ -2448,6 +2489,13 @@ mod tests {
         /// Where eng1's prompt is, when its project has a lead.
         route: RefCell<Option<crate::prompt_route::Route>>,
         fail_press: RefCell<bool>,
+        /// The screen each key leaves, for a menu that changes as it is pressed.
+        after: Vec<(&'static str, String)>,
+        stopped: RefCell<bool>,
+        /// The key someone stops everything just after.
+        stops_on: Option<String>,
+        /// The key after which its screen can't be read.
+        unread_after: Option<String>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
@@ -2562,7 +2610,15 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("press {p} {agent} {key} expect={expect}"));
+            if let Some((_, next)) = self.after.iter().find(|(k, _)| *k == key) {
+                *self.screen.borrow_mut() = next.clone();
+            }
+            *self.fail_screen.borrow_mut() |= self.unread_after == Some(key.to_string());
+            *self.stopped.borrow_mut() |= self.stops_on == Some(key.to_string());
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            *self.stopped.borrow()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             self.calls.borrow_mut().push("stop".into());
@@ -2807,6 +2863,9 @@ mod tests {
         }
         fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            self.stop.is_stopped()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             let st = self.stop.stop_and_wait("phone", self.wait);
@@ -3500,6 +3559,80 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_on_a_menu_that_says_enter_confirm_is_done_once_the_menu_has_left() {
+        let menu = |at: usize| {
+            let row = |n: usize, label: &str| {
+                format!("{} {n}. {label}\n", if n == at { "›" } else { " " })
+            };
+            format!(
+                "  Hooks need review\n  4 hooks are new or changed.\n\n{}{}{}\n  enter confirm · esc skip",
+                row(1, "Review hooks"),
+                row(2, "Trust all and continue"),
+                row(3, "Continue without trusting (hooks won't run)")
+            )
+        };
+        let tap_with =
+            |after: Vec<(&'static str, String)>, stops_on: Option<&str>, breaks: &str| {
+                let d = tempfile::tempdir().unwrap();
+                let (mut c, mut h) = (control(d.path()), Fake::new());
+                (h.after, h.stops_on) = (after, stops_on.map(String::from));
+                *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy",
+                "backend": "codex", "blocked": {"reason": "permission prompt"}}]);
+                *h.screen.borrow_mut() = menu(1);
+                let out = c.tick(&h);
+                let ask = out.iter().find(|f| f.kind == "ask").unwrap();
+                let id = open(&c, ask)["ask"]["id"].clone();
+                match breaks {
+                    "screen" => *h.fail_screen.borrow_mut() = true,
+                    "agents" => *h.agents_error.borrow_mut() = Some("kitchen status failed".into()),
+                    key => h.unread_after = Some(key.into()),
+                }
+                let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
+                let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
+                let keys: Vec<String> = h
+                    .calls()
+                    .iter()
+                    .map(|c| c.split(' ').nth(3).unwrap().to_string())
+                    .collect();
+                let closed = out.iter().any(|f| f.kind == "ask");
+                let ack = &acks(&c, &out)[0];
+                let said = ack["error"].as_str().or(ack["status"].as_str());
+                (said.unwrap().to_string(), keys, closed)
+            };
+        let tap = |after, stops_on| tap_with(after, stops_on, "");
+        // What it shows, or whose it is, can't be read: that isn't the prompt having gone.
+        for breaks in ["screen", "agents"] {
+            assert_eq!(
+                tap_with(Vec::new(), None, breaks),
+                (UNREAD.into(), Vec::new(), false)
+            );
+        }
+        let gone = || ("Enter", "› Ask Codex".to_string());
+        let (two, enter) = (|| ("2", menu(2)), || vec!["2".to_string(), "Enter".into()]);
+        assert_eq!(
+            tap(vec![two(), gone()], None),
+            ("done".into(), enter(), true)
+        );
+        // Return did nothing: the question stays open on the phone.
+        assert_eq!(
+            tap(vec![two()], None),
+            (asks::STILL_UP.into(), enter(), false)
+        );
+        let said = "Everything was stopped before the answer went.";
+        assert_eq!(
+            tap(vec![two(), gone()], Some("2")),
+            (said.into(), vec!["2".into()], false)
+        );
+        // A key went and nothing could be read since: it may have been the answer.
+        for (key, keys) in [("2", vec!["2".into()]), ("Enter", enter())] {
+            assert_eq!(
+                tap_with(vec![two(), gone()], None, key),
+                (asks::UNSEEN.into(), keys, false)
+            );
+        }
+    }
+
+    #[test]
     fn an_answer_to_a_prompt_that_changed_or_went_away_presses_nothing() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3890,6 +4023,8 @@ mod tests {
         let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
         let out = c.on_frame(cmd(&c, 1, "f1", op.clone()), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "failed");
+        // Its cause goes to Yoke's log, not the phone.
+        assert_eq!(acks(&c, &out)[0]["error"], asks::UNSEEN);
         assert!(!kinds(&out).contains(&"ask"));
         *h.fail_press.borrow_mut() = false;
         let out = c.on_frame(cmd(&c, 2, "f1", op), &h);
