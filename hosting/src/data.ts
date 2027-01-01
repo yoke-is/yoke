@@ -8,17 +8,17 @@ import { createHostingCheck } from "../../relay/src/hostingCheck";
 const PATH = "/__yoke/data";
 export const asksForData = (path: string) => path === PATH || path.startsWith(PATH + "/");
 
-const answer = (body: unknown, status: number, headers: Record<string, string> = {}) =>
+export const answer = (body: unknown, status: number, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", ...headers } });
-const failed = (error: string, status: number, headers?: Record<string, string>) => answer({ error }, status, headers);
+export const failed = (error: string, status: number, headers?: Record<string, string>) => answer({ error }, status, headers);
 
 /** Whether the app's own page sent this. Every hosted app is a neighbour on one domain, and a browser sends
  *  the session cookie with a neighbour's request too, so the cookie alone doesn't say which app is asking. */
-function fromOwnPage(request: Request, origin: string): boolean {
+export function fromOwnPage(request: Request, origin: string): boolean {
   const site = request.headers.get("sec-fetch-site");
   if (site !== null && site !== "same-origin") return false;
   const sent = request.headers.get("origin");
-  // Browsers name the origin on every PUT and DELETE. A read without one can't be seen by another origin.
+  // Browsers name the origin on every POST, PUT and DELETE. A read without one can't be seen by another origin.
   return sent === null ? request.method === "GET" : sent === origin;
 }
 

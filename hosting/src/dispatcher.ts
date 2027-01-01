@@ -1,6 +1,7 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
 import { asksForData, handleData } from "./data";
 import { HourCounts, countsHours, tally, type HourEnv } from "../../relay/src/hourCounts";
+import { asksForWishes, handleWishes, WISH_PAGE, wishLink } from "./wishes";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
 export interface HostingEnv extends ViewsEnv, HourEnv {
@@ -27,7 +28,7 @@ const denied = (status: number, text: string) => new Response(text, { status, he
 function destination(value: string | null): string {
   try {
     const url = new URL(value ?? "/", "https://preview.invalid");
-    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && !url.pathname.startsWith("/__yoke/") ? url.pathname + url.search + url.hash : "/";
+    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && (!url.pathname.startsWith("/__yoke/") || url.pathname === WISH_PAGE) ? url.pathname + url.search + url.hash : "/";
   } catch { return "/"; }
 }
 
@@ -57,7 +58,7 @@ function relayOrigin(env: HostingEnv): string {
 type AnsweredBy = "page" | "paused" | "data";
 
 /** `later` keeps work going after the answer (a Worker's waitUntil); without it, views aren't counted.
- *  `note` hears when the answer is the page's own, a paused page's refusal, or about the app's own data. */
+ *  `note` hears when the answer is the page's own, a paused page's refusal, or about the app's own data or wishes. */
 export async function handle(request: Request, env: HostingEnv, transport: typeof fetch = fetch, later?: (work: Promise<void>) => void, note?: (by: AnsweredBy) => void): Promise<Response> {
     const url = new URL(request.url);
     const name = previewName(url.hostname, env.CONTENT_DOMAIN, env.HOST_SUFFIX);
@@ -71,6 +72,10 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     if (asksForData(url.pathname)) {
       note?.("data");
       return handleData(request, relay, name, token, env.ACCESS_CHECK_KEY, transport, () => note?.("paused"));
+    }
+    if (asksForWishes(url.pathname)) {
+      note?.("data");
+      return handleWishes(request, relay, name, token, env.ACCESS_CHECK_KEY, transport, () => note?.("paused"));
     }
     if (!relay) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (url.pathname === "/__yoke/sign-in") return signIn(request, relay, name);
@@ -91,7 +96,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       if (!session?.session || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(session.session)) return denied(503, "Preview access is unavailable.");
       return new Response(null, { status: 303, headers: { location: destination(url.searchParams.get("return")), "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": `${cookieName}=${session.session}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=28800` } });
     }
-    const target = await access.json<{ script?: string; tenant?: string; visitors?: unknown }>().catch(() => null);
+    const target = await access.json<{ script?: string; tenant?: string; visitors?: unknown; wishes?: unknown }>().catch(() => null);
     if (!target?.script || !new RegExp(`^${name}-v[a-f0-9]{20}$`).test(target.script) || !/^[a-f0-9]{20}$/.test(target.tenant ?? "")) return denied(503, "Preview is unavailable.");
     const headers = new Headers(request.headers);
     headers.delete("authorization");
@@ -106,7 +111,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       const result = new Response(response.body, response);
       result.headers.set("cache-control", "private, no-store"); result.headers.set("x-robots-tag", "noindex");
       result.headers.append("link", '<https://yoke.is/support/>; rel="report"');
-      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(result);
+      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>' + wishLink(target.wishes) + 'Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(result);
       return result;
     } catch { return denied(502, "Preview could not answer. Try again shortly."); }
 }

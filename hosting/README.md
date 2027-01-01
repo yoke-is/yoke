@@ -81,9 +81,28 @@ The app's page calls these with `fetch`, on its own address:
 
 **When it goes.** Data stays through a new deploy, Roll back, a pause and a switch to Public and back. Someone who loses access can't reach theirs, and finds it again if they are let back in. After Take down it is kept 30 days, in case the app is deployed again, then deleted. Deleting a Yoke account deletes that person's data in every app at once. Cloudflare's own backups of the storage last longer.
 
+## Wishes
+
+While a Private app has wishes on, the line under each of its pages starts with **I wish…**, a link to a page of Yoke's own at `/__yoke/wish`. There, someone signed in writes up to 500 characters for the people who make the app, sends them, and can take any of theirs back. Once wishes are off again the link reads **Your wishes** and the page has no box. An app that never had them on answers 404. The owner's Yoke gets the words with a code in place of the person; the relay keeps who sent what ([design](../docs/superpowers/specs/2026-12-29-i-wish-design.md)).
+
+**From inside the app.** An app with a text box of its own, such as a journal or a chat, can offer the page when someone writes "I wish": link to `/__yoke/wish#text=` followed by `encodeURIComponent(words)`. The page fills the box with them, and the person still presses Send. What is after the `#` goes to no server by itself. Open it as a page: it refuses to load in a frame.
+
+Yoke's page calls these, and the app's own server code never sees them:
+
+| Request | Answer |
+| --- | --- |
+| `POST /__yoke/wishes` with `{"id", "wish"}` | 201 `{"status": "kept"}`, or 200 for one this person sent before |
+| `GET /__yoke/wishes` | 200 `{"open", "blocked", "wishes": [{"id", "at", "state", "wish"}]}`: this person's own. `state` is `kept`, or `taken` once the words are no longer on the relay, and then there is no `wish` |
+| `DELETE /__yoke/wishes/<id>` | 204, or 404 `not_found`, also for someone else's |
+
+- **Ids** are 16 to 32 lowercase hex characters, made by the page.
+- **Limits:** 10 wishes in 24 hours for each person and app, counting those taken back (429 `too_many`), and 1,000 waiting for each app (409 `full`).
+- **Other refusals** are `{error}`: 400 `invalid_wish`, 403 `own_page_only`, `sign_in_required`, `private_only` or `blocked`, 404 `wishes_off`, 409 `id_used`, 503 `paused` or `unavailable`. `blocked`, `wishes_off`, `full` and `too_many` refuse only a new wish, never a read or taking one back.
+- The sign-in and the check for neighbouring apps are those of an app's own data, above. The app's code runs on the same address, so it could send a wish the person didn't press Send on, or read their earlier ones.
+
 ## Hourly totals
 
-With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. Nor is what a page asks of its app's own data (above), unless the app is paused (a refusal) or the call fails with 500 and up (an error). It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
+With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. Nor is the wish page, or what a page asks of its app's own data or wishes (above), unless the app is paused (a refusal) or the call fails with 500 and up (an error). It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
 
 ## Isolation, versions and cleanup
 

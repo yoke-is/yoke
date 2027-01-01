@@ -1228,6 +1228,17 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   with its body's hash too. The session grant says who the person is, and must be one the same browser signed in for: `state`, 64 hex characters, in the grant request's body and again as `&state=` on the exchange. `?match=<version>`, or `?match=none`,
   makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
   previews that keep data for them, so deleting their account finds it.
+- `/api/preview-wishes/<script>` (`GET`, `POST`) and `/api/preview-wishes/<script>/<id>` (`DELETE`) are the same for the
+  wishes a person sends from a Private hosted app ([what the page sees](../hosting/README.md#wishes)). `/api/preview-access/<script>`
+  says `"wishes": "open"` or `"closed"` for a Private app that has, or once had, them on.
+- `/api/deploys/<project>/wishes`, with the owner's own sign-in, is for the owner's app, `<project>` as for links:
+  `PUT /open` with `{"open": true}` turns wishes on or off, for an app that is up or paused on the hosting domain. `GET`
+  answers `{open, blocked, wishes: [{id, person, at, wish}], deleted: [id]}`, at most 1,000 of each. `POST /taken` with
+  `{"ids": [], "deleted": []}` says which are saved and which dropped: only then do the words, or the ids taken back, go from
+  here. `PUT` or `DELETE /blocked/<person>` stops that person's new ones, or undoes it. `person` is an HMAC of the account id
+  under a random secret kept for that app, so it is the same for all of someone's wishes to one app and different in every
+  other. The `DeployMeter` drops words nobody came for after 30 days. A takedown drops all of it, the secret and the blocks
+  too, except the ids already taken back: an app deployed again starts with wishes off, and knows people by new codes.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
   expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
