@@ -3150,8 +3150,7 @@ impl Threads {
                 }
                 let sender = from.as_deref().unwrap_or(agent::chief(project));
                 if crate::ask_gate::refuses(bridge, &project.id, sender, &text) {
-                    let why = crate::ask_gate::REFUSED;
-                    match self.ask_refused(bridge, project, sender, &post, why, deliver) {
+                    match self.ask_refused(bridge, project, sender, &post, &text, deliver) {
                         Ok(true) => {
                             files.push(post.file);
                             continue;
@@ -6863,13 +6862,49 @@ exit 5
         fs::remove_file(outbox.join("stopped.md")).unwrap();
         // Kitchen took no ticket: the ask is shown, with no word that it wasn't.
         let fails = rig.dir.path().join("ticket-fails");
-        fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
-        assert_eq!(post("untold.md", &|| true), 1);
-        assert!(sent("untold.md") && !sent("untold.md.why"));
+        let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
+        for (n, error) in ["ERR_KITCHEN unknown cook sous", closed].iter().enumerate() {
+            fs::write(&fails, error).unwrap();
+            assert_eq!(post(&format!("untold{n}.md"), &|| true), n + 1, "{error}");
+            assert!(sent(&format!("untold{n}.md")) && !sent(&format!("untold{n}.md.why")));
+        }
         // It may have taken this one, so its sender may have heard.
         fs::write(&fails, "connection lost").unwrap();
-        assert_eq!(post("unsure.md", &|| true), 1);
+        assert_eq!(post("unsure.md", &|| true), 2);
         assert!(sent("unsure.md.why"));
+    }
+
+    #[test]
+    fn at_yolo_a_session_hears_in_its_inbox_that_its_ask_names_no_reason() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        let ask = serde_json::json!({"from": "Dragon", "channel": "Product",
+            "text": "<!-- yoke:needs-answer -->\nBlue or green?"});
+        let post = |name: &str| {
+            fs::write(outbox.join(name), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            posted(&rig, &p, &t).len()
+        };
+        assert_eq!(post("ask.md"), 0);
+        let left = crate::session_inbox::tests::inbox(&rig, &p, "Dragon");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].1["text"], crate::ask_gate::REFUSED);
+        assert!(outbox.join("sent/ask.md.why").exists());
+        assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+        // With no inbox to write in, it is shown.
+        let sessions = rig.dir.path().join(".yoke/sessions").join(&p.id);
+        let inbox = sessions.join("Dragon/inbox");
+        fs::remove_dir_all(&inbox).unwrap();
+        fs::write(&inbox, "").unwrap();
+        assert_eq!(post("again.md"), 1);
+        assert!(!outbox.join("sent/again.md.why").exists());
     }
 
     #[test]

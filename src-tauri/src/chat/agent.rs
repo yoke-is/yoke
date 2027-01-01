@@ -1340,28 +1340,41 @@ impl Threads {
         Ok(())
     }
 
-    /// Tells `from` why its ask `post` is shown to no one, in a session's inbox or with a ticket.
-    /// False when it wasn't told.
+    /// Tells `from` why its ask `post`, saying `words`, is shown to no one, in a session's inbox or
+    /// with a ticket. False when it wasn't told.
     pub(super) fn ask_refused(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         from: &str,
         post: &Outgoing,
-        why: &str,
+        words: &str,
         deliver: &dyn Fn() -> bool,
     ) -> Result<bool> {
-        let request = (post.file.as_str(), None);
-        if from != chief(source)
-            && crate::session_members::connected(bridge.store(), &source.id, from)
+        let why = crate::ask_gate::REFUSED;
+        if from == chief(source)
+            || !crate::session_members::connected(bridge.store(), &source.id, from)
         {
-            return Ok(tell_session(bridge, source, from, request, why, deliver));
+            if !self.ticket_refused(bridge, source, from, post, why, deliver)? {
+                return Ok(false);
+            }
+        } else {
+            let request = (post.file.as_str(), Some(words));
+            if !deliver() {
+                return Ok(false);
+            }
+            if let Err(error) =
+                crate::session_inbox::leave_refusal(bridge, source, from, request, why)
+            {
+                crate::report::record(&format!("a session's refusal could not be left: {error}"));
+                return Ok(false);
+            }
         }
-        let told = self.ticket_refused(bridge, source, from, post, why, deliver)?;
-        if told {
-            tell_session(bridge, source, from, request, why, deliver);
+        // Last, as it says that the ask isn't shown.
+        if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Refused, why) {
+            crate::report::record(&format!("an outbox refusal could not be left: {error}"));
         }
-        Ok(told)
+        Ok(true)
     }
 
     /// Tickets agent `from` that `post` went nowhere and `why`, once. False when nothing reached it:
@@ -1419,7 +1432,7 @@ impl Threads {
                 "couldn't tell {cook} its agent request was refused: {error}"
             ));
             // One that may have arrived is never sent twice.
-            if !matches!(error, BridgeError::Unconfirmed(_)) {
+            if nothing_queued(&error) || !matches!(error, BridgeError::Unconfirmed(_)) {
                 fs::remove_file(&marked)?;
                 return Ok(false);
             }
