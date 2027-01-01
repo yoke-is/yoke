@@ -586,6 +586,10 @@ pub struct Joined {
     /// Yoke made `folder`, and no agent has started in it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     folder_unused: bool,
+    /// Former room ids under which this Mac's node may still run this project's agents.
+    /// Kept locally only, including across restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agent_rooms: Vec<String>,
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
@@ -601,6 +605,35 @@ pub struct Joined {
 }
 
 impl Joined {
+    fn own_agent_projects(&self) -> Vec<String> {
+        std::iter::once(&self.room)
+            .chain(&self.agent_rooms)
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn may_have_agents(&self) -> bool {
+        self.folder.is_some() || !self.agent_rooms.is_empty()
+    }
+
+    fn own_agent_history(&self) -> Vec<String> {
+        if self.may_have_agents() {
+            self.own_agent_projects()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn keep_agent_rooms(&mut self, rooms: Vec<String>) {
+        for room in rooms {
+            if room != self.room && !self.agent_rooms.contains(&room) {
+                self.agent_rooms.push(room);
+            }
+        }
+    }
+
     fn first_joined(&self) -> u64 {
         self.first_joined_at.unwrap_or(self.joined_at)
     }
@@ -1116,7 +1149,8 @@ fn new_id() -> String {
 }
 
 impl GuestRoom {
-    /// Redeem the invite and keep the room in `path`.
+    /// Redeem the invite into an unsaved record. The caller must add carried local metadata
+    /// and save it before connecting, so a rejoin replaces the old record atomically.
     fn join(
         dir: &Path,
         path: PathBuf,
@@ -1175,6 +1209,7 @@ impl GuestRoom {
             reads_said: 0,
             folder: None,
             folder_unused: false,
+            agent_rooms: Vec::new(),
             asks_said: false,
             joined_at: now_ms(),
             first_joined_at: None,
@@ -1183,10 +1218,7 @@ impl GuestRoom {
             asks_ended: Vec::new(),
             own_asks: Vec::new(),
         };
-        let g = GuestRoom::open(dir, path, j).map_err(|e| e.to_string())?;
-        g.save()
-            .map_err(|e| format!("couldn't save the joined project: {e}"))?;
-        Ok(g)
+        GuestRoom::open(dir, path, j).map_err(|e| e.to_string())
     }
 
     fn open(dir: &Path, path: PathBuf, j: Joined) -> io::Result<GuestRoom> {
@@ -2933,6 +2965,7 @@ impl GuestRoom {
             self.j.mac_before.push(before);
         }
         self.j.room = m.room.clone();
+        self.j.keep_agent_rooms(was.own_agent_history());
         if let Some(agents) = self.j.agents.as_mut().and_then(|a| a.as_object_mut()) {
             agents.remove("owner_agent_mac");
         }
@@ -3992,7 +4025,10 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             if o.j.folder.is_none() {
                 (o.j.folder, o.j.folder_unused) = (r.j.folder.clone(), r.j.folder_unused);
             }
+            let agent_rooms = o.j.agent_rooms.clone();
+            o.j.keep_agent_rooms(r.j.own_agent_history());
             if let Err(e) = o.save() {
+                o.j.agent_rooms = agent_rooms;
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
                 o.j.outbox = was;
                 o.j.offers = had;
@@ -4017,6 +4053,15 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
         } else if !r.j.outbox.is_empty() {
             return Beside::Apart("this Mac joined the new room as another account, and what this one wrote is unsent");
         } else {
+            // The same project's local agents stay stoppable even when this Mac joined the
+            // destination as another account. Their offers and messages aren't transferred.
+            let agent_rooms = o.j.agent_rooms.clone();
+            o.j.keep_agent_rooms(r.j.own_agent_history());
+            if let Err(e) = o.save() {
+                o.j.agent_rooms = agent_rooms;
+                eprintln!("yoke: bringing local agents along with a move: {e}");
+                return Beside::NotYet;
+            }
             // Their answers have no room to go to.
             runs = r.runs();
         }
@@ -4359,6 +4404,7 @@ impl Guest {
         };
         let mut folder = (None, false);
         let mut first_joined_at = None;
+        let mut agent_rooms = Vec::new();
         if let Some((_, room)) = &here {
             let mut old = lock_room(room);
             if !old.give_way() {
@@ -4368,6 +4414,7 @@ impl Guest {
             // Their own agents here may still work in it. Read now: the join doesn't wait for the
             // old room again once the invite is used.
             folder = (old.j.folder.clone(), old.j.folder_unused);
+            agent_rooms = old.j.own_agent_history();
         }
         let path = match &here {
             Some((path, _)) => path.clone(),
@@ -4382,7 +4429,13 @@ impl Guest {
         if first_joined_at.is_some() {
             r.j.first_joined_at = first_joined_at;
             (r.j.folder, r.j.folder_unused) = folder;
-            r.persist();
+            r.j.keep_agent_rooms(agent_rooms);
+        }
+        if let Err(e) = r.save() {
+            if let Some((_, room)) = &here {
+                lock_room(room).keep();
+            }
+            return Err(format!("couldn't save the joined project: {e}"));
         }
         self.connect(r);
         set_copies_aside(&self.dir, &id, &self.rooms.lock().unwrap());
@@ -4868,6 +4921,12 @@ impl Guest {
         self.own_agents.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Node project ids for this joined project, including rooms it moved here from. They never
+    /// come from the host's agent snapshot.
+    pub fn own_agent_projects(&self, room: &str) -> Result<Vec<String>, String> {
+        self.with(room, |r| r.j.own_agent_projects())
+    }
+
     /// End, with `end` (its id), each agent this person started for joined project `room`, before
     /// they leave it: afterwards nothing would list them. Leave only once all have ended, so one
     /// that hasn't keeps its Stop.
@@ -4877,14 +4936,16 @@ impl Guest {
         home: &Path,
         end: &dyn Fn(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Ok(started) = self.with(room, |r| r.j.folder.is_some()) else {
+        let Ok((projects, may_have_agents)) =
+            self.with(room, |r| (r.j.own_agent_projects(), r.j.may_have_agents()))
+        else {
             return Ok(());
         };
         let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
-        let running = match crate::node_local::running_in(home, room) {
+        let running = match crate::node_local::running_in_projects(home, &projects) {
             Ok(running) => running,
-            // Someone who started none here isn't held by a node that doesn't answer.
-            Err(_) if !started => return Ok(()),
+            // With no folder or earlier rooms, a node that does not answer does not hold up Leave.
+            Err(_) if !may_have_agents => return Ok(()),
             Err(e) => {
                 return Err(sentence(format!(
                     "Yoke couldn't check your agents on this Mac, so you haven't left: {e}"
@@ -8813,7 +8874,10 @@ pub(crate) mod tests {
         relay: &dyn Redeem,
         token: &crate::relay::Token,
     ) -> Result<GuestRoom, String> {
-        GuestRoom::join(dir, dir.join(FILE), link, name, base, relay, token)
+        let room = GuestRoom::join(dir, dir.join(FILE), link, name, base, relay, token)?;
+        room.save()
+            .map_err(|e| format!("couldn't save the joined project: {e}"))?;
+        Ok(room)
     }
 
     impl Guest {
@@ -14955,6 +15019,201 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn own_agents_stay_with_a_followed_move_and_end_before_leaving() {
+        for beside in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let g = if beside {
+                moving_beside(d.path(), None)
+            } else {
+                let (_, mut moving, notices) = moved_pair(d.path());
+                for f in notices {
+                    moving.on_frame(f, Instant::now());
+                }
+                let g = opened(&d.path().join("guest"));
+                g.put(moving);
+                g
+            };
+            let old_mac_scope = g
+                .with(ROOM, |r| crate::agent_mac::project(&r.j.relay, &r.j.room))
+                .unwrap();
+            g.with(ROOM, |r| {
+                r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
+                r.j.access = crate::room::RoomRole::Owner;
+                r.j.agents = Some(serde_json::json!({
+                    "owner_agent_mac": true,
+                    "owner_agent_mac_scope": old_mac_scope.clone()
+                }));
+                r.save().unwrap();
+            })
+            .unwrap();
+            if beside {
+                g.with(NEW_ROOM, |r| {
+                    r.j.agents = Some(serde_json::json!({
+                        "owner_agent_mac": true,
+                        "owner_agent_mac_scope": crate::agent_mac::project(&r.j.relay, &r.j.room)
+                    }));
+                    r.save().unwrap();
+                })
+                .unwrap();
+            }
+            let before = tempfile::tempdir().unwrap();
+            let mut agents = serde_json::json!([
+                {"id": "old-agent", "was": ["original-id"], "name": "builder", "life": "running", "project": ROOM},
+                {"id": "finished", "name": "done", "life": "stopped", "project": ROOM},
+                {"id": "unrelated", "name": "other", "life": "running", "project": SECOND}
+            ]);
+            crate::node_local::stand_in_listing(before.path(), agents.clone());
+            assert_eq!(
+                crate::node_local::running_in(before.path(), ROOM)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            follow_first(&g, &MoveRelay::default());
+            assert_eq!(rooms_of(&g), [NEW_ROOM], "the move actually completed");
+            g.with(NEW_ROOM, |r| {
+                assert!(r.j.mac_before.contains(&old_mac_scope));
+                let capability = r.j.agents.as_ref().and_then(|a| a.get("owner_agent_mac"));
+                if beside {
+                    assert_eq!(capability, Some(&serde_json::json!(true)));
+                } else {
+                    assert!(
+                        capability.is_none(),
+                        "old-room snapshot capability must be cleared"
+                    );
+                }
+            })
+            .unwrap();
+            // The saved project must remember its agents after Yoke restarts too.
+            let again = opened(&g.dir);
+            again.connect_saved();
+            again.with(NEW_ROOM, |r| r.revoked()).unwrap();
+            let link = format!(
+                "https://yoke.is/join/{NEW_ROOM}#k={}&i=s",
+                RoomKey::random().encode()
+            );
+            let tmp = again
+                .with(NEW_ROOM, |r| r.path.with_extension("tmp"))
+                .unwrap();
+            let before_join = again.own_agent_projects(NEW_ROOM).unwrap();
+            std::fs::create_dir(&tmp).unwrap();
+            assert!(again
+                .join_with(&link, "Sam", &Invites(true), &tokens())
+                .is_err());
+            assert_eq!(again.own_agent_projects(NEW_ROOM).unwrap(), before_join);
+            std::fs::remove_dir(&tmp).unwrap();
+            again
+                .join_with(&link, "Sam", &Invites(true), &tokens())
+                .unwrap();
+            let again = opened(&g.dir);
+            again.connect_saved();
+            agents.as_array_mut().unwrap().push(serde_json::json!({
+                "id": "new-agent", "name": "new", "life": "running", "project": NEW_ROOM
+            }));
+            let projects = again.own_agent_projects(NEW_ROOM).unwrap();
+            let listing = tempfile::tempdir().unwrap();
+            crate::node_local::stand_in_listing(listing.path(), agents.clone());
+            let mut listed: Vec<String> =
+                crate::node_local::list_agents_in(listing.path(), &projects)
+                    .unwrap()
+                    .iter()
+                    .map(|a| a["id"].as_str().unwrap().to_string())
+                    .collect();
+            listed.sort();
+            assert_eq!(listed, ["finished", "new-agent", "old-agent"]);
+            for id in ["old-agent", "original-id", "new-agent", "unrelated"] {
+                let checking = tempfile::tempdir().unwrap();
+                crate::node_local::stand_in_listing(checking.path(), agents.clone());
+                assert_eq!(
+                    crate::node_local::must_be_in_projects(checking.path(), &projects, id).is_ok(),
+                    id != "unrelated"
+                );
+            }
+            assert!(!serde_json::to_string(&again.view(NEW_ROOM))
+                .unwrap()
+                .contains("agent_rooms"));
+            let ended = std::cell::RefCell::new(Vec::new());
+            let home = tempfile::tempdir().unwrap();
+            crate::node_local::stand_in_listing(home.path(), agents);
+            again
+                .end_own_agents(NEW_ROOM, home.path(), &|id| {
+                    ended.borrow_mut().push(id.to_string());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                *ended.borrow(),
+                ["old-agent", "new-agent"],
+                "beside={beside}"
+            );
+            again
+                .leave_with(NEW_ROOM, Arc::new(|_| Err("signed out".into())))
+                .unwrap();
+            assert!(again.view(NEW_ROOM).is_none());
+        }
+    }
+
+    #[test]
+    fn own_agents_remain_stoppable_when_a_folded_room_was_joined_as_another_account() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        g.with(ROOM, |r| {
+            r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
+            r.j.outbox.clear();
+            r.save().unwrap();
+        })
+        .unwrap();
+        g.with(NEW_ROOM, |r| {
+            r.j.member = "other-account".into();
+            r.save().unwrap();
+        })
+        .unwrap();
+        follow_first(&g, &MoveRelay::default());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let again = opened(&g.dir);
+        again.connect_saved();
+        assert_eq!(again.view(NEW_ROOM).unwrap().member, "other-account");
+        let projects = again.own_agent_projects(NEW_ROOM).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_listing(
+            home.path(),
+            serde_json::json!([
+                {"id": "old-agent", "name": "builder", "life": "running", "project": ROOM}
+            ]),
+        );
+        crate::node_local::must_be_in_projects(home.path(), &projects, "old-agent").unwrap();
+        // Even without a folder on the destination record, an unreadable node must not let
+        // Leave orphan an agent that can still belong to an earlier room.
+        let down = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(down.path());
+        assert!(again
+            .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("node gave no list"))
+            .is_err());
+        assert!(again.view(NEW_ROOM).is_some());
+    }
+
+    #[test]
+    fn own_agents_never_started_do_not_hold_leave_after_a_move() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        assert!(g.with(ROOM, |r| r.j.folder.is_none()).unwrap());
+        follow_first(&g, &MoveRelay::default());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let again = opened(&g.dir);
+        again.connect_saved();
+        assert_eq!(again.own_agent_projects(NEW_ROOM).unwrap(), [NEW_ROOM]);
+        let down = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(down.path());
+        again
+            .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("no agents were listed"))
+            .unwrap();
+        again
+            .leave_with(NEW_ROOM, Arc::new(|_| Err("signed out".into())))
+            .unwrap();
+        assert!(again.view(NEW_ROOM).is_none());
+    }
+
+    #[test]
     fn a_room_a_project_moves_to_opens_in_place_of_an_older_copy_of_it() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut moving, notices) = moved_pair(d.path());
@@ -15070,6 +15329,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let g = moving_beside(d.path(), None);
         g.with(ROOM, |r| {
+            r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
             r.j.offers.push(Offer {
                 mac: None,
                 name: "builder".into(),
@@ -15078,7 +15338,8 @@ pub(crate) mod tests {
                 chosen: true,
                 node: Some("node-builder".into()),
                 ask: None,
-            })
+            });
+            r.save().unwrap();
         })
         .unwrap();
         let (old, _) = g.dms(ROOM).unwrap();
@@ -15088,6 +15349,8 @@ pub(crate) mod tests {
         std::fs::create_dir(&tmp).unwrap();
         assert!(follow_first(&g, &MoveRelay::default()).is_none());
         assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
+        assert_eq!(g.own_agent_projects(ROOM).unwrap(), [ROOM]);
+        assert_eq!(g.own_agent_projects(NEW_ROOM).unwrap(), [NEW_ROOM]);
         assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
         assert!(outbox(&g, NEW_ROOM).is_empty());
         assert_eq!(
