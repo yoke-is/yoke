@@ -70,7 +70,7 @@ function about(a: KeyAsk): HTMLElement[] {
       h("p", {}, "App: ", h("strong", {}, a.app), a.url ? `, ${a.url.replace(/^https:\/\//, "")}` : null),
       a.url ? null : h("p", {}, `${a.app} isn't up. Deploying puts it up; the Ship tab shows the price and who can open it.`),
       h("p", {}, ...fact)),
-    h("section", { class: "key-ask-said", role: "group", "aria-labelledby": "key-ask-said" },
+    h("section", { id: "key-ask-words", class: "key-ask-said", role: "group", "aria-labelledby": "key-ask-said" },
       h("h3", { id: "key-ask-said" }, "The agent says ", h("span", {}, "(Yoke hasn't checked any of this)")),
       h("dl", {}, said("Name", h("code", {}, a.key)), said("From", a.from), a.service ? said("For", `"${a.service}"`) : null, a.why ? said("Why", `"${a.why}"`) : null)),
   ];
@@ -82,10 +82,10 @@ export function openKeyAsk(asked: KeyAsk, from: HTMLElement) {
   let ask = asked, busy = false, ended = false;
   const field = keyField(() => controls());
   const count = h("span", { class: "key-ask-count" });
-  const problem = h("p", { class: "key-ask-problem", role: "alert" });
+  const problem = h("p", { id: "key-ask-problem", class: "key-ask-problem", role: "alert" });
   const save = h("button", { type: "submit", class: "btn primary" }, "Save");
   const notNow = button("Not now", () => void answer(() => call("key_ask_decline", { ask: ask.id }), close), "btn");
-  const title = h("h2", { id: "key-ask-title" }), facts = h("div"), later = h("p");
+  const title = h("h2", { id: "key-ask-title" }), facts = h("div", { tabindex: "-1" }), later = h("p");
   const form = h("form", {}, facts,
     h("div", { class: "key-ask-field" }, field.el, count),
     h("p", {}, "Use a key made for this app, never a password. The app's code can use this key, and agents write that code."),
@@ -140,10 +140,20 @@ export function openKeyAsk(asked: KeyAsk, from: HTMLElement) {
     await refreshKeyAsks();
     busy = false;
     if (done) return then(done.got);
+    const shown = () => ask.preview + facts.textContent, before = shown();
     reread();
-    (ended ? el.querySelector<HTMLElement>(".dialog-x") : field.el)?.focus();
+    const changed = shown() !== before;
+    // Named by what it says, so that VoiceOver reads it out.
+    if (changed) {
+      facts.setAttribute("role", "group");
+      facts.setAttribute("aria-labelledby", "key-ask-problem key-ask-facts key-ask-words");
+    }
+    // What changed takes focus, not the field: a second Return there would save it unread.
+    (ended ? el.querySelector<HTMLElement>(".dialog-x") : changed ? facts : field.el)?.focus();
   }
 
+  // Nor is a double click two presses: the second may land after the box changed.
+  save.addEventListener("click", e => { if (e.detail > 1) e.preventDefault(); });
   form.addEventListener("submit", e => {
     e.preventDefault();
     if (save.disabled) return;

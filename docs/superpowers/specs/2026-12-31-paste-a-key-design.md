@@ -99,12 +99,12 @@ The agent's text is plain, quoted and capped, with no working links. Its group h
 
 ### What is on screen is what is saved
 
-The window sends the ask's id and value, and also the key's name, the app and whether a key is replaced, as it showed them. The backend works them out again when Save is pressed. If any differs, it saves nothing and says: "This changed while the box was open. Check it and save again."
+The window sends the ask's id and value, and also the key's name, the app and whether a key is replaced, as it showed them. The backend works them out again when Save is pressed. If any differs, it saves nothing and says: "This changed while the box was open. Check it and save again." Focus goes to what the box shows now, not back to the field, so a second Return can't save it unread.
 
 ### After Save
 
 > Saved on this Mac. Shop doesn't have it yet: it goes with the next deploy.
-> A deploy publishes everything in Shop's folder as it is then, agents' unreviewed changes included, with every key saved for it. If you don't know what changed, find out before you deploy.
+> A deploy builds and publishes Shop from its files as they are then, agents' unreviewed changes included, with every key saved for it. If you don't know what changed, find out before you deploy.
 > Your clipboard may still hold the key. Copy something else to clear it.
 >
 > **Open the Ship tab**  Close

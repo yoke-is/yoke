@@ -82,14 +82,14 @@ it("saves what it showed, once, and holds the key nowhere after", async () => {
   asks = [];
   done({ names: [AGENT.key], same: true, recorded: true });
   await vi.waitFor(() => expect(box()!.textContent).toContain("Saved on this Mac. Shop doesn't have it yet"));
-  for (const words of ["A deploy publishes everything in Shop's folder as it is then", "That's the key Shop already had.", "Your clipboard may still hold the key."]) expect(box()!.textContent).toContain(words);
+  for (const words of ["A deploy builds and publishes Shop from its files as they are then", "That's the key Shop already had.", "Your clipboard may still hold the key."]) expect(box()!.textContent).toContain(words);
   expect(typed.value).toBe("");
   expect(view.waitingKeyAsks()).toEqual([]);
   // Its Keys list it, and say to deploy again with what a deploy publishes.
   const { workerKeys } = await import("./workerKeys");
   const keys = workerKeys("p", true)!;
   expect(keys.querySelector("li code")!.textContent).toBe(AGENT.key);
-  expect(keys.querySelector('[role="status"]')!.textContent).toMatch(/^Deploy again to update the live Worker\. A deploy publishes everything in the app's folder/);
+  expect(keys.querySelector('[role="status"]')!.textContent).toMatch(/^Deploy again to update the live Worker\. A deploy builds and publishes the app from its files as they are then/);
 });
 
 it("says when the agent wasn't told, and the ask can be answered again as it then is", async () => {
@@ -114,6 +114,17 @@ it("a refused save keeps what was typed and shows what changed, or ends with the
   expect(field().value).toBe(KEY);
   expect(box()!.textContent).toContain("Saving replaces it");
   expect(press("Save").disabled).toBe(false);
+  // What changed has focus and is its name: a second Return in the field would save it unread.
+  const facts = document.activeElement!;
+  expect(facts.contains(field())).toBe(false);
+  const name = (facts.getAttribute("aria-labelledby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent).join(" ");
+  for (const words of ["This changed while the box was open.", "Saving replaces it", AGENT.key]) expect(name).toContain(words);
+  // Nothing new to read: back to the field.
+  await refuse("Couldn't save this Worker's keys to the Keychain.", [ask({ replaces: true })]);
+  expect(document.activeElement).toBe(field());
+  // Another app that reads the same is still another app.
+  await refuse("This changed while the box was open. Check it and save again.", [ask({ replaces: true, preview: "p.2" })]);
+  expect(document.activeElement).toBe(facts);
   await refuse("This request was already answered.", []);
   expect(press("Save").disabled && press("Not now").disabled).toBe(true);
   const typed = field();

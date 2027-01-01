@@ -37,7 +37,7 @@ async function change(s: State, busy: string, ask: () => Promise<string[]>) {
 }
 
 /** What to know before a deploy that carries a key: it isn't the key's change alone. */
-export const publishes = (app = "the app") => `A deploy publishes everything in ${app}'s folder as it is then, agents' unreviewed changes included, with every key saved for it. If you don't know what changed, find out before you deploy.`;
+export const publishes = (app = "the app") => `A deploy builds and publishes ${app} from its files as they are then, agents' unreviewed changes included, with every key saved for it. If you don't know what changed, find out before you deploy.`;
 
 /** A key of preview `id`, which now has `names`, was saved outside its Keys: they list it, and say to deploy again. */
 export function keySaved(id: string, names: string[]) {

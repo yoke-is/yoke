@@ -1,20 +1,17 @@
 // Headless check: an agent's ask for a key, from its row in the Inbox to the Ship tab, in Chromium and
 // WebKit, wide and narrow. The agent's words show under "The agent says" alone, a key of several lines
-// stays whole, a redraw keeps what is typed, and the key is nowhere but in the save. SHOTS=1 also takes
-// each state in light and dark, wide and phone-wide.
-//   python3 scripts/check-ui.py --timeout 300 -- node dev/keyAsk.check.mjs OUT_DIR [chromium|webkit]
+// stays whole, a redraw keeps what is typed, a changed ask isn't saved unread, and the key is nowhere but
+// in the save.
+//   python3 scripts/check-ui.py --timeout 300 -- node dev/keyAsk.check.mjs [chromium|webkit]
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
 
-const out = process.argv[2] ?? '.';
-mkdirSync(out, { recursive: true });
 const KEY = 'zqxv_made_up_key_for_this_check_1';
 const PEM = '-----BEGIN MADE UP-----\nzqxvAAAA\nzqxvBBBB\n-----END MADE UP-----';
 const PROJECT = '01SEEDLOCAL';
 
-async function open(browser, query, { width = 1440, height = 900, colorScheme = 'light' } = {}) {
-  const page = await browser.newPage({ viewport: { width, height }, colorScheme });
+async function open(browser, query, { width = 1440, height = 900 } = {}) {
+  const page = await browser.newPage({ viewport: { width, height } });
   page.heard = [];
   page.on('console', (m) => page.heard.push(m.text()));
   page.on('pageerror', (e) => page.heard.push(e.message));
@@ -79,7 +76,7 @@ const scenes = {
     await answer(page, 'key_ask_save', { same: true });
     await page.keyboard.press('Enter');
     await box.getByText('already had. If it expired').waitFor();
-    await box.getByText("folder as it is then, agents' unreviewed changes included").waitFor();
+    await box.getByText("from its files as they are then, agents' unreviewed changes included").waitFor();
     assert.equal(await field.count(), 0);
     assert.equal((await saves(page)).length, 2);
     await keyNowhere(page, KEY);
@@ -118,6 +115,45 @@ const scenes = {
     await page.waitForFunction(() => document.querySelectorAll("section[aria-label='Keys your agents ask for'] .inbox-item").length === 1);
     assert(await page.evaluate(() => document.activeElement?.matches('.inbox-search')), 'focus is in the Inbox');
     await page.close();
+  },
+  // Refused, as the ask is for another app now: only a later press saves it, not a quick or held one.
+  async changedAsk(browser, size) {
+    for (const again of [0, 150, 300, 'held', 'click']) {
+      const click = again === 'click';
+      const { page, row, box, field, save } = await open(browser, 'keyask', size);
+      await row.first().click();
+      await field.fill(KEY);
+      await page.evaluate(async ([id, click]) => {
+        const app = await import('/src/app.ts');
+        await app.call('rename_project', { id, name: 'Metrics' });
+        // One line more would move Save from under a second click.
+        if (!click) await app.call('worker_key_set', { id, name: 'STRIPE_KEY', value: 'x' });
+      }, [PROJECT, click]);
+      await answer(page, 'key_ask_save', { refuse: 'This changed while the box was open. Check it and save again.' });
+      if (click) await save.dblclick({ delay: 30 });
+      else await page.keyboard.down('Enter');
+      for (let i = 0; again === 'held' && i < 12; i++) { await page.waitForTimeout(40); await page.keyboard.down('Enter'); }
+      if (!click) await page.keyboard.up('Enter');
+      if (typeof again === 'number') {
+        await page.waitForTimeout(again);
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForTimeout(500);
+      assert.equal((await saves(page)).length, 1, `a second press (${again}) saved what nobody had read`);
+      const changed = box.getByRole('group', { name: click ? /App: Metrics/ : /^This changed while the box was open.*App: Metrics.*Saving replaces it.*STRIPE_KEY/ });
+      await changed.waitFor();
+      assert(click || await changed.evaluate((el) => el === document.activeElement), 'focus is on what changed');
+      // The second click took focus to where it landed.
+      if (click) await changed.focus();
+      // Close is the first stop, then the field.
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      assert(await field.evaluate((el) => el === document.activeElement), 'Tab goes on to the field');
+      await page.keyboard.press('Enter');
+      await box.getByText('Saved on this Mac.').waitFor();
+      assert.deepEqual((await saves(page)).map((a) => [a.value, a.shown.replaces]), [[KEY, false], [KEY, !click]]);
+      await page.close();
+    }
   },
   async unreadable(browser, size) {
     const { page, row, box, field, save } = await open(browser, 'keyask=unreadable', size);
@@ -159,54 +195,14 @@ const scenes = {
   },
 };
 
-async function pictures(browser) {
-  const sizes = { wide: [1440, 1000], phone: [390, 844] };
-  await Promise.all(Object.entries(sizes).flatMap(([name, [width, height]]) => ['light', 'dark'].map(async (colorScheme) => {
-    const shot = (page, state) => page.screenshot({ path: `${out}/${state}-${name}-${colorScheme}.png` });
-    const at = { width, height, colorScheme };
-    for (const [state, query, n] of [['new', 'keyask', 0], ['replace', 'keyask&site=live', 1], ['unreadable', 'keyask=unreadable', 0], ['fake', 'keyask=fake', 0]]) {
-      const { page, row, box, field } = await open(browser, query, at);
-      // Not the mock's own name for it, which would read as Yoke the app.
-      await page.evaluate(async (id) => {
-        const app = await import('/src/app.ts');
-        await app.call('rename_project', { id, name: 'Shop' });
-        await app.loadProjects();
-        await (await import('/src/components/keyAsk.ts')).refreshKeyAsks();
-      }, PROJECT);
-      await row.first().getByText('a key for Shop').waitFor();
-      if (state === 'new') await shot(page, 'inbox');
-      await row.nth(n).click();
-      if (state === 'new' || state === 'replace') await field.fill(KEY);
-      await shot(page, state);
-      if (state === 'new') {
-        await answer(page, 'key_ask_save', { refuse: 'This changed while the box was open. Check it and save again.' });
-        await page.keyboard.press('Enter');
-        await box.getByRole('alert').getByText('This changed').waitFor();
-        await shot(page, 'changed');
-        await page.keyboard.press('Enter');
-        await box.getByText('Saved on this Mac.').waitFor();
-        await shot(page, 'saved');
-      }
-      if (state === 'replace') {
-        await answer(page, 'key_ask_save', { same: true, recorded: false });
-        await page.keyboard.press('Enter');
-        await box.getByText("the agent wasn't told").waitFor();
-        await shot(page, 'not-recorded');
-      }
-      await page.close();
-    }
-  })));
-}
-
 const engines = { chromium, webkit };
-await Promise.all((process.argv[3] ? [process.argv[3]] : Object.keys(engines)).map(async (engine) => {
+await Promise.all((process.argv[2] ? [process.argv[2]] : Object.keys(engines)).map(async (engine) => {
   const browser = await engines[engine].launch({ headless: true });
   try {
-    if (process.env.SHOTS) return await pictures(browser);
     for (const width of [1440, 700]) await Promise.all(Object.entries(scenes).map(async ([name, run]) => {
       await run(browser, { width }).catch((e) => { throw Error(`${engine} ${width} ${name}: ${e.message}`, { cause: e }); });
       console.log('ok', engine, width, name);
     }));
   } finally { await browser.close(); }
 }));
-console.log('key ask check passed:', out);
+console.log('key ask check passed');
