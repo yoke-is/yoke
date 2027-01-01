@@ -990,6 +990,11 @@ export function dropChannelSettings() {
   shutSettings();
 }
 
+/** Another project is on screen: the settings close, even while a panel in front of them shows there. */
+export function keepChannelSettingsFor(selected: string) {
+  if (settings && settings.project !== selected) shutSettings();
+}
+
 /** What a public and a private channel are, said beside the switch. */
 export const PUBLIC_NOTE = "Everyone in the project can see this channel and read what's said here.";
 export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this channel. No one else is shown it.";

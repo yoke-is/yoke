@@ -16,6 +16,13 @@ describe("Owners' agents", () => {
     ]);
   });
 
+  it("are headed by their person's name, with what tells two of one name, or of none, apart", () => {
+    const headings = (...people: [string, string][]) => ownerAgentGroups(people.map(([member, owner]) => ({ member, owner, name: "finch", runtime: "codex" }))).map((g) => g.heading);
+    expect(headings(["user_ab12", "Mira"], ["user_cd34", "drodio"], ["user_ef56", " "])).toEqual(["DROdio's agents", "Mira's agents", "Agents of someone who joined"]);
+    expect(headings(["user_ab12", "Mira"], ["user_cd34", "Mira"])).toEqual(["Mira's agents (…ab12)", "Mira's agents (…cd34)"]);
+    expect(headings(["user_ab12", ""], ["user_cd34", ""])).toEqual(["Agents of someone who joined (…ab12)", "Agents of someone who joined (…cd34)"]);
+  });
+
   it("never say an agent is working or idle, and say which wait for the owner's Approve", () => {
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "scout", runtime: "gemini" })).toBe("On Sam's Mac. Yoke can't see what it's doing yet.");
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "probe", runtime: "codex", waiting: true })).toBe("Waiting for your Approve in Share");

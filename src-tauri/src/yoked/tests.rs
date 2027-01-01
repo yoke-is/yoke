@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod caller;
 mod front;
 mod wake;
 mod work;
@@ -80,6 +82,17 @@ fn node_keyed(
     timing: Timing,
     new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
 ) -> Node {
+    node_checking(yoke, kitchen, timing, new_key, super::caller::allowed)
+}
+
+/// [`node_keyed`], taking an agent's start or message only from a caller `may_start` allows.
+fn node_checking(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -92,6 +105,7 @@ fn node_keyed(
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        may_start,
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
         talks: Mutex::default(),
@@ -913,12 +927,21 @@ fn agent_node(home: &Path) -> Node {
 }
 
 fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
+    agent_node_checking(home, kitchen, super::caller::allowed)
+}
+
+fn agent_node_checking(
+    home: &Path,
+    kitchen: Arc<StandInKitchen>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-    node(home, kitchen, Timing::default())
+    let key = || Ok(super::key::for_test());
+    node_checking(home, kitchen, Timing::default(), key, may_start)
 }
 
 /// `f` once it ends with a newline. A stand-in that writes a file of several lines for this to

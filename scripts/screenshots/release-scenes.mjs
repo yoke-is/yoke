@@ -7,6 +7,7 @@
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 
+import { openProjectMenu } from '../../dev/projectMenu.mjs';
 import { openReplies, record } from '../../dev/threadFixture.mjs';
 
 /** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
@@ -111,6 +112,9 @@ const settings = async (page, section) => {
   return heading.locator('xpath=ancestor::section[1]');
 };
 
+/** The first card under Accounts in Settings. */
+const FIRST_ACCOUNT = 'section.accounts .account:not(.account ~ .account)';
+
 /** Drags over part of the chat, which opens the picture of it with its buttons. */
 const selectPart = async (page) => {
   await view(page, 'chat');
@@ -130,6 +134,124 @@ const selectPart = async (page) => {
 };
 
 export const SCENES = {
+  'format-message': {
+    alt: 'A message being written, with its heading, bold words and bullets shown formatted, and a row of format buttons',
+    query: 'silent=1&update=none',
+    steps: [
+      { text: 'Words show formatted while you write, as they will in the chat.', at: '.composer-wrap .vc-text [class="vc-is-heading"]' },
+      { text: 'Press a button, or its key, to format the words you selected.', at: '.composer-wrap .vc-format button[aria-label="Bold"]' },
+    ],
+    run: async ({ page }) => {
+      const box = page.locator('.composer-wrap .vc-text').first();
+      await box.click();
+      for (const [i, line] of ['## Open day plan', '**Saturday:** gates open at *ten*', '- Signs for the car park', 'Tea for 80 people'].entries()) {
+        if (i) await page.keyboard.press('Shift+Enter');
+        await page.keyboard.type(line);
+      }
+      await settled(page, '.composer-wrap .vc-box');
+      return { selector: '.composer-wrap .vc-box', pad: 60 };
+    },
+  },
+  'task-mention': {
+    alt: 'A task’s discussion: one message answered by the agent it names, and one picked up by the agent on the task',
+    query: 'people=1&calm&silent=1&update=none',
+    steps: [
+      { text: 'Name an agent with @ and the message goes to it, whoever has the task.', at: '.drawer .discussion-line.mine .agent-pill' },
+      { text: 'Who has your message, and whether they have answered.', at: '.drawer .discussion-line.mine .discussion-status' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, []);
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await settled(page, '.drawer .task-compose .vc-text');
+      const box = page.locator('.drawer .task-compose .vc-text');
+      // The sample agents don't answer in a picture, so what they say is recorded here.
+      const reply = async (words, event) => {
+        const id = await page.evaluate(async (words) => {
+          const [{ chat }, { state }] = await Promise.all([import('/src/chat.ts'), import('/src/app.ts')]);
+          return chat.threads.get(state.selected).findLast((e) => e.type === 'sent' && e.text.includes(words)).id;
+        }, words);
+        await record(page, { type: 'reply', id, at: Date.now(), ...event(id) });
+      };
+      const says = (words, status) => page.locator('.drawer .discussion-line.mine', { hasText: words }).locator('.discussion-status', { hasText: status }).waitFor();
+      await box.click();
+      await page.keyboard.type('Could @test');
+      await page.locator('.drawer .mention-row[data-kind="agents"]', { hasText: '@tests' }).waitFor();
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('check this on news pages too?');
+      await page.keyboard.press('Enter');
+      await says('news pages too', 'Sent to tests');
+      await reply('news pages too', (id) => ({ file: `${id}.md`, seq: null, is_final: true, text: 'Yes. Fresh news pages now rank first, and older pages keep their place.' }));
+      await says('news pages too', 'Answered by tests');
+      await box.click();
+      await page.keyboard.type('Then turn it on for everyone');
+      await page.keyboard.press('Enter');
+      await says('on for everyone', 'Sent to ranker');
+      await reply('on for everyone', (id) => ({ file: `${id}.1.md`, seq: 1, is_final: false, text: 'Looking into it.' }));
+      await says('on for everyone', 'Picked up by ranker');
+      await settled(page, '.drawer .discussion-line:last-child');
+      return { selector: '.drawer', pad: 0 };
+    },
+  },
+  'admin-agent-started': {
+    alt: 'The Inbox row for an agent an invited Admin added to your Mac, with who asked and Dismiss',
+    query: 'members&relay=up&startedhire&calm&silent=1&update=none',
+    steps: [
+      { text: 'Who asked for the agent, and when it started.', at: '.inbox-request .inbox-hire-added' },
+      { text: 'Dismiss takes the row away. The agent keeps running.', at: '.inbox-request:has(.inbox-hire-added) button:text-is("Dismiss")' },
+    ],
+    run: async ({ page }) => {
+      await page.getByRole('button', { name: /^Inbox/ }).first().click();
+      await settled(page, '.inbox-request:has(.inbox-hire-added)');
+      return { selector: '.inbox-request:has(.inbox-hire-added)', pad: 80 };
+    },
+  },
+  'own-agent-codex': {
+    alt: 'Add agents in a shared project, with Codex picked for an agent that runs on your own Mac',
+    query: 'access=owner&relay=up&joined=1&project=Launch&silent=1&update=none',
+    steps: [
+      { text: 'Pick Claude or Codex for your own agent.', at: '[aria-label="Kind of your agent"] button:has-text("Codex")' },
+      { text: 'It starts on your Mac, with the login you use there.', at: 'form[aria-label="Your own agent"] button:text-is("Start on this Mac")' },
+    ],
+    run: async ({ page }) => {
+      await openProjectMenu(page);
+      await page.getByRole('navigation', { name: 'Projects' }).locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
+      await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
+      await page.locator('.panel-add-agent').click();
+      const mine = page.locator('.dialog form[aria-label="Your own agent"]');
+      await mine.getByRole('list', { name: 'Kind of your agent' }).getByRole('button', { name: 'Codex' }).click();
+      await mine.locator('[name="own-agent"]').fill('builder-kai');
+      await settled(page, '.dialog form[aria-label="Your own agent"]');
+      return { selector: '.dialog', pad: 30 };
+    },
+  },
+  'usage-note': {
+    alt: 'The note that says what anonymous usage Yoke shares, with Turn off and OK',
+    query: 'usage=ask&calm&silent=1&update=none',
+    steps: [
+      { text: 'What is sent, and what never is.', at: '.usage-note p strong' },
+      { text: 'Turn off stops it. Settings has the same switch.', at: '.usage-note button:text-is("Turn off")' },
+    ],
+    run: async ({ page }) => {
+      await settled(page, '.usage-note');
+      return { selector: '.usage-note', pad: 40 };
+    },
+  },
+  'first-screen': {
+    alt: 'The first screen of a new Yoke: Start a project, a box for an invite link, and links to the handbook and the docs',
+    query: 'mode=fresh&update=none&relay=up',
+    steps: [
+      { text: 'Start a project, or paste an invite link to join one.', at: 'main.first-run button:text-is("Start a project")' },
+      { text: 'Something to read, whenever you like.', at: 'main.first-run .first-run-reading h2' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('main textarea[name=link]').waitFor();
+      await settled(page, 'main.first-run');
+      return { selector: 'main.first-run', pad: 0 };
+    },
+  },
   'share-social': {
     alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
     steps: [
@@ -1047,13 +1169,14 @@ export const SCENES = {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
     steps: [
-      { text: 'The bar shows how much of the limit is used, and when it resets.', at: '[data-release-frame] .meter .bar' },
-      { text: 'Monthly spend shows how close the account is to its cap.', at: '[data-release-frame] .spend' },
+      { text: 'The bar shows how much of the limit is used, and when it resets.', at: `${FIRST_ACCOUNT} .meter .bar` },
+      { text: 'Monthly spend shows how close the account is to its cap.', at: `${FIRST_ACCOUNT} .spend` },
     ],
     run: async ({ page }) => {
-      const account = (await settings(page, 'Accounts')).locator('.account').first();
-      await bring(account);
-      return { selector: await frame(account) };
+      await settings(page, 'Accounts');
+      // Settings draws its cards again when each account's limits have been read.
+      await settled(page, FIRST_ACCOUNT);
+      return { selector: FIRST_ACCOUNT };
     },
   },
   'chat-search': {

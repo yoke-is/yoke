@@ -15,6 +15,7 @@ import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
+import { keepingPlace } from "./components/firstRun";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -52,7 +53,7 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
 import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
-import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { channelSettingsPanel, dropChannelSettings, keepChannelSettingsFor } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
@@ -218,11 +219,11 @@ function renderWindow(came?: ReadonlySet<string>) {
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
-    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
+    keepingPlace(root, () => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    keepingPlace(root, () => mount(root, [...top, setupView()]));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
@@ -306,7 +307,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
-  if (p) keepAgentPanelFor(p.id);
+  // Each panel below is only asked while none before it shows, so one that closes when something else
+  // changes is closed here, or where that change is made, never only in its own function.
+  if (p) {
+    keepAgentPanelFor(p.id);
+    keepChannelSettingsFor(p.id);
+  }
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? (p && ticketAskedHere() ? ticketPanel(p) : null) : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   markOnlyShown(main, side?.dataset.panel);
