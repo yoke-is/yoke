@@ -1370,9 +1370,11 @@ impl Threads {
                 return Ok(false);
             }
         }
-        // Last, as it says that the ask isn't shown.
-        if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Refused, why) {
-            crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+        // Last, as it says that the ask isn't shown, and not after a stop that landed meanwhile.
+        if deliver() {
+            if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Refused, why) {
+                crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+            }
         }
         Ok(true)
     }
@@ -1408,17 +1410,17 @@ impl Threads {
         } else {
             from
         };
+        let at = now_ms();
         let last = {
             let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
             let times = told
                 .entry((source.id.clone(), cook.to_string()))
                 .or_default();
-            let now = now_ms();
-            times.retain(|at| now.saturating_sub(*at) < REFUSALS_TOLD_MS);
+            times.retain(|time| at.saturating_sub(*time) < REFUSALS_TOLD_MS);
             if times.len() >= MAX_REFUSALS_TOLD {
                 return Ok(false);
             }
-            times.push(now);
+            times.push(at);
             times.len() == MAX_REFUSALS_TOLD
         };
         let mut line = format!("{why} This was your outbox file {}, and no answer will come. Don't send it again as it is: if it still matters, send a new one once that reason is gone.", post.file);
@@ -1431,8 +1433,17 @@ impl Threads {
             crate::report::record(&format!(
                 "couldn't tell {cook} its agent request was refused: {error}"
             ));
-            // One that may have arrived is never sent twice.
-            if nothing_queued(&error) || !matches!(error, BridgeError::Unconfirmed(_)) {
+            // One that may have arrived is never sent twice; any other doesn't count as told.
+            let maybe = matches!(&error, BridgeError::Unconfirmed(d)
+                if !nothing_queued(&error) && !crate::bridge::never_connected(d));
+            if !maybe {
+                let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(times) = told.get_mut(&(source.id.clone(), cook.to_string())) {
+                    if let Some(n) = times.iter().rposition(|time| *time == at) {
+                        times.remove(n);
+                    }
+                }
+                drop(told);
                 fs::remove_file(&marked)?;
                 return Ok(false);
             }

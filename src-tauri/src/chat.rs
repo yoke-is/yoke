@@ -6863,14 +6863,17 @@ exit 5
         // Kitchen took no ticket: the ask is shown, with no word that it wasn't.
         let fails = rig.dir.path().join("ticket-fails");
         let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
-        for (n, error) in ["ERR_KITCHEN unknown cook sous", closed].iter().enumerate() {
+        let unreached = "ssh: connect to host box port 22: Operation timed out";
+        // More of them than the notices an agent gets in an hour, which none of these was.
+        let errors = ["ERR_KITCHEN unknown cook sous", closed, closed, unreached];
+        for (n, error) in errors.iter().enumerate() {
             fs::write(&fails, error).unwrap();
             assert_eq!(post(&format!("untold{n}.md"), &|| true), n + 1, "{error}");
             assert!(sent(&format!("untold{n}.md")) && !sent(&format!("untold{n}.md.why")));
         }
         // It may have taken this one, so its sender may have heard.
         fs::write(&fails, "connection lost").unwrap();
-        assert_eq!(post("unsure.md", &|| true), 2);
+        assert_eq!(post("unsure.md", &|| true), 4);
         assert!(sent("unsure.md.why"));
     }
 

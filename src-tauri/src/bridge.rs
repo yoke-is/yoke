@@ -318,7 +318,7 @@ fn refused_before_queueing(detail: &str) -> bool {
 /// such as a connection that closed, can come after the command ran. So can a bare "Permission
 /// denied" from that Mac's own shell or tools: ssh's line ends with the sign-ins it tried, as in
 /// `(publickey,password).`
-fn never_connected(said: &str) -> bool {
+pub(crate) fn never_connected(said: &str) -> bool {
     let refused = |line: &str| {
         let line = line.trim_end().strip_suffix(").");
         line.and_then(|l| l.rsplit_once(": Permission denied ("))
