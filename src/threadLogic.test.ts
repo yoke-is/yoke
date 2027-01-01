@@ -116,6 +116,27 @@ describe("a thread's name", () => {
     expect(name(...first, deleted("a/a-2.md"), deleted("b"))).toBe("");
   });
 
+  it("never comes from an answer after a private message that was deleted since", () => {
+    const secret = sent("i", 3, { ...of("a"), text: "<!-- yoke:imessage quoted -->\nPrivate words" });
+    const gone = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
+    const first = [sent("a", 1), named("a", 2, mark("Launch date")), secret];
+    const later = [sent("b", 5, of("a")), named("b", 6, mark("Private plan"))];
+    // The window draws threads without what was deleted.
+    const drawn = (root: string, ...events: { id?: string; type?: string }[]) => {
+      const deleted = new Set(events.filter((e) => e.type === "cancelled").map((e) => e.id));
+      return nameFromAnswers(events as ChatEvent[], threads(...events.filter((e) => !deleted.has(e.id))), root, false);
+    };
+    expect(drawn("a", ...first, ...later, gone("i"))).toBe("Launch date");
+    // Nor through a deleted message between, which leaves the later ones a thread of their own.
+    expect(drawn("c", ...first, ...later, sent("c", 7, of("b")), named("c", 8, mark("Private plan")), gone("i"), gone("b"))).toBe("");
+    expect(drawn("z", ...first, sent("z", 5), named("z", 6, mark("Another thread")), gone("i"))).toBe("Another thread");
+    // Nor after one sent to several agents and quoted by another copy than the first, or one that answers Yoke's note.
+    const copies = [sent("a", 1, { group_id: "g", cook: "x" }), sent("a2", 1, { group_id: "g", cook: "y" }), named("a", 2, mark("Launch date"))];
+    expect(drawn("a", ...copies, { ...secret, ...of("a2") }, ...later, gone("i"))).toBe("Launch date");
+    const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: "Yoke couldn't confirm that AD got this message." };
+    expect(drawn("a", ...first.slice(0, 2), note, { ...secret, ...of("n") }, ...later, gone("i"))).toBe("Launch date");
+  });
+
   it("isn't read from code, which only shows how the mark is written", () => {
     expect(name(sent("a", 1), named("a", 2, "```\n<!-- yoke:thread-name Example -->\n```"))).toBe("");
     expect(name(sent("a", 1), named("a", 2, "~~~\n<!-- yoke:thread-name Never closed -->"))).toBe("");
