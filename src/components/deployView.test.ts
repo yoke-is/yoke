@@ -370,9 +370,16 @@ it("says why Undo of a clear didn't go through", async () => {
  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
 });
 
+it("says no shipping method was identified only when GitHub was read", () => {
+ const said = (over: object) => discoveryView(project,{loading:false,sending:false,sent:false,value:{repository:"hooli/search",methods:[],instructions:null,warnings:[],needs_instructions:true,...over}},vi.fn()).textContent!.includes("No shipping method was identified");
+ expect(said({})).toBe(true);
+ expect(said({repository:null})).toBe(false);
+ // A read that failed is named in its warning, and may have held one.
+ expect(said({warnings:["GitHub releases could not be read."]})).toBe(false);
+});
 it("reads nothing while the project's swarm is being prepared, then inspects on the next draw", async () => {
  const p = {...project,id:"preparing"};
- vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:false});
+ vi.mocked(call).mockResolvedValue({repository:"hooli/search",methods:[],instructions:null,warnings:[],needs_instructions:false});
  vi.mocked(swarmPreparing).mockReturnValueOnce(true);
  expect(deployView(p).textContent).toBe("Getting this project's swarm ready…");
  await new Promise(r => setTimeout(r, 0));

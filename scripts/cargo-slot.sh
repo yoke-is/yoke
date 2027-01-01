@@ -28,8 +28,8 @@
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 3600)
-#   YOKE_SLOT_MAX_LOAD   the load past which only one build may start at a time (slot.sh's, default
-#                        3 x cores; 0 turns it off)
+#   YOKE_SLOT_MIN_IDLE   the percent of processor time that must be idle before more than one build may
+#                        start at a time (slot.sh's, default 15; 0 turns it off)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
@@ -63,12 +63,15 @@ if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
 # pool. A caller that takes a slot for its own builds overwrites the two _HELD ones, even when its
 # holder only shares a slot; YOKE_CARGO_SLOT_OWNER, set below, still names the one that has it.
 in_slot() {
-  local above owner pid
+  local above owner pid start now
   for above in "${YOKE_CARGO_SLOT_OWNER:-}" "${YOKE_CARGO_SLOT_HELD:-}" "${YOKE_SLOT_HELD:-}"; do
     [ -n "$above" ] && kill -0 "$above" 2>/dev/null || continue
     for owner in "${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}"/*/owner; do
-      pid=""; { read -r pid < "$owner"; } 2>/dev/null
-      if [ "$pid" = "$above" ]; then echo "$pid"; return; fi
+      pid=""; start=""; { { read -r pid; read -r start; } < "$owner"; } 2>/dev/null
+      [ "$pid" = "$above" ] || continue
+      # As in slot.sh: another start time means the PID was reused, and the slot's holder is gone.
+      now=$(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/^ *//; s/ *$//')
+      if [ -z "$now" ] || [ -z "$start" ] || [ "$now" = "$start" ]; then echo "$pid"; return; fi
     done
   done
 }
@@ -220,9 +223,9 @@ load() {
 }
 cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
-# Work that holds a general slot has already been let past the load limit. Held back here again, it
-# would keep that slot, the only one given out while the load is high, from everyone else.
-if [ -n "${YOKE_SLOT_HELD:-}" ] && kill -0 "$YOKE_SLOT_HELD" 2>/dev/null; then export YOKE_SLOT_MAX_LOAD=0; fi
+# Work that holds a general slot has already been let past the idle limit. Held back here again, it
+# would keep that slot, the only one given out while the machine is busy, from everyone else.
+if [ -n "${YOKE_SLOT_HELD:-}" ] && kill -0 "$YOKE_SLOT_HELD" 2>/dev/null; then export YOKE_SLOT_MIN_IDLE=0; fi
 
 before=$(load)
 # The cargo pool is separate from slot.sh's general one, so a build run under `slot.sh --` still
