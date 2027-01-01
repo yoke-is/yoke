@@ -111,7 +111,7 @@ impl Open {
         }
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let ids = private_ids(&events);
-        let past = |id: &str| crate::channels::past_unknown(dir, project, id);
+        let past = |id: &str| crate::channels::past_unknown_now(dir, project, id);
         let known: Vec<&String> = (view.channels.iter().map(|c| &c.id))
             .filter(|id| *id == crate::channels::GENERAL || !past(id))
             .collect();

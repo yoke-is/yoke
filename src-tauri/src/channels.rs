@@ -59,6 +59,11 @@ const MAX_AGENTS: usize = 50;
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
 const MAX_THREAD_NAME: usize = 140;
+/// Why nothing moves in a project on its server.
+pub(crate) const MOVES_NOT_ON_SERVER: &str =
+    "Yoke can't move messages yet in a project that is on its server.";
+/// How many messages a project can have moved: a room member is handed each one's place, in one frame.
+const MAX_MOVED: usize = 1000;
 /// How many threads' names a room member is handed, the newest threads first: they go in one frame.
 const MAX_SHARED_THREADS: usize = 200;
 
@@ -185,6 +190,9 @@ struct Saved {
     /// Channel id → what of it was written in private, for each one that is private or was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     private: BTreeMap<String, Private>,
+    /// Each message ever moved to another channel → which move did it last, counted from 1.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moves: BTreeMap<String, u64>,
     /// When what a Yoke that kept nothing in `private` left out was settled (`recover`), in ms since
     /// the epoch. None in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,6 +524,9 @@ pub struct View {
     /// A thread's first message → the name the host gave the thread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub threads: BTreeMap<String, String>,
+    /// Each message ever moved to another channel → which move did it last (`move_messages`).
+    #[serde(skip)]
+    pub moves: BTreeMap<String, u64>,
     /// The channels with messages whose private time isn't known. For the host's window alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unsure: Vec<String>,
@@ -819,6 +830,7 @@ fn view_of(dir: &Path, project: &str, saved: Saved) -> View {
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
         threads: saved.threads,
+        moves: saved.moves,
     }
 }
 
@@ -1934,6 +1946,8 @@ pub fn name_thread(
     let names = saved.names.entry(root.into()).or_default();
     match names.iter().rposition(|(n, _)| undo && *n == name) {
         Some(at) => names.truncate(at + 1),
+        // The first name undone: the thread had none.
+        None if undo && name.is_empty() => names.clear(),
         None => names.push((name.clone(), now)),
     }
     let before = if name.is_empty() {
@@ -1993,10 +2007,17 @@ pub fn threads_shared(
         .collect()
 }
 
-/// Whether channel `id` may have been private with no record of what was written then, which Yoke
-/// once didn't keep: its log lacks its adding, can't be read, or has it turn private or open more
-/// often than is known.
-pub(crate) fn past_unknown(dir: &Path, project: &str, id: &str) -> bool {
+/// Whether channel `id` may have been private with no one knowing when: its record was made anew
+/// (`recover`), or the room's keys can't be read or are of more times than `saved` says, or its log
+/// lacks its adding, can't be read, or has it turn private or open more often than that.
+fn past_unknown(dir: &Path, saved: &Saved, project: &str, id: &str) -> bool {
+    let p = saved.private.get(id);
+    let made = p.is_some_and(|p| p.ended.iter().any(|e| e.unsure.is_some()));
+    let times = p.map_or(0, |p| p.ended.len() + usize::from(p.since.is_some()));
+    let keyed = crate::room::keyed(dir, project).map(|k| k.get(id).copied().unwrap_or(0));
+    if made || keyed.map_or(true, |keyed| keyed > times) {
+        return true;
+    }
     let read = || -> Option<bool> {
         let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
         let (mut added, mut turned) = (false, 0);
@@ -2008,13 +2029,138 @@ pub(crate) fn past_unknown(dir: &Path, project: &str, id: &str) -> bool {
                 turned += usize::from(l["people"].is_array() != l["before"].is_array());
             }
         }
-        let known = load(dir, project).ok()?.private.get(id).map_or(0, |p| {
+        let known = saved.private.get(id).map_or(0, |p| {
             let times = p.ended.iter().filter(|e| !e.allowed_for()).count();
             2 * times + usize::from(p.since.is_some())
         });
         Some(!added || turned > known)
     };
     read().unwrap_or(true)
+}
+
+/// `past_unknown` by the saved channels; true when they can't be read.
+pub(crate) fn past_unknown_now(dir: &Path, project: &str, id: &str) -> bool {
+    load(dir, project).map_or(true, |saved| past_unknown(dir, &saved, project, id))
+}
+
+/// Move `thread`, the messages of the thread under `root` among `events`, to channel `to` of
+/// `project`, as `by`: the channels after it, and the one it was in, which the Undo moves it back
+/// to. Only what everyone in the project can read moves, and only to where they all still can.
+/// `working` is who each message still waiting for its answer went to (`Channel::refusal`).
+pub(crate) fn move_messages(
+    dir: &Path,
+    project: &str,
+    events: &[crate::chat::Event],
+    (root, thread): (&str, &BTreeSet<String>),
+    to: &str,
+    working: &[Option<&str>],
+    by: &str,
+) -> Result<(View, String)> {
+    let refused = |why: String| Err(BridgeError::Invalid(why));
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let before = view_of(dir, project, saved.clone());
+    let from = (before.placed.get(root)).map_or(GENERAL.into(), String::clone);
+    let Some(channel) = before.channels.iter().find(|c| c.id == to) else {
+        return refused("That channel is gone. Choose another one.".into());
+    };
+    if from == to {
+        return refused(format!("That thread is already in {}.", channel.name));
+    }
+    if working.iter().any(|cook| channel.refusal(*cook).is_some()) {
+        return refused(format!(
+            "An agent that isn't in {} is still working on this thread. Move it once it has answered.",
+            channel.name
+        ));
+    }
+    let nth = saved.moves.values().max().map_or(1, |n| n + 1);
+    for m in thread {
+        if to == GENERAL {
+            saved.placed.remove(m);
+        } else {
+            saved.placed.insert(m.clone(), to.into());
+        }
+        saved.moves.insert(m.clone(), nth);
+    }
+    if saved.moves.len() > MAX_MOVED {
+        return refused("Too many messages in this project have been moved to move more.".into());
+    }
+    let after = view_of(dir, project, saved.clone());
+    let private = |view: &View| {
+        let written = Written(saved.private.clone(), Names::new()).through(view, events);
+        (events.iter().enumerate()).any(|(at, e)| {
+            message_of(e).is_some_and(|m| thread.contains(m))
+                && private_at(view, &written, at, e).is_some()
+        })
+    };
+    let unsure = |c: &Channel| {
+        (c.id == from || c.id == to) && c.id != GENERAL && past_unknown(dir, &saved, project, &c.id)
+    };
+    // Whose a name is goes by a time its channel was private, which means nothing in another one.
+    let kept = |(name, given): &(String, Option<_>)| !name.is_empty() && given.is_some();
+    let named = (saved.names.iter()).any(|(m, names)| thread.contains(m) && names.iter().any(kept));
+    if named || before.channels.iter().any(unsure) || private(&before) || private(&after) {
+        return refused(format!(
+            "Yoke can't move this to {}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private.",
+            channel.name
+        ));
+    }
+    save(dir, project, &saved)?;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(),
+        "project": project,
+        "action": "thread_move",
+        "thread": root,
+        "from": from,
+        "to": to,
+        "by": by,
+        "undo": "move the thread back to the channel it was in",
+    });
+    log_saved(dir, project, &line);
+    Ok((after, from))
+}
+
+/// The id that says where `e` is shown: a post's own, Yoke's note about a message among them, and
+/// for the rest its message's (`message_of`).
+pub(crate) fn shown_by(e: &crate::chat::Event) -> Option<&str> {
+    match e {
+        crate::chat::Event::Posted { id, .. } => Some(id),
+        _ => message_of(e),
+    }
+}
+
+/// Place each of `answers`, a message about to be written and the one it answers, where that one
+/// is, if it was moved: its writer may have had it in the channel it was in before. What is written
+/// in a private channel stays there, for its people alone.
+pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> Result<()> {
+    if answers.is_empty() {
+        return Ok(());
+    }
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    if !answers.iter().any(|(_, of)| saved.moves.contains_key(of)) {
+        return Ok(());
+    }
+    // Without the room's keys, a lost record can't tell what is private.
+    crate::room::keyed(dir, project)?;
+    recover(dir, project, &mut saved)?;
+    let was = saved.placed.clone();
+    for (message, of) in answers {
+        let private = (saved.placed.get(*message))
+            .and_then(|c| saved.private.get(c))
+            .is_some_and(|p| p.since.is_some() || p.wrote(message).is_some());
+        if private || !saved.moves.contains_key(of) {
+            continue;
+        }
+        match saved.placed.get(of).cloned() {
+            Some(at) => saved.placed.insert(message.to_string(), at),
+            None => saved.placed.remove(*message),
+        };
+    }
+    if saved.placed == was {
+        return Ok(());
+    }
+    save(dir, project, &saved)
 }
 
 /// Whether `channel` is one `project` has, General included.
@@ -2098,6 +2244,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
             .collect(),
         placed,
         moved: false,
+        moves: BTreeMap::new(),
         host_only: BTreeMap::new(),
         unsure: Vec::new(),
     }

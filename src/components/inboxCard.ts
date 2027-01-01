@@ -7,7 +7,7 @@
 // the project lead inside the card, kept out of the main chat until the person takes it there.
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { firstLine } from "../attention";
+import { firstLine, NEEDS_ANSWER } from "../attention";
 import { used } from "../called";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat, type CardLine } from "../cardChatLogic";
@@ -29,6 +29,7 @@ import type { TaskNews } from "../taskNews";
 import { readingMarker } from "../readingLogic";
 import { chatTurns, showInChat } from "./chatView";
 import { closeX } from "./closeX";
+import { messagePictures } from "./heldWords";
 import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
@@ -91,7 +92,7 @@ export function cardKey(source: CardSource): string {
 function cardAbout(source: CardSource): string {
   if (source.kind === "ask" && source.card) return source.card.about;
   return source.kind === "ask"
-    ? `${source.item.who} asks: ${firstLine(source.item.text, 400)}`
+    ? `${source.item.who} asks: ${firstLine(source.item.text, 400) || NEEDS_ANSWER}`
     : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
 }
 
@@ -602,11 +603,13 @@ export function inboxCardOverlay(): HTMLElement | null {
       const same = [...shown.querySelectorAll<HTMLButtonElement>(".inbox-card-body button")].find((b) => !b.disabled && b.textContent === had);
       (same ?? place ?? talk?.box)?.focus({ preventScroll: true });
     });
+    // Inside another card, that card's conversation draws them.
+    const pictures = source.kind === "ask" && !inOtherCard(source) ? messagePictures(source.item.text, id, `card ${source.item.key}`) : null;
     const say = (text: string) => (known ? linked(text, id, !checked.lines.length) : [text]);
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),
       h("p", { class: "muted" }, where),
-      ...(card ? [part("What it needs from you", ...say(card.needs)), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
+      ...(card ? [part("What it needs from you", ...say(card.needs)), ...(pictures ? [pictures] : []), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
       h("div", { class: "inbox-card-actions" }, ...[approveButton, step, place, discuss].filter((b): b is HTMLButtonElement => !!b)),
