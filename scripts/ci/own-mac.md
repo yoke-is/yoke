@@ -13,7 +13,7 @@ GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. O
 - that pull request comes from a branch of this repository, not a fork;
 - it changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, `voice-tests.sh`, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
 
-The leg with the script tests never goes there: it mounts disk images, which must not happen on a person's Mac.
+The "default features" leg never goes there: it mounts disk images, which must not happen on a person's Mac.
 
 ## What keeps other jobs off it
 

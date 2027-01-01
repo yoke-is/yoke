@@ -29,8 +29,8 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { openNewChat } from "./newChat";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
+import { newChatPage, openNewChat } from "./newChat";
+import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
@@ -46,8 +46,8 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { accountHandles, peopleMentions } from "../people";
-import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { accountHandles, peopleMentions, wholeNames } from "../people";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -79,7 +79,7 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { closeThreadList, dropThread, newChatShown, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -95,6 +95,7 @@ import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { attachedButtons, downloadAll, messagePictures, pictureTools } from "./pictureActions";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { chatNotice, unreachableBanner, unreachableProblem } from "./status";
@@ -111,7 +112,7 @@ import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith, speaks
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
-import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
+import { roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -298,7 +299,10 @@ channelsFrom({
   ...mentionChannels,
   listed(project) {
     const p = state.projects.find((x) => x.id === project);
-    if (!p || !threadsListed(project)) return null;
+    if (!p) return null;
+    // New chat covers the channel, so none of its messages are on screen.
+    if (newChatShown(project)) return () => false;
+    if (!threadsListed(project)) return null;
     const root = openThread(project)?.root;
     return (id) => !!root && channelThreads(p).threads.top(id) === root;
   },
@@ -318,10 +322,6 @@ channelsFrom({
   },
 });
 showMessagesWith((project, key) => showInChat(project, key));
-
-/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
- *  message, but the chat shows the person. */
-const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
 
 /** `wholeNames(p)`, read once, when first needed: a long message asks for them at every run of its text. */
 function wholeNamesOnce(p: Project): () => PersonMention[] {
@@ -700,7 +700,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
-  const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
+  const people = channelPeople(p);
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
   return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
@@ -844,6 +844,20 @@ export function threadsView(p: Project): HTMLElement {
     return found ? [watchedMention(p, t, found, found.closest(".thread-list") ?? undefined)] : [];
   }), () => main.isConnected && chatInFront(p));
   watchMentions();
+  return main;
+}
+
+let writing: { project: string; main: HTMLElement; box: HTMLElement } | null = null;
+/** New chat, in place of the channel, with the channels still beside it. */
+export function newChatView(p: Project): HTMLElement {
+  if (writing?.project !== p.id) writing = { project: p.id, main: h("main", { class: "chat" }), box: h("div", { class: "thread-box" }) };
+  const { main, box } = writing;
+  // Replies waiting to be read aloud are the channel's, which is off screen.
+  chatHidden();
+  watchMentionsRead(null, [], () => false);
+  mount(box, [channelsNav(p, inboxAnswers(p), openAsks(p)), newChatPage(p)]);
+  const problem = unreachableProblem(p);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, chatNotice(), terminalDrawer(p)]);
   return main;
 }
 
@@ -1178,7 +1192,7 @@ export function answererOf(p: Project, t: Turn): string {
  *  since a name goes to everyone in the channel. */
 export function threadTitle(p: Project, root: string, { groups, threads } = channelThreads(p)): { name: string; named: boolean; may: boolean } {
   const first = groups.find(([t]) => t.id === root)?.[0];
-  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root);
+  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id));
   const words = first?.posted ? first.replies[0]?.text ?? "" : sentWithFiles(first?.text ?? "");
   return { name: name || firstWords(words), named: !!name, may: !isGuestIn(p.id) && mayShare(p, root) };
 }
@@ -1426,7 +1440,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
   const copyText = () => withImages(p.id, text);
-  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepRow(p.id, e.id, () => text, "Message"))];
+  const drawnIn = place || "chat";
+  const tools = () => [...downloadAll(p.id, e.id, messagePictures(text), drawnIn), copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepRow(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     // It waits on the person reading it, whichever agent it was written to; its card says what's
     // needed, why, the recommended action, and offers Approve or Discuss.
@@ -1437,7 +1452,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     }).catch(() => showInChat(p.id, e.id));
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, "→"), h("span", { class: "chat-agent-pill" }, "you")), button("Open card", card, "agent-needs-card")),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn))), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -1493,7 +1508,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   }
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
-  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn)), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
   row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
@@ -2044,7 +2059,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       const ids = new Set(group.map((x) => x.id));
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+    // A file is on this Mac only for one the host attached in a project here.
+    const pictures = messagePictures(body, files?.files, hostFiles && p.kitchen.host === "local" ? t.id : undefined, sourceOfPart(t));
+    const beside = drawing?.panel ? "thread" : "chat";
+    const attached = attachedButtons(p.id, t.id, files?.files ?? [], pictures, beside);
+    const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
       remove: mine ? {
@@ -2070,11 +2089,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
-          keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
+          (f) => [...attached(f), ...(keepable && f.path ? [keepAttachmentButton(p.id, t.id, f.path, f.name)] : [])],
           (image, opener, step) => openChatScreenshot(p, t.id, image, opener, step), editFile,
         ) : null,
         isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
@@ -2128,6 +2147,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
           reactionAdd(p, replyKey),
+          ...downloadAll(p.id, replyKey, messagePictures(display, [], undefined, sourceOfPart(r)), drawing?.panel ? "thread" : "chat"),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
             share: messageSecretLink(p, replyKey, who, () => display),

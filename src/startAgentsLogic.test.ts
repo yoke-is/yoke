@@ -61,7 +61,7 @@ it("says how every other press ended, with the reason only under Details", () =>
   }
   expect(ended({ state: "busy", attempt: null })!.says).toBe("These agents are already being started from somewhere else. Give it a minute.");
   expect(ended({ state: "stopped" })!.says).toBe("Everything is stopped. Resume first.");
-  expect(ended({ state: "unsupported" })!.says).toBe("This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.");
+  expect(ended({ state: "unsupported" })!.says).toBe("Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.");
 });
 
 

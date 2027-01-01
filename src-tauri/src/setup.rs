@@ -16,6 +16,10 @@ use std::time::Duration;
 /// To move it, change the version and both checksums to those in that release's `SHA256SUMS`, and
 /// put that file and its signature in `tests/fixtures`, where a test checks them against each other.
 pub(crate) const KITCHEN_VERSION: &str = "0.1.0-39";
+/// The commands that build's `kitchen ls` says it has, under `operations`. Raise it with the version:
+/// the tests bring agents back with these alone.
+#[cfg(test)]
+pub(crate) const KITCHEN_OPERATIONS: &[&str] = &[];
 const KITCHEN_SHA256: [(&str, &str); 2] = [
     (
         "kitchen-darwin-arm64",
@@ -741,10 +745,32 @@ pub(crate) fn attached_route(
     Ok(route)
 }
 
+/// The refusal for a `kitchen open` that failed, as `said`, on agents a newer Kitchen saved. Kitchen
+/// leaves them as they were, but gives the reason only in the log it names: its status calls them
+/// closed, and the Kitchen Yoke installs lists no save format.
+fn saved_by_newer(b: &KitchenBridge, host: &str, said: &str) -> Option<crate::bridge::BridgeError> {
+    let (_, log) = said
+        .split_once("supervisor exited (")?
+        .1
+        .split_once("; see ")?;
+    let log = log.lines().next()?.trim_end();
+    let argv = ["/usr/bin/tail", "-n", "1", log].map(String::from);
+    let last = b.run(host, None, &argv, Duration::from_secs(10)).ok()?;
+    let last = last.stdout;
+    if !last.contains("UNSUPPORTED: state file") || !last.contains("uses kitchen format version") {
+        return None;
+    }
+    let mac = if host == LOCAL { "this Mac" } else { host };
+    Some(crate::bridge::BridgeError::Refused(format!(
+        "This folder's agents use a newer version of the software that runs them, and Yoke can't work with that version on {mac} yet. No agents were started or changed. File a ticket from Help."
+    )))
+}
+
 /// Resolve only a swarm in this project's folder, on the selected Mac.
 pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult<KitchenInfo> {
     if host == LOCAL {
-        return ensure_kitchen(b, folder);
+        return ensure_kitchen(b, folder)
+            .map_err(|e| saved_by_newer(b, host, &e.to_string()).unwrap_or(e));
     }
     let folder = if folder == "/" {
         folder
@@ -777,6 +803,9 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
                 e => e,
             })
     })?;
+    if let Some(newer) = saved_by_newer(b, host, &out.stderr) {
+        return Err(newer);
+    }
     if !out.success() {
         return Err(not_started(host, &out.stderr));
     }
@@ -2256,6 +2285,62 @@ mod tests {
             assert_eq!(project.kitchen.name, "fresh");
             assert_eq!(rig.calls().iter().filter(|c| c[0] == "open").count(), 1);
             assert!(rig.calls().iter().all(|c| c[0] != "resume-only"));
+        }
+    }
+
+    /// In a home of its own: a start on this Mac trusts the folder in `~/.claude.json`.
+    #[test]
+    fn agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told() {
+        const HERE: &str =
+            "setup::tests::agents_a_newer_kitchen_saved_are_left_alone_and_the_person_is_told";
+        const HOME: &str = "YOKE_TEST_NEWER_HOME";
+        if std::env::var_os(HOME).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+            for tool in ["claude", "tmux"] {
+                std::fs::write(home.path().join(".local/bin").join(tool), "").unwrap();
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", HERE, "--nocapture"])
+                .env("HOME", home.path())
+                .env(HOME, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        // What Kitchen 0.1.0-39 printed and logged for agents saved in format 16.
+        let newer = "UNSUPPORTED: state file /k/state.json uses kitchen format version 16, but this kitchen reads up to version 8; run kitchen update so every kitchen binary is current";
+        for (host, mac) in [(LOCAL, "this Mac"), ("box", "box")] {
+            for (why, known) in [(newer, true), ("Claude is not logged in", false)] {
+                let rig = crate::bridge::tests::Rig::new();
+                let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+                rig.kitchen_cases(&format!(r#"  ls) echo '{{"kitchens":[{{"id":"i7","name":"saved","cwd":"{folder}","running":false}}]}}' ;;
+  status) echo 'ERR_KITCHEN supervisor unavailable: kitchen saved is not open; run kitchen open in {folder}' >&2; exit 1 ;;
+  open) echo 'ERR_KITCHEN {why}' >> '{folder}/supervisor.log'; echo 'ERR_KITCHEN supervisor exited (exit status: 1); see {folder}/supervisor.log' >&2; exit 1 ;;"#));
+                let says = format!("This folder's agents use a newer version of the software that runs them, and Yoke can't work with that version on {mac} yet. No agents were started or changed. File a ticket from Help.");
+                let told = |e: crate::bridge::BridgeError| {
+                    assert_eq!(e.to_string() == says, known, "{host}: {e}");
+                };
+                told(open_named_on(&rig.bridge, host, &folder, "Saved").unwrap_err());
+                assert!(rig.bridge.store().load_projects().unwrap().is_none());
+                // One already in Yoke: asked for by hand, then by Yoke's own pass.
+                let mut p = rig.project(host, "", &folder);
+                told(crate::team::give_own_team(&rig.bridge, &p.id).unwrap_err());
+                let note = crate::team::prepare_swarms(&rig.bridge, &|| true).unwrap();
+                let note = note.message.unwrap();
+                assert_eq!(note == format!("{}: {says}", p.name), known, "{note}");
+                p = rig.bridge.store().get_project(&p.id).unwrap();
+                assert_eq!(p.kitchen.name, "");
+                assert_eq!(opens(&rig), ["open --detach --no-wait"; 3]);
+                let ran = |c: &Vec<String>| ["ls", "status", "open"].contains(&c[0].as_str());
+                assert!(rig.calls().iter().all(ran), "{:?}", rig.calls());
+            }
         }
     }
 
