@@ -1,12 +1,12 @@
-// Headless check, in Chromium and WebKit (the app's engine), of the mark New messages leaves on the
-// rail: sending while scrolled up leaves the reader where they are, with a New messages pill;
-// pressing it goes to the end, and a gray dot marks the message that was at the reading position.
-// It stays, then fades out; pressing it puts the reader back where they were; a newer press
-// replaces it.
+// Headless check, in Chromium and WebKit (the app's engine), of the mark New messages and Send leave
+// on the rail: someone's message leaves a reader further up where they are, with a New messages pill.
+// Pressing it goes to the end, as sending does, and a gray dot marks the message that was at the
+// reading position. It stays, then fades out; pressing it puts the reader back where they were; a
+// newer press or send replaces it.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/youWereHere.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { seedThread } from './threadFixture.mjs';
+import { record, seedThread } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
@@ -48,21 +48,32 @@ for (const [engine, type, executablePath] of [['chromium', chromium, process.env
     };
     const dot = page.locator('.rail .rail-back');
     const pill = page.locator('.chat-new-messages');
-    /** Send from up the thread: the view stays put until New messages is pressed. */
-    const sendAndGo = async (text) => {
+    let posts = 0;
+    /** A message comes in up the thread: the view stays put until New messages is pressed. */
+    const arriveAndGo = async (text) => {
       const before = await place();
-      await send(text);
+      const id = `post${++posts}`;
+      await record(page, { type: 'posted', id, at: Date.now(), file: `${id}.md`, text });
+      await page.locator('.thread .msg', { hasText: text }).first().waitFor({ state: 'attached' });
+      await page.clock.runFor(200);
       const after = await place();
-      assert.equal(after.msg, before.msg, `sending leaves the reader where they are (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
+      assert.equal(after.msg, before.msg, `it leaves the reader where they are (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
       assert.ok(Math.abs(after.offset - before.offset) <= ROUNDING_PX, `at the same offset (${after.offset} vs ${before.offset})`);
       await pill.click();
       await page.clock.runFor(200);
     };
+    /** Send from up the thread: it goes to the end by itself. */
+    const sendFromUp = async (text) => {
+      await send(text);
+      const { fromEnd } = await place();
+      assert.ok(fromEnd <= 1, `sending goes to the end (left ${fromEnd}px above it)`);
+      assert.equal(await pill.isVisible(), false, 'and offers nothing');
+    };
 
-    // Read part-way up, then send.
+    // Read part-way up, then a message comes in.
     await scrollUp(2400);
     const reading = await place();
-    await sendAndGo('A question from up here');
+    await arriveAndGo('A message from someone else');
     const after = await place();
     console.log(`reading ${JSON.stringify(reading)}; after New messages ${JSON.stringify(after)}`);
     assert.ok(after.fromEnd <= 1, `New messages goes to the end (left ${after.fromEnd}px above it)`);
@@ -109,18 +120,18 @@ for (const [engine, type, executablePath] of [['chromium', chromium, process.env
     // Pressing it goes back to that spot.
     await scrollUp(1800);
     const second = await place();
-    await sendAndGo('Another question');
+    await sendFromUp('A question from up here');
     await dot.waitFor();
-    // A newer press replaces the mark: one dot, at the newer place.
+    // A newer one replaces the mark: one dot, at the newer place.
     await scrollUp(3200);
     const third = await place();
-    await sendAndGo('A third question');
+    await sendFromUp('Another question');
     assert.equal(await dot.count(), 1, 'one mark at a time');
     await dot.click();
     await page.clock.runFor(200);
     const back = await place();
     console.log(`second ${JSON.stringify(second)}; third ${JSON.stringify(third)}; back ${JSON.stringify(back)}`);
-    assert.equal(back.msg, third.msg, 'back at the message that was being read at the newest press');
+    assert.equal(back.msg, third.msg, 'back at the message that was being read at the newest send');
     assert.ok(Math.abs(back.offset - third.offset) <= ROUNDING_PX, `at the same offset (${back.offset} vs ${third.offset})`);
     assert.equal(await dot.count(), 0, 'the mark has done its job');
     // The reader stays there as older messages are drawn above them, then doesn't move at all as the

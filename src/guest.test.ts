@@ -1097,8 +1097,32 @@ describe("welcome without the relay", () => {
     expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Start a project"]);
     app.state.relayUp = true;
     const up = welcome(() => {});
-    expect(up.textContent).toContain("Join with a link");
-    expect(up.textContent).toContain("invite people");
+    expect(up.querySelector("label")!.textContent).toBe("Have an invite link?");
+    expect(up.querySelector(".first-run-say")!.textContent).toBe("Make a project and invite people to it, or join one you were invited to. You don't need agents to make one.");
+  });
+
+  it("joins on Return in the one-line link field", async () => {
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const page = welcome(() => {});
+    document.body.append(page);
+    const sent = vi.fn((ev: Event) => (ev.preventDefault(), ev.stopPropagation()));
+    page.addEventListener("submit", sent, { capture: true });
+    const field = page.querySelector<HTMLTextAreaElement>("textarea[name=link]")!;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    field.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true); // no line break in the link
+    expect(sent).toHaveBeenCalledTimes(1);
+    page.remove();
+  });
+
+  it("links to the handbook and the docs, and says where a link goes when it can't open", async () => {
+    app.call.mockReset();
+    app.call.mockRejectedValue(new Error("no browser"));
+    const links = [...welcome(() => {}).querySelectorAll<HTMLAnchorElement>(".first-run-reading a")];
+    expect(links.map((a) => a.href)).toEqual(["https://yoke.is/handbook/", "https://yoke.is/docs"]);
+    links[1].click();
+    expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/docs" });
+    await vi.waitFor(() => expect(links[1].textContent).toContain("Couldn't open it: yoke.is/docs"));
   });
 });
 

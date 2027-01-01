@@ -45,9 +45,17 @@ export const lineAbout = (e: ChatEvent): string | undefined =>
 const COPIED_WORDS = 5;
 /** A shorter line counts when all of it is there, if it has this many words. */
 const SHORT_LINE_WORDS = 3;
-/** In lower case, without punctuation. Scripts that don't space words apart count each character. */
+/** Without punctuation. Scripts that don't space words apart count each character. */
 const wordsOf = (text: string): string[] =>
-  text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+  text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+/** The words of `text` in lower case, as written and in one form: no unseen characters, a Turkish İ or ı as
+ *  a plain i, and each accent joined to its letter. As written too, since in Persian or Khmer an unseen
+ *  character can be what parts two words. */
+function readingsOf(text: string): string[][] {
+  const written = text.toLowerCase();
+  const one = written.replace(/\p{Default_Ignorable_Code_Point}+/gu, "").replace(/i\u0307|ı/g, "i").normalize();
+  return (one === written ? [written] : [written, one]).map(wordsOf);
+}
 const runsOf = (words: string[], length: number): string[] => words.slice(length - 1).map((_, i) => words.slice(i, i + length).join(" "));
 
 /** What copies the lines in `events` that only the host sees: each run of `COPIED_WORDS` words in one, or all
@@ -60,8 +68,7 @@ export function hostOnlyRuns(events: readonly ChatEvent[]): Set<string> {
     copied.set(events, (runs = new Set(ids.size ? events.flatMap((e) => {
       if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return [];
       return readOnce(e, e.text, "copied", (text) => {
-        const line = wordsOf(withoutImessageMark(text).replace(/<!--[\s\S]*?-->/g, ""));
-        return line.length < SHORT_LINE_WORDS ? [] : runsOf(line, Math.min(line.length, COPIED_WORDS));
+        return readingsOf(withoutImessageMark(text).replace(/<!--[\s\S]*?-->/g, "")).flatMap((line) => (line.length < SHORT_LINE_WORDS ? [] : runsOf(line, Math.min(line.length, COPIED_WORDS))));
       });
     }) : [])));
   }
@@ -75,13 +82,16 @@ export interface Said { text: string; blank?: boolean }
 /** Whether `said` has one of `runs` in it that isn't all blank. */
 export function hasRun(runs: ReadonlySet<string>, said: readonly Said[]): boolean {
   if (!runs.size) return false;
-  const words = said.flatMap(({ text, blank }) => wordsOf(text).map((word) => ({ word, blank })));
-  return words.some((_, i) => {
-    for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS && i + length <= words.length; length++) {
-      const run = words.slice(i, i + length);
-      if (run.some((w) => !w.blank) && runs.has(run.map((w) => w.word).join(" "))) return true;
-    }
-    return false;
+  const read = said.map(({ text, blank }) => ({ readings: readingsOf(text), blank }));
+  return [0, 1].some((form) => {
+    const words = read.flatMap(({ readings, blank }) => (readings[form] ?? readings[0]!).map((word) => ({ word, blank })));
+    return words.some((_, i) => {
+      for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS && i + length <= words.length; length++) {
+        const run = words.slice(i, i + length);
+        if (run.some((w) => !w.blank) && runs.has(run.map((w) => w.word).join(" "))) return true;
+      }
+      return false;
+    });
   });
 }
 
