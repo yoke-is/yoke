@@ -189,6 +189,8 @@ fn a_programs_signature_is_read_from_the_kernel() {
     assert_eq!(read.unwrap().as_deref(), Some("is.yoke.app"));
     // This test's own program has a signature, from the linker, and no team.
     assert_eq!(caller::own_team().unwrap(), None);
+    // No process has this id. What can't be read isn't taken for no team, which lets anyone in.
+    assert!(caller::signed_word(i32::MAX, 14).is_err());
 }
 
 /// The release check's own line, run by the real `codesign` on an app with the right identifier and
