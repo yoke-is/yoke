@@ -183,7 +183,7 @@ done
 step_case Swatinem/rust-cache@v2 "matrix.rust && runner.environment == 'github-hosted'"
 # Between them these two run in every leg with Rust.
 step_case "Rust tests" "matrix.ui && matrix.rust"
-step_case "Rust tests only the voice build has" "matrix.rust && !matrix.ui"
+step_case "Rust tests of the voice leg" "matrix.rust && !matrix.ui"
 for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
 # The tests that mount real disk images run in one step of one leg, and nothing else switches them on.
 step_case "Private image on the real hdiutil" "matrix.ui && matrix.rust"

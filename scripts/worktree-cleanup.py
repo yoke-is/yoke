@@ -697,7 +697,8 @@ def record(manifest, row):
     if manifest is None:
         return
     with open(manifest, "a", encoding="utf-8") as out:
-        out.write(json.dumps(row) + "\n")
+        # Starts on a line of its own even after one a crash cut off.
+        out.write("\n" + json.dumps(row) + "\n")
         out.flush()
         os.fsync(out.fileno())
 

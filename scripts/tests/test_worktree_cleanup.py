@@ -156,7 +156,7 @@ class CleanupTest(unittest.TestCase):
                 remove.side_effect = lambda *a: (self.assertIn('"removing"', manifest.read_text()), cleanup.shutil.rmtree(a[0]))[1]
                 report = cleanup.clean(self.reader, True, manifest=manifest)
         self.assertEqual(report["free_bytes"], {"before": 100, "after": 175})
-        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines()]
+        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines() if line]
         self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
         self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
 
@@ -1500,6 +1500,20 @@ class ProjectTest(unittest.TestCase):
         (target.parent / ".yoke-cleanup-abc").mkdir()
         (target.parent / ".yoke-cleanup-abc" / "old").touch()
         self.assertEqual(self.reasons()["done"], "dirty checkout")
+        self.assertTrue((target / "big").exists())
+
+    def test_a_claim_after_a_line_a_crash_cut_off_is_still_put_back(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        def killed(_path):
+            raise KeyboardInterrupt
+        killed.avoids_symlink_attacks = True
+        manifest = self.home / "m.jsonl"
+        manifest.write_text('{"worktree": "/somewhere/else", "artif')
+        with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
+        target.rename(target.parent / ".yoke-cleanup-abc")
+        self.assertEqual(self.reasons()["done"], "would-remove")
         self.assertTrue((target / "big").exists())
 
     def test_a_folder_only_named_like_a_claim_is_never_put_back_or_cleared(self):

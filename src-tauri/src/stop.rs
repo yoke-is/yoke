@@ -317,6 +317,25 @@ pub struct Stop {
     before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// The stop as one press sees it (`Stop::pressed`): a Stop after the press ends it for good, so
+/// Resume doesn't let it go on.
+pub struct Pressed<'a> {
+    stop: &'a Stop,
+    before: u64,
+}
+
+impl Pressed<'_> {
+    /// Whether everything is stopped, or was at any time since the press.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped() || self.stop.stops.load(Ordering::SeqCst) != self.before
+    }
+
+    /// Whether everything is stopped at this moment.
+    pub fn is_stopped_now(&self) -> bool {
+        self.stop.is_stopped()
+    }
+}
+
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
 pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
 
@@ -505,6 +524,14 @@ impl Stop {
     pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
         let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    /// The stop as something pressed now sees it, for as long as that takes.
+    pub fn pressed(&self) -> Pressed<'_> {
+        Pressed {
+            stop: self,
+            before: self.stops.load(Ordering::SeqCst),
+        }
     }
 
     /// The same Stop fence for an operation that borrows this Stop until it finishes.
@@ -1449,6 +1476,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
+    ("check_in", "tell the project you're here"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
@@ -1744,6 +1772,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "check_ins",
     "epic_deploy_target_set",
     "epic_deploy_targets",
     "jobs_accept",
@@ -1784,6 +1813,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",

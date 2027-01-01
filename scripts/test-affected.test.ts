@@ -276,6 +276,9 @@ describe("the browser checks a change may break", () => {
     const ci = "run: python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs\nrun: python3 scripts/check-ui.py --timeout 900 -- node dev/b.check.mjs";
     expect(checkCommand("dev/a.check.mjs", opens, ci)).toBe("python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 400 -- node dev/a.check.mjs\n${opens}`, ci)).toContain("--timeout 400 ");
+    // Its first argument isn't a folder, so it gets none.
+    for (const takes of ["[ID...]", "[chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
+    for (const takes of ["OUT_DIR [chromium|webkit]", "[OUT_DIR] [chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)"');
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
