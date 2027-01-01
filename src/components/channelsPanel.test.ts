@@ -787,6 +787,14 @@ describe("an invited person's Channels panel", () => {
       expect(plus()).toBeNull();
     });
 
+    it("leaves adding a group to the host, with the groups shown", () => {
+      app.state.joined = [owner()];
+      drawGuest();
+      expect(document.querySelector(".group-list")!.textContent).toContain("ours");
+      expect(plus()).not.toBeNull();
+      expect(document.querySelector(".group-add")).toBeNull();
+    });
+
     it("adds a private channel through the host's app, opens it and can undo it", async () => {
       const was = app.call.getMockImplementation()!;
       const made = { id: "c-plans", name: "plans", at: 9, people: ["sam", "kim"] };
