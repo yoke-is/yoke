@@ -15670,6 +15670,9 @@ mod tests {
         assert!(it.views()[0]["replaces"].is_null());
         assert!(it.answer(("API_KEY", &it.id, false), MADE_UP_KEY).is_err());
         crate::worker_keys::vault::delete(&it.id).unwrap();
+        // Another key of the same app isn't this one.
+        it.set(&it.id, "OTHER_KEY", MADE_UP_KEY);
+        assert_eq!(it.views()[0]["replaces"], false);
         // An answered one doesn't wait any more.
         it.answer(("API_KEY", &it.id, false), MADE_UP_KEY).unwrap();
         assert_eq!(it.views().len(), 1);

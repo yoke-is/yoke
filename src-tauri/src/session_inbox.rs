@@ -124,6 +124,21 @@ pub(crate) fn leave_refusal(
     write(b, project, session, &id, LEAVE, &file)
 }
 
+/// Tell `session` in `text` what became of the key it asked for. `id` names that answer.
+pub(crate) fn leave_key_answer(
+    b: &KitchenBridge,
+    project: &Project,
+    session: &str,
+    id: &str,
+    text: &str,
+) -> Result<()> {
+    let file = json!({
+        "type": "key_answer", "id": id, "at": crate::chat::now_ms(), "text": text,
+        "context": "From Yoke, about a key your project asked the owner for. It needs no answer.",
+    });
+    write(b, project, session, id, LEAVE, &file)
+}
+
 /// Take back request `id`, or tell the session that has taken it with `notice`.
 pub(crate) fn cancel(
     b: &KitchenBridge,

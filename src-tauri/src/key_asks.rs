@@ -12,7 +12,6 @@ use crate::worker_keys::{self, Changed};
 use crate::{limit_move, worker_deploy};
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 const FILE: &str = "key-asks.json";
@@ -72,7 +71,8 @@ pub struct Ask {
     told: Option<State>,
 }
 
-/// An ask as an agent makes it. `app` is a named product's name; none is the project's own preview.
+/// An ask as an agent makes it. `from` is a member of the project, as the caller checked: it is kept
+/// as it is, so the answer finds it. `app` is a named product's name; none is the project's own preview.
 pub struct New {
     pub project: String,
     pub from: String,
@@ -165,9 +165,9 @@ pub fn add(store: &Store, new: New, now: u64) -> Result<Ask, Refused> {
         taken_down: taken_down.get(&preview).copied().unwrap_or(0),
         preview,
         key: new.key,
-        from: tidy(&new.from, secrets::name_spans),
-        service: tidy(&new.service, secrets::strict_spans),
-        why: tidy(&new.why, secrets::strict_spans),
+        from: new.from,
+        service: tidy(&new.service),
+        why: tidy(&new.why),
         at: now,
         state: State::Open,
         since: now,
@@ -218,6 +218,53 @@ fn advance(store: &Store, now: u64, to: impl Fn(&mut Ask) -> Option<State>) -> i
     Ok(moved)
 }
 
+/// The answers `project`'s agents haven't been told, the newest for each ask, with its app's name.
+/// One that ended by itself has none, nor has one whose app isn't up any more.
+pub fn untold(store: &Store, project: &str, now: u64) -> io::Result<Vec<(Ask, String)>> {
+    let _changing = changing();
+    let mut answers = Vec::new();
+    for ask in load(store)? {
+        let answered = ask.state != State::Open && ask.told != Some(ask.state);
+        if answered && project_of(&ask.preview) == project && lasting(store, &ask, now)? {
+            if let Some((app, _)) = app_of(store, &ask)? {
+                answers.push((ask, app));
+            }
+        }
+    }
+    Ok(answers)
+}
+
+/// Record that `ask`'s agent was told of its state or, with `told` false, that it surely wasn't.
+/// False, and nothing changes, when that is recorded already or the ask has moved on.
+pub fn mark_told(store: &Store, ask: &Ask, told: bool, now: u64) -> io::Result<bool> {
+    let _changing = changing();
+    let mut all = load(store)?;
+    let same = |a: &&mut Ask| a.id == ask.id && a.state == ask.state;
+    let Some(kept) = all.iter_mut().find(same) else {
+        return Ok(false);
+    };
+    let to = told.then_some(ask.state);
+    if kept.told == to {
+        return Ok(false);
+    }
+    kept.told = to;
+    save(store, all, now)?;
+    Ok(true)
+}
+
+/// The name of `ask`'s app and, when it is up, its address. None for a product that isn't up: there
+/// is no name to show, and never another app's.
+fn app_of(store: &Store, ask: &Ask) -> io::Result<Option<(String, Option<String>)>> {
+    let live = site_deploy::read_live_deploy(store, &ask.preview)?;
+    let url = live.as_ref().and_then(|e| e.url.clone());
+    let name = if project_of(&ask.preview) == ask.preview {
+        here(store, &ask.preview)?.map(|p| p.name)
+    } else {
+        live.and_then(|e| e.product).map(|p| p.name)
+    };
+    Ok(name.map(|n| (n, url)))
+}
+
 /// An open ask with what Yoke itself knows of its app, for the owner's window.
 #[derive(Serialize)]
 pub struct View {
@@ -233,19 +280,13 @@ pub struct View {
 /// `project`'s asks that wait for the owner.
 pub fn views(store: &Store, project: &str) -> io::Result<Vec<View>> {
     let elsewhere = || io::Error::other("Answer from the project's Mac.");
-    let name = here(store, project)?.ok_or_else(elsewhere)?.name;
+    here(store, project)?.ok_or_else(elsewhere)?;
     let mut asks = current(store, project, time())?;
     asks.retain(|a| a.state == State::Open);
     let mut views = Vec::new();
     for ask in asks {
-        let live = site_deploy::read_live_deploy(store, &ask.preview)?;
-        let url = live.as_ref().and_then(|e| e.url.clone());
-        let app = if ask.preview == project {
-            name.clone()
-        } else if let Some(product) = live.and_then(|e| e.product) {
-            product.name
-        } else {
-            // Taken down since the asks were read: there is no name to show, and never another app's.
+        // None when it was taken down since the asks were read.
+        let Some((app, url)) = app_of(store, &ask)? else {
             continue;
         };
         let names = worker_keys::names(&ask.preview).ok();
@@ -373,14 +414,18 @@ pub fn forget_project(store: &Store, project: &str) -> io::Result<()> {
 /// miss one: seven days in one state, its product taken down, its project gone from this Mac. A
 /// product that isn't up has ended it whatever the ask's own count says.
 fn waiting(store: &Store, ask: &Ask, now: u64) -> io::Result<bool> {
+    Ok(matches!(ask.state, State::Open | State::Saved) && lasting(store, ask, now)?)
+}
+
+/// Whether nothing has ended `ask` by itself, whatever its state.
+fn lasting(store: &Store, ask: &Ask, now: u64) -> io::Result<bool> {
     let project = project_of(&ask.preview);
     let up = || -> io::Result<bool> {
         let times = site_deploy::taken_down(store)?.get(&ask.preview).copied();
         let live = site_deploy::read_live_deploy(store, &ask.preview)?;
         Ok(times.unwrap_or(0) == ask.taken_down && live.is_some_and(|e| e.product.is_some()))
     };
-    Ok(matches!(ask.state, State::Open | State::Saved)
-        && within(ask.since, KEPT, now)
+    Ok(within(ask.since, KEPT, now)
         && here(store, project)?.is_some()
         && (ask.preview == project || up()?))
 }
@@ -417,10 +462,10 @@ fn save(store: &Store, mut all: Vec<Ask>, now: u64) -> io::Result<()> {
 }
 
 /// `text` as one line without its invisible characters, which could hide or reorder words, and with
-/// what `keys` finds in it hidden. Such a character can split a key, or part it from the word beside
+/// what the strict screen finds in it hidden. Such a character can split a key, or part it from the word beside
 /// it, so the text is read as written, and without them, whole and from each of them on, and what any
 /// reading finds is hidden at once: the word beside a key too, when the two read as one.
-fn tidy(text: &str, keys: fn(&str) -> Vec<Range<usize>>) -> String {
+fn tidy(text: &str) -> String {
     let (mut seen, mut at, mut starts) = (String::new(), Vec::new(), vec![0]);
     for c in text.chars() {
         let from = seen.len();
@@ -433,10 +478,10 @@ fn tidy(text: &str, keys: fn(&str) -> Vec<Range<usize>>) -> String {
         }
     }
     at.push(seen.len());
-    let written = keys(text).into_iter();
+    let written = secrets::strict_spans(text).into_iter();
     let mut hide: Vec<_> = written.map(|r| at[r.start]..at[r.end]).collect();
     for from in starts {
-        let found = keys(&seen[from..]).into_iter();
+        let found = secrets::strict_spans(&seen[from..]).into_iter();
         hide.extend(found.map(|r| from + r.start..from + r.end));
     }
     let shown = secrets::marked(&seen, hide);
@@ -451,10 +496,6 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
     /// What follows the prefix of a made-up key.
     const TAIL: &str = "4eC39HqLyjWDarjtT1zdp7dc";
-
-    fn tidied(text: &str) -> String {
-        tidy(text, secrets::strict_spans)
-    }
 
     /// A Worker project `shop` on this Mac, a static one `page` and one on another Mac, `away`.
     fn setup() -> (tempfile::TempDir, Store) {
@@ -705,31 +746,30 @@ mod tests {
             format!("Use\u{E000}{key} now"),
             format!("Use {hex}\u{200B}is now"),
         ] {
-            let shown = tidied(&text);
+            let shown = tidy(&text);
             let hidden = !shown.contains("4eC39Hq") && !shown.contains("3f7868");
             assert!(hidden, "{text:?} became {shown:?}");
             assert!(shown.ends_with(" now"), "{text:?} became {shown:?}");
         }
         for short in ["sk_live_4eC39HqLyj", "rk_live_\u{200B}4eC39HqLyj"] {
-            let shown = tidied(&format!("It says \u{202E}{short} expired"));
+            let shown = tidy(&format!("It says \u{202E}{short} expired"));
             assert_eq!(shown, format!("It says {} expired", secrets::MARKER));
         }
         let words = "Payments fail: sk_live_ keys expired, see npm_package_version";
-        assert_eq!(tidied(words), words);
+        assert_eq!(tidy(words), words);
         assert_eq!(
-            tidied(" Pay\u{202E}ments\r\n fail:\u{7} é "),
+            tidy(" Pay\u{202E}ments\r\n fail:\u{7} é "),
             "Payments fail: é"
         );
         let (_d, s) = setup();
         let kept = New {
-            from: key.clone(),
             service: "Str\u{202E}ipe".into(),
             why: key,
             ..new("shop", "A", None)
         };
         let kept = add(&s, kept, NOW).unwrap();
         assert_eq!(kept.service, "Stripe");
-        assert_eq!([kept.from, kept.why], [secrets::MARKER; 2]);
+        assert_eq!(kept.why, secrets::MARKER);
     }
 
     #[test]
@@ -745,55 +785,18 @@ mod tests {
             for hidden in "\u{200B}\u{AD}\u{2060}\u{FEFF}\u{7}\u{202E}\u{E000}\u{34F}\u{FE0F}\u{3164}\u{2800}\u{E0100}".chars() {
                 for at in 0..=key.len() {
                     let (a, b) = key.split_at(at);
-                    let shown = tidied(&format!("It says {a}{hidden}{b} expired"));
+                    let shown = tidy(&format!("It says {a}{hidden}{b} expired"));
                     assert_eq!(shown, "It says [REDACTED SECRET] expired", "{hidden:?} at {at}");
                     // Beside words that one of them parts from the key too.
-                    let shown = tidied(&format!("Use{hidden}{a}{hidden}{b}{hidden}is it"));
+                    let shown = tidy(&format!("Use{hidden}{a}{hidden}{b}{hidden}is it"));
                     let left = (0..key.len() - 3).filter(|i| shown.contains(&key[*i..i + 4]));
                     assert_eq!(left.count(), 0, "{hidden:?} at {at}: {shown}");
                 }
             }
             // A terminal's code, whose letter is left once its escape is gone.
             let (a, b) = key.split_at(key.len() / 2);
-            let shown = tidied(&format!("It says {a}\u{1B}[K{b} expired"));
+            let shown = tidy(&format!("It says {a}\u{1B}[K{b} expired"));
             assert_eq!(shown, "It says [REDACTED SECRET] expired");
-        }
-    }
-
-    #[test]
-    fn who_asks_stays_readable_unless_it_is_a_key() {
-        let from = |text: &str| tidy(text, secrets::name_spans);
-        // An ask keeps the name as it is read here.
-        let long = "github-actions-workflow-maintainer";
-        let (_d, s) = setup();
-        let new = New {
-            from: long.into(),
-            ..new("shop", "A", None)
-        };
-        assert_eq!(add(&s, new, NOW).unwrap().from, long);
-        for name in [
-            long,
-            "backend-payments-integration-worker-2",
-            "review-accessibility-and-keyboard-focus",
-        ] {
-            assert_eq!(from(name), name);
-            assert_eq!(from(&format!("{name}\u{200B}")), name);
-        }
-        for key in [
-            &format!("sk_live_{TAIL}"),
-            &["re_", "8KjF2mPq_4vN7xWc9TbR3yHsL6dZg1Qae"].concat(),
-            "b4Rk9TqZ2wLmX7vNcP-sYhG8jD5fKa1eU6oVi0Bz",
-            "9f86d081-884c-4d65-9a2f-eaa0c55ad015",
-            &["AKIA", "IOSFODNN7EXAMPLE"].concat(),
-        ] {
-            for at in 0..=key.len() {
-                let (a, b) = key.split_at(at);
-                for hidden in ["\u{200B}", "\u{1B}[K"] {
-                    let shown = from(&format!("{a}{hidden}{b}"));
-                    let left = (0..key.len() - 5).filter(|i| shown.contains(&key[*i..i + 6]));
-                    assert_eq!(left.count(), 0, "{hidden:?} at {at}: {shown}");
-                }
-            }
         }
     }
 

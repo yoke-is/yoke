@@ -281,10 +281,16 @@ fn often_changes(name: &str) -> bool {
         .map(|b| b.is_ascii_uppercase() as u8 + 2 * b.is_ascii_digit() as u8)
         .collect();
     let changes = kinds.windows(2).filter(|p| p[0] != p[1]).count();
-    name.len() >= 32 && changes * 20 >= kinds.len() * 7
+    // `Stripe_Api_Key_For_The_Eu_West_Site` changes as often, but each of its parts is a word.
+    let word = |w: &str| {
+        let end = w.trim_start_matches(|c: char| c.is_ascii_uppercase());
+        let end = end.trim_start_matches(|c: char| c.is_ascii_lowercase());
+        end.len() <= 2 && end.bytes().all(|b| b.is_ascii_digit())
+    };
+    name.len() >= 32 && changes * 20 >= kinds.len() * 7 && !name.split('_').all(word)
 }
 
-/// Whether `name`, a key's or an agent's, is a key itself. The strict screen alone would take a long
+/// Whether `name`, a key's, is a key itself. The strict screen alone would take a long
 /// name for one, and one with `ASIA_` in it, so what tells a key without a prefix is asked of each
 /// word of the name, and [`random_key`] of the whole, for a key with `_` or `-` inside.
 pub(crate) fn key_as_name(name: &str) -> bool {
@@ -304,13 +310,6 @@ pub(crate) fn key_as_name(name: &str) -> bool {
         || name
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(suspicious)
-}
-
-/// All of `name` when [`key_as_name`] takes it for a key, however a terminal's codes in it are read.
-pub(crate) fn name_spans(name: &str) -> Vec<Range<usize>> {
-    past_codes(name, |n| {
-        key_as_name(n).then_some(0..n.len()).into_iter().collect()
-    })
 }
 
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
@@ -777,7 +776,7 @@ mod tests {
             for _ in 0..4000 {
                 let parts: Vec<_> = parts.iter().map(|len| random(set, *len)).collect();
                 let key = format!("{prefix}{}", parts.join("_"));
-                // A name code can read has no `-`, and an agent's may.
+                // A name code can read has no `-`, and a key may.
                 for key in [key.replace('-', "_"), key] {
                     if !key_as_name(&key) {
                         taken.push(key);
@@ -803,7 +802,9 @@ mod tests {
             "sb_secret_key_for_production_2",
             "resendApiKeyForProductionEmails",
             "NEXT_PUBLIC_postHogApiHostForProduction",
-            "github-actions-workflow-maintainer",
+            "Stripe_Api_Key_For_The_Eu_West_Site",
+            "Sendgrid_Api_Key_For_The_Shop_Site_2",
+            "Google_Maps_Key_For_Our_New_Web_App",
         ] {
             assert!(!key_as_name(name), "{name}");
         }

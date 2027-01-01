@@ -42,6 +42,7 @@ mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
+mod key_ask;
 mod memory;
 mod people;
 mod reaction;
@@ -2557,12 +2558,16 @@ impl Threads {
                 Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
                 _ => self.send_answers(bridge, &project, deliver),
             };
+            let keys = match read {
+                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                _ => key_ask::tell(bridge, &project, deliver),
+            };
             let directory = if read.is_ok() {
                 agent::publish_directory(bridge, &project, deliver)
             } else {
                 Ok(())
             };
-            let failed: Vec<_> = [read, left, directory]
+            let failed: Vec<_> = [read, left, keys, directory]
                 .into_iter()
                 .filter_map(|done| Some(done.err()?.to_string()))
                 .collect();
@@ -2766,6 +2771,20 @@ impl Threads {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
                             memory_waits = true;
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(request) = key_ask::request(&post.text) {
+                    // Checking its sender can read the roster, and a refusal is written down.
+                    if !deliver() {
+                        continue;
+                    }
+                    match key_ask::take(bridge, project, (&post.file, request), deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => {}
+                        Err(error) => {
                             failed.get_or_insert(error);
                         }
                     }
