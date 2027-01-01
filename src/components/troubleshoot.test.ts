@@ -24,7 +24,7 @@ it("holds one read-only text, what is wrong and the report form's diagnostics, a
   await vi.waitFor(() => expect(copy().disabled).toBe(false));
   expect(call.mock.calls).toEqual([["report_preview"]]);
   const text = dialog()!.querySelector("pre")!.textContent!;
-  expect(text).toContain("My project's agents aren't running, and Kitchen on their Mac is too old to restart them safely from Yoke.");
+  expect(text).toContain("My project's agents aren't running, and their Mac can't restart them safely from Yoke yet.");
   expect(text).toContain("starting these agents again can replace a saved one with a new one.");
   expect(text.endsWith(`\n${diagnostics}`)).toBe(true);
   expect(dialog()!.querySelectorAll("input, textarea")).toHaveLength(0);
@@ -49,7 +49,7 @@ it.each([
 ])("where Yoke can start them, says what the last press came to: %s", async (tried, says) => {
   openTroubleshoot({ failed: false, otherMac: false, tried });
   await vi.waitFor(() => expect(dialog()!.querySelector("pre")!.textContent).toContain(says));
-  expect(dialog()!.querySelector("pre")!.textContent).not.toContain("too old to restart them safely");
+  expect(dialog()!.querySelector("pre")!.textContent).not.toContain("restart them safely");
 });
 
 it("still gives the words when the diagnostics can't be collected", async () => {

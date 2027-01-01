@@ -4012,7 +4012,7 @@ pub(crate) fn unasked_sentence(places: &[String]) -> String {
     format!("Couldn't ask {names} which swarms {verb} running.")
 }
 
-const CANNOT_BRING_BACK: &str = "Kitchen on that Mac can't bring its agents back";
+const CANNOT_BRING_BACK: &str = "That Mac can't bring its agents back";
 
 impl crate::stop::Kitchens for KitchenBridge {
     fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {

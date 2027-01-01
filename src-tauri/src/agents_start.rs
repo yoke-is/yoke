@@ -1290,7 +1290,7 @@ fn open_failed(e: &BridgeError) -> Started {
     let shown = own.filter(|why| !why.contains("kitchen "));
     Started::Failed {
         problem: shown
-            .unwrap_or("Kitchen couldn't start its agents again.")
+            .unwrap_or("Its agents couldn't be started again.")
             .into(),
     }
 }
@@ -1894,7 +1894,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
             Started::Failed { problem } => problem,
             other => panic!("{other:?}"),
         };
-        let general = "Kitchen couldn't start its agents again.";
+        let general = "Its agents couldn't be started again.";
         assert_eq!(told("kitchen open on local: zqxv"), general);
         assert_eq!(
             told("kitchen open on local: zqxv\nERR_KITCHEN no such folder; run kitchen list"),

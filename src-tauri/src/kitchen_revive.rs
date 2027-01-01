@@ -1300,9 +1300,9 @@ fn tried(started: crate::agents_start::Started) -> Tried {
         Started::Mismatch { problem } | Started::Failed { problem } => {
             Tried::Ended(Err(failed(problem)))
         }
-        Started::Unsupported => Tried::Ended(Err(failed(
-            "Kitchen on that Mac can't bring its agents back".into(),
-        ))),
+        Started::Unsupported => {
+            Tried::Ended(Err(failed("That Mac can't bring its agents back".into())))
+        }
     }
 }
 
