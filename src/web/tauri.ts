@@ -16,6 +16,7 @@ import { numberedEvents } from './channels';
 import { nthPicture, referPictures } from './roomImages';
 import { spelled } from '../spelledName';
 import { showBanner, type WebBanner } from './attention';
+import { mergeQueue, queueRefusal } from './library';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
  *  the shell's invoke in `src/web/main.ts` answers some first (`set_badge`, `open_url`), then the
  *  client in `src/web/client.ts` (`auth_*`), so wire and test a command in the layer that answers it. */
@@ -465,6 +466,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = cmd === 'library_list'
           ? listedItems(await asked.askLibrary({ op: 'list' }))
           : itemContent(await asked.askLibrary({ op: 'get', item: String(args.item) }));
+        break;
+      }
+      case 'merge_queue': case 'merge_queue_jump': case 'merge_queue_undo': {
+        const asked = commandRoom(args.id);
+        if (!asked) throw new Error('Open a project first.');
+        const ask = cmd === 'merge_queue' ? { op: 'queue' as const }
+          : { op: cmd === 'merge_queue_jump' ? 'queue_jump' as const : 'queue_undo' as const, number: Number(args.pr) };
+        result = mergeQueue(await asked.askLibrary(ask).catch(e => { throw queueRefusal(e); }));
         break;
       }
       case 'room_pictures': {
