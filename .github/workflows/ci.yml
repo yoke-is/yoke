@@ -499,7 +499,7 @@ jobs:
     # tests stays on GitHub's Macs, because it mounts disk images.
     runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
     # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
-    # On our own Mac the job takes about 9, and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
+    # On our own Mac the job took about 9 before voice-leg-share.txt was added to it (not measured since), and one that hangs there holds up the whole queue. own-mac-leg.sh knows the 30.
     timeout-minutes: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && 30 || 65 }}
     strategy:
       fail-fast: false
@@ -653,12 +653,13 @@ jobs:
       - name: Rust tests
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
-        run: cargo test --locked ${{ matrix.features }}
-      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has,
-      # and one whose answer depends on the build.
+        run: ../scripts/ci/voice-tests.sh rest ${{ matrix.features }}
+      # Nearly every test is in both builds. This leg runs the tests it alone has, one whose answer
+      # depends on the build, and the modules in scripts/ci/voice-leg-share.txt, which the step above
+      # leaves out so that the two legs end at about the same time.
       # ci-gate compares the two legs' lists, so a test that ran in neither fails the run,
       # except one our own Mac left out (scripts/ci/own-mac.md).
-      - name: Rust tests only the voice build has
+      - name: Rust tests of the voice leg
         if: matrix.rust && !matrix.ui
         working-directory: src-tauri
         run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}

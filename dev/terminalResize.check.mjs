@@ -2,7 +2,7 @@
 // arrow keys, at a normal window and at the smallest one the app allows, and that however far it
 // is dragged the message box and 64px of the thread stay on screen. In small windows so do they with
 // a draft too long to show whole, typing and with Speak on, and with a picture attached: the line being
-// typed stays in view, and with the mic refused the picture's Remove still shows whole.
+// typed stays in view, formatted or not, and with the mic refused the picture's Remove still shows whole.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/terminalResize.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -149,6 +149,54 @@ for (const engine of [chromium, webkit]) {
           await draft.evaluate((el) => (el.scrollTop = 0));
           await page.setViewportSize({ width, height: 520 });
           assert.ok(!await lineShows() && await draft.evaluate((el) => el.scrollTop === 0), 'a draft scrolled back up stays there');
+          // So with formatted words, in a window tall enough for the format buttons.
+          await picture.locator('.attach-x').click();
+          const buttons = page.locator('.composer-wrap .vc-format');
+          const tall = () => draft.evaluate((el) => el.clientHeight);
+          /** The last of the draft's words, where the caret is, are in view. */
+          const endShows = async () => {
+            await page.waitForTimeout(300);
+            return draft.evaluate((el) => {
+              const words = document.createRange();
+              words.selectNodeContents(el);
+              const [line, view] = [[...words.getClientRects()].at(-1), el.getBoundingClientRect()];
+              return el.value.length - el.selectionStart <= 3 && line.top >= view.top && line.bottom <= view.bottom;
+            });
+          };
+          for (const last of ['- the **last one**', '## The last one', 'the last one']) {
+            await page.setViewportSize({ width, height: 800 });
+            await draft.fill(`## Plan\n${Array.from({ length: 16 }, (_, i) => `- **part ${i + 1}** is *done*`).join('\n')}\n${last}`);
+            await draft.press('End');
+            await page.keyboard.type('!');
+            await buttons.waitFor();
+            assert.ok(await draft.locator('.vc-is-strong').count() > 16 || last !== '- the **last one**', 'the draft shows formatted');
+            assert.ok(await endShows(), `${last}: the line being typed shows`);
+            if (last === 'the last one') {
+              await page.keyboard.press('Shift+ArrowLeft');
+              await buttons.getByRole('button', { name: 'Bold', exact: true }).click();
+              assert.ok((await draft.evaluate((el) => el.value)).endsWith('**!**'), 'Bold formats the selection');
+              assert.ok(await endShows(), `${last}: it still shows once a format button is pressed`);
+            }
+            await page.setViewportSize({ width, height: 660 });
+            let was = await tall();
+            await paste();
+            await picture.waitFor();
+            assert.ok(await endShows(), `${last}: it still shows under a pasted picture`);
+            // The format buttons go in the last of these, which gives the draft their room.
+            for (const [h, row] of [[645, true], [560, false]]) {
+              assert.ok(await tall() < was, `${last}: the draft has less height than ${was}px`);
+              was = await tall();
+              await page.setViewportSize({ width, height: h });
+              assert.ok(await endShows(), `${last}: it still shows in a window ${h}px high`);
+              assert.equal(await buttons.isVisible(), row);
+            }
+            await picture.locator('.attach-x').click();
+          }
+          await page.screenshot({ path: `${out}/terminal-formatted-${engine.name()}-${tag}.png` });
+          await page.setViewportSize({ width, height: 520 });
+          await draft.fill(long);
+          await paste();
+          await picture.waitFor();
           await page.locator('.composer-wrap [data-mode="speak"]').click();
           await reachable('speak, a long draft and a picture');
 

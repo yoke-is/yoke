@@ -64,7 +64,7 @@ export interface Held {
   /** The channel it was sent in; absent for General. */
   channel?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
-  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string }; no_room?: boolean; unchecked?: boolean };
+  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string }; no_room?: boolean; unchecked?: boolean; unasked?: boolean };
   /** An Owner's own agent, on their Mac, offered to the project again after the host removed it, which they approve first. */
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
@@ -75,8 +75,8 @@ export interface Held {
   approved?: unknown;
 }
 
-/** An Owner's new agent added on the host's Approve. */
-export interface AddedHire { member: string; id: string; name: string; at: number }
+/** An Owner's new agent that was added; `unasked`: without the host's Approve. */
+export interface AddedHire { member: string; id: string; name: string; at: number; unasked?: boolean; who?: string; left?: boolean }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
@@ -105,7 +105,7 @@ export interface RoomView {
   /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
   channel_readers?: string[] | null;
   held: Held[];
-  /** New agents added on the host's Approve just now. */
+  /** New agents added on the host's Approve just now, or unasked and not dismissed yet. */
   added?: AddedHire[];
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
@@ -114,7 +114,7 @@ export interface RoomView {
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
 
-/** How long the window says that a new agent was added. */
+/** How long the window says that a new agent the host approved was added. */
 const ADDED_SHOWN_MS = 60_000;
 /** The projects already shared, kept across launches: opening Share only makes the room, and the
  *  first invite, link or domain shares the project. Withdrawn, those can be in no list. */
@@ -185,6 +185,8 @@ function tellOfRequests(id: string, view: RoomView) {
   for (const x of view.held) {
     const key = `${id} ${x.member} ${x.id}`;
     if (x.held_at === undefined || x.held_at < openedAt || toldOf.has(key)) continue;
+    // A new agent that starts by itself asks nothing of the host, unless its start fails.
+    if (x.hire?.unasked && !needsHost(x)) continue;
     toldOf.add(key);
     const from = view.members.find((m) => m.id === x.member);
     tellAboutRequest(id, heldNews(x, spelled(from?.name ?? "") || "Someone who joined"), !!from?.admitted);
@@ -1394,24 +1396,34 @@ export function heldRequests(projects: readonly Project[]): HeldRequest[] {
 
 const justAdded = (r: RoomView): AddedHire[] => (r.added ?? []).filter((a) => a.at + ADDED_SHOWN_MS > Date.now());
 
-/** The new agents added on the host's Approve in the last minute, in `projects`. */
+/** The new agents added on the host's Approve in the last minute, and those that started without it
+ *  until the host dismisses them, in `projects`. */
 export function addedHires(projects: readonly Project[]): { project: Project; who: string; added: AddedHire }[] {
   return projects.flatMap((p) => {
     const r = isGuestIn(p.id) ? null : rooms.get(p.id);
-    return r ? justAdded(r).map((added) => ({ project: p, who: r.members.find((m) => m.id === added.member)?.name || "Someone who joined", added })) : [];
+    return r ? (r.added ?? []).filter((a) => a.unasked || a.at + ADDED_SHOWN_MS > Date.now()).map((added) => ({ project: p, who: r.members.find((m) => m.id === added.member)?.name || added.who || "Someone who joined", added })) : [];
   });
 }
 
 /** Approve or Deny a held message from outside Share. Resolves to why it failed, if it did. */
-export async function answerHeld(x: HeldRequest, approve: boolean): Promise<string | null> {
+export function answerHeld(x: HeldRequest, approve: boolean): Promise<string | null> {
+  return settle(x.project, approve ? "approve" : "discard", x.held);
+}
+
+/** Take an agent that started unasked off the Inbox. Resolves to why it failed, if it did. */
+export function dismissAdded(p: Project, a: AddedHire): Promise<string | null> {
+  return settle(p, "discard", a);
+}
+
+async function settle(p: Project, act: "approve" | "discard", x: { member: string; id: string }): Promise<string | null> {
   try {
-    const v = await call<RoomView | null>("room_act", { id: x.project.id, act: approve ? "approve" : "discard", member: x.held.member, msg: x.held.id });
-    setRoom(x.project.id, v);
+    const v = await call<RoomView | null>("room_act", { id: p.id, act, member: x.member, msg: x.id });
+    setRoom(p.id, v);
     render();
     return null;
   } catch (e) {
     // The room may have moved on meanwhile (sent, denied, or its sender left): read it again.
-    void load(x.project.id);
+    void load(p.id);
     return (e as UiError)?.message || "That didn't go through. Try again.";
   }
 }

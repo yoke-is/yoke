@@ -38,7 +38,7 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
  *  false where no project is behind the text, so a pull request's number or link stays as written.
  *  Parsed blocks can be supplied when the caller keeps them with a source event. */
 export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = "", pills = true): HTMLElement[] {
-  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
+  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" || x.kind === "del" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     if (!pills) return xs.flatMap(x => inline(x, decorate, project, literal, folder, false, false));
     const context = saysPr(literal(prose(xs)));
@@ -86,6 +86,7 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : taskAlone(x.text, decorate) ?? codeChip(literal(x.text))];
     case "strong":
     case "em":
+    case "del":
       return [h(x.kind, {}, ...unwrapPills(x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink, pills)), isTaskPill))];
     case "link": {
       const [only] = x.children;
